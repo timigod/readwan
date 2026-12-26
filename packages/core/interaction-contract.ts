@@ -1,0 +1,215 @@
+export type ReadingFormat = 'manga' | 'webtoon' | 'comic' | 'epub' | 'pdf';
+export type ViewMode = 'paged' | 'spread' | 'guided' | 'scroll';
+export type ReadingDirection = 'ltr' | 'rtl' | 'vertical-rl';
+export type DeviceClass = 'phone' | 'tablet' | 'desktop';
+export type ReaderTheme = 'paper' | 'warm' | 'sepia' | 'oled-dark';
+export type TapZone = 'left' | 'center' | 'right';
+
+export type GestureInput =
+  | { kind: 'tap'; zone: TapZone; inInertEdgeGutter?: boolean; hitLink?: boolean; hitFootnote?: boolean; hitIllustration?: boolean }
+  | { kind: 'double_tap'; zone: TapZone }
+  | { kind: 'swipe'; axis: 'horizontal' | 'vertical'; delta: number; startedInInertEdgeGutter?: boolean }
+  | { kind: 'pinch' }
+  | { kind: 'key'; key: 'Space' | 'ArrowLeft' | 'ArrowRight' | 'Escape' };
+
+export interface InteractionContext {
+  format: ReadingFormat;
+  mode: ViewMode;
+  direction: ReadingDirection;
+  deviceClass: DeviceClass;
+  isZoomed: boolean;
+  isFlinging: boolean;
+  hasTextSelection: boolean;
+  footnoteOpen: boolean;
+  hasConfidentPanels: boolean;
+}
+
+export type InteractionAction =
+  | 'turn_next'
+  | 'turn_prev'
+  | 'panel_next'
+  | 'panel_prev'
+  | 'toggle_chrome'
+  | 'toggle_zoom'
+  | 'zoom_reset'
+  | 'open_footnote'
+  | 'dismiss_footnote'
+  | 'follow_link'
+  | 'open_image_viewer'
+  | 'stop_fling_only'
+  | 'native_scroll'
+  | 'native_pinch_zoom'
+  | 'noop';
+
+export type NightInkMode = 'invert' | 'dim' | 'normal';
+
+export interface FitPolicy {
+  layout: 'single' | 'spread' | 'strip';
+  stripWidthPx: number | null;
+}
+
+const BANNED_FRIEND_JARGON: ReadonlyArray<{ term: string; pattern: RegExp }> = [
+  { term: 'OPDS', pattern: /\bopds\b/i },
+  { term: 'CFI', pattern: /\bcfi\b/i },
+  { term: 'WebPub', pattern: /\bwebpub\b/i },
+  { term: 'API key', pattern: /\bapi[\s-]?key\b/i },
+  { term: 'manifest', pattern: /\bmanifest\b/i },
+];
+
+function forwardOrBack(ctx: InteractionContext, isNext: boolean): InteractionAction {
+  if (ctx.mode === 'guided' && ctx.hasConfidentPanels) {
+    return isNext ? 'panel_next' : 'panel_prev';
+  }
+  return isNext ? 'turn_next' : 'turn_prev';
+}
+
+function isNextFromHorizontal(direction: ReadingDirection, isRightwardMotion: boolean): boolean {
+  const isRtl = direction === 'rtl' || direction === 'vertical-rl';
+  return isRtl ? isRightwardMotion : !isRightwardMotion;
+}
+
+function isNextFromTapZone(direction: ReadingDirection, zone: 'left' | 'right'): boolean {
+  const isRtl = direction === 'rtl' || direction === 'vertical-rl';
+  return isRtl ? zone === 'left' : zone === 'right';
+}
+
+export function resolveGesture(ctx: InteractionContext, gesture: GestureInput): InteractionAction {
+  if (ctx.footnoteOpen) {
+    switch (gesture.kind) {
+      case 'tap':
+        return 'dismiss_footnote';
+      case 'key':
+        return gesture.key === 'Escape' ? 'dismiss_footnote' : 'noop';
+      default:
+        return 'noop';
+    }
+  }
+
+  if (gesture.kind === 'key') {
+    if (gesture.key === 'Escape') {
+      return ctx.isZoomed ? 'zoom_reset' : 'toggle_chrome';
+    }
+    if (gesture.key === 'Space') {
+      return ctx.mode === 'scroll' ? 'native_scroll' : forwardOrBack(ctx, true);
+    }
+    if (ctx.mode === 'scroll') {
+      return 'noop';
+    }
+    const zone = gesture.key === 'ArrowLeft' ? 'left' : 'right';
+    return forwardOrBack(ctx, isNextFromTapZone(ctx.direction, zone));
+  }
+
+  if (gesture.kind === 'pinch') {
+    if (ctx.format === 'epub') {
+      return 'noop';
+    }
+    return 'native_pinch_zoom';
+  }
+
+  if (ctx.hasTextSelection) {
+    return 'noop';
+  }
+
+  if (gesture.kind === 'double_tap') {
+    if (gesture.zone !== 'center') {
+      return 'noop';
+    }
+    if (ctx.format === 'epub') {
+      return 'noop';
+    }
+    if (ctx.mode === 'guided' && ctx.hasConfidentPanels) {
+      return 'zoom_reset';
+    }
+    return 'toggle_zoom';
+  }
+
+  if (gesture.kind === 'swipe') {
+    if (gesture.startedInInertEdgeGutter) {
+      return 'noop';
+    }
+    if (gesture.axis === 'vertical') {
+      return ctx.mode === 'scroll' ? 'native_scroll' : 'noop';
+    }
+    if (ctx.mode === 'scroll' || ctx.isZoomed) {
+      return 'noop';
+    }
+    if (gesture.delta > 0) {
+      return forwardOrBack(ctx, isNextFromHorizontal(ctx.direction, true));
+    }
+    if (gesture.delta < 0) {
+      return forwardOrBack(ctx, isNextFromHorizontal(ctx.direction, false));
+    }
+    return 'noop';
+  }
+
+  // Tap gesture
+  if (ctx.isFlinging && ctx.mode === 'scroll') {
+    return 'stop_fling_only';
+  }
+  if (gesture.hitFootnote && ctx.format === 'epub') {
+    return 'open_footnote';
+  }
+  if (gesture.hitLink && (ctx.format === 'epub' || ctx.format === 'pdf')) {
+    return 'follow_link';
+  }
+  if (gesture.hitIllustration && ctx.format === 'epub') {
+    return 'open_image_viewer';
+  }
+  if (ctx.mode === 'scroll') {
+    return 'toggle_chrome';
+  }
+  if (gesture.inInertEdgeGutter) {
+    return 'noop';
+  }
+  if (gesture.zone === 'center') {
+    return 'toggle_chrome';
+  }
+  if (ctx.isZoomed) {
+    return 'noop';
+  }
+  return forwardOrBack(ctx, isNextFromTapZone(ctx.direction, gesture.zone));
+}
+
+export function resolveNightInkMode(
+  format: ReadingFormat,
+  pageIsGreyscale: boolean,
+  theme: ReaderTheme,
+): NightInkMode {
+  if (theme !== 'oled-dark') {
+    return 'normal';
+  }
+  if (format === 'epub') {
+    return 'normal';
+  }
+  return pageIsGreyscale ? 'invert' : 'dim';
+}
+
+export function resolveFitPolicy(
+  format: ReadingFormat,
+  deviceClass: DeviceClass,
+  viewportW: number,
+  viewportH: number,
+): FitPolicy {
+  if (format === 'webtoon') {
+    if (deviceClass === 'phone' && viewportH >= viewportW) {
+      return { layout: 'strip', stripWidthPx: viewportW };
+    }
+    const ideal = Math.round(Math.min(viewportW, viewportH * 0.6));
+    const capped = Math.max(480, Math.min(800, ideal));
+    return { layout: 'strip', stripWidthPx: Math.min(viewportW, capped) };
+  }
+  if (deviceClass === 'phone' || viewportH >= viewportW) {
+    return { layout: 'single', stripWidthPx: null };
+  }
+  return { layout: 'spread', stripWidthPx: null };
+}
+
+export function checkFriendCopyForBannedJargon(text: string): string[] {
+  const hits: string[] = [];
+  for (const { term, pattern } of BANNED_FRIEND_JARGON) {
+    if (pattern.test(text)) {
+      hits.push(term);
+    }
+  }
+  return hits;
+}

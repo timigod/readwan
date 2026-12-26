@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "modules": {
+    "interaction-contract": {
+      "source": "packages/core/interaction-contract.ts",
+      "tests": ["packages/core/test/interaction-contract.test.ts"],
+      "runner": "node"
+    },
+    "sync-contract": {
+      "source": "packages/core/sync-contract.ts",
+      "tests": ["packages/core/test/sync-contract.test.ts"],
+      "runner": "node"
+    },
+    "scorecard": {
+      "source": "packages/core/scorecard.ts",
+      "tests": ["packages/core/test/scorecard.test.ts"],
+      "runner": "node"
+    }
+  }
+}

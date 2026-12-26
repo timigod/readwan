@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+target/
+.quality-tmp/
+reports/
+bench/reports/*.json
+bench/reports/*.html
+bench/fixtures/cache/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+reports/
+.stryker-tmp/

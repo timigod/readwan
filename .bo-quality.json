@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "testScripts": [
+    "test",
+    "test:bench"
+  ],
+  "discoverNodeTests": false
+}

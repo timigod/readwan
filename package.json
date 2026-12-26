@@ -1,0 +1,24 @@
+{
+  "name": "readwan",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "description": "State-of-the-art open-source reading PWA and Rust media server for manga, manhwa, comics, and books.",
+  "scripts": {
+    "test": "node --import tsx --test packages/core/test/*.test.ts",
+    "test:bench": "node --import tsx --test bench/test/*.test.ts",
+    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit",
+    "bench:gate": "node --import tsx bench/gate.mjs",
+    "verify:task": "node scripts/quality/verify.mjs",
+    "coverage:task": "node scripts/quality/semantic.mjs coverage",
+    "mutation:task": "node scripts/quality/semantic.mjs mutation"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "10.0.0",
+    "@types/node": "^26.6.12",
+    "c8": "12.0.0",
+    "tsx": "4.23.13",
+    "typescript": "7.0.2"
+  }
+}

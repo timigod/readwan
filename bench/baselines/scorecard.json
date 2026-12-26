@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-26T23:18:00Z",
+  "note": "Hard architectural ceilings and ratcheted best-observed baselines from Readwan Phase 0 blind 2-family Scoping Panel. CI fails if any reported metric breaches its hard limit or regresses beyond tolerance from the ratcheted baseline.",
+  "metrics": {
+    "browser.missedFrameRatio": {
+      "direction": "lower_is_better",
+      "hardLimit": 0.02,
+      "baseline": null,
+      "unit": "ratio",
+      "description": "Missed frame opportunities during active reading gestures"
+    },
+    "browser.frameIntervalP95Ratio": {
+      "direction": "lower_is_better",
+      "hardLimit": 1.1,
+      "baseline": null,
+      "unit": "x_refresh",
+      "description": "p95 frame interval divided by measured active display refresh interval"
+    },
+    "browser.inputToVisibleP95Ms": {
+      "direction": "lower_is_better",
+      "hardLimit": 50,
+      "baseline": null,
+      "unit": "ms",
+      "description": "p95 latency from gesture input to visible frame change"
+    },
+    "browser.cachedPageTurnP95Ms": {
+      "direction": "lower_is_better",
+      "hardLimit": 50,
+      "baseline": null,
+      "unit": "ms",
+      "description": "p95 cached page turn latency to first visible content"
+    },
+    "browser.cachedChapterBoundaryP95Ms": {
+      "direction": "lower_is_better",
+      "hardLimit": 100,
+      "baseline": null,
+      "unit": "ms",
+      "description": "p95 stall crossing a cached chapter boundary"
+    },
+    "browser.offlineResumeP95Ms": {
+      "direction": "lower_is_better",
+      "hardLimit": 150,
+      "baseline": null,
+      "unit": "ms",
+      "description": "p95 offline resume from initialized shell to exact anchored content"
+    },
+    "browser.epubDarkWhiteFrames": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Visible white flash frames across 100 dark-mode EPUB chapter turns"
+    },
+    "browser.webtoonHairlineSeams": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Visible subpixel gaps between adjacent webtoon image slices"
+    },
+    "browser.mobileImageResidencyMiB": {
+      "direction": "lower_is_better",
+      "hardLimit": 96,
+      "baseline": null,
+      "unit": "MiB",
+      "description": "Steady-state tracked decoded bitmap + GPU texture residency on mobile viewport"
+    },
+    "browser.leakedImageResources": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Unreleased ImageBitmap or GPU texture allocations after reader disposal"
+    },
+    "browser.retainedMemoryGrowthRatio": {
+      "direction": "lower_is_better",
+      "hardLimit": 0.1,
+      "baseline": null,
+      "unit": "ratio",
+      "description": "Retained heap growth across repeated equivalent reading cycles after warm-up"
+    },
+    "offline.lostAckedMutations": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Acknowledged progress or annotation writes lost across 1,000 fault-injection seeds"
+    },
+    "offline.duplicateCommittedMutations": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Duplicate mutations applied on retry or reconnect"
+    },
+    "offline.resurrectedHighlights": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Deleted annotations resurrected by stale offline replicas"
+    },
+    "offline.divergentReplicas": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Replicas failing to converge to identical state after sync"
+    },
+    "offline.crossAccountExposure": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Any publication, metadata, or annotation visible across account switch"
+    },
+    "rust.storedZipFirstByteP95Ms": {
+      "direction": "lower_is_better",
+      "hardLimit": 25,
+      "baseline": null,
+      "unit": "ms",
+      "description": "Warm stored CBZ page TTFB p95 under 2 CPU / 2 GiB cap with 8 readers + scan"
+    },
+    "rust.deflatedZipFirstByteP95Ms": {
+      "direction": "lower_is_better",
+      "hardLimit": 75,
+      "baseline": null,
+      "unit": "ms",
+      "description": "Warm deflated CBZ page TTFB p95 under load"
+    },
+    "rust.progressWriteDuringScanP95Ms": {
+      "direction": "lower_is_better",
+      "hardLimit": 75,
+      "baseline": null,
+      "unit": "ms",
+      "description": "Interactive reading-progress SQLite write p95 during active library ingest"
+    },
+    "rust.peakRssMiB": {
+      "direction": "lower_is_better",
+      "hardLimit": 512,
+      "baseline": null,
+      "unit": "MiB",
+      "description": "Server peak RSS during concurrent ingest and interactive reading"
+    },
+    "panels.cropInkClipRate": {
+      "direction": "lower_is_better",
+      "hardLimit": 0.01,
+      "baseline": null,
+      "unit": "ratio",
+      "description": "Fraction of labeled pages where auto-crop clipped meaningful ink"
+    },
+    "panels.guidedViewOrderExactness": {
+      "direction": "higher_is_better",
+      "hardLimit": 0.95,
+      "baseline": null,
+      "unit": "ratio",
+      "description": "Exact panel-order match on auto-accepted Guided View pages"
+    },
+    "panels.guidedViewGridCoverage": {
+      "direction": "higher_is_better",
+      "hardLimit": 0.8,
+      "baseline": null,
+      "unit": "ratio",
+      "description": "Share of conventional grid-layout comic/manga pages auto-accepted for Guided View"
+    },
+    "security.postRevocationUnauthorized": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Authorized responses returned after account or grant revocation commits"
+    },
+    "ux.friendSurfaceBannedJargon": {
+      "direction": "lower_is_better",
+      "hardLimit": 0,
+      "baseline": null,
+      "unit": "count",
+      "description": "Occurrences of banned internal jargon (OPDS, CFI, WebPub, API key, manifest) on friend-facing surfaces"
+    }
+  }
+}

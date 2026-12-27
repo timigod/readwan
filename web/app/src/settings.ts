@@ -3,6 +3,7 @@ import { canPerformAdminAction } from '../../../packages/core/access-policy.ts';
 import { put, usualFormat, type Snapshot, type Account } from './storage';
 import { Unavailable, api, lock, locked } from './network';
 import { alertState, memberRole } from './rules';
+import { canPromptInstall, openInstallPrompt } from './install';
 import { $, action, esc, icon, label, notice, paint, theme } from './ui';
 type Device = { id: string; label: string; current: boolean };
 type Person = Pick<Account, 'role' | 'display_name'> & {
@@ -65,6 +66,12 @@ function alerts(box: HTMLElement, device: string | null | undefined, key: string
   let permission: NotificationPermission = supported ? Notification.permission : 'default';
   const look = () => alertState(device, supported, permission, !!sub);
   const state = look();
+  if (state === 'unavailable' && canPromptInstall()) {
+    words.textContent = 'Add Readwan to your Home Screen to turn on notifications.';
+    box.insertAdjacentHTML('beforeend', button('install-alerts', 'Add to Home Screen'));
+    bind(box, 'install-alerts', () => openInstallPrompt(true));
+    return;
+  }
   words.textContent = ALERTS[state];
   if (state === 'signed-out' || state === 'unavailable') return;
   box.insertAdjacentHTML('beforeend', button('push', 'Turn on notifications'));
@@ -148,6 +155,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   };
   const back = button('back', icon('back') + 'Account');
   const refresh = () => settings(root, state, ui);
+  const installable = canPromptInstall();
   render(
     account ? 'Account & devices' : 'Settings',
     `
@@ -156,7 +164,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
  ${
    account
      ? `<form class="stack"><label>Display name<input required name="name" maxlength="50" value="${esc(account.display_name)}"></label><button class="button small">Save name</button></form>
- <div class="cluster">${button('connect', 'Connect another device')}${canManage ? button('friends', 'Friends & invites') : ''}${ui.showRequests ? button('requests', 'Requests') : ''}${owner ? button('scan', 'Rescan library') : ''}</div>
+ <div class="cluster">${installable ? button('install', 'Add to Home Screen') : ''}${button('connect', 'Connect another device')}${canManage ? button('friends', 'Friends & invites') : ''}${ui.showRequests ? button('requests', 'Requests') : ''}${owner ? button('scan', 'Rescan library') : ''}</div>
  <section><h2 class="heading">Devices</h2><div id="devices"></div>${friends ? button('pair', 'Add a device') : ''}</section>
  <section hidden id="linked"><h2 class="heading">App passwords</h2><div id="grants"></div></section>
  ${friends ? '<section><h2 class="heading">Passkeys</h2><div id="keys"></div></section>' : ''}
@@ -193,6 +201,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     await lock();
   });
   bind(root, 'pair', async () => linkDialog('Add a device', await api('account/add-device', {})));
+  bind(root, 'install', () => openInstallPrompt(ui.showPushNotifications));
   bind(root, 'connect', () => connect());
   bind(root, 'requests', requests);
   bind(

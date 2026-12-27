@@ -6,7 +6,10 @@ type Result = {
   slot: string;
   devices: { label: string; id: string }[];
 };
-const surface = matchMedia('(display-mode: standalone)').matches ? 'pwa' : 'browser';
+const standalone =
+  matchMedia('(display-mode: standalone)').matches ||
+  (navigator as Navigator & { standalone?: boolean }).standalone === true;
+const surface = standalone ? 'pwa' : 'browser';
 class LinkUnavailable extends Error {}
 async function post<T>(path: string, body: unknown): Promise<T> {
   const r = await fetch('/api/auth/' + path, {
@@ -43,6 +46,11 @@ export function gate(auth: Auth | null, invite = false) {
   }
   async function finish(answer: Result) {
     if (answer.status === 'signed_in') {
+      if (invite) {
+        try {
+          sessionStorage.setItem('readwan-just-signed-up', '1');
+        } catch {}
+      }
       location.replace('/');
       return;
     }

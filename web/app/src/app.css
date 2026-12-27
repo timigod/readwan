@@ -245,3 +245,102 @@
   place-items: center;
   font-weight: inherit;
 }
+.guide > [data-key='choices'],
+.guide > [data-key='back'] {
+  margin-bottom: var(--s3);
+}
+/* Full-screen Home Screen prompt on phones and tablets in browser mode. */
+dialog.install-gate {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--page) var(--grain);
+  color: var(--ink);
+  overflow: hidden auto;
+}
+dialog.install-gate::backdrop {
+  background: var(--page);
+}
+.install-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  width: min(440px, 100%);
+  margin: 0 auto;
+  padding: calc(28px + var(--safe-t)) 24px calc(18px + var(--safe-b));
+  text-align: center;
+}
+.install-body::before {
+  content: '';
+  margin-top: auto;
+}
+.install-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  margin-bottom: var(--s4);
+}
+.install-body h1 {
+  margin: 0 0 var(--s2);
+  font-size: clamp(26px, 6.8vw, 34px);
+  line-height: 1.12;
+  text-wrap: balance;
+}
+#install-title:focus {
+  outline: none;
+}
+.install-why {
+  max-width: 36ch;
+  margin: 0;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+.install-app {
+  width: 100%;
+  min-height: 52px;
+  margin-top: var(--s5);
+}
+.install-app[hidden],
+.install-steps[hidden] {
+  display: none;
+}
+.install-steps {
+  width: 100%;
+  margin: var(--s5) 0 var(--s4);
+  text-align: left;
+  gap: var(--s4);
+}
+.install-steps p {
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.install-nowrap {
+  white-space: nowrap;
+}
+.install-glyph {
+  display: inline-flex;
+  vertical-align: -0.18em;
+  margin-left: 3px;
+  color: var(--ink-2);
+}
+.install-glyph svg {
+  width: 17px;
+  height: 17px;
+}
+.install-later {
+  margin-top: auto;
+  min-height: var(--touch);
+  padding: 10px 14px;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}

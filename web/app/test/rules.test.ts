@@ -5,12 +5,15 @@ import {
   aheadBy,
   alertState,
   furtherAhead,
+  INSTALL_COOLDOWN_MS,
+  installGuide,
   isStrip,
   memberRole,
   pageIndex,
   pagesLeft,
   pictureFormat,
   response,
+  shouldPromptInstall,
   statedFormat,
   visualPage,
   type Reply,
@@ -255,4 +258,71 @@ test('each role has the powers the shared contract gives it', () => {
     'delegated-admin',
     'member',
   ]);
+});
+test('mobile browsers receive exact Home Screen steps and desktops receive none', () => {
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27.12 Mobile/15E148 Safari/604.1'),
+    'ios27',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27 Mobile/15E148 Safari/604.1'),
+    'ios27',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27.0x Mobile/15E148 Safari/604.1'),
+    'top',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1'),
+    'ios26',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1'),
+    'safari',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 CriOS/130.0 Mobile/15E148 Safari/604.1'),
+    'top',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPod touch; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'),
+    'top',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Safari/604.1'),
+    'top',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/604.1', 5),
+    'top',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/604.1', 1),
+    'desktop',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'),
+    'chrome',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (Linux; Android 15) SamsungBrowser/27.0 Mobile Safari/537.36'),
+    'menu',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (Android 15; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0'),
+    'menu',
+  );
+  assert.equal(
+    installGuide('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36', 5),
+    'desktop',
+  );
+});
+test('Home Screen prompt shows right after signup, cools down for a day, and hides when installed or on desktop', () => {
+  const now = 10_000_000_000;
+  assert.equal(shouldPromptInstall('desktop', false, true, null, now), false);
+  assert.equal(shouldPromptInstall('ios27', true, true, null, now), false);
+  assert.equal(shouldPromptInstall('ios27', false, true, now - 1000, now), true);
+  assert.equal(shouldPromptInstall('ios27', false, false, null, 1000), true);
+  assert.equal(shouldPromptInstall('ios27', false, false, now - INSTALL_COOLDOWN_MS + 1, now), false);
+  assert.equal(shouldPromptInstall('ios27', false, false, now - INSTALL_COOLDOWN_MS, now), true);
 });

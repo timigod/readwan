@@ -19,6 +19,7 @@ import { pageIndex, isStrip, pictureFormat } from './rules';
 import { settings } from './settings';
 import { reader } from './reader';
 import { prepare } from './runtime';
+import { maybePromptInstall } from './install';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
 const picker = (shared: boolean) =>
@@ -286,4 +287,5 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   ready();
   // Reloading a page with a book open starts on the shelf, so step off the book's entry.
   if (reading()) history.back();
+  if (state && !demo && !offline && !locked) maybePromptInstall(ui.showPushNotifications);
 }

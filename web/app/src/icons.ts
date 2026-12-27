@@ -22,4 +22,9 @@ export const ICONS: Record<string, string> = {
     '<rect x="4" y="3.500" width="16" height="17" rx="4"/><path d="M12 9c-1.500-1-3-1.200-5-1v7.500c2-.2 3.500 0 5 1 1.500-1 3-1.200 5-1V8c-2-.2-3.500 0-5 1zM12 9v7.500"/>',
   app: '<rect x="4" y="4" width="7" height="7" rx="1.500"/><rect x="13" y="4" width="7" height="7" rx="1.500"/><rect x="4" y="13" width="7" height="7" rx="1.500"/><path d="M16.500 13.500v6M13.500 16.500h6"/>',
   computer: '<rect x="4" y="5" width="16" height="11" rx="1.500"/><path d="M2 19.500h20"/>',
+  share:
+    '<path d="M12 3v11.500M8.200 6.600 12 2.900l3.800 3.700M8 10H6.500A1.500 1.500 0 0 0 5 11.500v7.500A1.500 1.500 0 0 0 6.500 20.500h11a1.500 1.500 0 0 0 1.500-1.500v-7.500A1.500 1.500 0 0 0 17.500 10H16"/>',
+  add: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.500v7M8.500 12h7"/>',
+  pageMenu: '<path d="M3.500 6.500h17M3.500 12h17M3.500 17.500h11"/>',
+  more: '<circle cx="12" cy="5.500" r="1.200" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.200" fill="currentColor" stroke="none"/><circle cx="12" cy="18.500" r="1.200" fill="currentColor" stroke="none"/>',
 };

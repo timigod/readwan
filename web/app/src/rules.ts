@@ -170,3 +170,34 @@ export function isStrip(pages: { width: number; height: number }[]) {
   const sample = pages.slice(0, 8);
   return sample.filter((p) => p.height * 2 > p.width * 5).length * 2 > sample.length;
 }
+
+export type InstallGuide = 'desktop' | 'ios27' | 'ios26' | 'safari' | 'top' | 'chrome' | 'menu';
+
+export const INSTALL_COOLDOWN_MS = 86_400_000;
+
+/** Where a phone or tablet browser keeps its Add to Home Screen control, or desktop when none applies. */
+export function installGuide(agent: string, maxTouchPoints = 0): InstallGuide {
+  if (/Android/i.test(agent)) return /SamsungBrowser|Firefox/i.test(agent) ? 'menu' : 'chrome';
+  if (/iPad/i.test(agent) || (/Macintosh/i.test(agent) && maxTouchPoints > 1)) return 'top';
+  if (!/iPhone|iPod/i.test(agent)) return 'desktop';
+  if (/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(agent)) return 'top';
+  const safari = agent.match(/\bVersion\/(\d+)(?:\.\d+)*\s.*\bSafari\b/i);
+  if (!safari) return 'top';
+  const major = Number(safari[1]);
+  if (major >= 27) return 'ios27';
+  if (major === 26) return 'ios26';
+  return 'safari';
+}
+
+/** Prompt immediately after signup, or once a day on mobile browser tabs until installed on the Home Screen. */
+export function shouldPromptInstall(
+  guide: InstallGuide,
+  standalone: boolean,
+  justSignedUp: boolean,
+  dismissedAt: number | null,
+  now: number,
+) {
+  if (guide === 'desktop' || standalone) return false;
+  if (justSignedUp) return true;
+  return dismissedAt === null || now - dismissedAt >= INSTALL_COOLDOWN_MS;
+}

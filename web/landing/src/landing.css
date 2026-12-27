@@ -66,10 +66,10 @@ section { padding-top: clamp(88px, 11vw, 160px); }
 /* The scene, and beside it three other places a book can go. */
 .beside { display: grid; gap: var(--s5); }
 .beside > .scene { width: min(100%, 760px); margin-inline: auto; }
-.ways li { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-content: start; gap: var(--s4); padding: var(--s5) 0; border-top: 1px solid var(--rule); }
-.ways li:last-child { border-bottom: 1px solid var(--rule); }
-.ways .icon { width: 28px; height: 28px; margin-top: 1px; }
-.ways p { margin-top: var(--s1); }
+.ways li, .answers li { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-content: start; gap: var(--s4); padding: var(--s5) 0; border-top: 1px solid var(--rule); }
+.ways li:last-child, .answers li:last-child { border-bottom: 1px solid var(--rule); }
+.ways .icon, .answers .icon { width: 28px; height: 28px; margin-top: 1px; }
+.ways p, .answers p { margin-top: var(--s1); text-wrap: pretty; }
 @media (min-width: 700px) and (max-width: 1099.98px) {
   .ways { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s6); }
   .ways li { grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding-bottom: 0; }
@@ -80,6 +80,15 @@ section { padding-top: clamp(88px, 11vw, 160px); }
   .beside > .scene { width: 100%; }
   /* The list is as tall as the plate beside it, and sits in the middle of that. */
   .ways { align-self: stretch; display: grid; align-content: center; padding-bottom: 46px; }
+}
+
+/* Who answers: under the scene, three across when there is room. */
+.who { margin-top: var(--s5); }
+.who > p { max-width: 34rem; margin-bottom: var(--s5); font-size: 1.1875rem; line-height: 1.45; text-wrap: pretty; }
+@media (min-width: 700px) {
+  .answers { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s6); }
+  .answers li { grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding-bottom: 0; }
+  .answers li:last-child { border-bottom: 0; }
 }
 
 /* What it reads: one book of each kind, standing on a shelf. */

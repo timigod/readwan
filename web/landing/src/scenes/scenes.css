@@ -1,5 +1,5 @@
 /*
- * The three scenes. Sizes inside a stage are design pixels: the stage scales them to fit.
+ * The four scenes. Sizes inside a stage are design pixels: the stage scales them to fit.
  *
  * A scene stands on a plate, a quiet ground a shade off the page, and what is on it is lifted by
  * shadow in the light themes and by tone in the dark one. The opening scene has no plate: the
@@ -149,13 +149,13 @@
 .r-leaf p { text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
 .r-leaf p + p { text-indent: 1.4em; }
 .r-leaf p.r-verse { margin: 28px 0 28px 40px; text-indent: 0; text-align: left; font-style: italic; }
-.scene [data-theme] { --wash: color-mix(in srgb, var(--hl-straw) 88%, transparent); --wash-line: color-mix(in srgb, var(--hl-straw) 52%, var(--ink)); }
-.scene [data-theme="oled-dark"] { --wash: rgb(240 214 128 / 0.24); --wash-line: rgb(240 214 128 / 0.8); }
+.scene, .scene [data-theme] { --wash: color-mix(in srgb, var(--hl-straw) 88%, transparent); --wash-line: color-mix(in srgb, var(--hl-straw) 52%, var(--ink)); }
+[data-theme="oled-dark"] .scene, .scene [data-theme="oled-dark"] { --wash: rgb(240 214 128 / 0.24); --wash-line: rgb(240 214 128 / 0.8); }
 /* A highlight is a wash laid over the line. It is drawn a little past its words at both ends
    without moving them, and a kept one is ruled underneath. */
-.r-book mark { padding: 0.17em 0 0.13em; border-radius: 3px; color: inherit; background: var(--wash); box-shadow: 0.17em 0 0 var(--wash), -0.17em 0 0 var(--wash); box-decoration-break: clone; -webkit-box-decoration-break: clone; text-decoration: underline 2px transparent; text-underline-offset: 0.24em; transition: text-decoration-color 0.3s; }
-.r-book mark:empty { display: none; }
-.r-book mark[data-kept] { text-decoration-color: var(--wash-line); }
+.r-book mark, .a-book mark { padding: 0.17em 0 0.13em; border-radius: 3px; color: inherit; background: var(--wash); box-shadow: 0.17em 0 0 var(--wash), -0.17em 0 0 var(--wash); box-decoration-break: clone; -webkit-box-decoration-break: clone; text-decoration: underline 2px transparent; text-underline-offset: 0.24em; transition: text-decoration-color 0.3s; }
+.r-book mark:empty, .a-book mark:empty { display: none; }
+.r-book mark[data-kept], .a-book mark[data-kept] { text-decoration-color: var(--wash-line); }
 .r-at { display: inline-block; width: 0; height: 1em; vertical-align: -0.1em; }
 .r-fn { display: inline-grid; place-items: center; min-width: 21px; height: 21px; margin-left: 5px; border-radius: 11px; color: var(--ink); background: var(--well); font: 600 13px/1 var(--font-ui); vertical-align: 0.2em; transition: color 0.2s, background-color 0.2s, scale 0.15s; }
 .r-fn[data-on] { color: var(--page); background: var(--ink); }
@@ -316,6 +316,143 @@
 [data-phone] .o-library { gap: 20px; padding: 0 26px; }
 [data-phone] .o-library .m-shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 30px; }
 [data-phone] .o-library .m-shelf img { width: 78%; }
+
+/* 4. Ask. The reader with the margin open: a word's meaning, the bar that asks, a held panel, the
+   slip of paper a conversation is written on, and the brace it leaves. All of it is ink. */
+.brace { position: absolute; display: block; width: 8px; overflow: visible; fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linecap: round; }
+.brace path { vector-effect: non-scaling-stroke; }
+.a-book > .brace { opacity: 0; transition: opacity 0.5s 0.25s; }
+.a-book > .brace[data-kept] { opacity: 1; }
+
+.a-stage { display: grid; place-items: center; height: 100%; }
+.a-case { width: 1064px; height: 644px; }
+.a-reader { display: grid; grid-template-rows: 58px minmax(0, 1fr) 44px; }
+.a-hud { position: relative; z-index: 2; display: grid; grid-template-columns: 168px minmax(0, 1fr) 168px; align-items: center; background: var(--sheet); border-bottom: 1px solid var(--rule); }
+.a-hud > span:first-child { display: grid; place-items: center; width: 60px; height: 44px; }
+.a-tools { display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; }
+.a-tools > span { display: grid; place-items: center; width: 44px; height: 44px; }
+.a-tools > .a-ask { display: flex; gap: 6px; width: auto; padding: 0 10px; font-size: 14px; font-weight: 600; }
+.a-room { position: relative; overflow: hidden; }
+.a-view { position: absolute; inset: 0; overflow: hidden; opacity: 0; visibility: hidden; transition: opacity 0.4s, visibility 0s 0.4s; }
+.a-view[data-on] { opacity: 1; visibility: visible; transition-delay: 0s; }
+.a-foot { display: grid; align-content: center; padding: 0 28px; }
+
+/* Two pages on the reader's line grid. The left one ends on the lines being read. */
+.a-book { position: absolute; inset: 0; display: grid; grid-template-columns: 400px 400px; justify-content: center; gap: 96px; padding-top: 48px; font: 400 17px/28px "Literata", Georgia, serif; font-variant-numeric: oldstyle-nums; transition: transform 0.55s var(--ease-page); }
+.a-leaf { height: 420px; overflow: hidden; }
+.a-verso { display: flex; flex-direction: column; justify-content: flex-end; }
+.a-leaf p { margin: 0; text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
+.a-leaf p + p { text-indent: 1.4em; }
+.a-leaf p.r-verse { margin: 28px 0 28px 40px; text-indent: 0; text-align: left; font-style: italic; }
+.a-next { display: none; }
+/* A page that has moved up is cut between two lines. The tails of the line above are kept out of sight. */
+.a-shade { position: absolute; inset: 0 0 auto; height: 8px; background: linear-gradient(var(--page) 55%, transparent); opacity: 0; transition: opacity 0.2s; }
+.a-shade[data-on] { opacity: 1; transition-delay: 0.3s; }
+.a-word { border-radius: 3px; transition: background-color 0.15s, box-shadow 0.15s; }
+.a-word[data-on] { background: var(--wash); box-shadow: 0.17em 0 0 var(--wash), -0.17em 0 0 var(--wash); }
+
+/* A comic page read at its width. Held, a panel keeps its colour and the rest falls back. */
+.a-page { position: absolute; top: 16px; left: 50%; width: 566px; margin-left: -283px; aspect-ratio: 1400 / 1912; }
+.a-page img { display: block; width: 100%; height: 100%; }
+.a-pick { position: absolute; box-shadow: 0 0 0 3000px transparent; transition: box-shadow 0.35s; }
+.a-pick[data-on] { box-shadow: 0 0 0 3000px color-mix(in srgb, var(--page) 84%, transparent); }
+.a-pick i { position: absolute; width: 16px; height: 16px; border: 0 solid var(--ink); opacity: 0; transition: opacity 0.25s 0.1s; }
+.a-pick[data-on] i { opacity: 1; }
+.a-pick i:nth-child(1) { left: -6px; top: -6px; border-width: 3px 0 0 3px; }
+.a-pick i:nth-child(2) { right: -6px; top: -6px; border-width: 3px 3px 0 0; }
+.a-pick i:nth-child(3) { left: -6px; bottom: -6px; border-width: 0 0 3px 3px; }
+.a-pick i:nth-child(4) { right: -6px; bottom: -6px; border-width: 0 3px 3px 0; }
+
+/* Paper laid over the page */
+.a-pop { position: absolute; z-index: 5; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity 0.2s, transform 0.28s var(--ease), visibility 0s 0.28s; }
+.a-pop[data-on] { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.a-card { display: grid; align-content: start; width: 340px; }
+.a-headword { display: flex; align-items: baseline; gap: 10px; padding: 15px 18px 0; }
+.a-headword b { font: 500 25px/1.15 var(--font-display); letter-spacing: -0.01em; }
+.a-headword i { color: var(--ink-2); font: 400 16px/1 var(--font-display); }
+.a-senses { margin: 0; padding: 7px 18px 13px 38px; list-style: decimal; font: 400 16px/1.45 "Literata", Georgia, serif; }
+.a-senses li + li { margin-top: 3px; }
+.a-senses li::marker { color: var(--ink-2); font: 400 13px var(--font-ui); }
+.a-suggest { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; border-top: 1px solid var(--rule); font: italic 400 18px/1.3 var(--font-display); }
+.scene .a-suggest .icon { width: 16px; height: 16px; color: var(--ink-2); }
+.a-card > .a-suggest { margin: 0 18px; }
+.a-inks { align-self: end; display: flex; align-items: center; padding: 4px; border-top: 1px solid var(--rule); }
+.a-ink { display: grid; place-items: center; width: 44px; height: 44px; }
+.a-ink i { width: 28px; height: 28px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.a-text { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 30px; border-left: 1px solid var(--rule); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.a-bar { display: flex; align-items: center; padding: 0 4px; border-radius: 12px; }
+.a-panel-bar { width: 184px; height: 50px; }
+.a-bar > .a-text:first-child { border-left: 0; }
+
+/* The slip: a loose sheet laid in the book. With a facing page, it lies on that. */
+.a-slip { position: absolute; z-index: 6; top: 86px; right: 38px; width: 440px; height: 460px; pointer-events: none; }
+.a-paper { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); height: 100%; opacity: 0; visibility: hidden; transform: translateY(14px); transition: opacity 0.25s, transform 0.4s var(--ease), visibility 0s 0.4s; }
+.a-slip[data-on] .a-paper { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.a-about { position: relative; display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 0 12px; align-items: start; padding: 18px 58px 15px 24px; border-bottom: 1px solid var(--rule); }
+.a-about > .brace { position: static; align-self: stretch; height: auto; }
+.a-about-panel { grid-template-columns: auto minmax(0, 1fr); gap: 0 16px; align-items: center; }
+.a-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font: 400 18px/1.45 "Literata", Georgia, serif; text-wrap: balance; }
+.a-quote mark { padding: 0.1em 0; color: inherit; background: var(--wash); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.a-heading { display: block; font: 500 24px/1.15 var(--font-display); letter-spacing: -0.01em; }
+.a-cue { display: block; margin-top: 6px; white-space: nowrap; color: var(--ink-2); font-size: 14px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.a-limit { text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }
+.a-shut { position: absolute; top: 9px; right: 8px; display: grid; place-items: center; width: 44px; height: 44px; }
+.a-crop { display: block; width: 128px; aspect-ratio: var(--ar); border-radius: 2px; background-color: #fff; background-repeat: no-repeat; box-shadow: 0 0 0 1px var(--line); }
+.a-talk { padding: 2px 24px 0; overflow: hidden; }
+.a-suggests > .a-suggest:first-child { border-top: 0; }
+.a-turn { display: grid; padding: 16px 0 12px; }
+.a-q { font: italic 400 19px/1.35 var(--font-display); }
+.a-a { margin-top: 8px; font: 400 16px/1.58 "Literata", Georgia, serif; }
+.a-cite { font: 600 0.9em/1 var(--font-ui); white-space: nowrap; text-decoration: underline 1px; text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
+.a-past { justify-self: start; display: flex; align-items: center; height: 44px; margin-top: 2px; font: 600 14px/1 var(--font-ui); text-decoration: underline 1px; text-underline-offset: 4px; font-variant-numeric: tabular-nums; }
+.a-looking { justify-self: start; position: relative; margin-top: 8px; padding-bottom: 8px; color: var(--ink-2); font-size: 14px; }
+.a-looking i { position: absolute; left: 0; bottom: 0; width: 96px; height: 1.5px; background: var(--ink-2); transform-origin: left; animation: a-draw 1.4s var(--ease) infinite; }
+@keyframes a-draw { 0% { transform: scaleX(0); } 70% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+.a-write { padding: 10px 24px 16px; border-top: 1px solid var(--rule); }
+.a-line { display: flex; align-items: center; height: 48px; padding: 0 14px; border-radius: 8px; color: var(--ink-2); background: var(--page); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 16px; white-space: nowrap; overflow: hidden; }
+.a-line[data-has] { color: var(--ink); }
+.a-line[data-has]::after { content: ""; width: 1.5px; height: 20px; margin-left: 1px; background: var(--ink); animation: a-caret 1s steps(1) infinite; }
+@keyframes a-caret { 50% { opacity: 0; } }
+.a-send { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 8px; }
+.a-send .m-button { height: 38px; padding: 0 14px 0 12px; gap: 6px; }
+.a-note { display: grid; place-items: center; height: 38px; padding: 0 16px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 14px; font-weight: 600; }
+
+/* On a phone there is one page, the title stands to the left to make room for Ask, and the slip
+   comes up from the foot. It never takes the whole screen. */
+[data-phone] .a-case { width: 326px; height: 604px; }
+[data-phone] .a-reader { grid-template-rows: 54px minmax(0, 1fr) 40px; }
+[data-phone] .a-hud { grid-template-columns: 44px minmax(0, 1fr) auto; }
+[data-phone] .a-hud > span:first-child { width: 44px; }
+[data-phone] .a-hud .m-hud-name { justify-self: start; padding-left: 2px; text-align: left; }
+[data-phone] .a-tools { padding-right: 4px; }
+[data-phone] .a-tools > span { width: 38px; }
+[data-phone] .a-tools > .a-ask { width: auto; padding: 0 6px; }
+[data-phone] .a-foot { padding: 0 18px; }
+[data-phone] .a-book { display: block; padding: 20px 24px 0; font-size: 16px; line-height: 26px; }
+[data-phone] .a-leaf { height: 468px; }
+[data-phone] .a-verso { display: block; }
+[data-phone] .a-recto, [data-phone] .a-earlier { display: none; }
+[data-phone] .a-next { display: block; }
+[data-phone] .a-leaf p { text-align: left; hyphens: manual; -webkit-hyphens: manual; }
+[data-phone] .a-page { top: 12px; left: 0; width: 100%; margin-left: 0; }
+[data-phone] .a-card { left: 12px; right: 12px; width: auto; }
+[data-phone] .a-ink { width: 38px; }
+[data-phone] .a-panel-bar { width: 168px; }
+[data-phone] .a-panel-bar .a-text { flex: 1; padding: 0; }
+[data-phone] .a-slip { top: auto; right: 0; bottom: 0; left: 0; width: auto; height: 356px; }
+[data-phone] .a-paper { border-radius: 12px 12px 0 0; transform: translateY(36px); }
+[data-phone] .a-about { padding: 16px 50px 13px 20px; }
+[data-phone] .a-about-panel { gap: 0 14px; }
+[data-phone] .a-shut { top: 6px; right: 4px; }
+[data-phone] .a-crop { width: 92px; }
+[data-phone] .a-cue { font-size: 13px; }
+[data-phone] .a-quote { -webkit-line-clamp: 1; font-size: 17px; text-wrap: wrap; }
+[data-phone] .a-talk { padding-inline: 20px; }
+[data-phone] .a-turn { padding: 13px 0 6px; }
+[data-phone] .a-a { font-size: 15px; }
+[data-phone] .a-write { padding: 10px 16px 14px; }
+[data-phone] .a-line { padding: 0 12px; font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .a-looking i, .a-line[data-has]::after { animation: none; } }
 
 /* The kit gives paragraphs back their browser margins. These are laid out by hand. */
 .scene p:not([class]) { margin: 0; }

@@ -21,10 +21,11 @@ Set these when you build to change where the page points:
 | `VITE_IMAGE` | `ghcr.io/timigod/readwan` |
 | `VITE_SITE_URL` | `https://readwan.org` |
 
-The three scenes are in `src/scenes/`. They run on the kit in `src/stageshow/`, which is copied unchanged. Do not edit it here.
+The four scenes are in `src/scenes/`. They run on the kit in `src/stageshow/`, which is copied unchanged. Do not edit it here.
 
 - Each scene starts when a fifth of it is on screen, plays once, and rests on its finished picture with a `Replay` button.
 - The four names above the first scene are real buttons. Pressing one opens that kind of book and plays its part.
+- The Ask scene is drawn from `docs/design/companion.md`: the mark for asking, the slip, the line that says where answers stop, and the brace. Its word meaning is the one in the app's own dictionary, and its two answers were written by hand from the pages shown. It never says what answers, and the only services named on the page are in the one line about connecting an account.
 - With reduced motion, every scene is its finished picture and nothing moves.
 - Words a visitor needs are in the page itself. A scene is hidden from screen readers and has a written summary.
 

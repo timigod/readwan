@@ -13,7 +13,7 @@ const dist = join(root, 'dist');
 const screens = process.env.SCREENS ?? join(root, '.try-pack/screens');
 mkdirSync(screens, { recursive: true });
 const THEMES = ['paper', 'warm', 'sepia', 'oled-dark'];
-const SCENES = ['hero', 'friends', 'offline'];
+const SCENES = ['hero', 'ask', 'friends', 'offline'];
 const VIEWS = [['desktop', 1280, 820], ['phone', 390, 844]];
 
 // Words. The files people and their agents read, as they are served.
@@ -27,9 +27,14 @@ const sources = readdirSync(join(root, 'src'), { recursive: true, withFileTypes:
 const extra = { CREDITS: readFileSync(join(root, 'CREDITS.md'), 'utf8'), README: readFileSync(join(root, 'README.md'), 'utf8'), manifest: readFileSync(join(root, 'demo-manifest.json'), 'utf8') };
 // Spelled in two parts, so this list is not itself a mention.
 const BRANDS = ['Clau|de', 'Anth|ropic', 'Cod|ex', 'Open|AI', 'Chat|GPT', 'Gem|ini', 'Copi|lot', 'Gr|ok', 'Anti|gravity', 'Cur|sor AI'].map((name) => name.replace('|', ''));
+// A reader can connect an account of their own, and the page has to say whose. That one line may name them.
+const CONNECT = 'Sign in with a Chat|GPT, Clau|de or Google subscription you already pay for.'.replaceAll('|', '');
+assert(words.includes(CONNECT), 'the page does not say whose account can be connected');
 for (const [name, body] of Object.entries({ ...text, ...extra, sources })) {
   assert(!/[\u2013\u2014]/.test(body), `${name} has a long dash`);
-  for (const brand of BRANDS) assert(!new RegExp(`\\b${brand}\\b`, 'i').test(body), `${name} names ${brand}`);
+  for (const brand of BRANDS) assert(!new RegExp(`\\b${brand}\\b`, 'i').test(body.replaceAll(CONNECT, '')), `${name} names ${brand}`);
+  // Asking is a pencil in the margin. It is never sold as a machine, and nothing about it glitters.
+  assert(!/\bA\.?I\b|artificial intelligence|sparkl|[\u2728\u2B50\u{1F31F}\u{1FA84}]/u.test(body), `${name} sells asking as a machine`);
 }
 for (const word of ['CFI', 'WebPub', 'API key', 'manifest', 'OPDS'])
   for (const [name, body] of Object.entries(text)) assert(!new RegExp(`\\b${word}\\b`, 'i').test(body.replace(/<[^>]*>/g, ' ')), `${name} says ${word}`);
@@ -127,6 +132,16 @@ async function still(browser, engine, view) {
   });
   for (let tries = 0; (await placed()) && tries < 20; tries++) await page.waitForTimeout(100);
   assert.equal(await placed(), '', where);
+  assert.match(ends.ask, /Little Nemo.*Page 1.*No spoilers past here.*Who is at his bed\?.*An Oomp, a messenger from Slumberland/, where);
+  // The slip lies inside the reader, and the line that says where answers stop is one line.
+  assert.equal(await page.evaluate(() => {
+    const [slip, reader, cue] = ['.a-paper', '.a-reader', '.a-cue'].map((part) => document.querySelector(`[data-scene=ask] ${part}`));
+    const [paper, room] = [slip, reader].map((part) => part.getBoundingClientRect());
+    const inside = paper.left >= room.left - 0.5 && paper.right <= room.right + 0.5 && paper.top > room.top && paper.bottom <= room.bottom + 0.5;
+    return (inside ? '' : 'the slip leaves the reader') + (cue.getClientRects().length === 1 && cue.scrollWidth <= cue.clientWidth ? '' : ' the spoiler line is broken');
+  }), '', where);
+  assert.deepEqual(await page.locator('.answers h3').allTextContents(), ['Your own subscription', 'A secret key or a local model', 'Friends, if you choose'], where);
+  for (const answer of await page.locator('.answers li').all()) assert(await answer.isVisible(), where);
   assert.match(ends.friends, /Theo.*Device limit.*Revoke access/);
   assert.match(ends.offline, /Page 87 of 272.*Offline\. Open at the page you left\./);
   // The three other ways to read are words on the page, not part of the picture.

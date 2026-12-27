@@ -11,6 +11,7 @@ import nemo from './art/cover-little-nemo.webp';
 import potion from './art/cover-potion-of-flight.webp';
 import { REPO, TRY } from './config';
 import { Install } from './Install';
+import { Ask } from './scenes/Ask';
 import { Friends } from './scenes/Friends';
 import { Hero } from './scenes/Hero';
 import { Offline } from './scenes/Offline';
@@ -59,12 +60,20 @@ const WAYS: [IconName, string, string][] = [
   ['kobo', 'KOReader', 'Browse your library on an e-reader and keep your place.'],
 ];
 
+// Who an answer can come from. Word meanings and notes need none of them.
+const ANSWERS: [IconName, string, string][] = [
+  ['account', 'Your own subscription', 'Sign in with a ChatGPT, Claude or Google subscription you already pay for.'],
+  ['key', 'A secret key or a local model', 'Use a secret key, or a model that runs on your own computer.'],
+  ['friends', 'Friends, if you choose', 'An owner can let friends ask through their connection. The owner sees how many questions they ask, not what they say.'],
+];
+
 export function App() {
   return (
     <>
       <header className="bounds bar">
         <a href="/" className="wordmark"><Icon name="reading" />Readwan</a>
         <nav aria-label="On this page">
+          <a href="#ask">Ask</a>
           <a href="#share">Share</a>
           <a href="#offline">Offline</a>
           <a href="#install">Install</a>
@@ -83,6 +92,31 @@ export function App() {
             </div>
           </div>
           <Hero />
+        </section>
+
+        <section className="bounds" id="ask">
+          <div className="lead">
+            <h2>Ask the page.</h2>
+            <div>
+              <p>Hold a word for its meaning, at once and offline. Ask about a passage or a panel, and the answer stops at your place in the book.</p>
+              <p>What you ask stays beside the text, as a private note in your Margin.</p>
+            </div>
+          </div>
+          <Ask />
+          <div className="who">
+            <p>Meanings and notes work with nothing connected. Answers come from a service you choose.</p>
+            <ul className="answers">
+              {ANSWERS.map(([icon, name, text]) => (
+                <li key={name}>
+                  <Icon name={icon} />
+                  <div>
+                    <h3>{name}</h3>
+                    <p>{text}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
         </section>
 
         <section className="bounds" id="share">

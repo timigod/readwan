@@ -20,12 +20,26 @@ const PATHS = {
   check: 'm5 12.6 4.4 4.4L19 7.4',
   face: 'M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.500v1.500M15 9.500v1.500M12 9.500V13h-1M9 15.500c1.800 1.400 4.200 1.400 6 0',
   lock: 'M7 11V8a5 5 0 0 1 10 0v3M6 11h12a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z',
+  forward: 'M9.5 5 16 12l-6.5 7',
+  bookmark: 'M7 3.5h10v17l-5-4-5 4z',
+  // The mark for asking: lines on a page, with the margin's brace beside them.
+  margin: 'M8.5 3.5C5.7 3.5 6.3 6.5 6.3 8.7S5.9 11.8 3.5 12c2.4.2 2.8 1.1 2.8 3.3S5.7 20.5 8.5 20.5M12 6.8h8.5M12 12h8.5M12 17.2h5',
+  computer: 'M5.5 5h13A1.5 1.5 0 0 1 20 6.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 14.5v-8A1.5 1.5 0 0 1 5.5 5zM2 19.5h20',
+  account: 'M12 4.5a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM4.8 20c.5-3.7 3.3-5.7 7.2-5.7s6.7 2 7.2 5.7',
+  friends: 'M9 5.500a3.200 3.200 0 1 0 0 6.400 3.200 3.200 0 0 0 0-6.400zM2.800 19c.4-3.100 2.800-4.800 6.200-4.800s5.800 1.700 6.200 4.800M15.500 5.700a3.200 3.200 0 0 1 0 6M17.6 14.500c2 .600 3.300 2.100 3.600 4.500',
 };
 export type IconName = keyof typeof PATHS;
 
 export const Icon = ({ name }: { name: IconName }) => (
   <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
     <path d={PATHS[name]} />
+  </svg>
+);
+
+/** The printer's brace: the mark a conversation leaves in the margin, and the one beside what it is about. */
+export const Brace = ({ style, kept }: { style?: CSSProperties; kept?: boolean }) => (
+  <svg className="brace" viewBox="0 0 8 40" preserveAspectRatio="none" aria-hidden="true" style={style} data-kept={kept || undefined}>
+    <path d="M7.5.5C3.5.5 4.5 6 4.5 11S4.5 19 .8 20C4.5 21 4.5 24 4.5 29S3.5 39.5 7.5 39.5" />
   </svg>
 );
 

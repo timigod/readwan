@@ -3,7 +3,7 @@
 A small, patched copy of [foliate-js](https://github.com/johnfactotum/foliate-js) by John Factotum, MIT licensed. See `LICENSE`.
 
 - Upstream commit: `78914ae`.
-- The unmodified files were imported in one commit (`4c43035`), so `git diff 4c43035 -- packages/foliate-fork` shows every change made here.
+- The unmodified files were imported in one commit (`702fffa`), so `git diff 702fffa -- packages/foliate-fork` shows every change made here.
 - Unmodified: `epubcfi.js`, `progress.js`. Modified files say so in their first line.
 
 ## What was changed

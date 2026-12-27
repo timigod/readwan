@@ -35,6 +35,8 @@ const JOURNEYS = [
     ['contents', 'From the contents', { format: 'book' }],
     ['so-far', 'The story so far', { format: 'book' }],
     ['ahead', 'Asking too far ahead', { format: 'book' }],
+    ['spoilers', 'Asking for spoilers', { format: 'book' }],
+    ['allowed', 'Tapping “No spoilers”', { format: 'book' }],
     ['margin', 'Everything in the margin', { format: 'book' }],
     ['margin-manga', 'A manga’s margin', { format: 'manga' }]
   ]],
@@ -201,7 +203,7 @@ function settingsView() {
 
     shared: () => `${back('account', 'Account')}<h1 class="display">Asking</h1>
       <p class="lead">You ask through Maya’s connection.</p>
-      <ul class="facts"><li>Maya can see how many questions you ask, not what they say.</li><li>To answer, Readwan sends your question, what you chose, and the book up to your place to the service Maya connected.</li></ul>
+      <ul class="facts"><li>Maya can see how many questions you ask, not what they say.</li><li>To answer, Readwan sends your question, what you chose, and the book up to your place to the service Maya connected. If you allow spoilers, it sends the whole book.</li></ul>
       <div class="cluster"><a class="button line" href="${address('connect')}">Use your own</a></div>`,
 
     connect: () => `${back('account', 'Account')}<h1 class="display">Connect your own</h1>

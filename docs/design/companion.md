@@ -60,15 +60,55 @@ For the app: ask for short answers, and send the passage and the book with every
 
 `resolveGesture` in `packages/core/interaction-contract.ts` has no hold yet. It needs one before the app is built.
 
-**Spoilers.** An answer uses the book up to your place and nothing after it. The limit is the ribbon, so a jump does not move it until you start reading there. The slip states the limit, and the fore-edge draws it for questions about the whole book. A question past the limit gets "That is still ahead of you."
-
-The app must enforce this by never sending later text. Asking the model to keep a secret is not enough: it may already know a famous book. That case needs its own test.
+**Spoilers.** An answer uses the book up to your place and nothing after it, unless you say otherwise. See the next section.
 
 **Sources.** Claims about the book link to their page. Following one leaves "Back to p. 112", and going back reopens the conversation.
 
 **Notes.** One line takes both. Ask sends it, Note keeps it. A note works offline and with nothing connected.
 
 **Keeping.** Closing the slip without writing anything leaves the page as it was. Otherwise the highlight, the notes and the conversation are one thing: one colour, one brace, one Remove.
+
+## Spoilers
+
+Safe is the default. Going past it is always one tap or one sentence away.
+
+### What the reader sees
+
+| Moment | The slip |
+| --- | --- |
+| Every conversation starts | One quiet line under the title: "No spoilers past here". For the whole book it gives the page, and the fore-edge draws it. |
+| The book so far does not settle a question | What is known up to here, then "Look past page 112". |
+| Tap that, or tap the line under the title | The line becomes "Spoilers allowed until you close this". Another tap puts the limit back. |
+| "I don't mind spoilers, just tell me" | The same, and it answers the question already on the slip. No "are you sure?". |
+| An answer that used later pages | "Past page 112" above it, so it is easy to skip when you come back. |
+| Close the slip | The limit is back. |
+
+- **The offer must not be a spoiler.** "That is still ahead of you" tells someone who asked "Does he die?" that he does. So a safe answer says only what has happened so far, and "Look past page 112" never says whether there is anything to find.
+- **Suggested questions never point ahead**, even while spoilers are allowed.
+- **There is no setting.** Allowing spoilers covers one conversation. A setting would be forgotten, and would spoil the next book.
+- **After the last page** there is nothing left to spoil. The limit and its line go for that book, so rereading is not a chore.
+
+### What the app must do
+
+The limit is the ribbon: where you are reading, not the page you have jumped to. It is worked out on the server for every question.
+
+| | Limit on | Spoilers allowed |
+| --- | --- | --- |
+| Book text sent | Up to the ribbon | The whole book |
+| Earlier turns sent | All but those marked as past the limit | All |
+| Page links in the answer | Rejected if past the ribbon | Any |
+| Saved with the answer | Nothing extra | The page the limit was at |
+
+1. **Later text is not sent by default.** The model is also told your place, and told not to use what it knows of the book from elsewhere.
+2. **Three results are possible:** an answer, "not settled so far", or "the reader allows spoilers". The first two are shown. The second adds the offer.
+3. **Only the reader can lift the limit.** The third result must quote words from the message just sent, and the server checks that they are there. Words in the book, in a note or in an earlier answer never count.
+4. **Then the question is asked again** with the whole book, and the line under the title changes. If the words are unclear, answer safely and make the offer. "No spoilers" in a message keeps the limit on, or puts it back.
+5. **It ends with the slip.** Following a page link and coming back is not closing. Anything else is.
+6. **It never leaks.** Turns past the limit are kept out of later safe questions, the story so far, suggested questions and every other conversation.
+
+Withholding text does not stop a model that already knows a famous book. Test that on its own, with well-known endings, the limit on, and questions that fish for them. A model that fails should not be offered.
+
+A friend's page has to say that allowing spoilers sends the whole book.
 
 ## Who answers
 

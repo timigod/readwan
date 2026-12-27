@@ -162,28 +162,35 @@ function panelEntry() {
 
 // The limit is where you are reading. A jump does not move it until you read on from there.
 const reading = () => back ?? at
-const bound = entry => {
-  if (entry.kind === 'book' && !strip) return `No spoilers past page ${reading()}`
-  const limit = `No spoilers past ${strip || entry.page === reading() ? 'here' : `page ${reading()}`}`
-  return entry.quote ? `Page ${entry.page} · ${limit}` : limit
+const herePage = () => strip ? 'here' : `page ${reading()}`
+// The line that states the limit also lifts it, for this conversation and only until the slip is closed.
+function cue(entry) {
+  const limit = entry.open ? 'Spoilers allowed until you close this' : `No spoilers past ${entry.kind !== 'book' && entry.page === reading() ? 'here' : herePage()}`
+  const line = offlineNow || !connected ? limit : `<button class="limit" data-do="limit" aria-label="${limit}. ${entry.open ? 'Stop at your place' : 'Allow spoilers'}">${limit}</button>`
+  return entry.quote && !entry.open ? `Page ${entry.page} · ${line}` : line
 }
+// Sample only. In the app this is a decision about the reader's own message, not a list of phrases: see companion.md.
+const allows = text => /(don.?t|do not) mind (the |any )?spoilers|spoilers (are|is) (fine|ok)|^(please )?spoil (it|me)|allow spoilers/i.test(text)
+const forbids = text => /\b(no|no more|without|avoid) spoilers|(don.?t|do not) spoil/i.test(text)
 function slipHead(entry) {
   const shut = `<button class="icon-button" data-do="unslip" aria-label="Close">${icon('close')}</button>`
-  if (entry.kind === 'book') return `<header class="about-book"><div><h2 class="heading">${file.title}</h2><p class="quiet num">${bound(entry)}</p></div>${shut}${strip ? '' : `<span class="edge" ${rtl ? 'dir="rtl"' : ''} style="--at:${reading() / file.total}" role="img" aria-label="Page ${reading()} of ${file.total}"><i></i><b></b></span>`}</header>`
-  if (entry.kind === 'panel') return `<header class="about-panel">${crop(entry.image, entry.box)}<div><h2 class="heading num">${strip ? 'Episode 14' : `Page ${entry.page}`}</h2><p class="quiet num">${bound(entry)}</p></div>${shut}</header>`
-  if (entry.kind === 'page') return `<header class="about-page"><div><h2 class="heading num">Page ${entry.page}</h2><p class="quiet num">${bound(entry)}</p></div>${shut}</header>`
-  return `<header>${brace()}<div><h2 class="quote ${entry.kind}"><mark data-hl="${entry.hl}">${escape_(entry.quote)}</mark></h2><p class="quiet num">${bound(entry)}</p></div>${shut}</header>`
+  if (entry.kind === 'book') return `<header class="about-book"><div><h2 class="heading">${file.title}</h2><p class="quiet num">${cue(entry)}</p></div>${shut}${strip ? '' : `<span class="edge" ${rtl ? 'dir="rtl"' : ''} style="--at:${reading() / file.total}" role="img" aria-label="Page ${reading()} of ${file.total}"><i></i><b></b></span>`}</header>`
+  if (entry.kind === 'panel') return `<header class="about-panel">${crop(entry.image, entry.box)}<div><h2 class="heading num">${strip ? 'Episode 14' : `Page ${entry.page}`}</h2><p class="quiet num">${cue(entry)}</p></div>${shut}</header>`
+  if (entry.kind === 'page') return `<header class="about-page"><div><h2 class="heading num">Page ${entry.page}</h2><p class="quiet num">${cue(entry)}</p></div>${shut}</header>`
+  return `<header>${brace()}<div><h2 class="quote ${entry.kind}"><mark data-hl="${entry.hl}">${escape_(entry.quote)}</mark></h2><p class="quiet num">${cue(entry)}</p></div>${shut}</header>`
 }
+// Offered only when the book so far does not settle the question. It never says whether there is anything to find.
+const offersPast = turn => turn.ahead && !turn.past && turn === open_?.turns.at(-1) && !offlineNow && connected
 const answer = turn => turn.failed
   ? '<div class="a"><p>That did not work.</p><button class="text-button" data-do="again">Try again</button></div>'
-  : turn.waiting ? `<p class="looking" role="status">${open_?.kind === 'panel' ? 'Looking' : 'Reading back'}<i></i></p>`
-    : `<div class="a">${turn.a.map(p => `<p>${linked(p)}</p>`).join('')}</div>`
+  : turn.waiting ? `<p class="looking" role="status">${open_?.open ? 'Reading ahead' : open_?.kind === 'panel' ? 'Looking' : 'Reading back'}<i></i></p>`
+    : `<div class="a">${turn.past ? `<p class="past num">Past ${turn.past}</p>` : ''}${turn.a.map(p => `<p>${linked(p)}</p>`).join('')}</div>${offersPast(turn) ? `<button class="text-button num" data-do="past">Look past ${herePage()}</button>` : ''}`
 const turnHtml = turn => turn.note ? `<article class="turn own">${icon('note')}<p>${escape_(turn.note)}</p></article>` : `<article class="turn"><p class="q">${escape_(turn.q)}</p>${answer(turn)}</article>`
 
 function suggestions(entry) {
   if (offlineNow || !connected || entry.turns.some(turn => turn.waiting || turn.failed)) return ''
-  // An aside is answered when it is asked, and never offered: what is offered is always about the book.
-  const left = asksFor(entry).filter(([q, , aside]) => !aside && !entry.turns.some(turn => turn.q === q)).slice(0, 3)
+  // An aside, or a question the book has not reached, is answered when it is asked and never offered.
+  const left = asksFor(entry).filter(([q, , more]) => !more && !entry.turns.some(turn => turn.q === q)).slice(0, 3)
   return left.length ? `<div class="suggests">${left.map(([q]) => `<button class="suggest" data-ask="${escape_(q)}">${escape_(q)}${icon('forward')}</button>`).join('')}</div>` : ''
 }
 function drawSlip(scroll = false) {
@@ -228,6 +235,7 @@ function closeSlip() {
   if (slip.hidden) return
   talking++
   const entry = open_
+  entry.open = false
   entry.draft = $('#line').value.trim()
   entry.turns = entry.turns.filter(turn => !turn.waiting)
   slip.hidden = true
@@ -291,10 +299,16 @@ visualViewport?.addEventListener('resize', () => {
 /* ---------- asking ---------- */
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, still ? Math.min(ms, 60) : ms))
-async function ask(question, { stall = false, fail = false } = {}) {
+async function ask(question, { stall = false, fail = false, again = null } = {}) {
   const entry = open_, mine = ++talking
-  const known = asksFor(entry).find(([q]) => q === question)
-  let turn = entry.turns.find(one => one.failed && one.q === question)
+  const said = question.toLowerCase(), before = entry.turns.findLast(one => one.ahead)
+  // A tap on "Look past" outranks whatever the question said when it was first asked.
+  if (again) entry.open = true
+  else if (forbids(question)) entry.open = false
+  else if (allows(question)) entry.open = true
+  // "Just tell me" is about the question before it.
+  const known = asksFor(entry).find(([q]) => said.includes(q.toLowerCase())) ?? (allows(question) && before ? [question, before.a, { ahead: before.ahead }] : null)
+  let turn = again ?? entry.turns.find(one => one.failed && one.q === question)
   if (turn) { turn.failed = false; turn.waiting = true } else { turn = { q: question, waiting: true }; entry.turns.push(turn) }
   entry.draft = ''
   drawSlip(true)
@@ -303,7 +317,9 @@ async function ask(question, { stall = false, fail = false } = {}) {
   if (mine !== talking || open_ !== entry) return
   turn.waiting = false
   if (fail) { turn.failed = true; return drawSlip(true) }
-  turn.a = known?.[1] ?? ASKS.other
+  turn.ahead = known?.[2]?.ahead
+  turn.past = entry.open && turn.ahead ? herePage() : ''
+  turn.a = turn.past ? turn.ahead : known?.[1] ?? (allows(question) ? ['Ask away.'] : forbids(question) ? [`Nothing past ${herePage()}, then.`] : ASKS.other)
   drawSlip(true)
   drawBraces()
   if (still) return
@@ -407,6 +423,15 @@ Object.assign(ACTIONS, {
   sofar: () => { away = false; askBook() },
   unslip: closeSlip,
   jot,
+  limit: () => {
+    open_.open = !open_.open
+    open_.draft = $('#line').value
+    const top = $('.talk').scrollTop
+    drawSlip()
+    $('.talk').scrollTop = top
+    $('.limit').focus({ preventScroll: true })
+  },
+  past: () => { const turn = open_.turns.at(-1); ask(turn.q, { again: turn }) },
   again: () => ask(open_.turns.find(turn => turn.failed).q),
   discard: () => { const entry = open_; entry.turns = []; $('#line').value = ''; closeSlip(); forget(entry); drawBraces() },
   ask: () => openSlip(entryFromChoice()),
@@ -424,14 +449,14 @@ Object.assign(ACTIONS, {
   }
 })
 const baseBack = ACTIONS.back
-ACTIONS.back = () => { baseBack(); const entry = returnTo; returnTo = null; if (entry) openSlip(entry) }
+ACTIONS.back = () => { baseBack(); const entry = returnTo; returnTo = null; if (entry) { entry.open = entry.wasOpen; openSlip(entry) } }
 
 document.addEventListener('click', event => {
   const el = event.target.closest('[data-ask], [data-cite], [data-open], [data-entry-ink], [data-first]')
   if (!el) return
   if (el.dataset.ask) ask(el.dataset.ask)
   if ('first' in el.dataset) { const question = el.textContent; openSlip(entryFromChoice()); ask(asksFor(open_).some(([q]) => q === question) ? question : asksFor(open_)[0]?.[0] ?? question) }
-  if (el.dataset.cite) { const entry = open_; closeSlip(); jump(Number(el.dataset.cite)); returnTo = entry }
+  if (el.dataset.cite) { const entry = open_; entry.wasOpen = entry.open; closeSlip(); jump(Number(el.dataset.cite)); returnTo = entry }
   if (el.dataset.open) openEntry(entries.find(entry => entry.id === el.dataset.open))
   if (el.dataset.entryInk) { open_.hl = el.dataset.entryInk; markOf(open_).forEach(mark => { mark.dataset.hl = open_.hl }); const top = $('.talk').scrollTop; open_.draft = $('#line').value; drawSlip(); $('.talk').scrollTop = top }
 })
@@ -528,7 +553,7 @@ function find(text) {
 }
 const PASSAGE = 'a spouting fish with a horizontal tail'
 const select = range => { getSelection().removeAllRanges(); getSelection().addRange(range); showBar(range) }
-const settle = (script, howMany) => ASKS[script].slice(0, howMany).map(([q, a]) => ({ q, a }))
+const settle = (script, howMany) => ASKS[script].slice(0, howMany).map(([q, a, more]) => ({ q, a, ahead: more?.ahead }))
 function keepPassage(turns) {
   chosen = find(PASSAGE)
   const entry = entryFromChoice()
@@ -553,7 +578,7 @@ const START = {
   ask: () => openSlip(keepPassage([])),
   waiting: () => { openSlip(keepPassage([])); ask('Is he being serious?', { stall: true }) },
   thread: () => openSlip(keepPassage(settle('spouting', 2))),
-  aside: () => { openSlip(keepPassage([...settle('spouting', 1), ...ASKS.spouting.filter(([, , aside]) => aside).map(([q, a]) => ({ q, a }))])); drawSlip(true) },
+  aside: () => { openSlip(keepPassage([...settle('spouting', 1), ...ASKS.spouting.filter(([, , more]) => more?.aside).map(([q, a]) => ({ q, a }))])); drawSlip(true) },
   'ask-page': () => ACTIONS.page(),
   controls: () => controls(true),
   saved: () => { keepPassage(settle('spouting', 2)); drawBraces() },
@@ -575,7 +600,14 @@ const START = {
   return: () => drawFloat(false),
   contents: () => { controls(true); showContents() },
   'so-far': () => { const entry = newEntry({ kind: 'book', script: 'mobySoFar', turns: settle('mobySoFar', 1) }); entries.push(entry); openSlip(entry) },
-  ahead: () => { const entry = newEntry({ kind: 'book', script: 'mobySoFar', turns: settle('mobySoFar', 3).slice(1) }); entries.push(entry); openSlip(entry) },
+  ahead: () => { const entry = newEntry({ kind: 'book', script: 'mobySoFar', turns: settle('mobySoFar', 3).slice(1) }); entries.push(entry); openSlip(entry); drawSlip(true) },
+  spoilers: () => {
+    const [, who, whale] = settle('mobySoFar', 3), entry = newEntry({ kind: 'book', script: 'mobySoFar', open: true, turns: [who, whale, { q: 'I don’t mind spoilers, just tell me', a: whale.ahead, ahead: whale.ahead, past: herePage() }] })
+    entries.push(entry)
+    openSlip(entry)
+    drawSlip(true)
+  },
+  allowed: () => { openSlip(keepPassage(settle('spouting', 1))); ACTIONS.limit(); document.activeElement.blur() },
   margin: () => { KEEP(KEPT.book); keepPassage(settle('spouting', 2)); drawBraces(); controls(true); showMargin() },
   'margin-manga': () => { KEEP(KEPT.manga); keepPanel(0, settle('rain', 1)); keepPanel(1, settle('ear', 1)); drawBraces(); controls(true); showMargin() },
   unset: () => openSlip(keepPassage([]))

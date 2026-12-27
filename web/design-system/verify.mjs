@@ -17,7 +17,7 @@ const shots = `${here}screenshots/`, family = process.argv[3]
 const THEMES = ['paper', 'warm', 'sepia', 'oled-dark']
 const SIZES = [['phone', 390, 844], ['tablet-portrait', 768, 1024], ['tablet-landscape', 1024, 768], ['desktop', 1440, 900]]
 const reader = (format, state = '', extra = '') => [`${extra ? 'demo-' : ''}${format}${state ? `-${state}` : ''}`, `reader.html?format=${format}${state ? `&state=${state}` : ''}${extra}`]
-const MARGIN = ['', 'word', 'word-ask', 'name', 'passage', 'ask', 'waiting', 'thread', 'aside', 'saved', 'reopen', 'offline', 'failed', 'controls', 'ask-page', 'panel', 'panel-ask', 'sound', 'panel-saved', 'page', 'comic', 'webtoon', 'return', 'contents', 'so-far', 'ahead', 'margin', 'margin-manga', 'unset', 'account', 'shared', 'connect', 'signin', 'key', 'local', 'model', 'owner', 'friends', 'friends-model']
+const MARGIN = ['', 'word', 'word-ask', 'name', 'passage', 'ask', 'waiting', 'thread', 'aside', 'saved', 'reopen', 'offline', 'failed', 'controls', 'ask-page', 'panel', 'panel-ask', 'sound', 'panel-saved', 'page', 'comic', 'webtoon', 'return', 'contents', 'so-far', 'ahead', 'spoilers', 'allowed', 'margin', 'margin-manga', 'unset', 'account', 'shared', 'connect', 'signin', 'key', 'local', 'model', 'owner', 'friends', 'friends-model']
 const STATES = [
   ['index', 'index.html'],
   ['home', 'home.html'], ['home-manga', 'home.html?filter=manga'], ['home-offline', 'home.html?offline=1'], ['home-empty', 'home.html?empty=1'],
@@ -487,6 +487,41 @@ async function companion(browser, engine) {
       await page.click('[data-do="unslip"]')
       await page.evaluate('showMargin()')
       expect((await page.innerText('.kept-list .first')) === 'Is he being serious?', 'the margin list is named after an aside')
+      await page.close()
+    },
+    async () => { // Spoilers: off by default, on when the reader says so, and off again once the slip is closed.
+      const page = await open('ahead'), limit = () => page.innerText('.limit'), talk = () => page.innerText('.talk')
+      const later = text => /540|sinks|lost/.test(text)
+      expect((await limit()).startsWith('No spoilers past page 112') && !later(await talk()), 'the safe answer went past the reader')
+      expect(await page.evaluate(() => Object.entries(ASKS).filter(([id]) => /^(cogent|linnaeus|spouting|passage|here|moby)/.test(id)).every(([, list]) => list.every(([, a]) => [...a.join().matchAll(/\{(\d+)\}/g)].every(([, n]) => n <= 112)))), 'a default answer cites a page past the reader')
+      await page.fill('#line', 'No spoilers please. Does Ahab find the white whale?')
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.querySelectorAll('.turn .a').length === 3)
+      expect((await limit()).startsWith('No spoilers') && !later(await talk()), 'asking for no spoilers allowed them')
+      await page.click('[data-do="past"]')
+      await page.waitForSelector('.past')
+      expect((await limit()).startsWith('Spoilers allowed') && later(await talk()), 'looking past the page did not')
+      await page.click('.cite:text("p. 540")')
+      await page.click('.chip[data-do="back"]')
+      expect((await limit()).startsWith('Spoilers allowed'), 'following a page and coming back forgot the reader’s choice')
+      await page.click('[data-do="unslip"]')
+      await page.evaluate('askBook(null)')
+      expect((await limit()).startsWith('No spoilers'), 'spoilers stayed on after the slip was closed')
+      await page.close()
+    },
+    async () => { // The same, in the reader's own words, and by tapping the line that states the limit.
+      const page = await open('ahead'), limit = () => page.innerText('.limit')
+      await page.fill('#line', 'I don’t mind spoilers, just tell me')
+      await page.keyboard.press('Enter')
+      await page.waitForSelector('.past')
+      expect((await limit()).startsWith('Spoilers allowed') && (await page.innerText('.turn:last-of-type')).includes('540'), 'saying so did not allow spoilers')
+      await page.click('.limit')
+      expect((await limit()).startsWith('No spoilers'), 'a second tap did not put the limit back')
+      await page.click('[data-do="unslip"]')
+      await page.evaluate(() => { openSlip(newEntry({ kind: 'page', script: 'here' })) })
+      await page.fill('#line', 'half a thought')
+      await page.click('.limit')
+      expect((await limit()).startsWith('Spoilers allowed') && await page.inputValue('#line') === 'half a thought', 'tapping the limit did not allow spoilers, or lost what was being written')
       await page.close()
     },
     async () => { // The owner's model and the friends' model are two choices, and choosing one leaves the other.

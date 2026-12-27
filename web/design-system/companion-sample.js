@@ -48,7 +48,7 @@ window.ASKS = {
     ['Is he being serious?', ['Half. He knows better. On {111} he quotes Linnæus, who separated whales from fish, and gives the reasons himself: lungs and warm blood.', 'Then he calls on “holy Jonah” to back him and takes the sailor’s side. A man at the mast-head cannot see lungs. He can see a spout and a tail.']],
     ['Why bring up the walrus?', ['It is the hard case. A walrus spouts much like a whale, so the spout alone will not do.', 'He rules it out because it also lives on land. Then he leans on the tail.']],
     ['So is he wrong?', ['As zoology, yes. A whale breathes air, is warm-blooded and nurses its young.', 'As a way to know one at sea, it works. A whale’s tail lies flat, and the fish a sailor knows have upright ones.']],
-    ['Where could I see a sperm whale today?', ['Kaikōura, in New Zealand, in any season. They feed in a deep canyon close to the shore.', 'Around the Azores in summer, and Dominica in winter.'], 'aside']
+    ['Where could I see a sperm whale today?', ['Kaikōura, in New Zealand, in any season. They feed in a deep canyon close to the shore.', 'Around the Azores in summer, and Dominica in winter.'], { aside: true }]
   ],
   passage: [
     ['Who is speaking?', ['Ishmael. He tells the whole story, looking back on it, and here he plays the scholar.']],
@@ -67,7 +67,10 @@ window.ASKS = {
       'Now Ishmael stops the story to explain whales.'
     ]],
     ['Who is Queequeg?', ['A harpooneer, and Ishmael’s closest friend aboard. His father is a king on Kokovoko, an island he left to see the world.', 'They met at the Spouter-Inn {11}. On the Pequod he is harpooneer to Starbuck, the first mate.']],
-    ['Does Ahab find the white whale?', ['That is still ahead of you.', 'So far it is only something he shouted to the lookouts on {108}.']]
+    ['Does Ahab find the white whale?', ['Not so far. There is only what he shouted to the lookouts on {108}.'], { ahead: [
+      'Yes, but not until the last chapters. The chase begins on {540} and lasts three days.',
+      'It ends badly. The whale sinks the Pequod, Ahab is lost, and only Ishmael lives to tell it.'
+    ] }]
   ],
   harbourSoFar: [
     ['The story so far', [

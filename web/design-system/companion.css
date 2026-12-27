@@ -77,6 +77,11 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 .turn .text-button { font: 600 var(--text-md)/1 var(--font-ui); }
 .turn.own { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; }
 .turn.own .icon { width: 20px; height: 20px; margin-top: 3px; }
+.limit { position: relative; text-decoration: underline var(--rule-strong); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.limit::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
+.turn .a .past { padding-bottom: 6px; color: var(--ink-2); font: 400 var(--text-sm)/1.4 var(--font-ui); }
+.turn .a .past + p { margin-top: 0; }
+.turn .a + .text-button { margin-top: 4px; min-height: var(--touch); font-size: var(--text-sm); }
 .cite { position: relative; margin: 0 -9px; padding: 0 9px; font: 600 0.9em/1 var(--font-ui); white-space: nowrap; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
 .cite::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
 .looking { position: relative; margin-top: 8px; padding-bottom: 8px; color: var(--ink-2); font-size: var(--text-sm); }

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sample cover artwork</title>
+<link rel="stylesheet" href="../typography.css">
+<style>
+  /* Print artwork for the sample library, not part of the interface. Rendered to JPEG by render-covers.mjs. */
+  body { margin: 0; display: flex; flex-wrap: wrap; gap: 20px; background: #777; }
+  .c { position: relative; overflow: hidden; width: 400px; color: var(--i); background: var(--b); font-family: Newsreader, serif; }
+  .c > * { position: absolute; margin: 0; }
+  .c > img, .c > svg { inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  h2 { font-weight: 500; line-height: .95; letter-spacing: -.02em; }
+  p { font: 500 17px/1.2 Inter, sans-serif; }
+</style>
+
+<div class="c" id="moby-dick" style="height:640px;--i:#14263a">
+  <img src="../art/src/moby.webp" style="object-position:50% 100%">
+  <h2 style="left:28px;top:26px;font-size:70px">Moby-Dick</h2>
+  <p style="left:31px;top:106px">Herman Melville</p>
+</div>
+
+<div class="c" id="harbour-cat" style="height:600px;--i:#17222c">
+  <img src="../art/src/harbour.webp">
+  <h2 style="left:26px;top:28px;font:800 66px/.88 Inter,sans-serif;letter-spacing:-.055em">Harbour<br>Cat</h2>
+  <p style="right:28px;top:26px;font-size:56px;font-weight:300;line-height:1">3</p>
+</div>
+
+<div class="c" id="paper-cranes" style="height:600px;--i:#d5525f">
+  <img src="../art/src/cranes.webp">
+  <h2 style="left:28px;top:30px;font-size:62px;font-style:italic;font-weight:400">Paper<br>Cranes</h2>
+  <p style="left:30px;top:158px;font-size:22px">1</p>
+</div>
+
+<div class="c" id="low-orbit" style="height:612px;--i:#f2d9c4">
+  <img src="../art/src/orbit.webp" style="object-position:50% 100%">
+  <h2 style="left:24px;right:24px;top:24px;font:900 74px/.84 Inter,sans-serif;letter-spacing:-.07em;color:#f08d92">LOW<br>ORBIT</h2>
+  <p style="right:28px;top:28px;font-size:26px;font-weight:700">#2</p>
+</div>
+
+<div class="c" id="moonlit-laundry" style="height:534px;--i:#fff">
+  <img src="../art/src/laundry.webp" style="height:534px;width:672px;max-width:none;left:-170px;inset:0 auto auto -170px;object-fit:cover;object-position:0 0">
+  <h2 style="left:26px;bottom:26px;font-size:58px;font-weight:600;text-shadow:0 1px 18px #14183fcc">Moonlit<br>Laundry</h2>
+</div>
+
+<div class="c" id="middlemarch" style="height:628px;--b:#efe7e2;--i:#4b1f3c">
+  <svg viewBox="0 0 400 628" fill="none" stroke="#4b1f3c" stroke-width="1.6" id="web"></svg>
+  <h2 style="left:28px;top:28px;font-size:60px;font-weight:400">Middlemarch</h2>
+  <p style="left:31px;top:96px">George Eliot</p>
+</div>
+
+<div class="c" id="frankenstein" style="height:620px;--b:#12110f;--i:#e8e4d6">
+  <svg viewBox="0 0 400 620"><path fill="#d9dc5a" d="M262 0 118 246h92L116 500 330 196h-98L338 0z"/></svg>
+  <h2 style="left:26px;bottom:62px;font-size:63px;font-weight:300">Frankenstein</h2>
+  <p style="left:30px;bottom:30px">Mary Shelley</p>
+</div>
+
+<div class="c" id="book-of-tea" style="height:560px;--b:#dfe3cf;--i:#27361f">
+  <svg viewBox="0 0 400 560"><circle cx="200" cy="352" r="158" fill="#f7f6ee"/><circle cx="200" cy="352" r="140" fill="#56703a"/><path fill="#6d8a4b" d="M200 212a140 140 0 0 0-128 197c60-20 60-76 130-88s90-52 78-84a140 140 0 0 0-80-25z"/></svg>
+  <h2 style="left:28px;top:28px;font-size:54px">The Book<br>of Tea</h2>
+  <p style="left:30px;top:146px">Kakuzō Okakura</p>
+</div>
+
+<div class="c" id="walden" style="height:610px;--b:#e9b9a0;--i:#1d2c3c">
+  <svg viewBox="0 0 400 610"><circle cx="262" cy="250" r="74" fill="#f6ead2"/><path fill="#1d2c3c" d="M0 330h400v280H0z"/><g fill="#f6ead2"><path d="M190 342h146v9H190zM206 362h118v8H206zM196 382h128v7H196zM226 401h84v6h-84zM214 421h100v5H214zM242 441h52v4h-52z"/></g><path fill="#2f4a4a" d="M0 330V262l18-34 16 30 14-46 20 52 18-28 22 44 16-22 26 42 30 30z"/></svg>
+  <h2 style="left:26px;top:26px;font-size:86px;font-weight:400">Walden</h2>
+  <p style="left:32px;top:118px">Henry David Thoreau</p>
+</div>
+
+<div class="c" id="wind-in-the-willows" style="height:600px;--b:#234238;--i:#eef0dc">
+  <svg viewBox="0 0 400 600" fill="none" stroke="#8fb083" stroke-width="7" stroke-linecap="round" id="willow"></svg>
+  <h2 style="left:28px;bottom:58px;font-size:50px;font-style:italic;font-weight:400">The Wind in<br>the Willows</h2>
+  <p style="left:30px;bottom:28px">Kenneth Grahame</p>
+</div>
+
+<div class="c" id="night-ferry" style="height:534px;--b:#1b1a3a;--i:#ffd9a8">
+  <svg viewBox="0 0 400 534"><path fill="#35326b" d="M0 300h400v234H0z"/><g fill="#ffd9a8"><path d="M96 262h208v14H96z"/><path opacity=".55" d="M112 316h176v6H112zM130 338h140v6H130zM104 360h190v5H104zM146 384h110v5H146zM124 410h150v4H124zM168 438h70v4h-70z"/></g><path fill="#0e0d22" d="M60 276h288l-34 40H92zM110 226h180v36H110zM140 196h110v30H140zM196 150h26v46h-26z"/><g fill="#ffd9a8"><path d="M122 236h18v14h-18zM150 236h18v14h-18zM178 236h18v14h-18zM206 236h18v14h-18zM234 236h18v14h-18zM262 236h18v14h-18z"/></g></svg>
+  <h2 style="left:26px;top:28px;font:300 56px/1 Inter,sans-serif;letter-spacing:-.05em">Night Ferry</h2>
+</div>
+
+<div class="c" id="salt-road" style="height:612px;--b:#e8e2d3;--i:#1f1a17">
+  <svg viewBox="0 0 400 612"><path fill="#c9732f" d="M0 402 148 252l74 78 60-52 118 112v222H0z"/><path fill="#8f3f22" d="m148 252 74 78-92 282H0V402z"/><path fill="#e8e2d3" d="M214 612c-40-70 64-96 30-150-20-32-60-40-40-78 4 40 62 40 82 84 26 58-30 84 12 144z"/><circle cx="318" cy="206" r="26" fill="#1f1a17"/></svg>
+  <h2 style="left:24px;top:24px;font:900 66px/.86 Inter,sans-serif;letter-spacing:-.065em">THE SALT<br>ROAD</h2>
+  <p style="right:28px;top:98px;font-size:24px;font-weight:700">#1</p>
+</div>
+
+<script>
+  let d = ''
+  for (let r = 34; r < 620; r += 26) d += `<circle cx="292" cy="410" r="${r}"/>`
+  for (let a = 0; a < 360; a += 15) d += `<path d="M292 410 ${292 + 700 * Math.cos(a * Math.PI / 180)} ${410 + 700 * Math.sin(a * Math.PI / 180)}"/>`
+  document.querySelector('#web').innerHTML = `<g clip-path="inset(0)">${d}</g><path stroke="none" fill="#efe7e2" d="M0 0h400v138H0z"/>`
+  d = ''
+  for (let i = 0; i < 22; i++) { const x = i * 21 - 14, end = 250 + 130 * Math.sin(i * 1.7) + (i % 3) * 34; d += `<path d="M${x} -10C${x + 6} ${end * .4} ${x + 34} ${end * .6} ${x + 22} ${end}"/>` }
+  document.querySelector('#willow').innerHTML = d
+</script>
+</html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Readwan</title>
+  <link rel="icon" href="art/icon.svg">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="typography.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="gate.css">
+  <script>
+    // Signed out: follow the device, or a theme named in the address for previews.
+    document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "oled-dark" : "paper")
+  </script>
+</head>
+<body class="inside">
+  <main></main>
+  <script>
+    // States: ?state=created ?state=expired. An expired invite names nobody.
+    const main = document.querySelector('main')
+    const screens = {
+      open: `<form class="exlibris"><h1 class="display">Maya invited you to Readwan</h1>
+        <div class="field"><label for="name">Your name</label><input id="name" value="Theo" autocomplete="name" required maxlength="40"></div>
+        <button class="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17.500 12v3.500M21 12v2.500"/></svg><span>Create Passkey</span></button>
+        <div class="quiet"><p>You sign in with your face, fingerprint or screen lock. There is no password.</p><p>This invite ends on 2 January.</p></div></form>`,
+      created: `<section class="exlibris"><h1 class="display">Welcome, <span id="who"></span></h1><a class="button" href="home.html">Start reading</a></section>`,
+      expired: `<section class="exlibris"><h1 class="display">This invite has ended</h1><p>Ask the person who sent it for a new one.</p><a class="button line" href="signin.html">Sign in</a></section>`
+    }
+    function show(state, name = 'Theo') {
+      main.innerHTML = screens[state] ?? screens.open
+      const who = document.querySelector('#who')
+      if (who) who.textContent = name
+      document.querySelector('form')?.addEventListener('submit', event => {
+        event.preventDefault()
+        show('created', document.querySelector('#name').value.trim() || 'Theo')
+      })
+    }
+    show(new URLSearchParams(location.search).get('state'))
+  </script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "@readwan/design-system",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "verify": "node verify.mjs",
+    "covers": "node tools/render-covers.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

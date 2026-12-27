@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Readwan</title>
+  <link rel="icon" href="art/icon.svg">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="typography.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="gate.css">
+  <script>
+    // Signed out: follow the device, or a theme named in the address for previews.
+    document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "oled-dark" : "paper")
+  </script>
+</head>
+<body class="closed">
+  <main>
+    <h1 class="plate"><span class="wordmark">Readwan</span></h1>
+    <button class="button" id="signin"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17.500 12v3.500M21 12v2.500"/></svg><span>Sign in with Passkey</span></button>
+    <p role="status"></p>
+  </main>
+  <script>
+    // States: ?state=waiting ?state=failed. One failure line for every cause, so it reveals nothing.
+    const button = document.querySelector('#signin'), status = document.querySelector('[role=status]')
+    function show(state) {
+      const waiting = state === 'waiting'
+      button.setAttribute('aria-busy', waiting)
+      button.lastElementChild.textContent = waiting ? 'Waiting for your device' : state === 'failed' ? 'Try again' : 'Sign in with Passkey'
+      status.textContent = state === 'failed' ? 'That did not work.' : ''
+    }
+    show(new URLSearchParams(location.search).get('state'))
+    button.onclick = () => { show('waiting'); setTimeout(() => { location.href = 'home.html' }, 900) }
+  </script>
+</body>
+</html>

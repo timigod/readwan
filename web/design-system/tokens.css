@@ -1,0 +1,160 @@
+/*
+ * Readwan design tokens. No selectors other than :root and [data-theme].
+ *
+ * One rule governs colour: --ribbon means "your place" and nothing else.
+ * It is never an error, a badge, a link or a button.
+ *
+ * --ink and --ink-2 are both at least 7:1 on --page, --sheet and --well in every
+ * theme. verify.mjs measures this in the browser, so change values freely and rerun it.
+ */
+
+:root {
+  /* Type */
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-display: "Newsreader", "Iowan Old Style", Georgia, serif;
+
+  --text-xs: 0.8125rem;   /* 13: the smallest size anywhere */
+  --text-sm: 0.875rem;    /* 14 */
+  --text-md: 1rem;        /* 16: also the floor for inputs, so iOS never zooms the page */
+  --text-lg: 1.1875rem;   /* 19 */
+  --text-xl: 1.5rem;      /* 24 */
+  --text-2xl: 2.125rem;   /* 34 */
+
+  /* Space: a 4px step */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 72px;
+
+  /* Shape. Paper has square corners; only things you press are eased. */
+  --radius-control: 6px;
+  --radius-sheet: 10px;
+  --radius-cover: 2px;
+
+  /* Size */
+  --touch: 44px;
+  --spine: 84px;
+  --nav: 58px;
+  --gutter: 20px;         /* page margin, and the inert edge gutter in the reader */
+
+  /* Motion */
+  --quick: 140ms;
+  --settle: 240ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Safe areas */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+
+  --grain: url("grain.png"); /* tools/make-grain.py */
+  --weave:
+    repeating-linear-gradient(0deg, rgb(255 255 255 / 0.045) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgb(0 0 0 / 0.14) 0 1px, transparent 1px 3px);
+}
+
+/* Paper: uncoated white stock in daylight. */
+:root,
+[data-theme="paper"] {
+  color-scheme: light;
+  --page: #f8f7f3;
+  --sheet: #fffefb;
+  --well: #eeece5;
+  --ink: #1b1d1b;
+  --ink-2: #474842;
+  --rule: #d8d5ca;
+  --rule-strong: #85837a;
+  --leaf: #b9b5a7;
+  --ribbon: #a3143b;
+  --cloth: #203330;
+  --on-cloth: #ece9df;
+  --label: #f3f0e6;
+  --on-label: #1b1d1b;
+  --shadow: 0 1px 1px rgb(40 34 20 / 0.12), 0 8px 20px -8px rgb(40 34 20 / 0.3);
+  --shadow-sheet: 0 2px 6px rgb(40 34 20 / 0.08), 0 18px 50px -12px rgb(40 34 20 / 0.32);
+  --hl-straw: #f1dd97;
+  --hl-sage: #c9dcbd;
+  --hl-slate: #c3d5e4;
+  --hl-rose: #f0caca;
+}
+
+/* Warm: the same page under a lamp. */
+[data-theme="warm"] {
+  color-scheme: light;
+  --page: #f4e9d6;
+  --sheet: #fbf3e5;
+  --well: #eadcc4;
+  --ink: #2a2017;
+  --ink-2: #4c3f31;
+  --rule: #d9c8ab;
+  --rule-strong: #8a7859;
+  --leaf: #bfa983;
+  --ribbon: #9c1236;
+  --cloth: #2c302a;
+  --on-cloth: #f0e6d3;
+  --label: #f6ecd9;
+  --on-label: #2a2017;
+  --hl-straw: #f0d47c;
+  --hl-sage: #cad6a8;
+  --hl-slate: #c2d0d3;
+  --hl-rose: #efc3b6;
+}
+
+/* Sepia: an old paperback. */
+[data-theme="sepia"] {
+  color-scheme: light;
+  --page: #e3d0ae;
+  --sheet: #ecdcbf;
+  --well: #d9c49e;
+  --ink: #2b1c0d;
+  --ink-2: #402d18;
+  --rule: #c4ab80;
+  --rule-strong: #7a6340;
+  --leaf: #a98f62;
+  --ribbon: #8c0f2f;
+  --cloth: #33291d;
+  --on-cloth: #ecdcbf;
+  --label: #ecdcbf;
+  --on-label: #2b1c0d;
+  --hl-straw: #f0d071;
+  --hl-sage: #bfcb95;
+  --hl-slate: #b8c7c6;
+  --hl-rose: #e6b3a2;
+}
+
+/* OLED Dark: true black, so the page and the phone become one object. */
+[data-theme="oled-dark"] {
+  color-scheme: dark;
+  --page: #000000;
+  --sheet: #121211;
+  --well: #1c1c1a;
+  --ink: #dcd9d0;
+  --ink-2: #b1aea5;
+  --rule: #2b2b28;
+  --rule-strong: #77756d;
+  --leaf: #55534c;
+  --ribbon: #ea4c72;
+  --cloth: #0b100f;
+  --on-cloth: #cfccc3;
+  --label: #dcd9d0;
+  --on-label: #111110;
+  --grain: none;
+  --shadow: 0 0 0 1px rgb(255 255 255 / 0.08);
+  --shadow-sheet: 0 0 0 1px #2b2b28;
+  --hl-straw: #493d12;
+  --hl-sage: #263d27;
+  --hl-slate: #223749;
+  --hl-rose: #50242f;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --quick: 0ms;
+    --settle: 0ms;
+  }
+}

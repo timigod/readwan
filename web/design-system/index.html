@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f8f7f3">
+  <title>Readwan design system</title>
+  <link rel="icon" href="art/icon.svg">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="typography.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="reader.css">
+  <style>
+    .sheet-page { max-width: 1240px; margin: 0 auto; padding: var(--s6) var(--gutter) var(--s8); }
+    .sheet-page > header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--s4); margin-bottom: var(--s7); }
+    .sheet-page > header .wordmark { font-size: 4rem; }
+    .sheet-page section { padding: var(--s5) 0 var(--s7); border-top: 1px solid var(--rule-strong); }
+    .sheet-page section > .heading { margin-bottom: var(--s5); }
+    .stock { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s4); }
+    .stock > div { display: grid; gap: var(--s3); padding: var(--s5); color: var(--ink); background: var(--page) var(--grain); border: 1px solid var(--rule-strong); }
+    .stock p { font: 400 var(--text-lg)/1.5 "Literata", serif; }
+    .stock small { font-size: var(--text-xs); color: var(--ink-2); }
+    .stock .dots { display: flex; gap: var(--s2); }
+    .stock .dots i { width: 28px; height: 28px; border: 1px solid var(--rule-strong); }
+    .faces-spec { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: var(--s6); }
+    .faces-spec h3 { font: 400 2rem/1.1 var(--read-head); letter-spacing: -0.02em; margin-bottom: var(--s3); }
+    .faces-spec p { font: 400 calc(1.125rem * var(--read-scale))/var(--read-lead) var(--read-font); }
+    .edges { display: grid; gap: var(--s6); max-width: 720px; }
+    .edges p { margin-bottom: var(--s3); font-size: var(--text-sm); }
+    .bits { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
+    .bits .copy { margin: 0; width: min(320px, 100%); }
+    .screens { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: var(--s5) var(--s4); }
+    .screens a { display: block; font-size: var(--text-sm); font-weight: 600; text-decoration: none; }
+    .screens .frame { display: block; width: 156px; height: 338px; margin-bottom: 10px; overflow: hidden; border: 1px solid var(--rule-strong); border-radius: 14px; background: var(--well); }
+    .screens iframe { width: 390px; height: 844px; border: 0; transform: scale(0.4); transform-origin: 0 0; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <main class="sheet-page">
+    <header><h1 class="wordmark">Readwan</h1><div class="seg" id="themes" role="group" aria-label="Theme" style="width:min(340px,100%)"></div></header>
+    <section><h2 class="heading">Four papers</h2><div class="stock" id="stock"></div></section>
+    <section><h2 class="heading">Four reading faces</h2><div class="faces-spec" id="faces"></div></section>
+    <section><h2 class="heading">The fore-edge</h2><div class="edges">
+      <div><p>Your place, left to right</p><span class="edge" style="--at:.176"><i></i><b></b></span></div>
+      <div><p>Your place in manga, from the right</p><span class="edge" dir="rtl" style="--at:.25"><i></i><b></b></span></div>
+      <div><p>As the reader’s scrubber, with chapters</p><div class="scrub"><span class="edge" style="--at:.42"><i></i><span class="tick" style="--t:.12"></span><span class="tick" style="--t:.28"></span><span class="tick" style="--t:.37"></span><span class="tick" style="--t:.61"></span><span class="tick" style="--t:.84"></span><b></b></span></div></div>
+    </div></section>
+    <section><h2 class="heading">Pieces</h2><div class="bits">
+      <button class="button">Continue</button><button class="button line">Add files</button><button class="text-button">Change</button>
+      <span class="stamp" id="offline"></span><button class="chip" id="return"></button>
+      <button class="switch" role="switch" aria-checked="true" aria-label="Guided view"></button>
+      <div class="copy"><span><small>Address</small><b>readwan.example</b></span><button class="button line small" data-copy="readwan.example">Copy</button></div>
+    </div></section>
+    <section><h2 class="heading">Screens</h2><div class="screens" id="screens"></div></section>
+  </main>
+  <script src="ui.js"></script>
+  <script>
+    startTheme()
+    const THEMES = [['paper', 'Paper'], ['warm', 'Warm'], ['sepia', 'Sepia'], ['oled-dark', 'Dark']]
+    const SCREENS = [['Reading', 'home.html'], ['Library', 'home.html?view=library'], ['Offline', 'home.html?view=library&offline=1'], ['Empty shelf', 'home.html?empty=1'],
+      ['Book', 'reader.html?format=book'], ['Manga', 'reader.html?format=manga'], ['Webtoon', 'reader.html?format=webtoon'], ['Comic', 'reader.html?format=comic'],
+      ['Controls', 'reader.html?format=book&state=controls'], ['Appearance', 'reader.html?format=book&state=appearance'], ['Contents', 'reader.html?format=book&state=contents'], ['Guided view', 'reader.html?format=comic&state=guided'],
+      ['Footnote', 'reader.html?format=book&state=footnote'], ['Highlight', 'reader.html?format=book&state=highlight'], ['Way back', 'reader.html?format=book&state=jump'], ['Demo', 'reader.html?format=manga&demo=1'],
+      ['Sign in', 'signin.html'], ['Invite', 'invite.html'], ['Expired invite', 'invite.html?state=expired'], ['Devices', 'connect.html'], ['Kindle', 'connect.html?device=kindle']]
+    $('#stock').innerHTML = THEMES.map(([id, name]) => `<div data-theme="${id}"><h3 class="heading">${name}</h3><p>The whale is a spouting fish with a <mark>horizontal tail</mark>.</p><span class="edge" style="--at:.3"><i></i><b></b></span><span class="dots" style="margin-top:12px">${['straw', 'sage', 'slate', 'rose'].map(ink => `<i style="background:var(--hl-${ink})"></i>`).join('')}</span><small class="num"></small></div>`).join('')
+    $('#faces').innerHTML = [['literata', 'Literata'], ['newsreader', 'Newsreader'], ['atkinson', 'Atkinson Hyperlegible'], ['inter', 'Inter']].map(([id, name]) => `<div data-face="${id}"><h3>${name}</h3><p>Next: how shall we define the whale, by his obvious externals, so as conspicuously to label him for all time to come?</p></div>`).join('')
+    $('#offline').innerHTML = `${icon('offline')}Offline`
+    $('#return').innerHTML = `${icon('return')}Back to p. 112`
+    // Contrast is measured here, not typed in.
+    const light = colour => { const [r, g, b] = colour.match(/[\d.]+/g).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
+    const ratio = (a, b) => { const [hi, lo] = [light(a), light(b)].sort((x, y) => y - x); return ((hi + 0.05) / (lo + 0.05)).toFixed(1) }
+    $$('.stock > div').forEach(card => { const small = $('small', card), page = getComputedStyle(card).backgroundColor; small.textContent = `Text ${ratio(getComputedStyle(card).color, page)}:1, quiet text ${ratio(getComputedStyle(small).color, page)}:1` })
+    function draw() {
+      const now = document.documentElement.dataset.theme
+      $('#themes').innerHTML = THEMES.map(([id, name]) => `<button value="${id}" aria-pressed="${id === now}">${name}</button>`).join('')
+      $('#screens').innerHTML = SCREENS.map(([name, url]) => { const href = `${url}${url.includes('?') ? '&' : '?'}theme=${now}`; return `<a href="${href}"><span class="frame"><iframe src="${href}" loading="lazy" tabindex="-1" title="${name}"></iframe></span>${name}</a>` }).join('')
+    }
+    draw()
+    $('#themes').onclick = event => { if (event.target.value) { keepTheme(event.target.value); draw() } }
+  </script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f8f7f3">
+  <title>Reading · Readwan</title>
+  <link rel="icon" href="art/icon.svg">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="typography.css">
+  <link rel="stylesheet" href="components.css">
+  <link rel="stylesheet" href="reader.css">
+</head>
+<body class="reader">
+  <header class="demo" hidden></header>
+  <main id="stage" tabindex="-1"></main>
+  <button class="reveal" id="reveal">Show controls</button>
+  <div class="ribbon" hidden></div>
+  <header class="hud top" inert></header>
+  <footer class="hud bottom" inert></footer>
+  <div class="float" id="float"></div>
+  <section class="sheet panel" id="panel" role="dialog" hidden></section>
+  <div class="sheet pop" id="pop" hidden></div>
+  <div class="drop" hidden></div>
+  <dialog class="sheet" id="dialog"></dialog>
+  <script src="ui.js"></script>
+  <script src="art/moby-dick.js"></script>
+  <script src="art/pages/panels.js"></script>
+  <script src="reader.js"></script>
+</body>
+</html>

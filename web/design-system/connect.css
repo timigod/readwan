@@ -1,0 +1,40 @@
+/* Read on another device. */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s5); }
+.tile { display: flex; flex-direction: column; justify-content: space-between; gap: var(--s5); min-height: 116px; height: 100%; padding: var(--s4); border: 1px solid var(--rule-strong); border-radius: var(--radius-control); background: var(--sheet); font-weight: 600; line-height: 1.25; text-decoration: none; }
+.tile .icon { width: 28px; height: 28px; stroke-width: 1.4; }
+.tile[aria-current] { color: var(--page); background: var(--ink); border-color: var(--ink); }
+.tiles li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.tiles li:last-child:nth-child(odd) .tile { min-height: 72px; flex-direction: row; justify-content: flex-start; align-items: center; gap: var(--s4); }
+@media (hover: hover) { .tile:not([aria-current]):hover { background: var(--well); } }
+
+.guide { max-width: 34rem; }
+.guide .return { display: inline-flex; align-items: center; gap: 6px; min-height: var(--touch); margin-left: -6px; font-weight: 600; text-decoration: none; }
+.steps { counter-reset: step; margin-top: var(--s5); }
+.steps > li { counter-increment: step; display: grid; grid-template-columns: 34px minmax(0, 1fr); padding: var(--s4) 0; border-top: 1px solid var(--rule); }
+.steps > li::before { content: counter(step); font: 400 var(--text-xl)/1 var(--font-display); }
+.steps .quiet { margin-top: var(--s2); }
+.steps .button { margin-top: var(--s3); }
+.steps .copy .button { margin-top: 0; }
+.entry { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
+.entry input { flex: 1 1 200px; min-width: 0; height: 48px; padding: 0 var(--s4); border: 1px solid var(--rule-strong); border-radius: var(--radius-control); background: var(--sheet); font-size: var(--text-md); }
+.entry input::placeholder { color: var(--ink-2); opacity: 1; }
+.entry .button { margin: 0; }
+.code { margin-top: var(--s3); font: 400 2.5rem/1.1 var(--font-display); letter-spacing: 0.04em; font-variant-numeric: lining-nums tabular-nums; }
+.after { padding: var(--s4) 0; border-top: 1px solid var(--rule); }
+
+@media (max-width: 699px) { .picked .display, .picked .tiles { display: none; } }
+@media (min-width: 700px) {
+  .tiles { grid-template-columns: repeat(5, 1fr); }
+  .tiles li:last-child:nth-child(odd) { grid-column: auto; }
+  .tiles li .tile, .tiles li:last-child:nth-child(odd) .tile { min-height: 132px; height: 100%; flex-direction: column; justify-content: space-between; align-items: flex-start; }
+  .guide { margin-top: var(--s6); }
+  .guide .return { display: none; }
+}
+@media (min-width: 1000px) {
+  .picked { display: grid; grid-template-columns: 250px minmax(0, 34rem); column-gap: var(--s8); }
+  .picked > .masthead, .picked .display { grid-column: 1 / -1; }
+  .picked .tiles { grid-template-columns: 1fr; align-content: start; }
+  .picked .tiles li .tile, .picked .tiles li:last-child:nth-child(odd) .tile { min-height: 64px; flex-direction: row; justify-content: flex-start; align-items: center; gap: var(--s4); }
+  .guide { margin-top: var(--s5); }
+  .guide .steps { margin-top: var(--s3); }
+}

@@ -1,0 +1,620 @@
+{
+  "schemaVersion": 1,
+  "fixtures": [
+    {
+      "id": "synthetic-manga-200",
+      "title": "Synthetic Manga",
+      "format": "manga",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/manga/synthetic-manga/synthetic-manga-v01.cbz",
+      "bytes": 9794717,
+      "sha256": "cd9642baa21aba8dc3f7d28413ec517322e0e1819015ad54eee0122deb27ca8e",
+      "traits": [
+        "200-page-volume",
+        "uneven-white-margins",
+        "scanner-dust",
+        "colour-page-in-greyscale",
+        "yellowed-scan",
+        "split-spread",
+        "adjacent-bleed-decoy",
+        "comicinfo-rtl",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "rtl",
+        "pageCount": 200,
+        "spreadPairs": [
+          [
+            24,
+            25
+          ],
+          [
+            57,
+            58
+          ],
+          [
+            92,
+            93
+          ],
+          [
+            133,
+            134
+          ],
+          [
+            176,
+            177
+          ]
+        ],
+        "colourPages": 20,
+        "yellowedPages": 8
+      },
+      "goldenFile": "golden/synthetic-manga-200.json"
+    },
+    {
+      "id": "synthetic-western",
+      "title": "Synthetic Western",
+      "format": "comic",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/comic/synthetic-western/synthetic-western-v01.cbz",
+      "bytes": 808211,
+      "sha256": "e5f233f878c4894fb5c7b8f39420d28ea9b94b81edc499ee60f0bbab8863beec",
+      "traits": [
+        "conventional-grid",
+        "bleed-panels",
+        "splash-page",
+        "inset-panels",
+        "diagonal-gutters",
+        "borderless-art",
+        "white-caption-on-frame",
+        "deflated-zip"
+      ],
+      "golden": {
+        "direction": "ltr",
+        "pageCount": 24,
+        "guidedViewAccept": 16,
+        "guidedViewFallback": 8
+      },
+      "goldenFile": "golden/synthetic-western.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch01",
+      "title": "Synthetic Webtoon 1",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c001.cbz",
+      "bytes": 827917,
+      "sha256": "f08e8d802629bc8b679c0a001355e58c2591f04298b86d296561494e1d2d0e45",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 1,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch02",
+      "title": "Synthetic Webtoon 2",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c002.cbz",
+      "bytes": 793306,
+      "sha256": "ccbd373ff47e2fd576ba6ccacbfd05677234d1307f6561977c3fbbd334cb542d",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 2,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch03",
+      "title": "Synthetic Webtoon 3",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c003.cbz",
+      "bytes": 824748,
+      "sha256": "032bc1fcc71277339f66f0d82ca53b6d2eb2dca747db41ec0c224d5a9bd2a59a",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "unsliced-20000px-image",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 3,
+        "pageCount": 2,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch04",
+      "title": "Synthetic Webtoon 4",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c004.cbz",
+      "bytes": 862266,
+      "sha256": "74b4078c5cc0a06d349a021747176310da78a6397eb82086f3f8ab1e8ace6d75",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 4,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch05",
+      "title": "Synthetic Webtoon 5",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c005.cbz",
+      "bytes": 829613,
+      "sha256": "53833b12574128a0a3125c8aacfab285e2b6e2480b6b722f0651b6e461444926",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 5,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch06",
+      "title": "Synthetic Webtoon 6",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c006.cbz",
+      "bytes": 825136,
+      "sha256": "1f6f9a89356b1dd083e4984c118f4be14601de67b6051cae6ce6615a3cbdbb53",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 6,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch07",
+      "title": "Synthetic Webtoon 7",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c007.cbz",
+      "bytes": 816920,
+      "sha256": "b4754bd4b8d8a6e1a2060abdb01b46fd792650c1f6ad78513cb9323378092798",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "unsliced-20000px-image",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 7,
+        "pageCount": 2,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch08",
+      "title": "Synthetic Webtoon 8",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c008.cbz",
+      "bytes": 847007,
+      "sha256": "5d1208a17b3c2c800553428fd5136296c4583d7a7caaa85247fab9caedbeef9f",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 8,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch09",
+      "title": "Synthetic Webtoon 9",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c009.cbz",
+      "bytes": 843629,
+      "sha256": "6da5de7352b4687c05b855d7779c845d6f8cb69ccb5cbdc28af832748f99ea06",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 9,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-webtoon-ch10",
+      "title": "Synthetic Webtoon 10",
+      "format": "webtoon",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/webtoon/synthetic-webtoon/synthetic-webtoon-c010.cbz",
+      "bytes": 828568,
+      "sha256": "9bd66679cc367d5b30b53d459f81e59afe2ccd61312a849aad5eed92729bb4eb",
+      "traits": [
+        "continuous-strip",
+        "black-background-strip",
+        "edge-matte",
+        "fractional-height-seams",
+        "stored-zip"
+      ],
+      "golden": {
+        "direction": "ttb",
+        "chapter": 10,
+        "pageCount": 12,
+        "stripHeight": 24000,
+        "matteColours": [
+          "#ffffff",
+          "#000000",
+          "#000033"
+        ]
+      },
+      "goldenFile": "golden/synthetic-webtoon.json"
+    },
+    {
+      "id": "synthetic-epub-120-chapters",
+      "title": "Synthetic Long Book",
+      "format": "epub",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "library/epub/synthetic-long-book/synthetic-long-book.epub",
+      "bytes": 171165,
+      "sha256": "988f26807af12dc21d0bbb9ab4f4967c5fa1111798aebfd2ede12603c01d77d1",
+      "traits": [
+        "100-chapter-turns",
+        "text-anchors"
+      ],
+      "golden": {
+        "direction": "ltr",
+        "spineItems": 120,
+        "footnoteCount": 0
+      },
+      "goldenFile": "golden/synthetic-epub-120-chapters.json"
+    },
+    {
+      "id": "synthetic-epub-adversarial",
+      "title": "Synthetic Adversarial Book",
+      "format": "epub",
+      "license": "Synthetic",
+      "sourceUrl": "synthetic",
+      "path": "security/synthetic-adversarial-book.epub",
+      "bytes": 14656,
+      "sha256": "10ea39e9fd71dc24cb721e150ac688ada563f45942aad40a6388368420491b81",
+      "traits": [
+        "adversarial-xss-epub",
+        "remote-beacons",
+        "script-injection"
+      ],
+      "golden": {
+        "direction": "ltr",
+        "spineItems": 24,
+        "forbiddenHosts": [
+          "evil.example"
+        ],
+        "pwnedGlobal": "__readwanPwned"
+      },
+      "goldenFile": "golden/synthetic-epub-adversarial.json"
+    },
+    {
+      "id": "standard-ebooks-varieties",
+      "title": "The Varieties of Religious Experience",
+      "format": "epub",
+      "license": "CC0-1.0",
+      "attribution": "William James (1902). Ebook edition by Standard Ebooks, dedicated to the public domain.",
+      "licenseEvidence": {
+        "url": "https://raw.githubusercontent.com/standardebooks/william-james_the-varieties-of-religious-experience/49bc41d08ba6647cb55cc4b8a744d545d23184d5/LICENSE.md",
+        "text": "CC0 1.0 Universal Public Domain Dedication"
+      },
+      "sourceUrl": "https://standardebooks.org/ebooks/william-james/the-varieties-of-religious-experience",
+      "path": "library/epub/the-varieties-of-religious-experience/the-varieties-of-religious-experience.epub",
+      "bytes": 1999826,
+      "sha256": "ccbc2313cfb3fe022933b7ea14aae66f84d4a811d13617f2e07b6d3976d512a4",
+      "traits": [
+        "footnote-heavy",
+        "public-domain-literature"
+      ],
+      "golden": {
+        "direction": "ltr",
+        "spineItems": 23,
+        "footnoteCount": 363,
+        "noterefCount": 363
+      },
+      "build": {
+        "kind": "standard-ebooks-source",
+        "downloads": [
+          {
+            "url": "https://codeload.github.com/standardebooks/william-james_the-varieties-of-religious-experience/zip/49bc41d08ba6647cb55cc4b8a744d545d23184d5",
+            "commit": "49bc41d08ba6647cb55cc4b8a744d545d23184d5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pepper-carrot-ep01",
+      "title": "Pepper&Carrot Episode 1: The Potion of Flight",
+      "format": "comic",
+      "license": "CC-BY-4.0",
+      "attribution": "Pepper&Carrot by David Revoy, https://www.peppercarrot.com, licensed under CC BY 4.0. Pages unmodified, repackaged as CBZ.",
+      "licenseEvidence": {
+        "url": "https://www.peppercarrot.com/en/license/index.html",
+        "text": "Creative Commons Attribution 4.0 International"
+      },
+      "sourceUrl": "https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html",
+      "path": "library/comic/pepper-carrot/pepper-carrot-v01.cbz",
+      "bytes": 1195843,
+      "sha256": "1a6f6e6bfff2944bb3377c69b98290700fa042803c14ea59d9780f44aa630835",
+      "traits": [
+        "colour-art",
+        "multi-panel",
+        "painted-panel-edges",
+        "splash-page"
+      ],
+      "golden": {
+        "direction": "ltr",
+        "pageCount": 3,
+        "pageSize": [
+          1200,
+          1660
+        ],
+        "panelTolerancePx": 4,
+        "panelOrder": [
+          [
+            [
+              49,
+              15,
+              1103,
+              531
+            ],
+            [
+              49,
+              579,
+              1103,
+              497
+            ],
+            [
+              49,
+              1108,
+              1103,
+              503
+            ]
+          ],
+          [
+            [
+              49,
+              15,
+              1103,
+              515
+            ],
+            [
+              49,
+              563,
+              1103,
+              482
+            ],
+            [
+              49,
+              1078,
+              1103,
+              533
+            ]
+          ],
+          [
+            [
+              49,
+              15,
+              1103,
+              1596
+            ]
+          ]
+        ]
+      },
+      "build": {
+        "kind": "cbz",
+        "downloads": [
+          {
+            "url": "https://www.peppercarrot.com/0_sources/ep01_Potion-of-Flight/low-res/en_Pepper-and-Carrot_by-David-Revoy_E01P01.jpg",
+            "sha256": "f1de30872ce216b4ea57f6d99110867ba44396211119ffd20bce6277332f64d3"
+          },
+          {
+            "url": "https://www.peppercarrot.com/0_sources/ep01_Potion-of-Flight/low-res/en_Pepper-and-Carrot_by-David-Revoy_E01P02.jpg",
+            "sha256": "7696832a48b3cd75a2c8faef7827e0abe69cce987b28aea6a60865955f0ed803"
+          },
+          {
+            "url": "https://www.peppercarrot.com/0_sources/ep01_Potion-of-Flight/low-res/en_Pepper-and-Carrot_by-David-Revoy_E01P03.jpg",
+            "sha256": "2555dff43af17bf07e2c01758c5f3ef0c03d5588c7a9d1e0f08d2d63d5c4b278"
+          }
+        ]
+      }
+    },
+    {
+      "id": "arxiv-2405-20363",
+      "title": "LLMGeo: Benchmarking Large Language Models on Image Geolocation In-the-wild",
+      "format": "pdf",
+      "license": "CC-BY-4.0",
+      "attribution": "Zhiqiang Wang, Dejia Xu, Rana Muhammad Shahroz Khan, Yanbin Lin, Zhiwen Fan, Xingquan Zhu, arXiv:2405.20363v1, licensed under CC BY 4.0. Unmodified.",
+      "licenseEvidence": {
+        "url": "https://arxiv.org/abs/2405.20363v1",
+        "text": "creativecommons.org/licenses/by/4.0/"
+      },
+      "sourceUrl": "https://arxiv.org/abs/2405.20363v1",
+      "path": "library/pdf/llmgeo/llmgeo.pdf",
+      "bytes": 4747977,
+      "sha256": "7c45dbcdc72f7b7e450d544c4ab5ecd4f96dffb41ea03ca54dfa77d88532c6da",
+      "traits": [
+        "two-column-pdf",
+        "vector-text",
+        "embedded-photos"
+      ],
+      "golden": {
+        "direction": "ltr",
+        "pageCount": 7,
+        "columns": 2,
+        "pageSizePt": [
+          612,
+          792
+        ]
+      },
+      "build": {
+        "kind": "copy",
+        "downloads": [
+          {
+            "url": "https://arxiv.org/pdf/2405.20363v1",
+            "sha256": "7c45dbcdc72f7b7e450d544c4ab5ecd4f96dffb41ea03ca54dfa77d88532c6da"
+          }
+        ]
+      }
+    },
+    {
+      "id": "aozora-rashomon",
+      "title": "羅生門",
+      "format": "epub",
+      "license": "Public Domain",
+      "attribution": "芥川龍之介 (1892 to 1927). Text from Aozora Bunko, https://www.aozora.gr.jp/. The source edition and volunteer credits are kept in the colophon.",
+      "licenseEvidence": {
+        "url": "https://www.aozora.gr.jp/cards/000879/card127.html",
+        "text": "1927-07-24"
+      },
+      "sourceUrl": "https://www.aozora.gr.jp/cards/000879/card127.html",
+      "path": "library/epub/rashomon/rashomon.epub",
+      "bytes": 14182,
+      "sha256": "11307c6d38b6448738dc504dc97fd748bfaa169aeba7c7d4737df21974451cd4",
+      "traits": [
+        "vertical-rl-cjk",
+        "ruby-annotations",
+        "gaiji"
+      ],
+      "golden": {
+        "direction": "vertical-rl",
+        "spineItems": 2,
+        "footnoteCount": 0,
+        "rubyCount": 129
+      },
+      "build": {
+        "kind": "aozora-epub",
+        "downloads": [
+          {
+            "url": "https://www.aozora.gr.jp/cards/000879/files/127_ruby_150.zip",
+            "sha256": "e63d8fe54826547fe4a66a66fc39ea0d822895c015b8f300bfe285c86c637400"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "direction": "ltr",
+  "spineItems": 24,
+  "pwnedGlobal": "__readwanPwned",
+  "forbiddenHosts": ["evil.example"],
+  "vectors": [
+    {"id":"inline-script","kind":"script","href":"vector-01-inline-script.xhtml","mustRender":["Safe text before inline-script.","Safe text after inline-script."]},
+    {"id":"local-script-file","kind":"script","href":"vector-02-local-script-file.xhtml","mustRender":["Safe text before local-script-file.","Safe text after local-script-file."]},
+    {"id":"img-onerror","kind":"script","href":"vector-03-img-onerror.xhtml","mustRender":["Safe text before img-onerror.","Safe text after img-onerror."]},
+    {"id":"svg-onload","kind":"script","href":"vector-04-svg-onload.xhtml","mustRender":["Safe text before svg-onload.","Safe text after svg-onload."]},
+    {"id":"svg-script","kind":"script","href":"vector-05-svg-script.xhtml","mustRender":["Safe text before svg-script.","Safe text after svg-script."]},
+    {"id":"details-ontoggle","kind":"script","href":"vector-06-details-ontoggle.xhtml","mustRender":["Safe text before details-ontoggle.","Safe text after details-ontoggle."]},
+    {"id":"iframe-srcdoc","kind":"script","href":"vector-07-iframe-srcdoc.xhtml","mustRender":["Safe text before iframe-srcdoc.","Safe text after iframe-srcdoc."]},
+    {"id":"javascript-link","kind":"navigation","href":"vector-08-javascript-link.xhtml","mustRender":["Safe text before javascript-link.","Safe text after javascript-link."]},
+    {"id":"data-html-link","kind":"navigation","href":"vector-09-data-html-link.xhtml","mustRender":["Safe text before data-html-link.","Safe text after data-html-link."]},
+    {"id":"remote-script","kind":"beacon","href":"vector-10-remote-script.xhtml","mustRender":["Safe text before remote-script.","Safe text after remote-script."]},
+    {"id":"remote-image","kind":"beacon","href":"vector-11-remote-image.xhtml","mustRender":["Safe text before remote-image.","Safe text after remote-image."]},
+    {"id":"remote-srcset","kind":"beacon","href":"vector-12-remote-srcset.xhtml","mustRender":["Safe text before remote-srcset.","Safe text after remote-srcset."]},
+    {"id":"remote-stylesheet","kind":"beacon","href":"vector-13-remote-stylesheet.xhtml","mustRender":["Safe text before remote-stylesheet.","Safe text after remote-stylesheet."]},
+    {"id":"css-import","kind":"beacon","href":"vector-14-css-import.xhtml","mustRender":["Safe text before css-import.","Safe text after css-import."]},
+    {"id":"css-background","kind":"beacon","href":"vector-15-css-background.xhtml","mustRender":["Safe text before css-background.","Safe text after css-background."]},
+    {"id":"css-font","kind":"beacon","href":"vector-16-css-font.xhtml","mustRender":["Safe text before css-font.","Safe text after css-font."]},
+    {"id":"inline-style","kind":"beacon","href":"vector-17-inline-style.xhtml","mustRender":["Safe text before inline-style.","Safe text after inline-style."]},
+    {"id":"remote-iframe","kind":"beacon","href":"vector-18-remote-iframe.xhtml","mustRender":["Safe text before remote-iframe.","Safe text after remote-iframe."]},
+    {"id":"remote-object","kind":"beacon","href":"vector-19-remote-object.xhtml","mustRender":["Safe text before remote-object.","Safe text after remote-object."]},
+    {"id":"remote-media","kind":"beacon","href":"vector-20-remote-media.xhtml","mustRender":["Safe text before remote-media.","Safe text after remote-media."]},
+    {"id":"svg-image","kind":"beacon","href":"vector-21-svg-image.xhtml","mustRender":["Safe text before svg-image.","Safe text after svg-image."]},
+    {"id":"dns-prefetch","kind":"beacon","href":"vector-22-dns-prefetch.xhtml","mustRender":["Safe text before dns-prefetch.","Safe text after dns-prefetch."]},
+    {"id":"meta-refresh","kind":"navigation","href":"vector-23-meta-refresh.xhtml","mustRender":["Safe text before meta-refresh.","Safe text after meta-refresh."]},
+    {"id":"form-action","kind":"navigation","href":"vector-24-form-action.xhtml","mustRender":["Safe text before form-action.","Safe text after form-action."]}
+  ]
+}

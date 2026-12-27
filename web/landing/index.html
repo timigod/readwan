@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Readwan | Open-source reader for manga, webtoons, comics and books</title>
+  <meta name="description" content="Read your own manga, webtoons, comics and books in a browser. Keep them offline, publish a static library or run your own server.">
+  <link rel="canonical" href="https://readwan.org/">
+  <link rel="icon" href="assets/icon.svg">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="assets/tokens.css">
+  <link rel="stylesheet" href="assets/typography.css">
+  <link rel="stylesheet" href="assets/components.css">
+  <link rel="stylesheet" href="landing.css">
+  <script defer src="landing.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bounds bar">
+      <a href="./" class="wordmark">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.2C9.7 4.7 6.7 4.3 3.5 4.6v13.2c3.2-.3 6.2.1 8.5 1.6 2.3-1.5 5.3-1.9 8.5-1.6V4.6c-3.2-.3-6.2.1-8.5 1.6zM12 6.2v13.2"/></svg>
+        Readwan
+      </a>
+      <nav aria-label="Contents">
+        <a href="#formats">Formats</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#self-host">Self-host</a>
+      </nav>
+      <div class="swatches" role="group" aria-label="Reading theme">
+        <button data-theme="paper" title="Paper" aria-label="Paper"></button>
+        <button data-theme="warm" title="Warm" aria-label="Warm"></button>
+        <button data-theme="sepia" title="Sepia" aria-label="Sepia"></button>
+        <button data-theme="oled-dark" title="OLED Dark" aria-label="OLED Dark"></button>
+      </div>
+      <a href="https://github.com/readwan/readwan" class="source">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="bounds">
+    <div class="opening">
+      <div class="intro">
+        <h1>One reader for<br><em>every shelf.</em></h1>
+        <p>Readwan is a fast, open-source browser reader for manga, webtoons, comics and books that works offline and installs on your phone like an app.</p>
+        <div class="actions">
+          <a class="button" href="./demo/">Try the live demo <span aria-hidden="true">→</span></a>
+          <a class="button line" href="#self-host">Self-host in one command</a>
+        </div>
+      </div>
+      <figure aria-label="Sample library">
+        <div class="stack">
+          <a href="./demo/?format=manga" class="cover left"><img src="assets/harbour-cat.jpg" alt="Harbour Cat, volume 3" width="500" height="750"></a>
+          <a href="./demo/?format=comic" class="cover front"><img src="assets/low-orbit.jpg" alt="Low Orbit, issue 2" width="500" height="765"></a>
+          <a href="./demo/?format=book" class="cover right"><img src="assets/moby-dick.jpg" alt="Moby-Dick by Herman Melville" width="500" height="800"></a>
+          <a href="./demo/?format=webtoon" class="cover" hidden><img src="assets/moonlit-laundry.jpg" alt="Moonlit Laundry" width="500" height="668"></a>
+        </div>
+        <figcaption>
+          <button class="icon-button" aria-label="Previous cover" data-turn="-1">←</button>
+          <div aria-live="polite">
+            <div class="caption"><strong>Low Orbit</strong><span class="quiet num">Page 9 of 24</span></div>
+            <span class="edge" style="--at:0.375" aria-hidden="true"><i></i><b></b></span>
+          </div>
+          <button class="icon-button" aria-label="Next cover" data-turn="1">→</button>
+        </figcaption>
+      </figure>
+    </div>
+
+    <section id="formats">
+      <h2>Four formats, zero compromises.</h2>
+      <div class="formats">
+        <article>
+          <a href="./demo/?format=manga"><img src="assets/manga.webp" alt="A harbour cat in black and white"><h3>Manga</h3></a>
+          <p>Turn pages right to left on a GPU canvas. Open a double-page spread or follow one panel at a time with Guided View, built from scratch.</p>
+          <p>Night Ink reverses only greyscale pages on OLED screens.</p>
+        </article>
+        <article>
+          <a href="./demo/?format=webtoon"><img src="assets/webtoon.webp" alt="Laundry drying under the moon"><h3>Manhwa &amp; webtoons</h3></a>
+          <p>Flick through one continuous strip. Your browser controls the momentum. Readwan keeps nearby images in memory and joins them without hairline gaps.</p>
+        </article>
+        <article>
+          <a href="./demo/?format=comic"><img src="assets/comic.webp" alt="An astronaut tending a garden in orbit"><h3>Comics &amp; graphic novels</h3></a>
+          <p>Western comics open on a high-resolution canvas that keeps spreads together. Pinch to zoom into the lettering or let Guided View take you through the panels in order.</p>
+        </article>
+        <article>
+          <a href="./demo/?format=book"><img src="assets/book.webp" alt="A whale diving below a ship"><h3>Books, EPUB &amp; PDF</h3></a>
+          <p>A sandboxed EPUB reader preloads chapters to avoid flashes. Read footnotes in place, set Japanese text vertically and highlight with SVG without changing the book.</p>
+          <p>PDFs load in small tiles. Text stays selectable.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="split">
+      <div>
+        <h2>Built for real numbers.</h2>
+        <p>The load test ran with 8 readers and a library scan sharing 2 CPUs and 2 GiB of memory.</p>
+        <a class="text-button" href="https://github.com/readwan/readwan/blob/main/bench/rust/run-spike3.sh">Run the load test ↗</a>
+      </div>
+      <table>
+        <caption class="sr">Measured results and licensing</caption>
+        <tbody>
+          <tr><th scope="row">1.1 ms</th><td>Median page serve in a separate release build test</td></tr>
+          <tr><th scope="row">5.1 ms</th><td>Time to first byte at the 95th percentile for stored CBZ pages under load</td></tr>
+          <tr><th scope="row">19.8 MB</th><td>One Rust server binary</td></tr>
+          <tr><th scope="row">209 MiB</th><td>Peak resident memory across both load runs</td></tr>
+          <tr><th scope="row">0</th><td>Requests allowed after access was revoked</td></tr>
+          <tr><th scope="row">≥ 7:1</th><td>WCAG AAA text contrast in all 4 themes</td></tr>
+          <tr><th scope="row">MIT OR Apache-2.0</th><td>No GPL, AGPL or unrar dependencies in the Rust server</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Three ways to read.</h2>
+      <div class="ways">
+        <article><h3>In your browser</h3>
+          <p>Drop a local CBZ, EPUB or PDF into the reader. Read offline without installing anything or uploading your file.</p>
+        </article>
+        <article><h3>On a static site</h3>
+          <p>Turn a folder into a library with <code>readwan bake</code>. Publish files you have the right to share for $0/month within a static host’s free limits.</p>
+        </article>
+        <article><h3>On your own server</h3>
+          <p>Run solo or invite friends and family with passkeys. Limit devices per friend and revoke access everywhere at once. Browse with OPDS 1.2 and sync your place with KOReader.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="self-host" class="split">
+      <div>
+        <h2>Self-host in one command.</h2>
+        <p>Start the Rust server on port 8080. To serve the reader too, set READWAN_WEB_DIR to your built web app.</p>
+        <a class="text-button" href="https://github.com/readwan/readwan/tree/main/server/crates/readwan-server">Server setup ↗</a>
+      </div>
+      <div class="commands">
+        <h3>Run locally</h3>
+        <div class="copy"><code>readwan serve --library-dir ~/Books</code><button class="button line small">Copy</button></div>
+        <h3>Use Docker</h3>
+        <p>From the repository, build the image and run it with your exported READWAN_PASSWORD.</p>
+        <div class="copy"><code>docker build -t readwan . &amp;&amp; docker run --rm -p 127.0.0.1:8080:8080 -e READWAN_PASSWORD -v "$HOME/Books:/library:ro" -v readwan-data:/data readwan</code><button class="button line small">Copy</button></div>
+        <h3>Invite friends and family</h3>
+        <p>Point an HTTPS proxy at the server. Use your public address in both commands. Run the second in another terminal from the same directory. Keep the owner link private.</p>
+        <div class="copy"><code>readwan serve --mode friends --public-url https://books.example.com</code><button class="button line small">Copy</button></div>
+        <div class="copy"><code>readwan owner-link --mode friends --public-url https://books.example.com</code><button class="button line small">Copy</button></div>
+        <h3>Publish a static library</h3>
+        <p>Run this from the repository with Node 22.18 or later. Upload the contents of dist to your static host.</p>
+        <div class="copy"><code>PATH="$PWD/packages/cli:$PATH" readwan bake ./books ./dist</code><button class="button line small">Copy</button></div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="bounds bar">
+      <span class="wordmark">Readwan</span>
+      <p>No telemetry. No account required to read locally.</p>
+      <a href="https://github.com/readwan/readwan">MIT OR Apache-2.0 ↗</a>
+    </div>
+  </footer>
+</body>
+</html>

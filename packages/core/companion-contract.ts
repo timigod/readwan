@@ -5,8 +5,10 @@ export type CompanionAudience = 'personal' | 'friends';
 export type CompanionProviderKind =
   | 'device_openai'
   | 'device_anthropic'
+  | 'device_google'
   | 'responses_api'
   | 'messages_api'
+  | 'gemini_api'
   | 'local';
 export type ThinkingDepth = 'short' | 'medium' | 'long';
 export type SpoilerScope = 'through_here' | 'spoilers_allowed';
@@ -107,7 +109,7 @@ export interface CompanionAccountStatus {
 
 export interface DeviceAuthStartResponse {
   sessionId: string;
-  provider: 'device_openai' | 'device_anthropic';
+  provider: 'device_openai' | 'device_anthropic' | 'device_google';
   verificationUrl: string;
   userCode: string;
   expiresInSeconds: number;

@@ -4,7 +4,7 @@ import FilesWorker from './files.worker.ts?worker&inline';
 import type { Reading } from './files.worker.ts';
 import { backed } from './bytes.ts';
 import { purgeMargin } from './companion/sync-client.ts';
-import { purgePacks } from './dictionary/pack.ts';
+import { purgePacks } from './dictionary/state.ts';
 import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 import type { ServerCapabilities, PublicationManifest } from '../../../packages/core/source-adapter.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';

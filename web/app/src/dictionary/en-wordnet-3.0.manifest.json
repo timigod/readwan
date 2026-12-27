@@ -1,0 +1,15 @@
+{
+  "source": "https://wordnetcode.princeton.edu/3.0/WordNet-3.0.tar.gz",
+  "archiveSha256": "640db279c949a88f61f851dd54ebbb22d003f8b90b85267042ef85a3781d3a52",
+  "file": "en-wordnet-3.0.tsv.gz",
+  "headwords": 106405,
+  "singleWords": 83118,
+  "senses": 137500,
+  "bytes": 3225568,
+  "sha256": "92ee486df8f5334158c75e651c1c23a8f566232ef289b318ced73bab977b4363",
+  "unpackedBytes": 9893906,
+  "unpackedSha256": "ac590766eeca39889c09bbb01c24d19ed30ed0e9351360a2786b7f963dc6e83a",
+  "noticeBytes": 1625,
+  "headerBytes": 11237,
+  "headerSha256": "ea2f23821509df187cc1f07b6a456704ca187fd3823291b8abf33dfcbe0f13c4"
+}

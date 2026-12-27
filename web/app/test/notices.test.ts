@@ -26,6 +26,7 @@ function complete(text: string) {
     'John Factotum',
     'Version 2.0, January 2004',
     'SIL OPEN FONT LICENSE',
+    'WordNet 3.0 Copyright 2006 by Princeton University.  All rights reserved.',
   ])
     assert(text.includes(owner), owner);
 }

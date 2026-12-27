@@ -18,6 +18,7 @@ export const components = () => [
   ['image-size', [modules + 'image-size/LICENSE']],
   ['@simplewebauthn/browser', [modules + '@simplewebauthn/browser/LICENSE.md']],
   ['@noble/hashes', [modules + '@noble/hashes/LICENSE']],
+  ['Princeton WordNet 3.0', ['web/app/public/assets/dictionaries/WordNet-3.0-LICENSE.txt']],
   ['foliate-js', ['packages/foliate-fork/LICENSE']],
   // Its fonts, character maps, color profiles and decoders come from other projects.
   [
@@ -29,12 +30,12 @@ export const components = () => [
   ['Literata', [fonts + 'LICENSE-literata.txt']],
   ['Newsreader', [fonts + 'LICENSE-newsreader.txt']],
 ];
-export const license = (file) => readFileSync(resolve(root, file), 'utf8').trim();
+export const license = (file) => readFileSync(resolve(root, file), 'utf8').replace(/\n$/, '');
 
 export function notices() {
   const line = '='.repeat(78);
   return (
-    'Third-party software and fonts in the Readwan web app\n\n' +
+    'Third-party software, data and fonts in the Readwan web app\n\n' +
     components()
       .flatMap(([name, files]) =>
         files.map((file) => `${line}\n${name}\n${file.split('/').at(-1)}\n${line}\n\n${license(file)}\n`),

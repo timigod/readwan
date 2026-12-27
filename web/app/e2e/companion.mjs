@@ -45,9 +45,11 @@ async function controls(p) {
   // A place reached on another device is offered where the tap would land.
   const ahead = p.locator('#ahead:not([hidden]) button').last();
   if (await ahead.isVisible()) await ahead.click();
-  // In a book, under the last line: a tap on something marked would open that.
-  if (!(await p.locator('.controls').count()))
-    await p.mouse.click(width / 2, book(p) ? height - 44 : height / 2);
+  // A tap can hit a mark or just clear the previous EPUB selection.
+  if (!(await p.locator('.controls').count())) {
+    if (book(p)) await p.getByRole('button', { name: 'Show controls' }).evaluate((button) => button.click());
+    else await p.mouse.click(width / 2, height / 2);
+  }
   await p.locator('.controls .hud.top').waitFor();
 }
 async function back(p) {
@@ -211,6 +213,79 @@ async function account(p) {
 }
 
 const walks = {
+  // A fresh document loses all JS references. The worker supplies the shell and the book,
+  // but only the reader's private store can supply a definition once the server has stopped.
+  async dictionary({ p, server, context }) {
+    const requests = [];
+    p.on('request', (r) => {
+      if (r.url().includes('/assets/dictionaries/')) requests.push(r);
+    });
+    const meaning = async (word, definition) => {
+      await reach(p, word);
+      await pop(p).locator('ol.senses li').filter({ hasText: definition }).first().waitFor();
+      assert.equal(await pop(p).locator('h2').textContent(), word);
+      await clean(p, 'dictionary-' + word);
+      await p.keyboard.press('Escape');
+      await pop(p).waitFor({ state: 'hidden' });
+    };
+    const demoBook = async () => {
+      // Imported copies come first and have a Manage button, even on the demo shelf.
+      await p.locator('.shelf li:not(:has(.manage)) strong').getByText('Moby-Dick', { exact: true }).click();
+      await p.locator('#stage[data-ready]').waitFor();
+    };
+    const spleen = () => meaning('spleen', 'A feeling of resentful anger.');
+    const still = () => meaning('still', 'without change, interruption, or cessation');
+    await signIn(p, server.url);
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    assert.equal(
+      await p.evaluate(async () => {
+        for (const key of await caches.keys()) {
+          const cached = await (await caches.open(key)).keys();
+          if (cached.some((r) => r.url.includes('/assets/dictionaries/'))) return true;
+        }
+        return false;
+      }),
+      false,
+    );
+    await open(p, TITLE);
+    assert.equal(requests.length, 0);
+    await spleen();
+    assert.equal(requests.length, 1);
+    assert(!requests[0].headers().referer);
+    await controls(p);
+    await p.locator('.hud .title').click();
+    await p.getByText('Save offline', { exact: true }).click();
+    await p.getByText('Saved offline', { exact: true }).waitFor();
+
+    // Open the sample chapter as a device file and from the static demo shelf.
+    await p.goto(server.url + '/?local=1');
+    await p
+      .locator('input[type=file]')
+      .first()
+      .setInputFiles(bookPath(join(temp, 'library'), 3));
+    await p.locator('#stage[data-ready]').waitFor();
+    await still();
+    await p.goto(server.url + '/?demo=1');
+    await demoBook();
+    await still();
+    assert.equal(requests.length, 3);
+
+    await stop(server.child);
+    p.offline = true;
+    if (context.browser().browserType() === chromium) await context.setOffline(true);
+    await p.goto(server.url + '/?cold=1');
+    await open(p, TITLE);
+    await spleen();
+    await meaning('circulation', 'movement of blood');
+    for (const mode of ['local', 'demo']) {
+      await p.goto(server.url + '/?' + mode + '=1');
+      if (mode === 'demo') await demoBook();
+      else await open(p, 'Moby-Dick');
+      await still();
+    }
+    assert.equal(requests.length, 3, 'no network reads after the initial installs');
+  },
+
   async words({ p, up, server, context, calls }) {
     await signIn(p, server.url);
     await open(p, TITLE);
@@ -1061,6 +1136,10 @@ async function friends(browser, width, up) {
     assert.equal(await friend.locator('[data-key=friends-model]').count(), 0);
     await friend.locator('nav').getByText('Library', { exact: true }).click();
     await open(friend, TITLE);
+    await select(friend, 'spleen');
+    await pop(friend).getByText('A feeling of resentful anger.').waitFor();
+    await friend.keyboard.press('Escape');
+    await pop(friend).waitFor({ state: 'hidden' });
     await select(friend, PHRASE);
     await friend.locator('#ask').click();
     await friend.locator('.suggest').first().click();
@@ -1090,6 +1169,7 @@ async function friends(browser, width, up) {
     const kept = () =>
       friend.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name).sort());
     assert((await kept()).some((name) => name.startsWith('readwan-margin-')));
+    assert((await kept()).some((name) => name.startsWith('readwan-words-')));
     const revoked = answer(owner, 'owner/accounts/', 'POST');
     await entry.getByText('Revoke access').click();
     await owner.locator('dialog[open]').getByRole('button', { name: 'Revoke access', exact: true }).click();
@@ -1132,13 +1212,19 @@ async function run(browser, width, name) {
         ...(['words', 'pictures'].includes(name) ? CONNECTED(up) : {}),
       },
     );
-    launched = await browser.launch();
-    const context = await launched.newContext({
+    const options = {
       viewport: { width, height: SIZES[width] },
       deviceScaleFactor: screens ? 2 : 1,
       // One browser lets a service worker's requests past the stand-ins this walk relies on.
       ...(name === 'asking' && { serviceWorkers: 'block' }),
-    });
+    };
+    let context;
+    if (name === 'dictionary') {
+      context = launched = await browser.launchPersistentContext(join(data, 'profile'), options);
+    } else {
+      launched = await browser.launch();
+      context = await launched.newContext(options);
+    }
     await context.addInitScript((theme) => localStorage.setItem('readwan-theme', theme), theme);
     const p = await context.newPage();
     p.setDefaultTimeout(WAIT);
@@ -1190,6 +1276,7 @@ const parts = [chromium, webkit].flatMap((browser) => [
     ['words', 'pictures', 'asking', 'friends'].map((name) => [browser, +width, name]),
   ),
   [browser, 390, 'without'],
+  [browser, 768, 'dictionary'],
 ]);
 const wanted = new RegExp(process.argv[2] ?? '');
 try {

@@ -8,7 +8,7 @@ export interface Entry {
   partOfSpeech: string;
   senses: { definition: string; usage: string }[];
 }
-export type Lexicon = ReadonlyMap<string, Entry>;
+export type Lexicon = Pick<ReadonlyMap<string, Entry>, 'size' | 'get'>;
 
 const entries: [string, string, string, string, ...string[]][] = [
   [
@@ -184,7 +184,7 @@ const entries: [string, string, string, string, ...string[]][] = [
   ['big', 'adjective', 'Large in size.', 'A big house.'],
   ['little', 'adjective', 'Small in size.', 'A little boat.'],
 ];
-export const starterLexicon: Lexicon = new Map(
+export const starterLexicon: ReadonlyMap<string, Entry> = new Map(
   entries.map(([word, partOfSpeech, ...pairs]) => {
     const senses = [];
     for (let i = 0; i < pairs.length; i += 2) senses.push({ definition: pairs[i], usage: pairs[i + 1] });

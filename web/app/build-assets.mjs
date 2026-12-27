@@ -4,6 +4,7 @@ import { zipSync, strToU8 } from 'fflate';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 import { notices } from './notices.mjs';
+import dictionary from './src/dictionary/en-wordnet-3.0.manifest.json' with { type: 'json' };
 const out = 'dist/assets',
   art = '../design-system/art';
 const data = (name) =>
@@ -25,6 +26,12 @@ for (const file of readdirSync('../design-system/fonts').filter((f) => f.endsWit
 cpSync('../../packages/foliate-fork/LICENSE', out + '/foliate-LICENSE.txt');
 cpSync('node_modules/pdfjs-dist/LICENSE', out + '/pdf-LICENSE.txt');
 write(out + '/THIRD-PARTY-NOTICES.txt', notices());
+// Vite copies public/ unchanged. Keep the pack and its manifest out of the offline shell.
+const dictionaries = out + '/dictionaries/';
+const dictionaryBytes = read(dictionaries + dictionary.file);
+if (createHash('sha256').update(dictionaryBytes).digest('hex') !== dictionary.sha256)
+  throw Error('Rebuild the WordNet dictionary and its manifest together.');
+cpSync('src/dictionary/en-wordnet-3.0.manifest.json', dictionaries + 'en-wordnet-3.0.manifest.json');
 mkdirSync(out + '/demo');
 const demo = out + '/demo/',
   panels = data('pages/panels');
@@ -144,6 +151,7 @@ write(
 const paths = readdirSync(out, { recursive: true, withFileTypes: true })
   .filter((e) => e.isFile() && e.name !== pack)
   .map((e) => e.parentPath.slice(4) + '/' + e.name)
+  .filter((path) => !path.startsWith('/assets/dictionaries/'))
   .sort();
 paths.push('/manifest.webmanifest');
 const sw = read('sw.js', 'utf8');

@@ -211,10 +211,16 @@ impl Library {
 
         let partial_md5 = partial_md5(&mut file)?;
         let facts = match kind {
-            Kind::Archive { format, sure } => self.picture_facts(runtime, path, &content_hash, format, sure)?,
-            Kind::Epub => book_facts(path)?,
-            Kind::Pdf => pdf_facts(&mut file, stamp.len)?,
+            Kind::Archive { format, sure } => self.picture_facts(runtime, path, &content_hash, format, sure),
+            Kind::Epub => book_facts(path),
+            Kind::Pdf => pdf_facts(&mut file, stamp.len),
         };
+        let facts = match facts {
+            Err(AddError::Unusable(reason)) if kind != Kind::Pdf => {
+                Err(AddError::Unusable(not_a_zip(&mut file)?.map_or(reason, str::to_owned)))
+            }
+            facts => facts,
+        }?;
         if FileStamp::of(&File::open(path)?)? != stamp {
             return Err(ArchiveError::FileChanged.into());
         }
@@ -395,6 +401,19 @@ fn book_facts(path: &Path) -> Result<Facts, AddError> {
         sections: book.sections,
         cover: book.cover.and_then(|bytes| images::jpeg_at_most(&bytes, images::COVER_WIDTH)),
         archive: None,
+    })
+}
+
+/// A clearer reason for a file that was refused because it is something else altogether.
+fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut start = Vec::new();
+    file.take(8).read_to_end(&mut start)?;
+    Ok(match start.as_slice() {
+        [b'P', b'K', ..] => None,
+        [b'R', b'a', b'r', b'!', ..] => Some("this is a RAR archive. Convert it to CBZ first"),
+        [b'7', b'z', 0xbc, 0xaf, ..] => Some("this is a 7-Zip archive. Convert it to CBZ first"),
+        _ => Some("this is not a ZIP archive, or it is damaged"),
     })
 }
 

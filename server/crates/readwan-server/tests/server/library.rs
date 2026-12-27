@@ -227,13 +227,14 @@ async fn incoming_files_are_imported_or_quarantined() {
     app.put("cut.pdf", &fixtures::pdf()[..5000]);
     app.put("empty.epub", &fixtures::zip(&[("a.txt", b"hi")]));
     app.put("song.mp3", b"ID3");
+    app.put("renamed.cbz", b"Rar!\x1a\x07\x01\x00rest");
     std::os::unix::fs::symlink("/etc/hostname", app.incoming("ready").join("link.pdf")).unwrap();
 
     let report = app.server.import_incoming_once().await.unwrap();
     let names = |list: &[readwan_server::incoming::Problem]| list.iter().map(|p| p.file.clone()).collect::<Vec<_>>();
     assert_eq!(report.imported.iter().map(|i| i.file.as_str()).collect::<Vec<_>>(), ["good.cbz"]);
     assert_eq!(report.already_known.iter().map(|i| i.file.as_str()).collect::<Vec<_>>(), ["same.cbz"]);
-    let bad = ["bomb.cbz", "broken/bad.cbz", "cut.pdf", "empty.epub", "escape.cbz", "link.pdf", "song.mp3"];
+    let bad = ["bomb.cbz", "broken/bad.cbz", "cut.pdf", "empty.epub", "escape.cbz", "link.pdf", "renamed.cbz", "song.mp3"];
     assert_eq!(names(&report.quarantined), bad);
     assert!(report.postponed.is_empty(), "{report:?}");
 
@@ -244,8 +245,16 @@ async fn incoming_files_are_imported_or_quarantined() {
         assert!(note.len() > 5, "{file}: {note}");
         assert!(!app.library().join(file).exists());
     }
-    let note = fs::read_to_string(app.incoming("quarantine").join("bomb.cbz.error.txt")).unwrap();
-    assert!(note.contains("compressed more than 100 to 1"), "{note}");
+    for (file, reason) in [
+        ("bomb.cbz", "compressed more than 100 to 1"),
+        ("escape.cbz", "unsafe entry path"),
+        ("renamed.cbz", "RAR archive"),
+        ("cut.pdf", "cut short"),
+        ("empty.epub", "not an EPUB"),
+    ] {
+        let note = fs::read_to_string(app.incoming("quarantine").join(format!("{file}.error.txt"))).unwrap();
+        assert!(note.contains(reason), "{file}: {note}");
+    }
     assert!(unfinished.exists());
     assert_eq!(app.json("/api/library", &[]).await["total"], 1);
     assert_eq!(fs::read_dir(app.library()).unwrap().count(), 1);

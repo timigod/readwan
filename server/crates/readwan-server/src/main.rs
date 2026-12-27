@@ -1,4 +1,4 @@
-use std::{io::BufRead, net::SocketAddr, process::ExitCode, time::Duration};
+use std::{io::{BufRead, IsTerminal}, net::SocketAddr, process::ExitCode, time::Duration};
 
 use clap::Parser;
 use readwan_auth::AuthMode;
@@ -12,7 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[tokio::main]
 async fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    // Colour codes are noise in a container's log.
+    let colour = std::io::stderr().is_terminal();
+    tracing_subscriber::fmt().with_env_filter(filter).with_ansi(colour).with_writer(std::io::stderr).init();
     let done = match Cli::parse().command {
         Command::Serve(settings) => serve(settings).await,
         Command::OwnerLink(settings) => owner_link(settings).await,

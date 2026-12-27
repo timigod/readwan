@@ -485,7 +485,16 @@ async fn restart_resumes_the_existing_transfer_and_recovers_interrupted_search_o
     assert_eq!(requested.status, StatusCode::CREATED);
     let tasks = app.server.start_background();
     let active = wait_for(&app, &[], "Downloading").await;
-    assert_eq!(active["id"], requested.json()["id"]);
+    let active_id = active["id"].as_str().unwrap();
+    assert_eq!(active_id, requested.json()["id"]);
+    // Both Queued and Downloading present as "Downloading"; wait until the transfer ticket is persisted.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while db.intent(active_id).await.unwrap().state != State::Downloading {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("never persisted Downloading state");
     for task in tasks {
         task.abort();
         let _ = task.await;

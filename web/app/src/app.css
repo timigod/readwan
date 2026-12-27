@@ -42,6 +42,11 @@
 }
 .wrap .masthead:has(.tools) {
   display: flex;
+  flex-wrap: wrap;
+}
+.masthead > .wordmark,
+.masthead > .stamp {
+  white-space: nowrap;
 }
 .masthead .tools,
 .cluster {
@@ -71,6 +76,9 @@
 .stack section {
   border-top: 1px solid var(--rule);
   padding: var(--s4) 0;
+}
+#alerts p {
+  margin-bottom: var(--s4);
 }
 .stack .setting {
   border-bottom: 1px solid var(--rule);

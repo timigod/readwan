@@ -16,7 +16,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { device } from './device';
 import { epub } from './epub';
 import { source, releaseArchive } from './visual';
-import { furtherAhead, pageIndex, pagesLeft } from './rules';
+import { aheadBy, furtherAhead, pageIndex, pagesLeft } from './rules';
 import { api, locked, request, send, sync } from './network';
 import { store, fileFor, saveFile, get, put, type Book } from './storage';
 import { $, action, edge, icon, label, notice, paint, theme, UNSAVED } from './ui';
@@ -28,6 +28,7 @@ export async function reader(
   back: () => Promise<void>,
   demo: Book[],
   open: (b: Book) => Promise<void>,
+  keep: () => Promise<void>,
 ) {
   const { editionId: id, format } = b;
   const remote = !b.local && !b.file;
@@ -102,32 +103,44 @@ export async function reader(
     }
     document.body.classList.toggle('controls');
   }
+  const percent = (loc: ProgressLocator) => `${Math.round(loc.fraction * 100)}%`;
   const place = (loc: ProgressLocator) =>
     pageLabels.has(loc.canonical)
       ? 'p. ' + pageLabels.get(loc.canonical)
       : format === 'epub' || strip
-        ? `${Math.round(loc.fraction * 100)}%`
+        ? percent(loc)
         : `p. ${pageIndex(loc, count) + 1}`;
   let shown: ProgressLocator | undefined;
   function drawOffer() {
     // One page is a different fraction on every shape of screen, and two can be open at once.
-    const paper = format !== 'epub' && !strip,
-      open = paged && spread && hardware.deviceClass !== 'phone' ? 1 : 0;
-    if (ahead && (paper ? pageIndex(ahead, count) <= index + open : here.fraction >= ahead.fraction - 0.01))
-      ahead = undefined;
-    // Drawn once, so scrolling cannot swap a button out from under a finger.
-    if (shown === ahead) return;
+    const facing = paged && spread && hardware.deviceClass !== 'phone' ? 1 : 0;
+    const by = ahead && aheadBy(format, ahead, here, count, facing);
+    if (!by) ahead = undefined;
+    const words =
+      ahead &&
+      'Further ahead · ' +
+        (by === 'page'
+          ? 'Page ' + (pageIndex(ahead, count) + 1)
+          : by === 'percent'
+            ? percent(ahead)
+            : place(ahead));
+    // Drawn once, so scrolling cannot swap a button out from under a finger. Only the words follow.
+    if (shown === ahead) {
+      const now = $('span', offer);
+      if (words && now.textContent !== words) now.textContent = words;
+      return;
+    }
     shown = ahead;
     offer.hidden = !ahead;
     if (!ahead) return;
     const to = ahead;
-    offer.innerHTML = `<span>Further ahead · ${paper ? 'Page ' + (pageIndex(to, count) + 1) : place(to)}</span><button><u>Jump</u></button><button aria-label="Dismiss">${icon('close')}</button>`;
+    offer.innerHTML = `<span>${words}</span><button><u>Jump</u></button><button aria-label="Dismiss">${icon('close')}</button>`;
     const [go, dismiss] = offer.querySelectorAll('button');
     go.onclick = action(async () => {
       ahead = undefined;
       jump(to, true, true);
       here = to;
-      if (paper) index = pageIndex(to, count);
+      if (format !== 'epub' && !strip) index = pageIndex(to, count);
       draw();
       await record('explicit_resume');
       // Another device may have moved in the meantime. This is the later choice.
@@ -160,7 +173,7 @@ export async function reader(
     host.dataset.page = String(index);
     host.dataset.fraction = String(here.fraction);
     if (returning) {
-      floating.innerHTML = `<button class="chip">${icon('return')}Back to ${place(returning)}</button>`;
+      floating.innerHTML = `<button class="chip">${icon('return')}Back to ${pdf && pageIndex(returning, count) === index ? percent(returning) : place(returning)}</button>`;
       $('button', floating).onclick = () => {
         const to = returning!;
         returning = undefined;
@@ -250,12 +263,19 @@ export async function reader(
     floating.innerHTML = `<button class="chip">Reading ${rtl ? 'right to left' : 'left to right'} · <u>Change</u></button>`;
     $('button', floating).onclick = action(async () => {
       rtl = !rtl;
+      if (b.local) {
+        // On this device the two go together: manga reads from the right, a comic from the left.
+        b.format = rtl ? 'manga' : 'comic';
+        b.defaultDirection = rtl ? 'rtl' : 'ltr';
+        await keep();
+      }
       await pictures();
+      draw();
       toggleChip();
     });
   };
   async function pictures() {
-    const kind = format as 'manga' | 'comic' | 'webtoon';
+    const kind = b.format as 'manga' | 'comic' | 'webtoon';
     const manifest = {
       id: kind,
       format: kind,
@@ -623,7 +643,7 @@ export async function reader(
     draw();
     $('.busy')?.remove();
     host.dataset.ready = 'true';
-    if (format === 'manga') toggleChip();
+    if (format === 'manga' || (b.local && paged)) toggleChip();
     if (!resume) await record();
     else await put('time:' + id, Date.now());
     return dispose;

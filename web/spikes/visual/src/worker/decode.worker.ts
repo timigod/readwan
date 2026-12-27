@@ -45,6 +45,12 @@ function withBleed(bitmap: ImageBitmap, rows: number): ImageBitmap {
   return canvas.transferToImageBitmap();
 }
 
+/**
+ * WebKit draws the next image of the same size into the memory of one it has already handed over. If the
+ * page has not used that one yet, it shows the wrong page. A copy is its own.
+ */
+const reusesBitmaps = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent);
+
 worker.onmessage = async ({ data }) => {
   try {
     const response = await fetch(data.url);
@@ -57,7 +63,10 @@ worker.onmessage = async ({ data }) => {
     const edge = data.sampleEdges ? edgeColour(decoded) : null;
     const bitmap = data.bleedRows > 0 ? withBleed(decoded, data.bleedRows) : decoded;
     const reply: DecodeReply = { id: data.id, bitmap, edge };
-    worker.postMessage(reply, [bitmap]);
+    if (reusesBitmaps) {
+      worker.postMessage(reply);
+      bitmap.close();
+    } else worker.postMessage(reply, [bitmap]);
   } catch (error) {
     worker.postMessage({ id: data.id, error: String(error) } satisfies DecodeReply);
   }

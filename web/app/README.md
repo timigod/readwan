@@ -25,6 +25,8 @@ The server refuses requests from revoked sessions. `GET /api/account` also repor
 
 Files go to the browser's private file system. If that fails for any reason, they go to IndexedDB, as bytes where the browser refuses a `Blob` (private windows in Safari). If that fails too, a book stays open until the page closes, and the app says so.
 
+A file of pictures opened on this device is a webtoon if its pages are tall. Otherwise its `ComicInfo.xml` decides, then the word manga, webtoon or manhwa in its name, then the default chosen in Settings, which starts as a comic read left to right. **Change** on the direction chip also moves such a file between the Manga and Comics filters.
+
 Turning back moves the place a book opens at on every device. If there is reading past that place, from any device, the reader offers "Further ahead" with a jump to it. Turning the offer down is remembered on that device.
 
 The service worker shows the saved app when a proxy answers 502, 503 or 504 for a stopped server.

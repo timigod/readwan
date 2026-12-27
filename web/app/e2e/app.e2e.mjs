@@ -20,18 +20,11 @@ webhook.listen(0, '127.0.0.1');
 await once(webhook, 'listening');
 const library = join(temp, 'library');
 async function server(friends = false, origin = 'https://books.example.org', instance = 'local', port = '0') {
-  const args = [
-    '--bind',
-    '127.0.0.1:' + port,
-    '--data-dir',
-    join(temp, friends ? 'friends' : instance),
-  ];
-  if (friends) args.push('--mode', 'friends', '--public-url', origin);
-  else {
-    args.push('--library-dir', library, '--opds-enabled');
-    if (instance.includes('1280'))
-      args.push('--request-webhook-url', 'http://127.0.0.1:' + webhook.address().port + '/receive');
-  }
+  const args = ['--bind', '127.0.0.1:' + port, '--data-dir', join(temp, friends ? 'friends' : instance)];
+  if (friends) args.push('--mode', 'friends', '--public-url', origin, '--vapid-public-key', 'auto');
+  else args.push('--library-dir', library, '--opds-enabled');
+  if (friends || instance.includes('1280'))
+    args.push('--request-webhook-url', 'http://127.0.0.1:' + webhook.address().port + '/receive');
   const { child, url } = await serve(args, friends ? {} : { READWAN_PASSWORD: password });
   children.push(child);
   return url;

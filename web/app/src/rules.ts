@@ -4,6 +4,7 @@ import {
   type ProgressState,
   type AnnotationState,
 } from '../../../packages/core/sync-contract.ts';
+import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 import type { SyncResponse } from '../../spikes/literary/src/offline/protocol.ts';
 import type { PageManifest } from '../../../packages/core/source-adapter.ts';
 import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
@@ -54,6 +55,36 @@ export function furtherAhead(
   return far && far.fraction > progress.resumeLocator.fraction + 0.01 && far.fraction > seen
     ? far
     : undefined;
+}
+/**
+ * How to name a place further ahead while reading at `here`, or nothing once it is on screen.
+ * `facing` is how many more pages are open beside this one. A PDF page can be many screens tall, so
+ * a place further down the same one still counts there.
+ */
+export function aheadBy(
+  format: ReadingFormat,
+  far: ProgressLocator,
+  here: ProgressLocator,
+  count: number,
+  facing = 0,
+): 'place' | 'page' | 'percent' | undefined {
+  if (format === 'epub' || format === 'webtoon')
+    return here.fraction < far.fraction - 0.01 ? 'place' : undefined;
+  const pages = pageIndex(far, count) - pageIndex(here, count);
+  if (pages > facing) return 'page';
+  return format === 'pdf' && pages === 0 && far.fraction - here.fraction > 0.05 ? 'percent' : undefined;
+}
+/** Alerts go to a signed-in device, so an owner who never signed in has nowhere to receive them. */
+export function alertState(
+  device: string | null | undefined,
+  supported: boolean,
+  permission: NotificationPermission,
+  subscribed: boolean,
+) {
+  if (!device) return 'signed-out';
+  if (!supported) return 'unavailable';
+  if (permission === 'denied') return 'blocked';
+  return subscribed ? 'on' : 'off';
 }
 const members = { owner: 'owner', admin: 'delegated-admin', friend: 'member' } as const;
 export const memberRole = (role: keyof typeof members) => members[role];
@@ -109,6 +140,29 @@ export function comparePages(a: string, b: string) {
     } else return left.codePointAt(0)! - right.codePointAt(0)!;
   }
   return x.length - y.length || Number(a > b) - Number(a < b);
+}
+
+/** What the `Manga` line of a ComicInfo.xml says. "Unknown" says nothing. */
+export function statedFormat(manga: string | null | undefined) {
+  const value = manga?.trim().toLowerCase();
+  if (value === 'yes' || value === 'yesandrighttoleft') return 'manga';
+  return value === 'no' ? 'comic' : undefined;
+}
+/**
+ * What a file of pictures opened on this device is. The pages themselves count first, then what the
+ * file states, then its name. `usual` is this person's own choice for files that say nothing.
+ */
+export function pictureFormat(
+  path: string,
+  tall: boolean,
+  stated: 'manga' | 'comic' | undefined,
+  usual: 'manga' | 'comic',
+) {
+  if (tall) return 'webtoon';
+  if (stated) return stated;
+  const word = path.toLowerCase().match(/(?<![a-z])(manga|webtoon|manhwa)s?(?![a-z])/)?.[1];
+  if (word === 'manga') return word;
+  return word ? 'webtoon' : usual;
 }
 
 // Follow the server's strip detection for drops with no enclosing folder.

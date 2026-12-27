@@ -1,15 +1,27 @@
 import { resolveUiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
 import { inferFormatFromPath } from '../../../packages/core/bake-contract.ts';
-import { get, getBlob, put, putBlob, saveFile, store, type Snapshot, type Book } from './storage';
+import {
+  get,
+  getBlob,
+  put,
+  putBlob,
+  saveFile,
+  store,
+  usualFormat,
+  type Snapshot,
+  type Book,
+} from './storage';
 import { GONE, Unavailable, locked, request } from './network';
 import { $, action, notice, edge, icon, label, UNSAVED } from './ui';
+import { statedIn } from './archive';
 import { geometry } from './visual';
-import { pageIndex, isStrip } from './rules';
+import { pageIndex, isStrip, pictureFormat } from './rules';
 import { settings } from './settings';
 import { reader } from './reader';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
-export const picker = `<label class="button line small">${icon('file')}Add files<input type="file" class="sr" multiple accept=".zip,.cbz,.epub,.pdf"></label>`;
+const picker = (shared: boolean) =>
+  `<label class="button line small" title="Stays private on this device.${shared ? ' Never uploaded to the shared library.' : ''}">${icon('file')}Open on this device<input type="file" class="sr" multiple accept=".zip,.cbz,.epub,.pdf"></label>`;
 export async function shelf(state: Snapshot | undefined, demo: boolean, offline: boolean) {
   const ui = resolveUiSurfaceCapabilities(state?.caps ?? null);
   const originals: Book[] = demo
@@ -17,6 +29,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     : (state?.items ?? []);
   const local = (await get<Book[]>('local')) ?? [];
   const books = [...local, ...originals];
+  const keep = () =>
+    put(
+      'local',
+      local.filter((b) => b.storage !== 'memory'),
+    );
   await Promise.all(
     originals.map(async (book) => Object.assign(book, await get<Book>('saved:' + book.editionId))),
   );
@@ -92,7 +109,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     tab = next;
     if (locked || token !== generation) return;
     document.body.className = 'shell';
-    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead"><span class="wordmark">Readwan</span>${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${tab !== 'devices' && books.length ? picker : ''}</div></header><div id="view"></div></div></main>
+    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead"><span class="wordmark">Readwan</span>${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${tab !== 'devices' && books.length ? picker(!!state) : ''}</div></header><div id="view"></div></div></main>
  <nav aria-label="Main"><a class="wordmark" href="#reading">Readwan</a>${(Object.keys(tabNames) as Tab[]).map((id) => `<a class="tab" href="#${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${tabNames[id]}</a>`).join('')}</nav>`;
     $('nav').onclick = (e) => {
       const a = (e.target as Element).closest('a');
@@ -111,7 +128,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       return;
     }
     if (!books.length) {
-      view.innerHTML = `<section class="empty"><h1 class="display">Your shelf is empty</h1><p>Add books from this device.</p>${picker}</section>`;
+      view.innerHTML = `<section class="empty"><h1 class="display">Your shelf is empty</h1><p>${state ? 'Books you open from this device stay private here. They are never uploaded to the shared library.' : 'Books you open from this device stay on it.'}</p>${picker(!!state)}</section>`;
       return;
     }
     const snapshot = await store.snapshot();
@@ -189,7 +206,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     await leave();
     if (locked || token !== generation) return;
     try {
-      const active = await reader(b, ui, back, demo ? originals : [], open);
+      const active = await reader(b, ui, back, demo ? originals : [], open, keep);
       if (locked || token !== generation) await active();
       else dispose = active;
     } catch (e) {
@@ -204,18 +221,21 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     for (const file of files) {
       const inferred = inferFormatFromPath(file.name);
       if (!inferred) throw Error();
-      const kind = { ...inferred };
-      const sizes = ['manga', 'comic'].includes(kind.format) ? await geometry(file) : undefined;
-      if (sizes && isStrip(sizes)) {
-        kind.format = 'webtoon';
-        kind.direction = 'ltr';
-      }
+      const sizes = ['epub', 'pdf'].includes(inferred.format) ? undefined : await geometry(file);
+      const format = sizes
+        ? pictureFormat(
+            file.name,
+            isStrip(sizes),
+            await statedIn(file).catch(() => undefined),
+            usualFormat.get(),
+          )
+        : inferred.format;
       const { hash, storage } = await saveFile(file);
       const book: Book = {
         editionId: 'local-' + hash,
         title: file.name.replace(/\.[^.]+$/, ''),
-        format: kind.format,
-        defaultDirection: kind.direction,
+        format,
+        defaultDirection: format === 'manga' ? 'rtl' : 'ltr',
         contentHash: hash,
         local: true,
         geometry: sizes,
@@ -231,10 +251,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       }
       first ??= existing ?? book;
     }
-    await put(
-      'local',
-      local.filter((b) => b.storage !== 'memory'),
-    );
+    await keep();
     if (first) await open(first);
     if (unsaved && !locked) notice(UNSAVED);
   }

@@ -36,6 +36,11 @@ export type Snapshot = {
   caps: ServerCapabilities;
   items: Book[];
 };
+/** What a file of pictures is when nothing in it says so. Each person's own choice, on this device. */
+export const usualFormat = {
+  get: () => (localStorage.getItem('readwan-comic-files') === 'manga' ? 'manga' : 'comic'),
+  set: (value: string) => localStorage.setItem('readwan-comic-files', value),
+} as const;
 const name = 'readwan-shelf';
 let db: IDBDatabase;
 export let store: OfflineStore;

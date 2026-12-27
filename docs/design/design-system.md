@@ -63,7 +63,7 @@ Every state opens from its address, so it can be reviewed and tested directly.
 | Reading | `home.html` | Resume the last book in one tap. Exact place in words, format in quiet text. |
 | Library | `home.html?view=library` | Search by title or author. Filter All, Books, Manga, Webtoons, Comics. |
 | Offline | `?offline=1` | Titles that are not on the device lose their colour and say "Needs a connection". Everything else opens. |
-| Empty | `?empty=1` | One action: Add files. |
+| Empty | `?empty=1` | One action: Open on this device. |
 | Reader | `reader.html?format=book\|manga\|webtoon\|comic` | Only the page. A centre tap shows the controls; in a webtoon, any tap. |
 | Controls | `&state=controls` | Back, title, bookmark, Aa. Scrubber with chapter ticks and pages left. |
 | Appearance | `&state=appearance` | Themes for all. Books: face and size. Manga and comics: Guided view, two pages, direction. Night ink only for greyscale pages in Dark. |
@@ -79,7 +79,7 @@ Every state opens from its address, so it can be reviewed and tested directly.
 | Ended invite | `invite.html?state=expired` | Names nobody. |
 | Devices | `connect.html?device=…` | Five tiles, each with short steps and one-tap Copy. |
 
-The direction chip ("Reading right to left · Change") appears when a manga opens, blocks nothing, and leaves on the first page turn.
+The direction chip ("Reading right to left · Change") appears when a manga opens, and for any comic file opened on this device. It blocks nothing, and leaves on the first page turn.
 
 ### Signed out
 

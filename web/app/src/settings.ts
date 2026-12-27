@@ -1,8 +1,8 @@
 import type { UiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
 import { canPerformAdminAction } from '../../../packages/core/access-policy.ts';
-import { put, type Snapshot, type Account } from './storage';
+import { put, usualFormat, type Snapshot, type Account } from './storage';
 import { Unavailable, api, lock, locked } from './network';
-import { memberRole } from './rules';
+import { alertState, memberRole } from './rules';
 import { $, action, esc, icon, label, notice, paint, theme } from './ui';
 type Device = { id: string; label: string; current: boolean };
 type Person = Pick<Account, 'role' | 'display_name'> & {
@@ -17,6 +17,13 @@ const button = (key: string, text: string) =>
 const levels = ['pending', 'approved', 'declined', 'fulfilled'];
 const pick = (values: string[], current: string, title: string) =>
   `<select aria-label="${title}">${values.map((v) => `<option value="${v}" ${v === current ? 'selected' : ''}>${v[0].toUpperCase() + v.slice(1)}</option>`).join('')}</select>`;
+const ALERTS = {
+  'signed-out': 'Set a password and sign in to turn on notifications on this device.',
+  unavailable: 'Notifications are not available in this browser.',
+  blocked: 'Notifications are blocked in this browser.',
+  on: 'Notifications are on.',
+  off: 'Notifications are off.',
+};
 const row = (name: string, control: string) =>
   `<div class="setting"><span>${label(name)}</span>${control}</div>`;
 function bind(root: HTMLElement, key: string, fn: () => unknown) {
@@ -50,9 +57,89 @@ function linkDialog(title: string, result: Link, closed = () => {}) {
   document.body.append(dialog);
   dialog.showModal();
 }
+/** Always says how things stand, and every tap changes the words or the state. */
+function alerts(box: HTMLElement, device: string | null | undefined, key: string) {
+  const words = $('p', box);
+  const supported = 'PushManager' in window && 'Notification' in window && !!navigator.serviceWorker;
+  let sub: PushSubscription | null = null;
+  let permission: NotificationPermission = supported ? Notification.permission : 'default';
+  const look = () => alertState(device, supported, permission, !!sub);
+  const state = look();
+  words.textContent = ALERTS[state];
+  if (state === 'signed-out' || state === 'unavailable') return;
+  box.insertAdjacentHTML('beforeend', button('push', 'Turn on notifications'));
+  const push = $('button', box);
+  const show = () => {
+    words.textContent = ALERTS[look()];
+    push.textContent = sub ? 'Turn off notifications' : 'Turn on notifications';
+  };
+  const known = navigator.serviceWorker
+    .getRegistration()
+    .then((worker) => worker?.pushManager.getSubscription())
+    .then((found) => {
+      sub = found ?? null;
+      show();
+    })
+    .catch(() => {});
+  /** Registers the worker again if that failed at the start. `ready` alone would wait forever. */
+  async function manager() {
+    await navigator.serviceWorker.register('/sw.js');
+    const worker = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<never>((_, fail) => setTimeout(() => fail(Error()), 10_000)),
+    ]);
+    return worker.pushManager;
+  }
+  push.onclick = action(async () => {
+    if (sub) {
+      await api('account/push', { endpoint: sub.endpoint }, 'DELETE');
+      await sub.unsubscribe();
+      sub = null;
+      show();
+      return;
+    }
+    // Asked first, while the browser still counts this as the tap.
+    permission = await Notification.requestPermission();
+    // Chromium can answer "default" for a site it has blocked.
+    if (permission === 'default') permission = Notification.permission;
+    if (permission === 'denied') {
+      words.textContent =
+        'Notifications are blocked in this browser. Allow them in browser settings to turn alerts on.';
+      return;
+    }
+    if (permission !== 'granted') {
+      words.textContent = 'Notifications are still off. Choose Allow when your browser asks.';
+      return;
+    }
+    await known;
+    words.textContent = 'Turning on notifications…';
+    let subscription: PushSubscription;
+    try {
+      subscription = await (await manager()).subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    } catch {
+      words.textContent = ALERTS.unavailable;
+      return;
+    }
+    try {
+      await api('account/push', {
+        endpoint: subscription.endpoint,
+        ...subscription.toJSON().keys,
+        // New books and answers to requests. One switch covers both.
+        preference: 'all',
+      });
+      sub = subscription;
+    } catch (e) {
+      await subscription.unsubscribe();
+      throw e;
+    } finally {
+      show();
+    }
+  });
+}
 export async function settings(root: HTMLElement, state: Snapshot | undefined, ui: UiSurfaceCapabilities) {
   const account = state?.account,
     owner = account?.role === 'owner',
+    canManageRequests = owner || account?.role === 'admin',
     friends = state && ui.showFriendsAdmin;
   const canManage = friends && canPerformAdminAction(state.session.role, 'create-invite');
   const render = (title: string, body: string) => {
@@ -65,6 +152,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     account ? 'Account & devices' : 'Settings',
     `
  <div class="swatches">${['paper', 'warm', 'sepia', 'oled-dark'].map((value, i) => `<button value="${value}" aria-pressed="${theme() === value}"><i data-theme="${value}">Aa</i>${['Paper', 'Warm', 'Sepia', 'Dark'][i]}</button>`).join('')}</div>
+ <div class="setting"><span>Default for new comic files</span><select id="comics" aria-label="Default for new comic files"><option value="comic">Comic (left to right)</option><option value="manga">Manga (right to left)</option></select></div>
  ${
    account
      ? `<form class="stack"><label>Display name<input required name="name" maxlength="50" value="${esc(account.display_name)}"></label><button class="button small">Save name</button></form>
@@ -72,7 +160,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
  <section><h2 class="heading">Devices</h2><div id="devices"></div>${friends ? button('pair', 'Add a device') : ''}</section>
  <section hidden id="linked"><h2 class="heading">App passwords</h2><div id="grants"></div></section>
  ${friends ? '<section><h2 class="heading">Passkeys</h2><div id="keys"></div></section>' : ''}
- ${ui.showPushNotifications && 'PushManager' in window ? button('push', 'Notifications') : ''}
+ ${ui.showPushNotifications ? '<section id="alerts"><h2 class="heading">Notifications</h2><p role="status"></p></section>' : ''}
  ${account.device_id ? button('logout', 'Sign out') : ''}`
      : '<p class="quiet">Files you add stay on this device.</p>'
  }`,
@@ -85,6 +173,9 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         root.querySelectorAll('.swatches button').forEach((e) => (e.ariaPressed = String(e === el)));
       }),
   );
+  const comics = $<HTMLSelectElement>('#comics', root);
+  comics.value = usualFormat.get();
+  comics.onchange = () => usualFormat.set(comics.value);
   if (!account || !state) return;
   const form = $('form', root);
   form.onsubmit = action(async () => {
@@ -134,7 +225,9 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   }
   const devices = $('#devices', root),
     keys = $('#keys', root),
-    push = $('[data-key=push]', root);
+    box = $('#alerts', root);
+  // Not after the lists. A tap must not come before there is something to answer it.
+  if (box) alerts(box, account.device_id, state.caps.webPushPublicKey!);
   async function list(el: HTMLElement, path: string, items: Device[], again: () => unknown = refresh) {
     el.innerHTML =
       items
@@ -171,37 +264,6 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       linked.hidden = false;
       await list($('#grants', linked), 'account/grants', grants);
     }
-  }
-  if (push) {
-    const manager = (await navigator.serviceWorker.ready).pushManager;
-    let sub = await manager.getSubscription();
-    const text = () => (push.textContent = sub ? 'Turn off notifications' : 'Turn on notifications');
-    text();
-    push.onclick = action(async () => {
-      if (sub) {
-        await api('account/push', { endpoint: sub.endpoint }, 'DELETE');
-        await sub.unsubscribe();
-        sub = null;
-      } else {
-        const subscription = await manager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: state.caps.webPushPublicKey!,
-        });
-        try {
-          await api('account/push', {
-            endpoint: subscription.endpoint,
-            ...subscription.toJSON().keys,
-            // New books and answers to requests. One switch covers both.
-            preference: 'all',
-          });
-          sub = subscription;
-        } catch (e) {
-          await subscription.unsubscribe();
-          throw e;
-        }
-      }
-      text();
-    });
   }
   function connect(selected = '') {
     const choices = [
@@ -249,7 +311,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       'Requests',
       back +
         `<form class="stack"><h2 class="heading">Ask for a title</h2><label>Title<input required maxlength="200"></label><button class="button">Ask for a title</button></form>
- <section>${items.map((r) => row(r.title + (owner ? ' · ' + r.requestedBy : ''), owner ? pick(levels, r.status, 'Status') : label(r.status))).join('')}</section>`,
+ <section>${items.map((r) => row(r.title + (canManageRequests ? ' · ' + r.requestedBy : ''), canManageRequests ? pick(levels, r.status, 'Status') : label(r.status))).join('')}</section>`,
     );
     bind(root, 'back', refresh);
     $('form', root).onsubmit = action(async () => {
@@ -258,10 +320,12 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     });
     root.querySelectorAll('select').forEach(
       (el, i) =>
-        (el.onchange = action(async () => {
-          await api('requests/' + items[i].id, { status: el.value }, 'PATCH');
-          await requests();
-        })),
+        (el.onchange = action(
+          current(async () => {
+            await api('requests/' + items[i].id, { status: el.value }, 'PATCH');
+            await requests();
+          }, requests),
+        )),
     );
   }
   // `seen` is the list being refreshed on its own. It is left alone once the owner has moved on.
@@ -274,15 +338,20 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     render(
       'Friends & invites',
       back +
-        `<form class="stack"><label>Friend’s name<input required maxlength="50"></label><button class="button">Create invite</button></form>
+        `<form class="stack" novalidate><label>Friend’s name<input required maxlength="50"></label><button class="button">Create invite</button></form>
  <div id="invites"></div><div id="friends"></div>`,
     );
     bind(root, 'back', refresh);
     $('form', root).onsubmit = action(
       current(async () => {
-        const result = await api<Link>('owner/invites', {
-          label: $<HTMLInputElement>('input', root).value.trim(),
-        });
+        const input = $<HTMLInputElement>('input', root),
+          name = input.value.trim();
+        if (!name) {
+          notice('Enter a name to create an invite.');
+          input.focus();
+          return;
+        }
+        const result = await api<Link>('owner/invites', { label: name });
         await people();
         linkDialog('Invite a friend', result, revisit);
       }),

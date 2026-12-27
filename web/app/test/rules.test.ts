@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   comparePages,
+  aheadBy,
+  alertState,
   furtherAhead,
   isStrip,
   memberRole,
   pageIndex,
   pagesLeft,
+  pictureFormat,
   response,
+  statedFormat,
   visualPage,
   type Reply,
 } from '../src/rules.ts';
@@ -190,6 +194,60 @@ test('a place further than where the book opens is offered once', () => {
   assert.deepEqual(offer(0, 0.011), at(0.011));
   assert.equal(offer(0.5, 0.2), undefined);
   assert.equal(furtherAhead({ resumeLocator: at(0.2) }), undefined);
+});
+test('a place further ahead is named by page, or by percentage on the same PDF page', () => {
+  const at = (index: number, fraction: number) => ({ canonical: 'p:' + index, fraction });
+  // One very tall page: 10% and 90% are screens apart.
+  assert.equal(aheadBy('pdf', at(0, 0.9), at(0, 0.1), 1), 'percent');
+  assert.equal(aheadBy('pdf', at(3, 0.5), at(3, 0.25), 5), 'percent');
+  assert.equal(aheadBy('pdf', at(0, 0.0625), at(0, 0), 1), 'percent');
+  assert.equal(aheadBy('pdf', at(0, 0.05), at(0, 0), 1), undefined, 'a twentieth is on screen');
+  assert.equal(aheadBy('pdf', at(0, 0.1), at(0, 0.9), 1), undefined);
+  assert.equal(aheadBy('pdf', at(4, 0.8), at(1, 0.2), 6), 'page');
+  assert.equal(aheadBy('pdf', at(1, 0.9), at(2, 0.2), 6), undefined, 'the page is already behind');
+  for (const format of ['manga', 'comic'] as const) {
+    assert.equal(aheadBy(format, at(1, 0.9), at(1, 0.1), 6), undefined, 'the same picture');
+    assert.equal(aheadBy(format, at(2, 0.4), at(1, 0.2), 6), 'page');
+    assert.equal(aheadBy(format, at(2, 0.4), at(1, 0.2), 6, 1), undefined, 'the other half of a spread');
+    assert.equal(aheadBy(format, at(3, 0.6), at(1, 0.2), 6, 1), 'page');
+  }
+  for (const format of ['epub', 'webtoon'] as const) {
+    assert.equal(aheadBy(format, at(0, 0.5), at(0, 0.25), 1), 'place');
+    assert.equal(aheadBy(format, at(0, 0.01), at(0, 0), 1), undefined, 'a hundredth is the same place');
+    assert.equal(aheadBy(format, at(5, 0.25), at(0, 0.5), 9), undefined);
+  }
+});
+test('alerts need a signed-in device, then a browser that can and may show them', () => {
+  assert.equal(alertState(null, true, 'granted', true), 'signed-out');
+  assert.equal(alertState(undefined, false, 'denied', false), 'signed-out');
+  assert.equal(alertState('d1', false, 'denied', true), 'unavailable');
+  assert.equal(alertState('d1', true, 'denied', true), 'blocked');
+  assert.equal(alertState('d1', true, 'granted', true), 'on');
+  assert.equal(alertState('d1', true, 'granted', false), 'off');
+  assert.equal(alertState('d1', true, 'default', false), 'off');
+});
+test('a file says whether it is manga', () => {
+  for (const yes of ['Yes', 'YesAndRightToLeft', ' yes\n']) assert.equal(statedFormat(yes), 'manga');
+  assert.equal(statedFormat('No'), 'comic');
+  for (const nothing of ['Unknown', '', null, undefined]) assert.equal(statedFormat(nothing), undefined);
+});
+test('pictures without a hint are what this person usually reads', () => {
+  const plain = (path: string, usual: 'manga' | 'comic' = 'comic') =>
+    pictureFormat(path, false, undefined, usual);
+  assert.equal(plain('Low Orbit 01.cbz'), 'comic');
+  assert.equal(plain('Low Orbit 01.cbz', 'manga'), 'manga');
+  for (const path of ['Cat (Manga).cbz', 'manga/Cat.cbz', 'cat_mangas_1.cbz', 'MANGA'])
+    assert.equal(plain(path), 'manga', path);
+  for (const path of ['Laundry [webtoon].cbz', 'Webtoons/Laundry.cbz', 'manhwa-3.cbz'])
+    assert.equal(plain(path), 'webtoon', path);
+  for (const path of ['Mangalore.cbz', 'Shemanga.cbz', 'Comic Girls.cbz']) {
+    assert.equal(plain(path), 'comic', path);
+    assert.equal(plain(path, 'manga'), 'manga', path);
+  }
+  // The pages count before what the file states, and that before its name.
+  assert.equal(pictureFormat('a manga.cbz', true, 'manga', 'manga'), 'webtoon');
+  assert.equal(pictureFormat('a manga.cbz', false, 'comic', 'manga'), 'comic');
+  assert.equal(pictureFormat('a webtoon.cbz', false, 'manga', 'comic'), 'manga');
 });
 test('each role has the powers the shared contract gives it', () => {
   assert.deepEqual((['owner', 'admin', 'friend'] as const).map(memberRole), [

@@ -90,6 +90,8 @@ export async function friendWalk({ temp, bin, server, check }) {
     const owner = await register(ownerLink, 'Test Owner');
     await owner.getByText('Devices', { exact: true }).click();
     await owner.getByText('Friends & invites').click();
+    await owner.getByText('Create invite').click();
+    await owner.getByText('Enter a name to create an invite.').waitFor();
     await owner.locator('form input').fill('Test Friend');
     const invite = owner.waitForResponse((r) => r.url().endsWith('/api/owner/invites') && r.status() === 201);
     await owner.getByText('Create invite').click();
@@ -126,12 +128,25 @@ export async function friendWalk({ temp, bin, server, check }) {
     await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await owner.getByText('Renamed Friend', { exact: true }).waitFor();
     await friend.locator('nav').getByText('Reading', { exact: true }).click();
+    // Opening a file here is private, and says so.
+    await friend
+      .getByText(
+        'Books you open from this device stay private here. They are never uploaded to the shared library.',
+        { exact: true },
+      )
+      .waitFor();
+    await friend.getByText('Open on this device', { exact: true }).waitFor();
+    assert.equal(await friend.getByText('Add files').count(), 0);
+    await check(friend);
+    const sent = [];
+    friend.on('request', (r) => r.method() !== 'GET' && sent.push(new URL(r.url()).pathname));
     await friend.locator('input[type=file]').first().setInputFiles('dist/assets/demo/low-orbit.cbz');
     await friend.locator('.paged').waitFor();
     await friend.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     await friend.waitForFunction(
       async () => (await caches.keys()).length > 0 && (await indexedDB.databases()).length > 0,
     );
+    assert.deepEqual(sent, [], 'nothing about the file leaves this device');
     await owner.getByText('Friends & invites').first().waitFor();
     await owner.locator('[data-key=back]').click();
     await owner.getByText('Friends & invites').click();
@@ -193,7 +208,7 @@ export async function friendWalk({ temp, bin, server, check }) {
     await friend.locator('dialog button').first().click();
     await friend.getByText('Cancel invite').waitFor();
     // Not focused, so the list does not refresh on its own before the click.
-    await register(link, 'Third Reader');
+    const reader = await register(link, 'Third Reader');
     let refused = refusal();
     await friend.getByText('Cancel invite').click();
     await refused;
@@ -202,6 +217,81 @@ export async function friendWalk({ temp, bin, server, check }) {
     assert.equal(await friend.getByText('Cancel invite').count(), 0);
     await check(friend);
     await intact();
+
+    // A friend asks for a book. The owner and whoever helps out see who asked, and answer.
+    const status = async (p) =>
+      (await p.evaluate(async () => (await (await fetch('/api/requests')).json()).requests)).find(
+        (r) => r.title === 'A Long Voyage',
+      );
+    const requests = async (p) => {
+      await p.locator('nav').getByText('Devices', { exact: true }).click();
+      await p.getByRole('button', { name: 'Requests', exact: true }).click();
+      await p.getByText('Ask for a title').first().waitFor();
+    };
+    const line = (p) => p.locator('.setting').filter({ hasText: 'A Long Voyage' });
+    const answer = async (p, value) => {
+      await line(p).getByText('A Long Voyage · Third Reader', { exact: true }).waitFor();
+      const changed = p.waitForResponse((r) => r.request().method() === 'PATCH');
+      await line(p).getByLabel('Status').selectOption(value);
+      const code = (await changed).status();
+      if (code === 200)
+        await p.waitForFunction((v) => document.querySelector('option[selected]')?.value === v, value);
+      return code;
+    };
+    await requests(reader);
+    await reader.locator('form input').fill('A Long Voyage');
+    await reader.getByRole('button', { name: 'Ask for a title' }).click();
+    await line(reader)
+      .filter({ hasText: /pending$/ })
+      .waitFor();
+    assert.equal(await reader.locator('select').count(), 0);
+    assert.doesNotMatch(await line(reader).textContent(), /Third Reader/);
+    const { id } = await status(reader);
+    const patch = await reader.evaluate(
+      async (id) =>
+        (
+          await fetch('/api/requests/' + id, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{"status":"approved"}',
+          })
+        ).status,
+      id,
+    );
+    assert.equal(patch, 403);
+    assert.equal((await status(reader)).status, 'pending');
+    await requests(friend);
+    assert.equal(await answer(friend, 'approved'), 200);
+    assert.equal((await status(friend)).status, 'approved');
+    await check(friend);
+    await requests(owner);
+    assert.equal(await line(owner).getByLabel('Status').inputValue(), 'approved');
+    assert.equal(await answer(owner, 'fulfilled'), 200);
+    assert.equal((await status(reader)).status, 'fulfilled');
+    await requests(reader);
+    await line(reader)
+      .filter({ hasText: /fulfilled$/ })
+      .waitFor();
+    // The role goes away while the requests are open.
+    await owner.locator('[data-key=back]').click();
+    await owner.getByText('Friends & invites').click();
+    await promote('Remove admin rights');
+    assert.equal(await answer(friend, 'declined'), 403);
+    await friend.getByText('What you can manage here has changed.').waitFor();
+    await requests(friend);
+    assert.equal(await friend.locator('select').count(), 0);
+    assert.equal((await status(owner)).status, 'fulfilled');
+    await intact();
+    console.log('Requests PASS: owner and admin see who asked and answer, a friend cannot');
+
+    // This browser refuses notifications, and says so before and after a tap.
+    await friend.locator('nav').getByText('Devices', { exact: true }).click();
+    await friend.getByText('Notifications are blocked in this browser.', { exact: true }).waitFor();
+    await friend.getByText('Turn on notifications', { exact: true }).click();
+    await friend.getByText(/Allow them in browser settings to turn alerts on\.$/).waitFor();
+    await check(friend);
+    await promote('Make admin');
+    await manage();
 
     // The owner takes the role back while the list is open. First something is clicked there.
     await promote('Remove admin rights');

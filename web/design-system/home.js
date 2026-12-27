@@ -38,7 +38,7 @@ const filters = `<div class="filters" role="group" aria-label="Show">${[['all', 
 const search = `<label class="search">${icon('search')}<span class="sr">Search your library</span><input type="search" placeholder="Title or author" autocomplete="off"></label>`
 
 if (empty) {
-  $('#view').innerHTML = `${masthead}<section class="empty"><h1 class="display">Your shelf is empty</h1><p style="margin-top:12px">Add EPUB, PDF or CBZ files from this device.</p><label class="button">${icon('file')}Add files<input class="sr" type="file" multiple accept=".epub,.pdf,.cbz"></label></section>`
+  $('#view').innerHTML = `${masthead}<section class="empty"><h1 class="display">Your shelf is empty</h1><p style="margin-top:12px">Add EPUB, PDF or CBZ files from this device.</p><label class="button">${icon('file')}Open on this device<input class="sr" type="file" multiple accept=".epub,.pdf,.cbz"></label></section>`
 } else {
   $('#view').innerHTML = library
     ? `${masthead}<div class="shelf-head"><h1 class="display">Library</h1>${search}${filters}</div><div id="shelf"></div>`

@@ -64,6 +64,9 @@ export class WebGl2Backend implements Backend<GlImage> {
       alpha: false,
       antialias: false,
       depth: false,
+      // A turn or a new size is drawn once, and then nothing moves. Without this WebKit goes on showing
+      // the buffer from before that frame, or an empty one after a resize.
+      preserveDrawingBuffer: true,
       powerPreference: 'low-power',
       failIfMajorPerformanceCaveat: !forced,
     });

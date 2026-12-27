@@ -2,17 +2,20 @@
 // state and browser profile, so they run side by side.
 // Usage: node e2e/repairs.mjs [pattern matched against "browser walk"]
 import { bin, bookPath, books, build, fill, serve, stop } from './harness.mjs';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { createECDH, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import sharp from 'sharp';
 
 const temp = mkdtempSync(join(tmpdir(), 'rw-repairs-'));
 const [MANGA, WEBTOON, COMIC, EPUB, PDF] = books;
+const TALL = 'One Tall Page';
 const desktop = { viewport: { width: 1280, height: 820 } },
   phone = { viewport: { width: 390, height: 844 }, hasTouch: true },
   tablet = { viewport: { width: 820, height: 1180 }, hasTouch: true };
@@ -80,8 +83,8 @@ async function catchUp(p) {
   await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await pulled;
 }
-async function until(read, done, what) {
-  for (let i = 0; i < 150; i++) {
+async function until(read, done, what, seconds = 15) {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end;) {
     const value = await read();
     if (done(value)) return value;
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -215,8 +218,117 @@ async function statically(fn) {
   }
 }
 
+// --- What is really on the screen --------------------------------------------
+
+/** The middle of the screen, small enough to compare. Controls and chips stay outside it. */
+async function picture(p) {
+  const { width, height } = p.viewportSize();
+  const clip = { x: width * 0.1, y: height * 0.2, width: width * 0.8, height: height * 0.55 };
+  const shot = await p.screenshot({ clip });
+  return sharp(shot).removeAlpha().resize(48, 48, { fit: 'fill' }).raw().toBuffer();
+}
+/** The mean difference per channel, from 0 to 255. */
+const apartBy = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
+async function shows(p, wanted, what) {
+  let last;
+  await until(
+    async () => apartBy((last = await picture(p)), wanted),
+    (far) => far < 4,
+    what,
+    // A first picture takes seconds on a busy machine. A stale one never goes away.
+    45,
+  ).catch(async (e) => {
+    const [far, white, black] = [wanted, WHITE, Buffer.alloc(WHITE.length)].map((b) =>
+      Math.round(apartBy(last, b)),
+    );
+    const shot = join(process.env.READWAN_E2E_LOG_DIR ?? tmpdir(), what.replaceAll(/\W+/g, '-') + '.png');
+    await p.screenshot({ path: shot }).catch(() => {});
+    throw Error(`${e.message}: ${far} away, ${white} from white, ${black} from black, ${shot}`);
+  });
+}
+const sizes = [
+  { viewport: { width: 390, height: 844 }, hasTouch: true },
+  { viewport: { width: 768, height: 1024 }, hasTouch: true },
+  { viewport: { width: 1280, height: 820 } },
+];
+const turned = ({ width, height }) => ({ width: height, height: width });
+const WHITE = Buffer.alloc(48 * 48 * 3, 255);
+/** Forward and back, as a tap at the side of the screen. */
+const sides = (title, { width, height }) => {
+  const [left, right] = [
+    [40, height / 2],
+    [width - 40, height / 2],
+  ];
+  return title === MANGA ? { next: left, prev: right } : { next: right, prev: left };
+};
+const onPage = (p, index) => p.locator(`#stage[data-ready][data-page="${index}"]`).waitFor();
+/** Like `Promise.all`, but nothing is still running when it fails, so everything can be closed. */
+async function together(jobs) {
+  const failed = (await Promise.allSettled(jobs)).find((job) => job.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+/**
+ * Every size of screen, in an ordinary and a private window, with a server and with the samples.
+ * `look` runs first in a window without WebGL, where each frame is plain 2D drawing. What that
+ * shows is what the others have to show.
+ */
+async function everyScreen({ start, context, browser }, look) {
+  // Headless Chromium has no WebGL to go wrong. It would compare 2D drawing with itself.
+  if (browser !== webkit) return;
+  const name = randomUUID();
+  await together(
+    sizes.map(async (device) => {
+      const { width } = device.viewport;
+      const wanted = {};
+      const visit = async (kind, temporary = false) => {
+        // Each has a server of its own, so nobody moves another's place in a book.
+        const data = join(temp, name + width + kind);
+        cpSync(join(temp, 'data'), data, { recursive: true });
+        const url = await start({ data });
+        const p = await context(device, { temporary });
+        const plain = kind === 'plain';
+        if (plain)
+          await p.addInitScript(() => {
+            const { getContext } = HTMLCanvasElement.prototype;
+            HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+              return type === '2d' ? getContext.call(this, type, ...rest) : null;
+            };
+          });
+        for (const from of ['/', '/?demo=1'])
+          for (const title of [MANGA, COMIC]) {
+            await p.setViewportSize(device.viewport);
+            await shelf(p, url + from);
+            await open(p, title);
+            const gl = await p.locator('canvas.paged').evaluate((el) => !!el.getContext('webgl2'));
+            assert.equal(gl, !plain, 'the drawing this is about');
+            const what = [width, kind, from, title].join(' ');
+            await look(p, device, title, what, (wanted[from + title] ??= {}), plain);
+          }
+        await p.context().close();
+      };
+      await visit('plain');
+      await together([visit('ordinary'), visit('private', true)]);
+    }),
+  );
+}
+/** Remember a picture from the plain window, or wait for it in another. */
+async function match(p, wanted, key, plain, what, different = WHITE) {
+  if (!plain) return shows(p, wanted[key], `${what} to show ${key}`);
+  await until(
+    () => picture(p),
+    (now) => apartBy(now, different) > 12 && apartBy(now, WHITE) > 12,
+    `${what} to draw ${key}`,
+    45,
+  );
+  wanted[key] = await steady(() => picture(p));
+}
+
 /** Two devices read one book while one of them is away. */
-async function apart(title, { start, context }) {
+async function apart(
+  title,
+  { start, context },
+  { marks: [middle, early, late] = [0.5, 0.2, 0.95], words } = {},
+) {
   const answers = {};
   const direct = await start(),
     url = await start.through(direct, answers);
@@ -244,7 +356,7 @@ async function apart(title, { start, context }) {
     await back(p);
   };
   const chip = (p) => p.locator('#ahead:visible');
-  const words = title === EPUB ? /^Further ahead · \d+%Jump$/ : /^Further ahead · Page [34]Jump$/;
+  words ??= title === EPUB ? /^Further ahead · \d+%Jump$/ : /^Further ahead · Page [34]Jump$/;
 
   await shelf(a, direct);
   const { editionId } = await a.evaluate(async (title) => {
@@ -259,12 +371,12 @@ async function apart(title, { start, context }) {
 
   // A reads on and turns back, while B is on a train.
   answers.down = 502;
-  const x = await goTo(a, 0.5);
+  const x = await goTo(a, middle);
   await until(place, (row) => row?.resumeLocator.fraction === x, 'the reading on A to sync');
-  const chosen = await goTo(a, 0.2);
+  const chosen = await goTo(a, early);
   await until(place, (row) => row.resumeLocator.fraction === chosen, 'the place A chose to sync');
   assert.equal(await chip(a).count(), 0, 'nobody is told about a page they just left');
-  const y = await goTo(b, 0.95);
+  const y = await goTo(b, late);
   assert(y > x + 0.05, `${y} is not further than ${x}`);
   await b.waitForTimeout(400);
 
@@ -319,7 +431,10 @@ async function apart(title, { start, context }) {
   // A page is a different fraction of a PDF on another shape of screen.
   await until(
     () => stage(a),
-    (s) => (title === PDF ? kept.resumeLocator.canonical === 'p:' + s.page : Math.abs(s.fraction - y) < 0.2),
+    (s) =>
+      title === PDF
+        ? kept.resumeLocator.canonical === 'p:' + s.page
+        : Math.abs(s.fraction - y) < (title === TALL ? 0.02 : 0.2),
     'A to open where B jumped to',
   );
   await steady(() => at(a));
@@ -724,6 +839,221 @@ const walks = {
 
   'further ahead in a book': (tools) => apart(EPUB, tools),
   'further ahead in a PDF': (tools) => apart(PDF, tools),
+  async 'further ahead on one tall PDF page'({ start, context, browser }) {
+    const library = join(temp, browser.name() + '-tall-library'),
+      data = join(temp, browser.name() + '-tall-data');
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([600, 9000]);
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let y = 60; y < 9000; y += 60) page.drawText(`${y} of 9000`, { x: 60, y: 9000 - y, size: 24, font });
+    mkdirSync(join(library, 'Books'), { recursive: true });
+    writeFileSync(join(library, 'Books', TALL + '.pdf'), await doc.save());
+    await fill(library, data);
+    const own = Object.assign(() => start({ library, data }), { through: start.through });
+    await apart(
+      TALL,
+      { start: own, context },
+      { marks: [0.45, 0.1, 0.9], words: /^Further ahead · 90%Jump$/ },
+    );
+  },
+
+  'comic pages after a turn': (tools) =>
+    everyScreen(tools, async (p, device, title, what, wanted, plain) => {
+      const { next, prev } = sides(title, device.viewport);
+      const touch = !!device.hasTouch;
+      const label = () => p.locator('.scrub-label span').first().textContent();
+      await onPage(p, 0);
+      await match(p, wanted, 'p. 1', plain, what);
+      await press(p, ...next, touch);
+      await onPage(p, 1);
+      assert.equal(await label(), 'p. 2');
+      await match(p, wanted, 'p. 2', plain, what, wanted['p. 1']);
+      assert(apartBy(wanted['p. 1'], wanted['p. 2']) > 12, 'the pages look different');
+      await press(p, ...prev, touch);
+      await onPage(p, 0);
+      assert.equal(await label(), 'p. 1');
+      await shows(p, wanted['p. 1'], what + ' to show p. 1 again');
+      await back(p, touch);
+    }),
+  async 'pictures drawn late'({ start, context, browser }) {
+    // WebKit once drew the second page into the memory of the first, before the first was shown.
+    const url = await start();
+    for (const title of [MANGA, COMIC]) {
+      const p = await context(phone);
+      await p.addInitScript(() => {
+        const { getContext } = HTMLCanvasElement.prototype;
+        HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+          return type === '2d' ? getContext.call(this, type, ...rest) : null;
+        };
+        // A busy device: both pages have arrived by the time there is a frame to draw.
+        const frame = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (draw) => frame(() => setTimeout(() => frame(draw), 2500));
+      });
+      await shelf(p, url);
+      await open(p, title);
+      await onPage(p, 0);
+      const drawn = () =>
+        until(
+          () => picture(p),
+          (now) => apartBy(now, WHITE) > 12 && apartBy(now, Buffer.alloc(WHITE.length)) > 12,
+          'a page to be drawn',
+          45,
+        );
+      const shown = [await drawn()];
+      await press(p, ...sides(title, phone.viewport).next, true);
+      await onPage(p, 1);
+      shown.push(
+        await until(
+          () => picture(p),
+          (now) => apartBy(now, shown[0]) > 12,
+          'the next page to be drawn',
+          45,
+        ),
+      );
+      // The files themselves, in the same place on the same screen.
+      for (const [index, now] of shown.entries()) {
+        await p.evaluate(
+          async ({ title, index }) => {
+            const { items } = await (await fetch('/api/library')).json();
+            const { editionId } = items.find((item) => item.title === title);
+            const img = new Image();
+            img.src = `/api/editions/${editionId}/pages/${index}`;
+            img.style = 'position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#fff';
+            await img.decode();
+            document.body.replaceChildren(img);
+          },
+          { title, index },
+        );
+        const wanted = await steady(() => picture(p));
+        const far = apartBy(now, wanted);
+        assert(far < 12, `${browser.name()} ${title} page ${index + 1} is ${Math.round(far)} from its file`);
+      }
+    }
+  },
+  'comic after rotating': (tools) =>
+    everyScreen(tools, async (p, device, title, what, wanted, plain) => {
+      await onPage(p, 0);
+      await match(p, wanted, 'upright', plain, what);
+      await p.setViewportSize(turned(device.viewport));
+      await match(p, wanted, 'on its side', plain, what, wanted.upright);
+      await p.setViewportSize(device.viewport);
+      await shows(p, wanted.upright, what + ' to show the page upright again');
+      assert(apartBy(await picture(p), Buffer.alloc(WHITE.length)) > 12, 'not black');
+    }),
+
+  async 'notifications without a password'({ start, context }) {
+    const p = await context(phone);
+    await shelf(p, await start({ args: ['--vapid-public-key', 'auto'] }));
+    await p.locator('nav').getByText('Devices', { exact: true }).click();
+    await p.locator('#devices .setting, #devices .quiet').first().waitFor();
+    assert.equal(await p.evaluate(async () => (await (await fetch('/api/account')).json()).device_id), null);
+    assert.equal(
+      await p.locator('#alerts p').textContent(),
+      'Set a password and sign in to turn on notifications on this device.',
+    );
+    assert.equal(await p.locator('#alerts button').count(), 0);
+  },
+
+  async notifications({ start, context, browser }) {
+    const password = randomUUID();
+    const url = await start({ password, args: ['--vapid-public-key', 'auto'] });
+    const visit = async (prepare = async () => {}) => {
+      const p = await context(phone);
+      await prepare(p);
+      await p.goto(url);
+      await p.locator('#password').fill(password);
+      await p.locator('form button').click();
+      await p.locator('.shelf').waitFor();
+      await p.locator('nav').getByText('Devices', { exact: true }).click();
+      await p.locator('#alerts p').waitFor();
+      return p;
+    };
+    const words = (p, text) => p.locator('#alerts p').getByText(text, { exact: true }).waitFor();
+    const tap = (p, name) => p.locator('#alerts').getByRole('button', { name, exact: true }).tap();
+    // Headless Chromium grants this and goes on calling it denied.
+    const allow = async (p) => {
+      await p.context().grantPermissions(['notifications'], { origin: url });
+      await p.addInitScript(() =>
+        Object.defineProperty(Notification, 'permission', { get: () => 'granted' }),
+      );
+    };
+    const MISSING = 'Notifications are not available in this browser.';
+
+    const without = await visit((p) => p.addInitScript(() => delete window.PushManager));
+    await words(without, MISSING);
+    assert.equal(await without.locator('#alerts button').count(), 0);
+    // Playwright's WebKit has no push service to go on with.
+    if (browser === webkit) return;
+
+    const denied = await visit();
+    assert.equal(await denied.evaluate(() => Notification.permission), 'denied');
+    await words(denied, 'Notifications are blocked in this browser.');
+    const before = await denied.locator('body').innerText();
+    await tap(denied, 'Turn on notifications');
+    await words(
+      denied,
+      'Notifications are blocked in this browser. Allow them in browser settings to turn alerts on.',
+    );
+    assert.notEqual(await denied.locator('body').innerText(), before);
+
+    // The person closes the question without an answer.
+    const undecided = await visit((p) =>
+      p.addInitScript(() => {
+        Object.defineProperty(Notification, 'permission', { get: () => 'default' });
+        Notification.requestPermission = async () => 'default';
+      }),
+    );
+    await words(undecided, 'Notifications are off.');
+    await tap(undecided, 'Turn on notifications');
+    await words(undecided, 'Notifications are still off. Choose Allow when your browser asks.');
+
+    // The browser allows them, and then its worker or its push service does not answer.
+    for (const broken of ['register', 'subscribe']) {
+      const p = await visit(async (p) => {
+        await allow(p);
+        await p.addInitScript((broken) => {
+          const on = broken === 'register' ? ServiceWorkerContainer : PushManager;
+          on.prototype[broken] = () => Promise.reject(new DOMException('No', 'AbortError'));
+        }, broken);
+      });
+      await words(p, 'Notifications are off.');
+      await tap(p, 'Turn on notifications');
+      await words(p, MISSING);
+      assert.equal(await p.locator('#alerts button').textContent(), 'Turn on notifications');
+    }
+
+    // A test browser has no push service, so the address is made up. The server is real.
+    const keys = createECDH('prime256v1');
+    keys.generateKeys();
+    const p = await visit(async (p) => {
+      await allow(p);
+      await p.addInitScript(
+        (json) => {
+          PushManager.prototype.subscribe = async () => ({
+            endpoint: json.endpoint,
+            toJSON: () => json,
+            unsubscribe: async () => true,
+          });
+        },
+        {
+          endpoint: 'https://fcm.googleapis.com/fcm/send/' + randomUUID(),
+          keys: { p256dh: keys.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') },
+        },
+      );
+    });
+    for (const [button, method, now] of [
+      ['Turn on notifications', 'POST', 'Notifications are on.'],
+      ['Turn off notifications', 'DELETE', 'Notifications are off.'],
+    ]) {
+      const answer = p.waitForResponse(
+        (r) => r.url().endsWith('/api/account/push') && r.request().method() === method,
+      );
+      await tap(p, button);
+      assert.equal((await answer).status(), 204);
+      await words(p, now);
+    }
+    await p.getByRole('button', { name: 'Turn on notifications', exact: true }).waitFor();
+  },
 
   async 'note conflicts'({ start, context }) {
     const url = await start();
@@ -990,6 +1320,84 @@ const walks = {
     await p.locator('.shelf').waitFor();
   },
 
+  async 'comic files on this device'({ context }) {
+    await statically(async (url) => {
+      const p = await context(phone);
+      await p.goto(url);
+      const chip = (way) => p.getByText(`Reading ${way} · Change`, { exact: true });
+      const [LEFT, RIGHT] = ['left to right', 'right to left'];
+      const tab = (name) => p.locator('nav').getByText(name, { exact: true }).click();
+      /** Which of the two filters lists a title. */
+      const filed = async (title) => {
+        const found = [];
+        await tab('Library');
+        for (const name of ['Manga', 'Comics']) {
+          await p.locator('.filters').getByText(name, { exact: true }).click();
+          if (await p.locator('.shelf strong').getByText(title, { exact: true }).count()) found.push(name);
+        }
+        await p.locator('.filters').getByText('All', { exact: true }).click();
+        return found.join();
+      };
+      // Pages of an ordinary shape. Each height makes a different file.
+      let height = 560;
+      const added = async (title, way, shelf, info) => {
+        height += 4;
+        const file = await strip([height, height, height], title + '.cbz', info);
+        await add(p, file, () => chip(way).waitFor());
+        await back(p, true);
+        assert.equal(await filed(title), shelf, title);
+      };
+
+      await p.getByText('Books you open from this device stay on it.', { exact: true }).waitFor();
+      assert.equal(await p.locator('label:has(input[type=file])').textContent(), 'Open on this device');
+      await added('Plain', LEFT, 'Comics');
+      await added('Plain (Manga)', RIGHT, 'Manga');
+      await added('Stated', RIGHT, 'Manga', 'YesAndRightToLeft');
+
+      // Changing the direction moves the book to the other shelf, and both survive a reload.
+      for (const [from, to, shelf] of [
+        [LEFT, RIGHT, 'Manga'],
+        [RIGHT, LEFT, 'Comics'],
+        [LEFT, RIGHT, 'Manga'],
+      ]) {
+        await open(p, 'Plain');
+        await chip(from).tap();
+        await chip(to).waitFor();
+        assert.equal(await p.locator('.scrub input').getAttribute('dir'), to === RIGHT ? 'rtl' : 'ltr');
+        // The left side goes on in manga and back in a comic.
+        await press(p, 40, middle(p)[1], true);
+        if (to === RIGHT) await onPage(p, 1);
+        else await onPage(p, 0);
+        await press(p, 350, middle(p)[1], true);
+        if (to === RIGHT) await onPage(p, 0);
+        else {
+          await onPage(p, 1);
+          await press(p, 40, middle(p)[1], true);
+          await onPage(p, 0);
+        }
+        await back(p, true);
+        assert.equal(await filed('Plain'), shelf);
+        await p.reload();
+        await p.locator('.shelf').waitFor();
+        assert.equal(await filed('Plain'), shelf, 'after a reload');
+      }
+
+      // Someone who mostly reads manga says so once. A file that states what it is still wins.
+      await tab('Settings');
+      const usual = p.getByLabel('Default for new comic files');
+      assert.equal(await usual.inputValue(), 'comic');
+      await usual.selectOption({ label: 'Manga (right to left)' });
+      await p.reload();
+      await p.locator('.shelf').waitFor();
+      await tab('Settings');
+      assert.equal(await usual.inputValue(), 'manga');
+      await tab('Library');
+      await added('Next', RIGHT, 'Manga');
+      await added('Western', LEFT, 'Comics', 'No');
+      assert.equal(await filed('Plain'), 'Manga');
+    });
+  },
+
   async 'pdf place'({ start, context }) {
     const url = await start();
     for (const device of [phone, desktop]) {
@@ -1164,6 +1572,7 @@ const walks = {
     const mark = await p.locator('.masthead .wordmark').boundingBox(),
       stamp = await p.locator('.stamp').boundingBox();
     assert(stamp.x - mark.x - mark.width >= 12, 'space between the name and the Offline label');
+    assert(mark.height < 45 && stamp.height < 45, 'each on one line, beside a long button');
   },
 };
 
@@ -1195,8 +1604,7 @@ async function between(url, answers, proxies) {
   return 'http://127.0.0.1:' + proxy.address().port;
 }
 
-async function strip(heights) {
-  const { default: sharp } = await import('sharp');
+async function strip(heights, name = 'Parts.cbz', info = '') {
   const { zipSync } = await import('fflate');
   const pages = {};
   for (const [i, height] of heights.entries())
@@ -1205,8 +1613,9 @@ async function strip(heights) {
     })
       .jpeg()
       .toBuffer();
+  if (info) pages['ComicInfo.xml'] = Buffer.from(`<ComicInfo><Manga>${info}</Manga></ComicInfo>`);
   return {
-    name: 'Parts.cbz',
+    name,
     mimeType: 'application/zip',
     buffer: Buffer.from(zipSync(pages, { level: 0 })),
   };

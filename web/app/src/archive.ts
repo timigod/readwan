@@ -1,9 +1,9 @@
 import { BlobReader, ZipReader, configure, type FileEntry } from '@zip.js/zip.js';
 import { findArchiveProblem } from '../../spikes/literary/src/archive-limits.ts';
-import { comparePages } from './rules';
+import { comparePages, statedFormat } from './rules';
 configure({ useWebWorkers: false });
 
-export async function pageFiles(blob: Blob) {
+async function entriesOf(blob: Blob) {
   const zip = new ZipReader(new BlobReader(blob));
   const entries = await zip.getEntries();
   if (
@@ -12,13 +12,23 @@ export async function pageFiles(blob: Blob) {
     )
   )
     throw Error();
-  const pages = entries
-    .filter(
-      (e): e is FileEntry =>
-        !e.directory &&
-        /\.(png|jpe?g|webp)$/i.test(e.filename) &&
-        !e.filename.split('/').some((part) => part.startsWith('.') || part === '__MACOSX'),
-    )
+  return entries.filter(
+    (e): e is FileEntry =>
+      !e.directory && !e.filename.split('/').some((part) => part.startsWith('.') || part === '__MACOSX'),
+  );
+}
+/** Whether the file itself says it is manga. Reads the same line the server reads. */
+export async function statedIn(blob: Blob) {
+  const info = (await entriesOf(blob)).find((e) => /(^|\/)comicinfo\.xml$/i.test(e.filename));
+  if (!info || info.uncompressedSize > 1 << 20) return;
+  const text = new TextDecoder().decode(await readPage(info));
+  if (text.includes('<!DOCTYPE')) return;
+  const root = new DOMParser().parseFromString(text, 'text/xml').documentElement;
+  return statedFormat([...root.children].find((el) => el.tagName === 'Manga')?.textContent);
+}
+export async function pageFiles(blob: Blob) {
+  const pages = (await entriesOf(blob))
+    .filter((e) => /\.(png|jpe?g|webp)$/i.test(e.filename))
     .sort((a, b) => comparePages(a.filename, b.filename));
   if (!pages.length) throw Error();
   return pages;

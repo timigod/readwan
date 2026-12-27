@@ -213,6 +213,71 @@ async function account(p) {
 }
 
 const walks = {
+  async savedDictionary({ p, server, context }) {
+    const downloads = [];
+    p.on('request', (r) => {
+      if (r.url().endsWith('/en-wordnet-3.0.tsv.gz')) downloads.push(r);
+    });
+    await signIn(p, server.url);
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await open(p, 'Moby-Dick');
+    await controls(p);
+    await p.locator('.hud .title').click();
+    assert.equal(downloads.length, 0);
+    await p.getByText('Save offline', { exact: true }).click();
+    await p.getByText('Saved on this device.', { exact: true }).waitFor();
+    assert.equal(downloads.length, 1);
+    p.offline = true;
+    await stop(server.child);
+    if (context.browser().browserType() === chromium) await context.setOffline(true);
+    await p.reload();
+    await open(p, 'Moby-Dick');
+    await reach(p, 'Already');
+    await pop(p).getByText(/Prior to a specified or implied time/i).waitFor();
+    assert.equal(downloads.length, 1);
+  },
+
+  async retryDictionary({ p, server }) {
+    // A failed dictionary download must leave the PDF saved. The next online visit repairs it.
+    await signIn(p, server.url);
+    await open(p, PDF);
+    await p.evaluate(() => {
+      const fetch = window.fetch;
+      window.fetch = (input, init) => {
+        if (String(input).endsWith('/en-wordnet-3.0.tsv.gz')) {
+          window.triedDictionary = true;
+          return Promise.resolve(new Response('incomplete'));
+        }
+        return fetch(input, init);
+      };
+    });
+    await controls(p);
+    await p.locator('.hud .title').click();
+    await p.getByText('Save offline', { exact: true }).click();
+    await p.getByText('Saved on this device.', { exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => window.triedDictionary), true);
+    const download = p.waitForResponse('**/en-wordnet-3.0.tsv.gz');
+    await p.reload();
+    const response = await download;
+    assert.equal(response.status(), 200);
+    await response.finished();
+    await open(p, 'Moby-Dick');
+    p.offline = true;
+    await stop(server.child);
+    await reach(p, 'Already');
+    await pop(p).getByText(/Prior to a specified or implied time/i).waitFor();
+  },
+
+  async missingDictionary({ p, server }) {
+    await signIn(p, server.url);
+    await open(p, 'Moby-Dick');
+    p.offline = true;
+    await stop(server.child);
+    await reach(p, 'Already');
+    await pop(p).getByText('Connect once to save the dictionary on this device.', { exact: true }).waitFor();
+    assert.doesNotMatch(await pop(p).innerText(), /Not in the dictionary/);
+  },
+
   // A fresh document loses all JS references. The worker supplies the shell and the book,
   // but only the reader's private store can supply a definition once the server has stopped.
   async dictionary({ p, server, context }) {
@@ -442,6 +507,20 @@ const walks = {
       'the second tag',
     );
     await answered(p);
+
+    // A refusal restores the limit even if the preceding turn allowed the ending.
+    const question = "Please don't tell me the ending. Why does he go to sea?";
+    const sent = answer(p, 'companion/ask', 'POST');
+    await ask(p, question);
+    const request = (await sent).request().postDataJSON();
+    assert.equal(request.question, question);
+    assert.equal(request.scope, 'through_here');
+    assert(!('later' in request));
+    await answered(p);
+    assert.equal(up.asked.at(-1).question, question);
+    assert(!('later' in up.asked.at(-1)));
+    assert(!JSON.stringify(up.asked.at(-1)).includes(ENDING));
+    assert.match(await p.locator('.limit').innerText(), /^No spoilers past/);
     await p.keyboard.press('Escape');
     await slip(p).waitFor({ state: 'hidden' });
 
@@ -1219,7 +1298,7 @@ async function run(browser, width, name) {
       ...(name === 'asking' && { serviceWorkers: 'block' }),
     };
     let context;
-    if (name === 'dictionary') {
+    if (['dictionary', 'savedDictionary', 'retryDictionary'].includes(name)) {
       context = launched = await browser.launchPersistentContext(join(data, 'profile'), options);
     } else {
       launched = await browser.launch();
@@ -1277,6 +1356,9 @@ const parts = [chromium, webkit].flatMap((browser) => [
   ),
   [browser, 390, 'without'],
   [browser, 768, 'dictionary'],
+  [browser, 768, 'savedDictionary'],
+  [browser, 768, 'missingDictionary'],
+  [browser, 768, 'retryDictionary'],
 ]);
 const wanted = new RegExp(process.argv[2] ?? '');
 try {

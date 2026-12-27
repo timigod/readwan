@@ -363,8 +363,10 @@ pub(super) async fn details(
     result["seriesVolume"] = json!(record.series_volume);
     let mut editions = Vec::new();
     let mut numbered = std::collections::HashSet::new();
-    let unit = record.unit_kind.unwrap_or_else(|| work.format_family.default_unit());
-    for edition in service.store.editions(&work.id).await? {
+    let stored = service.store.editions(&work.id).await?;
+    let unit = work.series_unit(stored.iter().map(|e| e.holds.span.kind()));
+    result["unitKind"] = json!(unit);
+    for edition in stored {
         let span = edition.holds.span;
         if span.kind() == unit && span.start() == span.end() && span.start().fract() == 0. {
             numbered.insert(span.start() as u32);

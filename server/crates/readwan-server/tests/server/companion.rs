@@ -333,6 +333,34 @@ async fn private_defaults_stay_separate_and_only_shared_questions_are_counted() 
 }
 
 #[tokio::test]
+async fn reader_contract_limits_later_text_and_history_before_dispatch() {
+    let (url, log) = mock().await;
+    let app = Instance::local(&[]).await;
+    let config = json!({"provider":"local","baseUrl":url});
+    assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
+    let cases: std::collections::BTreeMap<&str, Vec<&str>> =
+        serde_json::from_str(include_str!("../../../../../packages/core/test/spoiler-cases.json")).unwrap();
+    for (directive, messages) in cases {
+        let allowed = directive == "allow";
+        let (initial, expected) = if allowed {
+            ("through_here", "spoilers_allowed")
+        } else {
+            ("spoilers_allowed", "through_here")
+        };
+        for question in messages {
+            let mut input = ask();
+            input["scope"] = json!(initial);
+            input["question"] = json!(question);
+            let stream = events(&app.send("POST", ASK, &[], Some(input)).await);
+            assert_eq!(stream[0]["scope"], expected, "{question}");
+            let sent = log.lock().unwrap().last().unwrap().to_string();
+            assert_eq!(sent.contains("future-plot"), allowed, "{question}");
+            assert_eq!(sent.contains("old-spoiler"), allowed, "{question}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn image_limits_and_upstream_errors_fail_closed() {
     let (url, log) = mock().await;
     let app = Instance::local(&[]).await;

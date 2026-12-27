@@ -4,6 +4,7 @@ import { $, action, esc, icon, maybe, notice } from './ui';
 import { send } from './network';
 import { connected } from './asking';
 import { lookup, type Lexicon } from './dictionary/index.ts';
+import { NOT_FOUND, UNAVAILABLE } from './dictionary/state.ts';
 import { isName, MEANT, oneWord } from './rules';
 
 export const colors = ['straw', 'sage', 'slate', 'rose'];
@@ -93,11 +94,13 @@ export function popover<W extends Words>(
   }
   /** Its meaning at once, from a dictionary on the device. */
   function meaning(word: string, asking: boolean) {
-    const found = lookup(word, pack());
+    const words = pack();
+    const found = lookup(word, words);
+    const miss = words?.size ? NOT_FOUND : words ? 'Looking up…' : UNAVAILABLE;
     const question = !found.found && isName(word) ? found.suggestedQuestion : MEANT;
     const lines = found.found
       ? `<div class="headword"><h2>${esc(found.headword)}</h2><i>${esc(found.partOfSpeech)}</i></div><ol class="senses ${found.senses.length === 1 ? 'one' : ''}">${found.senses.map(({ definition }) => `<li>${esc(definition)}</li>`).join('')}</ol>`
-      : `<div class="headword"><h2>${esc(word)}</h2></div><div class="senses"><p>Not in the dictionary.</p>${ask() && !asking ? '<p class="quiet">You can ask again when you are back online.</p>' : ''}</div>`;
+      : `<div class="headword"><h2>${esc(word)}</h2></div><div class="senses"><p>${miss}</p>${ask() && !asking ? '<p class="quiet">You can ask again when you are back online.</p>' : ''}</div>`;
     return (
       lines +
       (asking

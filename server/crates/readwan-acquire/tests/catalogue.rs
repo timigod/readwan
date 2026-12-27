@@ -429,7 +429,7 @@ async fn a_database_from_a_newer_version_is_refused() {
         opened,
         Some(Error::NewerSchema {
             found: 99,
-            known: 3
+            known: 4
         })
     ));
     let loose = sqlx::SqlitePool::connect_with(options.foreign_keys(false))
@@ -517,7 +517,7 @@ async fn v2_upgrade_keeps_cached_and_linked_references_and_accepts_gcd() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        3
+        4
     );
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_list('work_external_refs') WHERE origin='c' ORDER BY name",
@@ -589,4 +589,75 @@ async fn a_run_and_its_collections_can_begin_in_the_same_year() {
         assert_eq!(store.editions(id).await.unwrap()[0].holds.span, span);
         assert!(!store.wanted(id, span, None).await.unwrap().has_namesake);
     }
+}
+
+#[tokio::test]
+async fn v3_upgrade_preserves_works_and_resolves_units_with_or_without_cache() {
+    use UnitKind::{Issue, Volume};
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    for migration in [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/file_details.sql"),
+        include_str!("../src/gcd_provider.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql(
+        r#"CREATE TABLE acquire_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+           INSERT INTO acquire_migrations VALUES (1, 0), (2, 1), (3, 2);
+           INSERT INTO works(id, format_family, canonical_title, sort_title, status, default_direction, created_at, updated_at)
+             VALUES ('a', 'comic', 'Trade', 'trade', 'completed', 'ltr', 4, 5),
+                    ('b', 'comic', 'Old run', 'old run', 'ongoing', 'ltr', 6, 7),
+                    ('c', 'comic', 'Unlisted', 'unlisted', 'unknown', 'ltr', 8, 9);
+           INSERT INTO work_external_refs VALUES
+             ('r', 'a', 'gcd', '1', 'https://example.org/a', '[{"unit_kind":"volume"},[]]', 1, 3, 42),
+             ('s', 'c', 'metron', '2', 'https://example.org/c', 'broken', 1, 3, 42);
+           INSERT INTO editions(id, work_id, edition_kind, unit_kind, number_start, number_end, owned_library_edition_id, created_at)
+             VALUES ('old', 'b', 'tpb', 'volume', 1, 1, 'copy', 0);"#,
+    ).execute(&pool).await.unwrap();
+    let rows = async || {
+        sqlx::query_as::<_, (String, String, String, i64, i64)>(
+            "SELECT id, canonical_title, status, created_at, updated_at FROM works ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let before = rows().await;
+    let store = readwan_acquire::Store::on_pool(pool.clone(), ManualClock::new())
+        .await
+        .unwrap();
+    assert_eq!(rows().await, before);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT max(version) FROM acquire_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        4
+    );
+    let trade = store.work("a").await.unwrap().unwrap();
+    assert_eq!(trade.default_unit, Some(Volume));
+    assert_eq!(trade.series_unit([Issue].into_iter()), Volume);
+    let old = store.work("b").await.unwrap().unwrap();
+    assert_eq!(old.default_unit, None);
+    assert_eq!(store.held("b").await.unwrap(), [volume(1.)]);
+    let editions = store.editions("b").await.unwrap();
+    assert_eq!(
+        old.series_unit(editions.iter().map(|e| e.holds.span.kind())),
+        Volume
+    );
+    assert_eq!(old.series_unit([Volume, Volume].into_iter()), Volume);
+    assert_eq!(old.series_unit([Volume, Issue].into_iter()), Issue);
+    let unknown = store.work("c").await.unwrap().unwrap();
+    assert_eq!(unknown.series_unit(std::iter::empty()), Issue);
+    assert!(
+        sqlx::query("UPDATE works SET default_unit='other' WHERE id='c'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
 }

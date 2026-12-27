@@ -1,4 +1,5 @@
 import test from 'node:test';
+import cases from '../../../packages/core/test/spoiler-cases.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import {
   buildCompanionAskRequest as build,
@@ -100,6 +101,23 @@ test('explicit changes last until close, safety also wins over a previous opt-in
   assert.equal(slip.ask({ ...base, question: 'No spoilers', later }).later, undefined);
   assert.equal(slip.ask(base).scope, 'through_here');
 });
+test('the encoded question includes later chapters only with consent', () => {
+  const later = ['last chapter'];
+  for (const question of cases.keep_safe) {
+    const slip = createCompanionSlip();
+    slip.setScope('spoilers_allowed');
+    const request = JSON.parse(encodeAsk(slip.ask({ ...base, question, later })));
+    assert.equal(request.scope, 'through_here', question);
+    assert.ok(!('later' in request), question);
+    assert.equal(slip.ask(base).scope, 'through_here', question);
+  }
+  for (const question of cases.allow) {
+    const request = JSON.parse(encodeAsk(build({ ...base, question, later })));
+    assert.equal(request.scope, 'spoilers_allowed', question);
+    assert.deepEqual(request.later, later, question);
+  }
+});
+
 test('invalid evidence and oversized requests fail before dispatch', () => {
   for (const key of ['threadId', 'editionId', 'editionHash'])
     assert.throws(() => build({ ...base, [key]: '' }), { message: 'Missing book or thread.' });

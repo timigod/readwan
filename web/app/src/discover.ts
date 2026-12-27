@@ -360,7 +360,9 @@ function details(summary: Work, host: Host, closed: () => void) {
   function followed() {
     if (!series || !host.ui.showAcquire || work.follow === undefined) return;
     const now = work.follow;
-    const explained = (key = now?.policy ?? 'pilot_rolling') => followWords(key, work.formatFamily, !manager);
+    const kinds = new Set(work.editions?.map((edition) => edition.span.kind));
+    const unit = work.unitKind ?? (kinds.size === 1 ? work.editions?.[0].span.kind : undefined);
+    const explained = (key = now?.policy ?? 'pilot_rolling') => followWords(key, work.formatFamily, !manager, unit);
     following.innerHTML = now
       ? `<div class="kept"><p><strong>${now.paused ? 'Paused' : 'Following'}</strong></p>${button('pause', now.paused ? 'Resume' : 'Pause')}${button('stop', 'Unfollow')}</div><div class="seg" role="group" aria-label="How to follow">${POLICIES.map(([key, name]) => `<button type="button" value="${key}" aria-pressed="${key === now.policy}">${name}</button>`).join('')}</div><p class="quiet">${now.paused ? 'Nothing new comes until you resume.' : explained()}</p><p class="refusal" role="status"></p>`
       : `${button('follow', 'Follow series', 'button')}<p class="quiet">${explained()}</p><p class="refusal" role="status"></p>`;

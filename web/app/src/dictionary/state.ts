@@ -1,6 +1,9 @@
 import { openDatabase, result, deleteDatabase } from '../../../spikes/literary/src/offline/idb.ts';
 import type { Lexicon } from './starter-lexicon.ts';
 
+export const UNAVAILABLE = 'Connect once to save the dictionary on this device.';
+export const NOT_FOUND = 'Not in the dictionary.';
+
 export const name = (account: string) => 'readwan-words-' + encodeURIComponent(account);
 export const dbFor = (account: string) =>
   openDatabase(name(account), 1, (db) => db.createObjectStore('packs'));

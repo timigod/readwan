@@ -74,7 +74,7 @@ const series = {
 };
 const comics = {
   8: { title: 'Low Orbit', year: 1977, count: 500, art: 'low-orbit', publisher: 'Perigee' },
-  9: { title: 'The Salt Road', year: 2016, count: 6, art: 'salt-road', publisher: 'Dry Press' },
+  9: { title: 'The Salt Road', year: 2016, count: 6, art: 'salt-road', publisher: 'Dry Press', type: 'Trade Paperback' },
 };
 const cover = (name) => `https://art.example.org/${name}.jpg`;
 const month = (n) => new Date(Date.UTC(1977, n, 4)).toISOString().slice(0, 10);
@@ -107,6 +107,7 @@ const answers = {
       .map(([id, c]) => ({
         id: Number(id),
         series: `${c.title} (${c.year})`,
+        series_type: { name: c.type },
         year_began: c.year,
         issue_count: c.count,
         publisher: { name: c.publisher },
@@ -229,6 +230,7 @@ export async function catalogue(folder) {
       return {
         id: Number(id),
         name: run.title,
+        series_type: { name: run.type },
         language: 'en',
         status: 'Ongoing',
         year_began: run.year,

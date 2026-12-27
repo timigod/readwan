@@ -4,7 +4,7 @@ use std::{path::Path, process::Command};
 
 #[test]
 fn reader_policy_matches_typescript() {
-    let cases = [
+    let mut cases = vec![
         "",
         "Does he die?",
         "don't spoil it",
@@ -45,6 +45,20 @@ fn reader_policy_matches_typescript() {
         "spo il it",
         "spoil 1 it",
     ];
+    let shared: std::collections::BTreeMap<&str, Vec<&str>> = serde_json::from_str(include_str!(
+        "../../../../packages/core/test/spoiler-cases.json"
+    ))
+    .unwrap();
+    for (directive, messages) in shared {
+        for message in messages {
+            assert_eq!(
+                json!(detect_spoiler_directive(message)),
+                directive,
+                "{message}"
+            );
+            cases.push(message);
+        }
+    }
     let history: Vec<_> = [0.1, 0.4, 0.5, 0.500001, 0.5000011, 0.9]
         .into_iter()
         .flat_map(|fraction| {
@@ -106,9 +120,15 @@ fn reader_policy_matches_typescript() {
     let expected: Value = serde_json::from_slice(&out.stdout).unwrap();
     let scopes = [SpoilerScope::ThroughHere, SpoilerScope::SpoilersAllowed];
     let actual = json!([
-        cases.map(detect_spoiler_directive).as_slice(),
+        cases
+            .iter()
+            .map(|q| detect_spoiler_directive(q))
+            .collect::<Vec<_>>(),
         scopes.map(|scope| json!([
-            cases.map(|q| resolve_turn_scope(scope, q)).as_slice(),
+            cases
+                .iter()
+                .map(|q| resolve_turn_scope(scope, q))
+                .collect::<Vec<_>>(),
             filter_safe_history(&history, scope, 0.5),
             validate_safe_page_citations(&pages, 2, scope)
         ])),

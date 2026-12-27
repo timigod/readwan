@@ -41,7 +41,7 @@ import { picking, type Picked, type Sheet } from './pick';
 import { askButton, place as placeBeside, popover, type AskAbout, type Popover, type Words } from './popover';
 import { cfiOf, paperPages, picturePages, type PdfWords } from './evidence';
 import { paper } from './paper';
-import { loadPack, type Lexicon } from './dictionary/index.ts';
+import { ensureEnglishPack, loadPack, type Lexicon } from './dictionary/index.ts';
 import { api, locked, request, send, sync } from './network';
 import { store, fileFor, saveFile, get, put, type Book } from './storage';
 import { $, action, edge, esc, icon, label, maybe, notice, paint, theme, UNSAVED } from './ui';
@@ -505,6 +505,7 @@ export async function reader(
     if (kept) {
       // Saved means it opens without a connection, and that takes more than the file.
       await prepare(format);
+      if (format === 'epub' || format === 'pdf') await ensureEnglishPack(home(b)).catch(() => {});
       await put('saved:' + id, { storage, manifest: b.manifest, contentHash: b.contentHash });
     }
     b.storage = storage;

@@ -316,6 +316,7 @@ async function walk(browser, viewport) {
     assert.equal(await sheet.locator('li').count(), 25);
     await sheet.locator('#parts select').selectOption('19');
     await f.part('Issue #500').waitFor();
+    await sheet.getByText(/^Asks for the first issue,/).waitFor();
     await sheet.locator('#parts select').selectOption('0');
     // What is here and was not read yet counts too.
     const mine = async () =>
@@ -359,6 +360,19 @@ async function walk(browser, viewport) {
     world.copies.set('Night Ferry', [5]);
     await o.press('Try again', stuck);
     await o.entry('Vol. 5', 'Earlier').getByText('Ready to read').waitFor();
+
+    say('following collected comic volumes');
+    await o.tab('Library');
+    await o.press('Find more');
+    await o.search('The Salt Road');
+    const trade = await o.title('The Salt Road');
+    await trade.getByText(/^Gets the first volume,/).waitFor();
+    await o.press('Follow series', trade);
+    await o.part('Vol. 1').getByText('On the way').waitFor();
+    await trade.getByText(/^Gets the first volume,/).waitFor();
+    await o.press('New only', trade);
+    await trade.getByText('Gets only the volumes that come out from now on.').waitFor();
+    await o.keyboard.press('Escape');
 
     say('a server that can only look');
     assert.deepEqual(f.referred, [], 'cover sites are not told where they are shown');

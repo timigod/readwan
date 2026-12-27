@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   defaultFriendsModel,
@@ -61,6 +62,21 @@ test('detectSpoilerDirective honors negations first, accepts clear opt-ins, and 
     'spoilers2',
   ]) {
     assert.equal(detectSpoilerDirective(neutral), 'none', neutral);
+  }
+});
+
+test('a refusal restores the limit even after consent, and explicit consent still works', () => {
+  const cases: Record<string, string[]> = JSON.parse(
+    readFileSync(new URL('./spoiler-cases.json', import.meta.url), 'utf8'),
+  );
+  for (const [directive, messages] of Object.entries(cases)) {
+    for (const message of messages) {
+      assert.equal(detectSpoilerDirective(message), directive, message);
+      for (const scope of ['through_here', 'spoilers_allowed'] as const) {
+        const expected = directive === 'allow' ? 'spoilers_allowed' : 'through_here';
+        assert.deepEqual(resolveTurnScope(scope, message), { scope: expected, changed: scope !== expected });
+      }
+    }
   }
 });
 

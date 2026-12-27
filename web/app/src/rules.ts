@@ -480,9 +480,9 @@ export const POLICIES: [FollowPolicy, string, string][] = [
   ['ongoing_only', 'New only', 'New releases only'],
 ];
 /** What following does. Someone whose requests are answered by another person asks. */
-export function followWords(policy: FollowPolicy, family: Family, asks: boolean) {
+export function followWords(policy: FollowPolicy, family: Family, asks: boolean, unitKind?: Work['unitKind']) {
   const verb = asks ? 'Asks for' : 'Gets',
-    unit = COUNTED[family];
+    unit = unitKind ?? COUNTED[family];
   if (policy === 'all_released') return `${verb} every ${unit} that is out.`;
   if (policy === 'ongoing_only') return `${verb} only the ${unit}s that come out from now on.`;
   return `${verb} the first ${unit}, then the next one when you are past halfway.`;

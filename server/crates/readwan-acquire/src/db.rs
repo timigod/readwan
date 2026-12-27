@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("file_details.sql"),
     include_str!("gcd_provider.sql"),
+    include_str!("default_unit.sql"),
 ];
 
 #[derive(Clone)]
@@ -64,11 +65,25 @@ pub struct Work {
     /// Whose cover and description these are. They are shown with a link to that provider.
     pub details_provider: Option<Provider>,
     pub default_direction: Direction,
+    pub default_unit: Option<UnitKind>,
     pub first_year: Option<i64>,
     pub series_volume: Option<i64>,
     pub latest_unit: Option<f64>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl Work {
+    /// Older works may have only their numbered editions to identify a collected run.
+    pub fn series_unit(&self, mut kinds: impl Iterator<Item = UnitKind>) -> UnitKind {
+        self.default_unit
+            .or_else(|| {
+                kinds
+                    .next()
+                    .filter(|first| kinds.all(|kind| kind == *first))
+            })
+            .unwrap_or_else(|| self.format_family.default_unit())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +97,7 @@ pub struct NewWork {
     pub description: Option<String>,
     /// `None` uses the usual direction of the family.
     pub direction: Option<Direction>,
+    pub unit_kind: Option<UnitKind>,
     pub first_year: Option<i64>,
     pub series_volume: Option<i64>,
     pub latest_unit: Option<f64>,
@@ -98,6 +114,7 @@ impl NewWork {
             cover_url: None,
             description: None,
             direction: None,
+            unit_kind: None,
             first_year: None,
             series_volume: None,
             latest_unit: None,
@@ -375,7 +392,7 @@ impl Store {
             Some(id) => {
                 sqlx::query(
                     "UPDATE works SET cover_url = ifnull(?, cover_url), description = ifnull(?, description),
-                       details_provider = ?, latest_unit = ifnull(?, latest_unit),
+                       details_provider = ?, latest_unit = ifnull(?, latest_unit), default_unit = ifnull(?, default_unit),
                        first_year = ifnull(first_year, ?), series_volume = ifnull(series_volume, ?),
                        status = CASE WHEN ? = 'unknown' THEN status ELSE ? END, updated_at = ? WHERE id = ?",
                 )
@@ -383,6 +400,7 @@ impl Store {
                 .bind(&work.description)
                 .bind(provider)
                 .bind(work.latest_unit)
+                .bind(work.unit_kind)
                 .bind(work.first_year)
                 .bind(work.series_volume)
                 .bind(work.status)
@@ -686,8 +704,9 @@ impl Store {
         let editions = editions_of(&mut db, work_id).await?;
         let has_namesake: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM works w WHERE format_family = ? AND sort_title = ? AND id != ?
-                AND (format_family != 'comic' OR NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
-                     OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?)))",
+                AND (format_family != 'comic' OR w.default_unit = ?4 OR (w.default_unit IS NULL AND
+                     (NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
+                      OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?4)))))",
         )
         .bind(work.format_family)
         .bind(&work.sort_title)
@@ -752,8 +771,8 @@ async fn insert_work(
     let id = new_id();
     sqlx::query(
         "INSERT INTO works (id, format_family, canonical_title, sort_title, aliases_json, creators_json, status, cover_url,
-           description, details_provider, default_direction, first_year, series_volume, latest_unit, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           description, details_provider, default_direction, default_unit, first_year, series_volume, latest_unit, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(work.family)
@@ -766,6 +785,7 @@ async fn insert_work(
     .bind(&work.description)
     .bind(from)
     .bind(work.direction.unwrap_or(work.family.default_direction()))
+    .bind(work.unit_kind)
     .bind(work.first_year)
     .bind(work.series_volume)
     .bind(work.latest_unit)
@@ -782,22 +802,24 @@ async fn find_same_work(
     editions: &[NewEdition],
 ) -> Result<Option<String>> {
     // An issue run and its collected volumes can begin in the same year.
-    let unit = editions
-        .first()
-        .map(|e| e.holds.span.kind())
-        .filter(|kind| {
-            work.family == FormatFamily::Comic
-                && editions.iter().all(|e| e.holds.span.kind() == *kind)
-        });
+    let unit = work
+        .unit_kind
+        .or_else(|| {
+            editions
+                .first()
+                .map(|e| e.holds.span.kind())
+                .filter(|kind| editions.iter().all(|e| e.holds.span.kind() == *kind))
+        })
+        .filter(|_| work.family == FormatFamily::Comic);
     let namesakes: Vec<Work> = sqlx::query_as(
-        "SELECT * FROM works w WHERE format_family = ? AND sort_title = ?
-            AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
-                 OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?))
+        "SELECT * FROM works w WHERE format_family = ?1 AND sort_title = ?2
+            AND (?3 IS NULL OR w.default_unit = ?3 OR (w.default_unit IS NULL AND
+                 (NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
+                  OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?3))))
          ORDER BY id",
     )
     .bind(work.family)
     .bind(sort_title(&work.title))
-    .bind(unit)
     .bind(unit)
     .fetch_all(db)
     .await?;

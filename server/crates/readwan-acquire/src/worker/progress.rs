@@ -78,7 +78,7 @@ pub async fn on_account_progress(
             }
         }
     }
-    let unit = work.format_family.default_unit();
+    let unit = work.series_unit(holds.spans().map(|span| span.kind()));
     let current = holds
         .spans()
         .filter(|s| s.kind() == unit)

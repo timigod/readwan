@@ -24,9 +24,9 @@ import { bookDetails, isStrip, namedFile, pageIndex, pictureFormat } from './rul
 import { settings } from './settings';
 import { reader } from './reader';
 import { prepare } from './runtime';
-import { holdDictionary } from './dictionary/index.ts';
+import { ensureEnglishPack, holdDictionary } from './dictionary/index.ts';
 import { maybePromptInstall } from './install';
-import { startAsking } from './asking';
+import { home as dictionaryAccount, startAsking } from './asking';
 import type { Host } from './arrivals';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
@@ -427,8 +427,12 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   function ready() {
     const saved = books.filter((b) => b.storage);
     for (const format of new Set(saved.map((b) => b.format))) void prepare(format).catch(() => {});
-    // Opening a book asks for the dictionary as well.
     if (saved.length) void holdDictionary().catch(() => {});
+    // Include books saved before offline saves installed the dictionary.
+    if (!offline && !locked) {
+      const text = saved.filter((b) => b.storage !== 'memory' && (b.format === 'epub' || b.format === 'pdf'));
+      for (const account of new Set(text.map(dictionaryAccount))) void ensureEnglishPack(account).catch(() => {});
+    }
   }
   async function add(files: FileList) {
     let first: Book | undefined,
@@ -485,7 +489,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   });
   for (const event of ['online', 'offline', 'connected'])
     addEventListener(event, () => {
+      const wasOffline = offline;
       offline = !navigator.onLine || !!document.body.dataset.offline;
+      if (wasOffline && !offline && !locked) ready();
       if (!locked && document.body.classList.contains('shell')) void show();
     });
   addEventListener('locked', () => {

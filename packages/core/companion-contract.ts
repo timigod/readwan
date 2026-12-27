@@ -158,7 +158,15 @@ const KEEP_SAFE_PHRASES: ReadonlyArray<string> = [
   ' spoiler free ',
   ' stop spoilers ',
   ' keep spoilers off ',
+  ' avoid spoilers ',
+  ' dont reveal the ending ',
+  ' do not reveal the ending ',
+  ' never reveal the ending ',
 ];
+
+const NEGATIONS = new Set(
+  'no not dont never without avoid havent didnt wont cant isnt arent stop'.split(' '),
+);
 
 const ALLOW_SPOILER_PHRASES: ReadonlyArray<string> = [
   ' dont mind spoilers ',
@@ -194,10 +202,16 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
   if (KEEP_SAFE_PHRASES.some((phrase) => padded.includes(phrase))) {
     return 'keep_safe';
   }
-  if (ALLOW_SPOILER_PHRASES.some((phrase) => padded.includes(phrase))) {
-    return 'allow';
+  // Check every occurrence before allowing a turn. A later refusal overrides earlier consent.
+  let directive: SpoilerDirective = 'none';
+  for (const phrase of ALLOW_SPOILER_PHRASES) {
+    for (const match of padded.matchAll(new RegExp(phrase, 'g'))) {
+      const before = padded.slice(0, match.index).split(' ').slice(-3);
+      if (before.some((word) => NEGATIONS.has(word))) return 'keep_safe';
+      directive = 'allow';
+    }
   }
-  return 'none';
+  return directive;
 }
 
 export function resolveTurnScope(

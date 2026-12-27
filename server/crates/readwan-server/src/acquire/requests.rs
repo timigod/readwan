@@ -51,13 +51,12 @@ impl Acquisition {
         let span = match ask.span {
             Some(span) => span,
             None => {
-                let kind = match ask.unit_kind {
+                let kind = match ask.unit_kind.or(work.default_unit) {
                     Some(kind) => kind,
-                    None if work.format_family == FormatFamily::Comic => {
+                    None => {
                         let editions = self.store.editions(&work.id).await?;
-                        super::follows::series_unit(work.format_family, editions.iter().map(|e| e.holds.span.kind()))
+                        work.series_unit(editions.iter().map(|e| e.holds.span.kind()))
                     }
-                    None => work.format_family.default_unit(),
                 };
                 Span::one(kind, ask.number.unwrap_or(1.)).ok_or_else(invalid)?
             }

@@ -162,6 +162,7 @@ impl MetadataRouter {
             first_year: work.first_year,
             series_volume: work.series_volume,
             latest_unit: work.latest_unit,
+            unit_kind: work.unit_kind,
             ..NewWork::new(work.family, work.title)
         };
         // A merged record comes back under the id it has now.

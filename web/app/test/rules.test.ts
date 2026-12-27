@@ -899,6 +899,21 @@ test('a collection on its way brings the parts inside it', () => {
   );
 });
 test('following says what will come, and who decides', () => {
+  for (const unit of ['volume', 'issue'] as const) {
+    for (const asks of [false, true]) {
+      const verb = asks ? 'Asks for' : 'Gets';
+      assert.equal(
+        followWords('pilot_rolling', 'comic', asks, unit),
+        `${verb} the first ${unit}, then the next one when you are past halfway.`,
+      );
+      assert.equal(followWords('all_released', 'comic', asks, unit), `${verb} every ${unit} that is out.`);
+      assert.equal(
+        followWords('ongoing_only', 'comic', asks, unit),
+        `${verb} only the ${unit}s that come out from now on.`,
+      );
+    }
+  }
+  assert.equal(followWords('all_released', 'comic', false, null), 'Gets every issue that is out.');
   assert.equal(
     followWords('pilot_rolling', 'manga', false),
     'Gets the first volume, then the next one when you are past halfway.',

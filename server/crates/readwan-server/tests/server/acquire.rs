@@ -780,3 +780,63 @@ async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
         ("volume".into(),3.,Some(follow_id)),
     ]);
 }
+
+#[tokio::test]
+async fn following_unnumbered_trades_and_an_issue_run_agrees_with_add() {
+    let mirror = Router::new().route(
+        "/api/series/{id}/",
+        get(|axum::extract::Path(id): axum::extract::Path<u64>| async move {
+            let mut series = batman_trade();
+            series["id"] = json!(id);
+            series["active_issues"] = json!([]);
+            series["issue_descriptors"] = match id {
+                1 => json!(["nn"]),
+                2 => {
+                    series["name"] = json!("Collected Stories");
+                    json!([])
+                }
+                3 => {
+                    // Same title and year as the first collection, but a different run.
+                    series["publishing_format"] = json!("ongoing series");
+                    series["binding"] = json!("saddle-stitched");
+                    json!(["1"])
+                }
+                _ => unreachable!(),
+            };
+            Json(series)
+        }),
+    );
+    let app = all_catalogues(mirror).await;
+    let db = database(&app).await;
+    for (id, kind) in [(1, "volume"), (2, "volume"), (3, "issue")] {
+        let url = format!("/api/discover/work/gcd/{id}");
+        let details = app.json(&url, &[]).await;
+        let work = &details["workId"];
+        let one = json!({"kind":kind, "start":1., "end":1.});
+        assert_eq!(details["unitKind"], kind);
+        assert_eq!(details["editions"][0]["span"], one);
+        assert_eq!(details["editions"][0]["onTheWay"], false);
+        if kind == "volume" {
+            assert!(details["editions"][0].get("editionId").is_none());
+        }
+        let follow = app.send("POST", FOLLOWS, &[], Some(json!({"workId":work}))).await;
+        assert_eq!(follow.status, StatusCode::CREATED);
+        let after = app.json(&url, &[]).await;
+        assert_eq!(after["editions"][0]["span"], one);
+        assert_eq!(after["editions"][0]["onTheWay"], true);
+        let items = app.json(REQUESTS, &[]).await;
+        let requests = items["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), id);
+        let first = requests.iter().find(|r| r["workId"] == *work).unwrap();
+        assert_eq!(first["span"], one);
+        for ask in [json!({"workId":work,"span":one}), json!({"workId":work,"number":1})] {
+            let again = app.send("POST", REQUESTS, &[], Some(ask)).await;
+            assert_eq!(again.status, StatusCode::OK);
+            assert_eq!(again.json()["id"], first["id"]);
+        }
+        let rows: Vec<(String, f64, f64)> = sqlx::query_as(
+            "SELECT unit_kind,number_start,number_end FROM acquisition_intents WHERE work_id=?",
+        ).bind(work.as_str().unwrap()).fetch_all(&db).await.unwrap();
+        assert_eq!(rows, [(kind.to_string(), 1., 1.)]);
+    }
+}

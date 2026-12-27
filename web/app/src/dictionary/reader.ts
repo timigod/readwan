@@ -1,7 +1,7 @@
 import { MEANT } from '../rules.ts';
 import { lookup } from './lookup.ts';
 import { ensureEnglishPack, ready } from './pack.ts';
-import { loaded, packSignal } from './state.ts';
+import { loaded, NOT_FOUND, packSignal, UNAVAILABLE } from './state.ts';
 import type { Lexicon } from './starter-lexicon.ts';
 
 // Only replace a miss in this book's still-open card. The reader may already be writing
@@ -10,7 +10,10 @@ function upgrade(card: HTMLElement, pack: Lexicon) {
   const miss = card.querySelector('div.senses');
   if (!card.isConnected || card.hidden || !miss || !card.ariaLabel) return;
   const result = lookup(card.ariaLabel, pack);
-  if (!result.found) return;
+  if (!result.found) {
+    if (pack.size) miss.querySelector('p')!.textContent = NOT_FOUND;
+    return;
+  }
   const heading = card.querySelector('.headword')!;
   heading.querySelector('h2')!.textContent = result.headword;
   const part = document.createElement('i');
@@ -42,16 +45,16 @@ export function readerPack(account: string, card: HTMLElement): Lexicon {
     await Promise.resolve();
     if (active.aborted) return;
     const line = card.querySelector('div.senses p');
-    const original = line?.textContent;
     if (line) line.textContent = 'Looking up…';
     try {
       words = await ensureEnglishPack(account, word);
     } catch {
-      // No connection or no space. Allow another selection to retry.
+      // A failed install says nothing about whether the word exists.
+      const current = card.querySelector('div.senses p');
+      if (current) current.textContent = UNAVAILABLE;
       return;
     } finally {
       pending = false;
-      if (line && original) line.textContent = original;
     }
     upgrade(card, reader);
   }

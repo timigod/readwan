@@ -54,6 +54,14 @@ const SAFE: &[&str] = &[
     " spoiler free ",
     " stop spoilers ",
     " keep spoilers off ",
+    " avoid spoilers ",
+    " dont reveal the ending ",
+    " do not reveal the ending ",
+    " never reveal the ending ",
+];
+const NEGATIONS: &[&str] = &[
+    "no", "not", "dont", "never", "without", "avoid", "havent", "didnt", "wont", "cant", "isnt",
+    "arent", "stop",
 ];
 const ALLOW: &[&str] = &[
     " dont mind spoilers ",
@@ -88,12 +96,20 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
         .join(" ");
     let padded = format!(" {words} ");
     if SAFE.iter().any(|phrase| padded.contains(phrase)) {
-        SpoilerDirective::KeepSafe
-    } else if ALLOW.iter().any(|phrase| padded.contains(phrase)) {
-        SpoilerDirective::Allow
-    } else {
-        SpoilerDirective::None
+        return SpoilerDirective::KeepSafe;
     }
+    // Check every occurrence before allowing a turn. A later refusal overrides earlier consent.
+    let mut directive = SpoilerDirective::None;
+    for phrase in ALLOW {
+        for (index, _) in padded.match_indices(phrase) {
+            let mut before = padded[..index].split_ascii_whitespace().rev().take(3);
+            if before.any(|word| NEGATIONS.contains(&word)) {
+                return SpoilerDirective::KeepSafe;
+            }
+            directive = SpoilerDirective::Allow;
+        }
+    }
+    directive
 }
 
 pub fn resolve_turn_scope(requested: SpoilerScope, message: &str) -> Resolution {

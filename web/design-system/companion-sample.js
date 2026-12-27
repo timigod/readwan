@@ -47,11 +47,17 @@ window.ASKS = {
   spouting: [
     ['Is he being serious?', ['Half. He knows better. On {111} he quotes Linnæus, who separated whales from fish, and gives the reasons himself: lungs and warm blood.', 'Then he calls on “holy Jonah” to back him and takes the sailor’s side. A man at the mast-head cannot see lungs. He can see a spout and a tail.']],
     ['Why bring up the walrus?', ['It is the hard case. A walrus spouts much like a whale, so the spout alone will not do.', 'He rules it out because it also lives on land. Then he leans on the tail.']],
-    ['So is he wrong?', ['As zoology, yes. A whale breathes air, is warm-blooded and nurses its young.', 'As a way to know one at sea, it works. A whale’s tail lies flat, and the fish a sailor knows have upright ones.']]
+    ['So is he wrong?', ['As zoology, yes. A whale breathes air, is warm-blooded and nurses its young.', 'As a way to know one at sea, it works. A whale’s tail lies flat, and the fish a sailor knows have upright ones.']],
+    ['Where could I see a sperm whale today?', ['Kaikōura, in New Zealand, in any season. They feed in a deep canyon close to the shore.', 'Around the Azores in summer, and Dominica in winter.'], 'aside']
   ],
   passage: [
     ['Who is speaking?', ['Ishmael. He tells the whole story, looking back on it, and here he plays the scholar.']],
     ['Why is this chapter here?', ['It stops the voyage to sort whales as if they were books: Folio, Octavo, Duodecimo, the printers’ names for large, middling and small.', 'You have met the crew and the captain by {104}. Now you meet what they are hunting.']]
+  ],
+  here: [
+    ['Who is speaking?', ['Ishmael. He tells the whole story, looking back on it, and here he plays the scholar.']],
+    ['What are Folio, Octavo and Duodecimo?', ['Printers’ names for book sizes: large, middling and small. He sorts the whales the same way.']],
+    ['Where are we in the story?', ['At sea. The Pequod left Nantucket on Christmas Day, and Ahab has only just come on deck {104}.', 'The chapter stops there to explain whales.']]
   ],
   mobySoFar: [
     ['The story so far', [

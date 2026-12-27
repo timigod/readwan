@@ -17,7 +17,7 @@ const shots = `${here}screenshots/`, family = process.argv[3]
 const THEMES = ['paper', 'warm', 'sepia', 'oled-dark']
 const SIZES = [['phone', 390, 844], ['tablet-portrait', 768, 1024], ['tablet-landscape', 1024, 768], ['desktop', 1440, 900]]
 const reader = (format, state = '', extra = '') => [`${extra ? 'demo-' : ''}${format}${state ? `-${state}` : ''}`, `reader.html?format=${format}${state ? `&state=${state}` : ''}${extra}`]
-const MARGIN = ['', 'word', 'word-ask', 'name', 'passage', 'ask', 'waiting', 'thread', 'saved', 'reopen', 'offline', 'failed', 'panel', 'panel-ask', 'sound', 'panel-saved', 'page', 'comic', 'webtoon', 'return', 'contents', 'so-far', 'ahead', 'margin', 'margin-manga', 'unset', 'account', 'shared', 'connect', 'signin', 'key', 'local', 'owner', 'friends']
+const MARGIN = ['', 'word', 'word-ask', 'name', 'passage', 'ask', 'waiting', 'thread', 'aside', 'saved', 'reopen', 'offline', 'failed', 'controls', 'ask-page', 'panel', 'panel-ask', 'sound', 'panel-saved', 'page', 'comic', 'webtoon', 'return', 'contents', 'so-far', 'ahead', 'margin', 'margin-manga', 'unset', 'account', 'shared', 'connect', 'signin', 'key', 'local', 'model', 'owner', 'friends', 'friends-model']
 const STATES = [
   ['index', 'index.html'],
   ['home', 'home.html'], ['home-manga', 'home.html?filter=manga'], ['home-offline', 'home.html?offline=1'], ['home-empty', 'home.html?empty=1'],
@@ -29,6 +29,7 @@ const STATES = [
   ['signin', 'signin.html'], ['signin-waiting', 'signin.html?state=waiting'], ['signin-failed', 'signin.html?state=failed'],
   ['invite', 'invite.html'], ['invite-created', 'invite.html?state=created'], ['invite-expired', 'invite.html?state=expired'],
   ...MARGIN.map(id => [`margin-${id || 'index'}`, `companion.html?${id ? `go=${id}&` : ''}bare=1`]),
+  ['margin-model-key', 'companion.html?go=model&via=key&bare=1'], ['margin-model-local', 'companion.html?go=model&via=local&bare=1'],
   ['connect', 'connect.html'], ...['kindle', 'kobo', 'apple-books', 'app', 'computer'].map(id => [`connect-${id}`, `connect.html?device=${id}`])
 ]
 
@@ -153,6 +154,9 @@ async function everyScreen(browser, engine) {
       for (const theme of THEMES) if (result.contrast[theme].ratio < lowest[theme].ratio) lowest[theme] = { ...result.contrast[theme], on: `${size} ${id}` }
       const hits = checkFriendCopyForBannedJargon(result.copy)
       if (hits.length) fail(where, `banned words: ${hits.join(', ')}`)
+      // Asking is a thing you do to a book. No screen says "AI", and no page you read on mentions a model.
+      if (/\bAI\b/.test(String(result.copy))) fail(where, 'says "AI"')
+      if (/\bmodels?\b|reader-(max|plus|mini)/i.test(String(result.copy)) && await page.evaluate(() => document.body.classList.contains('reader'))) fail(where, 'names a model beside the page')
       for (const label of result.labels) {
         tally.appLabels++
         if (!label.ok || label.text !== 'OPDS' || id !== 'connect-app') fail(where, `"${label.text}" used outside another app's setup step`)
@@ -451,10 +455,67 @@ async function companion(browser, engine) {
     },
     async () => { // Without holding.
       const page = await open('page')
-      await page.click('.chip.ask')
+      await page.click('.hud .ask')
       await page.mouse.click(300, 420)
       await page.click('[data-do="ask"]')
       expect(await page.locator('[data-ask="What happened to its other ear?"]').count() === 1, 'the chip does not lead to a panel')
+      await page.close()
+    },
+    async () => { // Ask, beside the bookmark: the page's own slip, the same one each time.
+      const page = await open('controls')
+      const order = await page.evaluate(() => [...document.querySelectorAll('.hud.top .tools button')].map(button => button.textContent.trim() || button.ariaLabel))
+      expect(order.join() === 'Ask,Bookmark,Aa', `the top bar holds ${order}`)
+      await page.click('.hud .ask')
+      await page.click('[data-ask="Who is speaking?"]')
+      await answered(page)
+      await page.click('[data-do="unslip"]')
+      await page.evaluate('controls(true)')
+      await page.click('.hud .ask')
+      expect(await page.locator('.turn').count() === 1, 'asking about the same page twice lost the first question')
+      await page.close()
+    },
+    async () => { // An aside is answered. What is offered next is about the book, and so is the line in the margin list.
+      const page = await open('ask'), aside = 'Where could I see a sperm whale today?'
+      await page.click('[data-ask="Is he being serious?"]')
+      await answered(page)
+      await page.fill('#line', aside)
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.querySelectorAll('.turn .a').length === 2)
+      expect((await page.innerText('.talk')).includes('Azores'), 'an aside was not answered')
+      expect(await page.locator('[data-ask]').count() === 2 && await page.locator(`[data-ask="${aside}"]`).count() === 0, 'what is offered after an aside is not about the book')
+      expect(await page.evaluate(() => document.querySelector('#slip').offsetHeight <= innerHeight * 0.67), 'the slip covers more than two thirds of the page')
+      await page.click('[data-do="unslip"]')
+      await page.evaluate('showMargin()')
+      expect((await page.innerText('.kept-list .first')) === 'Is he being serious?', 'the margin list is named after an aside')
+      await page.close()
+    },
+    async () => { // The owner's model and the friends' model are two choices, and choosing one leaves the other.
+      const page = await open('model')
+      const line = name => page.innerText(`.lines li:has-text("${name}") .quiet`)
+      await page.check('[value="reader-plus"]')
+      await page.click('[data-time="Long"]')
+      await page.click('.button:text("Save")')
+      await page.waitForURL(/go=owner/)
+      expect(await line('Your model') === 'reader-plus' && await line('Model for friends') === 'reader-plus', 'the owner page does not show the choice')
+      await page.click('text=Model for friends')
+      await page.waitForURL(/go=friends-model/)
+      expect(await page.getAttribute('[data-time="Short"]', 'aria-pressed') === 'true', 'the friends’ time to think followed the owner’s')
+      await page.check('[value="reader-mini"]')
+      expect(await page.locator('#time').isHidden(), 'a model without the setting offers time to think')
+      await page.click('.button:text("Save")')
+      await page.waitForURL(/go=friends&/)
+      expect(await line('Model for friends') === 'reader-mini', 'the friends page does not show their model')
+      await page.goto(`${base}companion.html?go=owner&bare=1`)
+      expect(await line('Your model') === 'reader-plus', 'choosing for friends changed the owner’s model')
+      await page.close()
+    },
+    async () => { // A model the service did not list.
+      const page = await visit(context, where, 'companion.html?go=model&via=key&bare=1')
+      await page.check('[name=model][value=""]')
+      await page.fill('#name', 'my-model')
+      await page.click('.button:text("Save")')
+      await page.waitForURL(/go=owner/)
+      expect((await page.innerText('.lines')).includes('my-model'), 'a typed model name was lost')
       await page.close()
     },
     async () => { // Offline keeps words and notes and offers no question.
@@ -493,6 +554,8 @@ async function companion(browser, engine) {
     async () => { // Signing in, and sharing.
       const page = await open('signin')
       await page.click('#open')
+      await page.waitForURL(/go=model/)
+      await page.click('.button:text("Save")')
       await page.waitForURL(/go=owner/)
       await page.click('text=Shared with')
       await page.waitForURL(/go=friends/)
@@ -511,7 +574,7 @@ await Promise.all(engines.map(async ([engine, type]) => {
   mkdirSync(shots + engine, { recursive: true })
   const browser = await type.launch()
   try {
-    await Promise.all([everyScreen, textures, gestures, behaviour, companion].map(check => check(browser, engine).catch(error => fail(`${engine} ${check.name}`, `stopped: ${error.message.split('\n')[0]}`))))
+    await Promise.all([everyScreen, textures, gestures, behaviour, companion].map(check => check(browser, engine).catch(error => fail(`${engine} ${check.name}`, `stopped: ${error.message.split('\n')[0]} ${error.message.match(/waiting for .*/)?.[0] ?? ''}`))))
   } finally { await browser.close() }
 }))
 server.close()

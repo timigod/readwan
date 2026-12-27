@@ -9,6 +9,14 @@ const still = matchMedia('(prefers-reduced-motion: reduce)').matches
 let offlineNow = here === 'offline', connected = here !== 'unset'
 let entries = [], open_ = null, fresh = false, lift = 0, talking = 0, returnTo = null, pick = null
 
+// Readwan's mark for asking: lines on a page with the margin's own brace beside them. The brace a conversation
+// leaves is the same shape. It always comes with a word.
+ICONS.margin = '<path d="M8.500 3.500C5.700 3.500 6.300 6.500 6.300 8.700S5.900 11.800 3.500 12c2.400.2 2.800 1.100 2.800 3.300S5.700 20.500 8.500 20.500M12 6.800h8.500M12 12h8.500M12 17.200h5"/>'
+const addAsk = () => topBar.querySelector('.tools').insertAdjacentHTML('afterbegin', `<button class="ask" data-do="page">${icon('margin')}Ask</button>`)
+const baseHud = drawHud
+drawHud = function () { baseHud(); addAsk(); topBar.querySelector('a').href = address('') }
+addAsk()
+
 FILES.manga.images = ['manga-rain', 'manga-2']
 PANELS['manga-rain'] = PANELS['manga-1']
 Object.assign(PANELS, STRIP_PANELS)
@@ -22,7 +30,6 @@ const markOf = entry => $$(`mark[data-entry="${entry.id}"]`)
 const newEntry = fields => ({ id: `e${entries.length}-${Date.now()}`, page: at, turns: [], hl: 'straw', ...fields })
 const samePanel = (a, b) => (strip || a.page === b.page) && a.image === b.image && a.box.every((n, i) => Math.abs(n - b.box[i]) < 0.02)
 const linked = text => text.replace(/\{(\d+)\}/g, (_, page) => `<button class="cite" data-cite="${page}">p. ${page}</button>`)
-const escape_ = text => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
 
 function crop(image, [x, y, w, h], cls = '') {
   const page = RATIO[image] ?? 2 / 3, spot = (start, size) => size > 0.999 ? 0 : start / (1 - size) * 100
@@ -33,7 +40,8 @@ function crop(image, [x, y, w, h], cls = '') {
 /* ---------- choosing words ---------- */
 
 const plainWord = range => { const text = range.toString().trim(); return /^[\p{L}’'-]+$/u.test(text) ? text : '' }
-const tools = existing => `<div class="inks">${INKS.map(ink => `<button class="ink" data-ink="${ink}" aria-label="Highlight in ${ink}" aria-pressed="${existing?.dataset.hl === ink}"><i style="background:var(--hl-${ink})"></i></button>`).join('')}<button class="text" data-do="note">Note</button><button class="text" data-do="ask">Ask</button></div>`
+const choices = `<button class="text" data-do="note">Note</button><button class="text" data-do="ask">${icon('margin')}Ask</button>`
+const tools = existing => `<div class="inks">${INKS.map(ink => `<button class="ink" data-ink="${ink}" aria-label="Highlight in ${ink}" aria-pressed="${existing?.dataset.hl === ink}"><i style="background:var(--hl-${ink})"></i></button>`).join('')}${choices}</div>`
 
 showBar = function (target, note = false) {
   const existing = target instanceof Element ? target : null
@@ -104,7 +112,7 @@ function choosePanel(host, box) {
   pop.className = 'sheet pop bar'
   pop.setAttribute('role', 'dialog')
   pop.setAttribute('aria-label', 'This panel')
-  pop.innerHTML = '<div class="inks"><button class="text" data-do="note">Note</button><button class="text" data-do="ask">Ask</button></div>'
+  pop.innerHTML = `<div class="inks">${choices}</div>`
   pop.hidden = false
   place($('.pick').getBoundingClientRect())
 }
@@ -174,17 +182,19 @@ const turnHtml = turn => turn.note ? `<article class="turn own">${icon('note')}<
 
 function suggestions(entry) {
   if (offlineNow || !connected || entry.turns.some(turn => turn.waiting || turn.failed)) return ''
-  const left = asksFor(entry).filter(([q]) => !entry.turns.some(turn => turn.q === q)).slice(0, 3)
+  // An aside is answered when it is asked, and never offered: what is offered is always about the book.
+  const left = asksFor(entry).filter(([q, , aside]) => !aside && !entry.turns.some(turn => turn.q === q)).slice(0, 3)
   return left.length ? `<div class="suggests">${left.map(([q]) => `<button class="suggest" data-ask="${escape_(q)}">${escape_(q)}${icon('forward')}</button>`).join('')}</div>` : ''
 }
 function drawSlip(scroll = false) {
   const entry = open_, draft = entry.draft ?? ''
+  const line = offlineNow || !connected ? 'Write a note' : `Ask about ${entry.kind === 'book' ? 'the book' : `this ${entry.kind}`}, or write a note`
   slip.setAttribute('aria-label', entry.quote ?? (entry.kind === 'book' ? file.title : `Panel on page ${entry.page}`))
   const keep = written(entry) && !entry.turns.some(turn => turn.waiting)
   slip.innerHTML = `${slipHead(entry)}<div class="talk">${entry.turns.map(turnHtml).join('')}${suggestions(entry)}
       ${keep ? `<div class="keep">${!entry.quote ? '' : INKS.map(ink => `<button class="ink" data-entry-ink="${ink}" aria-label="Highlight in ${ink}" aria-pressed="${entry.hl === ink}"><i style="background:var(--hl-${ink})"></i></button>`).join('')}<button class="text-button" data-do="discard">Remove</button></div>` : ''}</div>
     <form class="write">${offlineNow ? `<p class="away-line">${icon('offline')}You can ask again when you are back online.</p>` : connected ? '' : `<p class="away-line">Asking needs a connection. <a href="${address('connect')}">Connect</a></p>`}
-      <label class="sr" for="line">${offlineNow || !connected ? 'Write a note' : 'Ask, or write a note'}</label><textarea id="line" rows="1" placeholder="${offlineNow || !connected ? 'Write a note' : 'Ask, or write a note'}" enterkeyhint="${offlineNow || !connected ? 'done' : 'send'}">${escape_(draft)}</textarea>
+      <label class="sr" for="line">${line}</label><textarea id="line" rows="1" placeholder="${line}" enterkeyhint="${offlineNow || !connected ? 'done' : 'send'}">${escape_(draft)}</textarea>
       <div class="send" ${draft ? '' : 'hidden'}><button type="button" class="button line small" data-do="jot">Note</button>${offlineNow || !connected ? '' : '<button class="button small">Ask</button>'}</div></form>`
   const talk = $('.talk', slip)
   talk.classList.toggle('bare', !talk.textContent.trim())
@@ -360,14 +370,15 @@ const baseContents = showContents
 showContents = function () {
   baseContents()
   $('.actions', panel).insertAdjacentHTML('beforebegin', tabs('contents'))
-  if (!offlineNow && connected) $('.actions', panel).insertAdjacentHTML('afterbegin', `<button data-do="sofar">${icon('reading')}<span>The story so far</span></button>`)
+  if (!offlineNow && connected) $('.actions', panel).insertAdjacentHTML('afterbegin', `<button data-do="sofar">${icon('margin')}<span>The story so far</span></button>`)
 }
-const lastLine = entry => { const turn = entry.turns.at(-1); return turn.note ?? turn.q }
+// Listed by what was written first: that is why the mark is there, wherever the conversation went afterwards.
+const firstLine = entry => entry.turns[0].note ?? entry.turns[0].q
 function showMargin() {
   const kept = entries.filter(written).sort((a, b) => (a.kind === 'book') - (b.kind === 'book') || a.page - b.page)
   openPanel('Margin', `${heading(file.title)}${tabs('margin')}
     ${kept.length ? `<ul class="kept-list">${kept.map(entry => `<li><button data-open="${entry.id}">
-      ${entry.kind === 'panel' ? crop(entry.image, entry.box) : ''}<span class="said">${entry.quote ? `<span class="quote"><mark data-hl="${entry.hl}">${escape_(entry.quote)}</mark></span>` : ''}<span class="last">${escape_(lastLine(entry))}</span></span><span class="quiet num">${strip ? '' : entry.page}</span></button></li>`).join('')}</ul>`
+      ${entry.kind === 'panel' ? crop(entry.image, entry.box) : ''}<span class="said">${entry.quote ? `<span class="quote"><mark data-hl="${entry.hl}">${escape_(entry.quote)}</mark></span>` : ''}<span class="first">${escape_(firstLine(entry))}</span></span><span class="quiet num">${strip ? '' : entry.page}</span></button></li>`).join('')}</ul>`
     : '<p class="nothing">Nothing here yet.</p>'}`, true)
 }
 
@@ -375,7 +386,6 @@ const baseFloat = drawFloat
 drawFloat = function (chip) {
   baseFloat(chip)
   if (away) float.insertAdjacentHTML('afterbegin', `<button class="chip" data-do="sofar"><span>Three weeks away · <u>The story so far</u></span></button>`)
-  if (!offlineNow) float.insertAdjacentHTML('beforeend', `<button class="chip ask" data-do="page">Ask about this ${strip ? 'panel' : 'page'}</button>`)
 }
 let away = here === 'return'
 const baseTurn = turn
@@ -401,12 +411,12 @@ Object.assign(ACTIONS, {
   discard: () => { const entry = open_; entry.turns = []; $('#line').value = ''; closeSlip(); forget(entry); drawBraces() },
   ask: () => openSlip(entryFromChoice()),
   note: () => { pop.className = 'sheet pop bar'; pop.innerHTML = noteForm(); place(pick ? $('.pick').getBoundingClientRect() : chosen.getBoundingClientRect()); $('#note').focus() },
-  // The same question for anyone who cannot press and hold, or does not know to.
+  // Ask, beside the bookmark: for anyone who cannot press and hold, or does not know to.
   page: () => {
     controls(false)
     if (flow) {
-      const entry = newEntry({ kind: 'page', script: 'passage' })
-      entries.push(entry)
+      let entry = entries.find(one => one.kind === 'page' && one.page === at)
+      if (!entry) { entry = newEntry({ kind: 'page', script: 'here' }); entries.push(entry) }
       return openSlip(entry)
     }
     const host = strip ? hostAt(innerWidth / 2, innerHeight / 2) : hosts()[0]
@@ -543,6 +553,9 @@ const START = {
   ask: () => openSlip(keepPassage([])),
   waiting: () => { openSlip(keepPassage([])); ask('Is he being serious?', { stall: true }) },
   thread: () => openSlip(keepPassage(settle('spouting', 2))),
+  aside: () => { openSlip(keepPassage([...settle('spouting', 1), ...ASKS.spouting.filter(([, , aside]) => aside).map(([q, a]) => ({ q, a }))])); drawSlip(true) },
+  'ask-page': () => ACTIONS.page(),
+  controls: () => controls(true),
   saved: () => { keepPassage(settle('spouting', 2)); drawBraces() },
   reopen: () => openSlip(keepPassage([...settle('spouting', 2), { note: 'Look up what Linnæus really said.' }])),
   offline: () => openSlip(keepPassage(settle('spouting', 2))),

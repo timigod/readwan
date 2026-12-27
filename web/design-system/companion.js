@@ -13,10 +13,13 @@ const JOURNEYS = [
     ['ask', 'Ask about it', { format: 'book' }],
     ['waiting', 'Waiting for an answer', { format: 'book' }],
     ['thread', 'A conversation', { format: 'book' }],
+    ['aside', 'When talk wanders off', { format: 'book' }],
     ['saved', 'The mark it leaves', { format: 'book' }],
     ['reopen', 'Open it again', { format: 'book' }],
     ['offline', 'Offline', { format: 'book' }],
-    ['failed', 'No answer', { format: 'book' }]
+    ['failed', 'No answer', { format: 'book' }],
+    ['controls', 'Ask, beside the bookmark', { format: 'book' }],
+    ['ask-page', 'Ask about the page', { format: 'book' }]
   ]],
   ['Panels', [
     ['panel', 'Hold a panel', { format: 'manga' }],
@@ -43,8 +46,10 @@ const JOURNEYS = [
     ['signin', 'Sign in to an account'],
     ['key', 'Use a key'],
     ['local', 'Use your own computer'],
+    ['model', 'Choose your model'],
     ['owner', 'Connected'],
-    ['friends', 'Share with friends']
+    ['friends', 'Share with friends'],
+    ['friends-model', 'Choose the model for friends']
   ]]
 ]
 const SCREENS = JOURNEYS.flatMap(([, list]) => list)
@@ -56,6 +61,7 @@ const themeNow = () => document.documentElement.dataset.theme
 const address = (id, extra = '') => `companion.html?${id ? `go=${id}&` : ''}theme=${themeNow()}${bare ? '&bare=1' : ''}${extra}`
 const brace = (cls = '') => `<svg class="brace ${cls}" viewBox="0 0 8 40" preserveAspectRatio="none" aria-hidden="true"><path d="M7.500 .5C3.500 .5 4.500 6 4.500 11S4.500 19 .8 20C4.500 21 4.500 24 4.500 29S3.500 39.500 7.500 39.500"/></svg>`
 const themePicker = () => `<div class="seg themes" role="group" aria-label="Theme">${NAMES.map(([id, name]) => `<button data-paper="${id}" aria-pressed="${id === themeNow()}">${name}</button>`).join('')}</div>`
+const escape_ = text => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
 const journeyList = () => JOURNEYS.map(([name, list]) => `<section><h2>${name}</h2><ul>${list.map(([id, label]) => `<li><a href="${address(id)}" data-go="${id}" ${id === here ? 'aria-current="page"' : ''}>${label}</a></li>`).join('')}</ul></section>`).join('')
 
 startTheme()
@@ -167,9 +173,31 @@ function settingsView() {
   const flip = (id, label, on, quiet = '') => `<div class="setting"><span id="${id}">${label}${quiet ? `<span class="quiet num">${quiet}</span>` : ''}</span><button class="switch" role="switch" aria-checked="${on}" aria-labelledby="${id}"></button></div>`
   const copyRow = (label, value) => `<div class="copy"><span><small>${label}</small><b>${value}</b></span><button class="button line small" data-copy="${value}" aria-label="Copy ${label.toLowerCase()}">Copy</button></div>`
 
+  // Models are chosen here and nowhere else: once for the owner, once for everyone the owner shares with.
+  // The names are placeholders. ?via= says how the owner connected, which decides what there is to choose from.
+  const LOCAL = [['small-reader-vision', 'Words and pictures.', false], ['small-reader', 'Words only. Panels keep notes, not answers.', false]]
+  const TIMES = ['Short', 'Medium', 'Long']
+  let kept = {}
+  try { kept = JSON.parse(sessionStorage.getItem('readwan-asking')) ?? {} } catch {}
+  const keep = change => { Object.assign(kept, change); try { sessionStorage.setItem('readwan-asking', JSON.stringify(kept)) } catch {} }
+  const via = params.get('via') ?? kept.via ?? 'signin'
+  const MODELS = [['reader-max', `The most thorough. Slower, and ${via === 'key' ? 'costs more' : 'uses more of your allowance'}.`, true], ['reader-plus', 'Quicker. Words and pictures.', true], ['reader-mini', 'The quickest. Words only. Panels keep notes, not answers.', false]]
+  const models = via === 'local' ? LOCAL : MODELS
+  const mine = kept.mine ?? { model: models[0][0], time: 'Medium' }, theirs = kept.theirs ?? { model: models[via === 'local' ? 0 : 1][0], time: 'Short' }
+  const takesTime = id => models.find(([name]) => name === id)?.[2] ?? false
+  const said = ({ model }) => escape_(model)
+  const chooser = now => {
+    const other = !models.some(([id]) => id === now.model)
+    const choice = (id, name, can, on) => `<label class="choice"><input type="radio" name="model" value="${id}" ${on ? 'checked' : ''}><span><b>${name}</b>${can ? `<span class="quiet">${can}</span>` : ''}</span></label>`
+    return `<form class="sheetless" id="choose"><fieldset><legend class="sr">Model</legend>${models.map(([id, can]) => choice(id, id, can, id === now.model)).join('')}${via === 'key' ? choice('', 'Another model', '', other) : ''}</fieldset>
+      ${via === 'key' ? `<div class="field" id="named" ${other ? '' : 'hidden'}><label for="name">Name</label><input id="name" value="${other ? escape_(now.model) : ''}" autocomplete="off" autocapitalize="off" spellcheck="false" ${other ? 'required' : ''}></div>` : ''}
+      <fieldset id="time" ${takesTime(now.model) ? '' : 'hidden'}><legend>Time to think</legend><div class="seg">${TIMES.map(time => `<button type="button" data-time="${time}" aria-pressed="${time === now.time}">${time}</button>`).join('')}</div></fieldset>
+      <button class="button">Save</button><p role="status"></p></form>`
+  }
+
   const FRIENDS = [['Theo', true, '14 questions this month'], ['Ines', true, '3 questions this month'], ['Kofi', false, ''], ['Ruth', false, '']]
   const PAGES = {
-    account: () => `<h1 class="display">Account</h1><ul class="lines">${line('connect', 'Asking', 'Not connected')}${line('friends', 'Friends &amp; invites', '4 friends')}</ul>`,
+    account: () => `<h1 class="display">Account</h1><ul class="lines">${kept.via ? line('owner', 'Asking', 'Connected') : line('connect', 'Asking', 'Not connected')}${line('friends', 'Friends &amp; invites', '4 friends')}</ul>`,
 
     shared: () => `${back('account', 'Account')}<h1 class="display">Asking</h1>
       <p class="lead">You ask through Maya’s connection.</p>
@@ -192,20 +220,24 @@ function settingsView() {
       <details class="after"><summary>The page will not take the code</summary><p>Some accounts keep this kind of sign-in switched off. On that account’s website, open <strong>Settings</strong>, then <strong>Security</strong>, and turn on sign-in with a device code. Then get a new code.</p><button class="button line small" id="fresh">New code</button></details></div>`,
 
     key: () => `${back('connect', 'Connect your own')}<h1 class="display">Use a key</h1>
-      <form class="sheetless">${field('url', 'Address', 'https://service.example/v1', 'Any service that accepts the Responses format.')}${field('key', 'Key', 'sample-key-for-the-prototype', 'Stays on your Readwan server. Friends never see it.', 'password')}${field('model', 'Model', 'reader-large')}<button class="button">Connect</button><p role="status"></p></form>`,
+      <form class="sheetless">${field('url', 'Address', 'https://service.example/v1', 'Any service that accepts the Responses format.')}${field('key', 'Key', 'sample-key-for-the-prototype', 'Stays on your Readwan server. Friends never see it.', 'password')}<button class="button">Connect</button><p role="status"></p></form>`,
 
     local: () => `${back('connect', 'Connect your own')}<h1 class="display">Use your own computer</h1>
-      <form class="sheetless">${field('url', 'Address', 'http://192.168.1.20:8080/v1', 'As seen from the computer that runs Readwan, not from this phone.')}
-      <fieldset><legend>Model</legend>${[['small-reader', 'Words only. Panels keep notes, not answers.'], ['small-reader-vision', 'Words and pictures.']].map(([id, can], i) => `<label class="choice"><input type="radio" name="model" ${i ? 'checked' : ''}><span><b>${id}</b><span class="quiet">${can}</span></span></label>`).join('')}</fieldset><button class="button">Connect</button><p role="status"></p></form>`,
+      <form class="sheetless">${field('url', 'Address', 'http://192.168.1.20:8080/v1', 'As seen from the computer that runs Readwan, not from this phone.')}<button class="button">Connect</button><p role="status"></p></form>`,
+
+    model: () => `${back('owner', 'Asking')}<h1 class="display">Your model</h1>${chooser(mine)}`,
+
+    'friends-model': () => `${back('friends', 'Friends &amp; invites')}<h1 class="display">Model for friends</h1>${chooser(theirs)}`,
 
     owner: () => `${back('account', 'Account')}<h1 class="display">Asking</h1>
-      <p class="lead">You ask through your own account.</p>
-      <ul class="lines">${line('friends', 'Shared with', '2 friends')}</ul>
+      <p class="lead">You ask ${{ signin: 'through your own account', key: 'with your own key', local: 'through your own computer' }[via]}.</p>
+      <ul class="lines">${line('model', 'Your model', said(mine))}${line('friends-model', 'Model for friends', said(theirs))}${line('friends', 'Shared with', '2 friends')}</ul>
       <div class="cluster"><a class="button line" href="${address('connect')}">Change</a><button class="button line" id="drop">Disconnect</button></div>`,
 
     friends: () => `${back('account', 'Account')}<h1 class="display">Friends &amp; invites</h1>
       <form class="entry"><label class="sr" for="friend">Friend’s name</label><input id="friend" placeholder="Friend’s name" maxlength="50" required><button class="button">Create invite</button></form>
-      <section class="share"><h2 class="heading">Who can ask through you</h2><p>Their questions use your account’s allowance. You see how many, not what they say.</p>
+      <section class="share"><h2 class="heading">Who can ask through you</h2><p>${{ signin: 'Their questions use your account’s allowance.', key: 'You pay for their questions.', local: 'Their questions run on your computer.' }[via]} You see how many, not what they say.</p>
+      <ul class="lines">${line('friends-model', 'Model for friends', said(theirs))}</ul>
       ${FRIENDS.map(([name, on, used], i) => flip(`f${i}`, name, on, used)).join('')}${flip('new', 'New friends', true)}</section>`
   }
   view.innerHTML = PAGES[here]()
@@ -215,15 +247,30 @@ function settingsView() {
   view.addEventListener('click', event => {
     const flipped = event.target.closest('.switch')
     if (flipped) flipped.setAttribute('aria-checked', flipped.getAttribute('aria-checked') !== 'true')
-    if (event.target.id === 'open') { $('#wait').textContent = 'Allowed.'; setTimeout(() => arrive('owner'), 900) }
+    if (event.target.id === 'open') { $('#wait').textContent = 'Allowed.'; keep({ via: 'signin', mine: undefined, theirs: undefined }); setTimeout(() => arrive('model'), 900) }
     if (event.target.id === 'fresh') { $('.code').textContent = 'QHTM-6093'; $('[data-copy^="WXJD"]').dataset.copy = 'QHTM-6093'; $('details').open = false }
-    if (event.target.id === 'drop') arrive('connect')
+    if (event.target.id === 'drop') { keep({ via: undefined, mine: undefined, theirs: undefined }); arrive('connect') }
+    if (event.target.dataset.time) $$('[data-time]').forEach(one => one.setAttribute('aria-pressed', one === event.target))
+  })
+  $('#choose')?.addEventListener('change', event => {
+    if (event.target.name !== 'model') return
+    $('#time').hidden = !takesTime(event.target.value)
+    const named = $('#named')
+    if (named) { named.hidden = Boolean(event.target.value); $('#name').required = !named.hidden; if (!named.hidden) $('#name').focus() }
   })
   $('form', view)?.addEventListener('submit', event => {
     event.preventDefault()
     if (here === 'friends') { event.target.reset(); return }
-    $('[role=status]', view).textContent = 'Asking it one question'
-    setTimeout(() => arrive('owner'), 1100)
+    const status = $('[role=status]', view)
+    if (event.target.id === 'choose') {
+      const choice = { model: $('[name=model]:checked').value || $('#name').value.trim(), time: $('[data-time][aria-pressed=true]').dataset.time }
+      keep(here === 'model' ? { via, mine: choice } : { via, theirs: choice })
+      status.textContent = 'Asking it one question'
+      return setTimeout(() => arrive(here === 'model' ? 'owner' : 'friends'), 1100)
+    }
+    keep({ via: here, mine: undefined, theirs: undefined })
+    status.textContent = 'Connecting'
+    setTimeout(() => arrive('model'), 1100)
   })
   thumbIndex()
   document.body.dataset.companion = 'ready'

@@ -12,6 +12,17 @@ People have always argued with books in the margin. So a question is something y
 
 The button says **Ask**. The place is called **Margin**. Nothing else has a name.
 
+## The mark
+
+The icon is a few lines of text with the margin's brace beside them. It is drawn at the bookmark's height and weight, and it is the same brace a conversation leaves on the page: the button shows you what it will do.
+
+- It sits first in the top strip: Ask, bookmark, `Aa`. It is also on Ask when you choose a word, a passage or a panel, and on "The story so far".
+- It always comes with a word. A brace alone could be taken for code, so the mark is never a button by itself.
+- It is ink in every theme. It has no colour, badge or movement of its own.
+- To make room on a phone, the title moves to the left of the strip. From 700px it is centred again.
+
+Drawn and turned down: a pointing hand (at 22px it is a cursor), a slip in a page (it says copy), a brace with a question mark (it says help), and a page with a brace (too fine at this size).
+
 ## Ways in
 
 | From | What happens |
@@ -20,9 +31,22 @@ The button says **Ask**. The place is called **Margin**. Nothing else has a name
 | A name | "Not in the dictionary", then "Who is Linnæus?" |
 | A passage | The highlight bar gains one word: Ask. |
 | A panel | Press and hold. The rest of the page falls back, and printer's corners adjust the crop. Note and Ask. |
-| Any page | Controls show "Ask about this page". In manga and comics, a tap then narrows it to one panel. This is the way in for anyone who cannot press and hold. |
+| Any page | Ask, beside the bookmark, opens a slip for this page. In manga and comics it holds the whole page, and a tap then narrows it to one panel. This is the way in for anyone who cannot press and hold. |
 | The book | "The story so far", in the contents sheet, and as a chip after a long time away. |
 | Everything kept | Contents and Margin share the sheet behind the title. |
+
+## It stays about the book
+
+The slip should feel like a note tucked into the page. Nothing stops you wandering off. The slip simply keeps the book in front of you.
+
+- **It never fills the screen.** It takes at most two thirds of a phone, and the page stays visible behind it. There is no full-screen view.
+- **It is always about something.** What you chose stays at the top and does not scroll away. The line to write on names it: "Ask about this passage, or write a note".
+- **There is no blank conversation.** Every one starts from a word, a passage, a panel, a page or the book, and is kept there. There is no "new chat" and no list of past chats, only the Margin, in page order.
+- **What it offers is about the book.** Suggested questions come from what you chose, never from the aside.
+- **An aside gets a real answer.** "Where could I see a sperm whale today?" is answered in a few lines, with no refusal and no reminder to get back to the book. The next suggestions are about the passage again.
+- **An aside does not rename the note.** The Margin lists each conversation by what was written first.
+
+For the app: ask for short answers, and send the passage and the book with every question, asides included. That keeps the conversation close to the page without rules about what may be asked.
 
 ## Rules
 
@@ -53,7 +77,22 @@ The app must enforce this by never sending later text. Asking the model to keep 
 | A friend the owner shares with | Nothing to set up. One page says what is sent, and what the owner can see. |
 | Nobody shares, nothing connected | Notes and word meanings work. The slip offers Connect. |
 | Connecting their own | Sign in to an account, use a key, or use their own computer. |
-| The owner | A switch for each friend in Friends & invites, and one for new friends. |
+| The owner | A switch for each friend in Friends & invites, and one for new friends. Two models: their own, and one for friends. |
+
+### Models
+
+A model is chosen when you connect, and changed only in Account. The slip never shows one, and neither does any page you read on.
+
+- **Yours.** After connecting by any route you see the models that connection offers, with the best already chosen. Save asks it one question to prove it works.
+- **Model for friends.** One choice for everyone you share with, now and later. It is separate from yours and starts one step down, so sharing never puts friends on your most expensive model unless you choose that. It is on the Asking page beside your own, and above the list of friends.
+- **Time to think.** Short, Medium or Long, set separately for you and for friends. It appears only for models that have the setting. Yours starts at Medium, theirs at Short.
+- **Another model.** With a key, a service may not list everything it has, so you can type a name.
+- **A friend with their own connection** chooses their own model. The owner's choice does not touch it.
+- **No model for each friend.** One default covers the need. Add exceptions only if owners ask.
+
+If a chosen model is withdrawn, use that connection's default and tell the owner in Account. The reader should not see it.
+
+### Limits
 
 - The owner sees how many questions a friend asks, not what they say. Readwan must keep that promise in its own logs, and ask the service not to store requests. Some services show an account's history to whoever owns the account. Where that cannot be turned off, the friend's page has to say so.
 - Not every account plan may be shared with other people. Check the terms of each service before its sign-in is offered for sharing.

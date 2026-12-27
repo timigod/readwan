@@ -26,7 +26,7 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 .senses li::marker { font: 400 var(--text-sm) var(--font-ui); }
 .pop .suggest { padding: 0 16px; }
 .pop.card .inks { padding: 4px; border-top: 1px solid var(--rule); }
-.pop.card .ink { display: grid; place-items: center; width: 48px; height: 48px; }
+.pop.card .ink { display: grid; place-items: center; width: 45px; height: 48px; }
 .pop.card .ink i, .keep .ink i { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--rule-strong); }
 .pop.card .inks { display: flex; align-items: center; }
 .pop.card .text { flex: 1; min-height: 48px; padding: 0 8px; font-size: var(--text-sm); font-weight: 600; border-left: 1px solid var(--rule); }
@@ -115,12 +115,23 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 .kept-list button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 12px 0; text-align: left; }
 .kept-list .said { display: grid; gap: 5px; flex: 1; min-width: 0; }
 .kept-list .quote { font: 400 var(--text-md)/1.45 var(--read-font); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.kept-list .last { font: italic 400 1.0625rem/1.3 var(--font-display); }
+.kept-list .first { font: italic 400 1.0625rem/1.3 var(--font-display); }
 .kept-list .crop { width: min(104px, calc(64px * var(--ar))); }
 .nothing { padding: var(--s5) 0; }
 
-.chip.ask { display: none; color: var(--ink); background: var(--sheet); box-shadow: inset 0 0 0 1px var(--rule-strong); }
-.controls:not(.has-panel) .chip.ask { display: inline-flex; }
+/* Ask, beside the bookmark. The title moves to the left on a phone to give it room. */
+.companion .hud.top { grid-template-columns: var(--touch) minmax(0, 1fr) auto; }
+.companion .hud .title { justify-items: start; padding-left: 4px; text-align: left; }
+
+.hud .ask { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); font-weight: 600; min-height: var(--touch); padding: 0 10px; border-radius: var(--radius-control); }
+@media (hover: hover) { .hud .ask:hover { background: var(--well); } }
+@media (min-width: 700px) {
+  .companion .hud.top { grid-template-columns: 168px minmax(0, 1fr) 168px; }
+  .companion .hud .title { justify-items: center; padding-left: 8px; text-align: center; }
+  .companion .hud .tools { justify-content: flex-end; }
+}
+.inks [data-do="ask"] { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.inks [data-do="ask"] .icon { width: 20px; height: 20px; }
 
 /* Account, connection and friends */
 .guide-page > * { max-width: 34rem; }
@@ -158,7 +169,11 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 .choice input { appearance: none; -webkit-appearance: none; width: 24px; height: 24px; margin: 0; border: 1px solid var(--rule-strong); border-radius: 50%; flex: none; }
 .choice input:checked { border: 7px solid var(--ink); }
 .choice b { display: block; font-weight: 600; }
+.sheetless .seg { width: 100%; }
+.sheetless [hidden] { display: none; }
 .share { margin-top: var(--s7); }
+.share .lines { margin: 0; }
+.share .lines li:last-child { border-bottom: 0; }
 .share > p { margin: var(--s2) 0 var(--s4); }
 .share .setting { min-height: 64px; border-top: 1px solid var(--rule); }
 .share .setting:last-child { border-bottom: 1px solid var(--rule); }

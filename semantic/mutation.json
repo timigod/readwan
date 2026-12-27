@@ -85,6 +85,41 @@
       "source": "web/spikes/literary/src/bridge.ts",
       "tests": ["web/spikes/literary/test/bridge.test.ts"],
       "runner": "node"
+    },
+    "visual-spring": {
+      "source": "web/spikes/visual/src/rules/spring.ts",
+      "tests": ["web/spikes/visual/test/spring.test.ts"],
+      "runner": "node"
+    },
+    "visual-strip-layout": {
+      "source": "web/spikes/visual/src/rules/strip-layout.ts",
+      "tests": ["web/spikes/visual/test/strip-layout.test.ts"],
+      "runner": "node"
+    },
+    "visual-residency": {
+      "source": "web/spikes/visual/src/rules/residency.ts",
+      "tests": ["web/spikes/visual/test/residency.test.ts"],
+      "runner": "node"
+    },
+    "visual-camera": {
+      "source": "web/spikes/visual/src/rules/camera.ts",
+      "tests": ["web/spikes/visual/test/camera.test.ts"],
+      "runner": "node"
+    },
+    "visual-views": {
+      "source": "web/spikes/visual/src/rules/views.ts",
+      "tests": ["web/spikes/visual/test/views.test.ts"],
+      "runner": "node"
+    },
+    "visual-gestures": {
+      "source": "web/spikes/visual/src/rules/gestures.ts",
+      "tests": ["web/spikes/visual/test/gestures.test.ts"],
+      "runner": "node"
+    },
+    "bench-browser-stats": {
+      "source": "bench/browser/lib/stats.ts",
+      "tests": ["bench/browser/test/stats.test.ts"],
+      "runner": "node"
     }
   }
 }

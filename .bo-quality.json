@@ -3,6 +3,7 @@
   "testScripts": [
     "test",
     "test:bench",
+    "test:visual",
     "test:literary",
     "test:cli"
   ],

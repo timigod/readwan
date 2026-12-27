@@ -7,7 +7,8 @@
   "description": "State-of-the-art open-source reading PWA and Rust media server for manga, manhwa, comics, and books.",
   "scripts": {
     "test": "node --import tsx --test packages/core/test/*.test.ts",
-    "test:bench": "node --import tsx --test bench/test/*.test.ts bench/fixtures/*.test.ts bench/competitors/*.test.ts",
+    "test:bench": "node --import tsx --test bench/test/*.test.ts bench/fixtures/*.test.ts bench/competitors/*.test.ts bench/browser/test/*.test.ts",
+    "test:visual": "node --import tsx --test web/spikes/visual/test/*.test.ts",
     "test:literary": "node --import tsx --test web/spikes/literary/test/*.test.ts",
     "test:cli": "node --import tsx --test packages/cli/test/*.test.ts",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit",

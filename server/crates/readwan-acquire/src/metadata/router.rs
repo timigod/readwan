@@ -142,6 +142,9 @@ impl MetadataRouter {
         let editions: Vec<_> = editions
             .into_iter()
             .map(|edition| NewEdition {
+                // A catalogue of numbered omnibuses uses each book's own number.
+                collection_number: (edition.kind == crate::types::EditionKind::Omnibus)
+                    .then_some(edition.span.start()),
                 title: edition.title,
                 isbn: edition.isbn,
                 language: edition.language,

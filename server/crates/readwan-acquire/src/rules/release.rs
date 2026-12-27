@@ -453,12 +453,12 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "drm" | "encrypted" | "password" | "passworded" | "protected" => Tag::Hint(Hint::Protected),
         "sample" | "preview" | "excerpt" => Tag::Hint(Hint::Sample),
         "omnibus" | "deluxe" | "compendium" => Tag::Collection(EditionKind::Omnibus),
-        "tpb" => Tag::Collection(EditionKind::Tpb),
+        "tpb" | "collection" | "collected" => Tag::Collection(EditionKind::Tpb),
         "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),
         "tankobon" | "tankoubon" => Tag::Collection(EditionKind::Tankobon),
         "ebook" | "ebooks" | "edition" | "anniversary" | "illustrated" | "revised" | "updated"
         | "repack" | "proper" | "fixed" | "complete" | "drmfree" | "dedrm" | "comic" | "comics"
-        | "manga" | "manhwa" | "novel" => Tag::Noise,
+        | "manga" | "manhwa" | "novel" | "hybrid" => Tag::Noise,
         _ if isbn || version => Tag::Noise,
         _ => return None,
     })
@@ -736,6 +736,31 @@ fn skip_creators(tokens: &[Token], mut at: usize, creators: &[Vec<String>]) -> u
     }
 }
 
+// After trying the full title, allow the publisher that some comic releases put first.
+const PUBLISHERS: &[&str] = &[
+    "dc comics",
+    "dc black label",
+    "dc vertigo",
+    "dc",
+    "marvel comics",
+    "marvel",
+    "image comics",
+    "image",
+    "dark horse comics",
+    "dark horse",
+    "idw publishing",
+    "idw",
+    "boom studios",
+    "vertigo",
+    "dynamite",
+    "valiant",
+    "oni press",
+    "titan comics",
+    "skybound",
+    "aftershock",
+    "vault comics",
+];
+
 /// Read a name as one of `names`. `None` when it is something else.
 pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     let name = split(name);
@@ -767,10 +792,19 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
         let after_number =
             (first + 1..tokens.len()).filter(|at| number(&tokens[at - 1].text).is_some());
         starts.splice(0..0, after_number);
+    } else {
+        for publisher in PUBLISHERS {
+            let words = publisher.split_whitespace();
+            let len = words.clone().count();
+            if tokens.iter().take(len).map(AsRef::as_ref).eq(words) {
+                starts.push(len);
+            }
+        }
     }
     starts.into_iter().find_map(|start| {
         // The longest title first, so "Blade Runner 2049" is not read as number 2049.
-        (start + 1..=tokens.len()).rev().find_map(|end| {
+        (start..tokens.len()).rev().find_map(|last| {
+            let end = last + 1;
             let after = skip_creators(tokens, end, &creators);
             let names_creator = named_in(&tokens[..start])
                 || after > end
@@ -1305,6 +1339,57 @@ mod tests {
         assert_eq!(parse_release(""), Release::default());
         assert_eq!(parse_release("(Digital)").title, "");
         assert_eq!(parse_release("(Digital)").hints.len(), 1);
+    }
+
+    #[test]
+    fn publishers_are_whole_words_and_never_replace_a_title() {
+        let comic = Names {
+            titles: vec!["Saga".into()],
+            ..Names::default()
+        };
+        for publisher in PUBLISHERS {
+            let name = format!("{publisher}-Saga 001");
+            assert_eq!(read_as(&name, &comic).unwrap().title, "saga");
+            assert!(read_as(&name, &book(&["Saga"], &[])).is_none());
+        }
+        for title in ["Marvels", "Image", "Image Saga", "Marvel Comics Saga"] {
+            let names = Names {
+                titles: vec![title.into(), "Saga".into()],
+                ..Names::default()
+            };
+            assert_eq!(read_as(title, &names).unwrap().title, title.to_lowercase());
+        }
+        for name in ["Marvels Saga 001", "DC Comics-Batman 001", "Other-Saga 001"] {
+            assert_eq!(read_as(name, &comic), None);
+        }
+        assert_eq!(read_as("Saga.HYBRID.COMIC", &comic).unwrap().title, "saga");
+        let trade = read_as(
+            "Image Comics-Saga v03 - Devil's Workshop [High Res]",
+            &comic,
+        )
+        .unwrap();
+        assert_eq!(range(trade.volume), one(3.0));
+        assert!(trade.hints.contains(&Hint::HighQuality));
+        for tag in ["Collection", "Collected"] {
+            assert_eq!(
+                read_as(&format!("Saga v01 [{tag}]"), &comic)
+                    .unwrap()
+                    .collection,
+                Some(EditionKind::Tpb)
+            );
+        }
+    }
+
+    #[test]
+    fn short_words_and_numbers_are_not_tags_by_accident() {
+        for word in ["it", "st", "version", "abcde12345", "1", "2.0"] {
+            assert_eq!(one_word_tag(word), None, "{word}");
+        }
+        for word in ["1st", "v2.0", "9780441172719"] {
+            assert_eq!(one_word_tag(word), Some(Tag::Noise), "{word}");
+        }
+        assert_eq!(one_word_tag("eng"), Some(Tag::Language("en")));
+        assert_eq!(one_word_tag("300px"), Some(Tag::Pixels(300)));
     }
 
     fn book(titles: &[&str], creators: &[&str]) -> Names {

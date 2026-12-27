@@ -131,6 +131,24 @@ impl Api {
         resource: &'static str,
         request: RequestBuilder,
     ) -> Result<T> {
+        self.json_attempts(resource, request, TRIES).await
+    }
+
+    /// Observe Retry-After for subsequent calls without spending another request now.
+    pub fn json_once<T: DeserializeOwned>(
+        &self,
+        resource: &'static str,
+        request: RequestBuilder,
+    ) -> impl Future<Output = Result<T>> {
+        self.json_attempts(resource, request, 1)
+    }
+
+    async fn json_attempts<T: DeserializeOwned>(
+        &self,
+        resource: &'static str,
+        request: RequestBuilder,
+        attempts: u32,
+    ) -> Result<T> {
         let provider = self.provider;
         let mut tried = 0;
         loop {
@@ -160,7 +178,7 @@ impl Api {
                     ?wait,
                     "asked to wait"
                 );
-                if tried < TRIES && wait <= self.pacer.patience() {
+                if tried < attempts && wait <= self.pacer.patience() {
                     continue;
                 }
                 return Err(self.busy(wait));

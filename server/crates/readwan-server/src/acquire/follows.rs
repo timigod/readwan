@@ -11,7 +11,7 @@ use readwan_acquire::{
         prefetch::{Series, plan},
     },
     state::Admission,
-    types::{FollowPolicy, FormatFamily},
+    types::{FollowPolicy, FormatFamily, UnitKind},
     worker::on_account_progress,
 };
 use readwan_auth::{Identity, Person, Principal};
@@ -135,6 +135,12 @@ pub(super) async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// When the catalogue lists a single kind, use it for the whole run. Mixed
+// catalogues still count the usual units, such as issues inside a trade.
+pub(super) fn series_unit(family: FormatFamily, mut kinds: impl Iterator<Item = UnitKind>) -> UnitKind {
+    kinds.next().filter(|first| kinds.all(|kind| kind == *first)).unwrap_or_else(|| family.default_unit())
+}
+
 impl Acquisition {
     async fn follow(&self, person: &Identity, id: &str) -> Result<Follow> {
         sqlx::query_as("SELECT * FROM follows WHERE id=? AND account_id=?")
@@ -147,10 +153,13 @@ impl Acquisition {
 
     // Initial pilots and requests needing review use the same planner as automatic progress.
     async fn plan_for(&self, person: &Identity, work: &Work, follow: &Follow, at: Option<ReadPoint>) -> Result<()> {
-        let unit = at.map_or_else(|| work.format_family.default_unit(), |p| p.kind);
         let held = self.store.held(&work.id).await?;
         let active = self.store.on_the_way(&work.id).await?;
         let collected: Vec<_> = self.store.editions(&work.id).await?.into_iter().map(|e| e.holds).collect();
+        let unit = at.map_or_else(
+            || series_unit(work.format_family, collected.iter().map(|e| e.span.kind())),
+            |p| p.kind,
+        );
         let extras: Vec<_> = collected
             .iter()
             .flat_map(|c| c.spans())

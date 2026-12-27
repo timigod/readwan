@@ -429,7 +429,7 @@ async fn a_database_from_a_newer_version_is_refused() {
         opened,
         Some(Error::NewerSchema {
             found: 99,
-            known: 2
+            known: 3
         })
     ));
     let loose = sqlx::SqlitePool::connect_with(options.foreign_keys(false))
@@ -470,4 +470,123 @@ async fn opening_a_version_one_catalogue_preserves_ownership() {
     let store = store(folder.path(), &clock).await;
     assert_eq!(store.held("work").await.unwrap(), [volume(1.0)]);
     assert!(store.file_details("old").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn v2_upgrade_keeps_cached_and_linked_references_and_accepts_gcd() {
+    let folder = TempDir::new().unwrap();
+    let clock = ManualClock::new();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(folder.path().join("acquire.db"))
+            .create_if_missing(true)
+            .foreign_keys(true),
+    )
+    .await
+    .unwrap();
+    for migration in [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/file_details.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql(
+        "CREATE TABLE acquire_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+         INSERT INTO acquire_migrations VALUES (1, 0), (2, 1);
+         INSERT INTO works(id, format_family, canonical_title, sort_title, status, default_direction, created_at, updated_at)
+            VALUES ('w', 'comic', 'Saga', 'saga', 'unknown', 'ltr', 0, 0);
+         INSERT INTO work_external_refs VALUES
+            ('a', 'w', 'metron', '7', 'https://example.org/a', '[1]', 1, 12, 34),
+            ('b', NULL, 'comic_vine', '7', 'https://example.org/b', '[2]', 0, 56, 78);"
+    ).execute(&pool).await.unwrap();
+    let rows = async || {
+        sqlx::query_as::<_, readwan_acquire::db::ExternalRef>(
+            "SELECT * FROM work_external_refs ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let before = rows().await;
+    let store = readwan_acquire::Store::on_pool(pool.clone(), clock)
+        .await
+        .unwrap();
+    assert_eq!(rows().await, before);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT max(version) FROM acquire_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        3
+    );
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_list('work_external_refs') WHERE origin='c' ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(indexes, ["refs_by_expiry", "refs_by_work"]);
+    store
+        .cache_refs(&[record(Provider::Gcd, "7", 1)])
+        .await
+        .unwrap();
+    let new = store.cached_ref(Provider::Gcd, "7").await.unwrap().unwrap();
+    assert_eq!(new.provider, Provider::Gcd);
+    assert_eq!(new.external_id, "7");
+    assert!(
+        sqlx::query("UPDATE work_external_refs SET provider='gcd' WHERE id='a'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("UPDATE work_external_refs SET provider='other' WHERE id='a'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    sqlx::query("DELETE FROM works WHERE id='w'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows().await.len(), 2);
+    assert!(rows().await.iter().all(|r| r.work_id.is_none()));
+}
+
+#[tokio::test]
+async fn a_run_and_its_collections_can_begin_in_the_same_year() {
+    let folder = TempDir::new().unwrap();
+    let store = store(folder.path(), &ManualClock::new()).await;
+    let series = NewWork {
+        first_year: Some(2024),
+        ..NewWork::new(FormatFamily::Comic, "Ultimate Spider-Man")
+    };
+    let issue = Span::one(UnitKind::Issue, 1.).unwrap();
+    store
+        .cache_refs(&[record(Provider::Gcd, "1", 1), record(Provider::Gcd, "2", 1)])
+        .await
+        .unwrap();
+    let ongoing = store
+        .link_work(
+            Provider::Gcd,
+            "1",
+            &series,
+            &[NewEdition::new(EditionKind::Issue, issue)],
+        )
+        .await
+        .unwrap();
+    let trade = store
+        .link_work(
+            Provider::Gcd,
+            "2",
+            &series,
+            &[NewEdition::new(EditionKind::Tpb, volume(1.))],
+        )
+        .await
+        .unwrap();
+    assert_ne!(ongoing.id, trade.id);
+    for (id, span) in [(&ongoing.id, issue), (&trade.id, volume(1.))] {
+        assert_eq!(store.editions(id).await.unwrap()[0].holds.span, span);
+        assert!(!store.wanted(id, span, None).await.unwrap().has_namesake);
+    }
 }

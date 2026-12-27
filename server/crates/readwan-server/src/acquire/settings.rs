@@ -10,7 +10,8 @@ use readwan_acquire::{
     SystemClock,
     feeds::Indexer,
     metadata::{
-        Connection, MetadataProvider, Secret, comic_vine::ComicVine, hardcover::Hardcover, mangaupdates::MangaUpdates,
+        Connection, MetadataProvider, Secret, comic_vine::ComicVine, gcd::Gcd, hardcover::Hardcover,
+        mangaupdates::MangaUpdates,
         metron::Metron, open_library::OpenLibrary,
     },
     source_provider,
@@ -26,6 +27,8 @@ use crate::{StartError, config::AcquireSettings};
 #[serde(default, deny_unknown_fields)]
 struct FileSettings {
     open_library_url: Option<String>,
+    gcd_url: Option<String>,
+    gcd: Option<GcdCredentials>,
     mangaupdates_url: Option<String>,
     hardcover: Option<Endpoint>,
     metron: Option<Endpoint>,
@@ -34,6 +37,14 @@ struct FileSettings {
     torbox: Option<Endpoint>,
     indexers: Vec<Endpoint>,
     source_providers: Vec<Endpoint>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GcdCredentials {
+    username: String,
+    password_file: Option<PathBuf>,
+    password_env: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -132,6 +143,19 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
     if let Some(e) = file.comicvine {
         providers.push(Box::new(ComicVine::at(at(e.address("https://comicvine.gamespot.com/api")?), e.key(base)?)?));
     }
+    let mut gcd = match file.gcd_url {
+        Some(url) => Gcd::at(at(address(&url)?))?,
+        None => Gcd::new(clock.clone())?,
+    };
+    if let Some(credentials) = file.gcd {
+        let source = Endpoint {
+            key_file: credentials.password_file,
+            key_env: credentials.password_env,
+            ..Endpoint::default()
+        };
+        gcd = gcd.with_basic_auth(Secret::new(credentials.username), source.key(base)?)?;
+    }
+    providers.push(Box::new(gcd));
     providers.push(Box::new(match file.open_library_url {
         Some(url) => OpenLibrary::at(at(address(&url)?))?,
         None => OpenLibrary::new(clock.clone())?,

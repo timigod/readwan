@@ -26,6 +26,8 @@ pub struct Wanted {
     pub family: FormatFamily,
     /// The title and its other names.
     pub titles: Vec<String>,
+    /// The subtitle of the requested edition, when known.
+    pub edition_title: Option<String>,
     pub creators: Vec<String>,
     /// When the series began, or the book first came out.
     pub first_year: Option<u16>,
@@ -324,15 +326,14 @@ fn match_series(wanted: &Wanted, release: &Release) -> Result<bool, Rejection> {
         }
     }
     if let Some(first) = wanted.first_year {
-        // Catalogues disagree by a year about when a book came out. Two comic series of one name
-        // can start a year apart.
-        let earliest = if is_comic {
-            first
-        } else {
-            first.saturating_sub(1)
+        // A collection may carry the original run's year. Issues still need the exact run.
+        let earliest = match (wanted.family, wanted.unit.span.kind()) {
+            (FormatFamily::Comic, UnitKind::Volume) => first.saturating_sub(2),
+            (FormatFamily::Comic, _) => first,
+            _ => first.saturating_sub(1),
         };
         if let Some(year) = release.series_year {
-            if year < earliest || (is_comic && year != first) {
+            if year < earliest || (is_comic && year > first) {
                 return Err(Rejection::WrongYear);
             }
             proof |= year == first;
@@ -437,6 +438,7 @@ mod tests {
         Wanted {
             family,
             titles: vec![title.into()],
+            edition_title: None,
             creators: vec![],
             first_year: Some(first_year),
             series_volume: None,
@@ -779,6 +781,121 @@ mod tests {
     }
 
     #[test]
+    fn comic_indexer_names_identify_the_requested_unit() {
+        use UnitKind::{Issue, Volume};
+        let batman = "Absolute Batman";
+        for (title, first, kind, n, year, name) in [
+            (
+                batman,
+                2025,
+                Volume,
+                1.,
+                2025,
+                "Absolute Batman v01-The Zoo [2025] [digital] [Son of Ultron-Empire]",
+            ),
+            (
+                batman,
+                2025,
+                Volume,
+                2.,
+                2026,
+                "DC.Comics-Absolute.Batman.Vol.02.Abomination.2026.HYBRID.COMIC",
+            ),
+            (
+                batman,
+                2025,
+                Volume,
+                3.,
+                2026,
+                "DC.Comics-Absolute.Batman.Vol.03.Devils.Workshop.2026.HYBRID.COMIC",
+            ),
+            (
+                batman,
+                2025,
+                Volume,
+                3.,
+                2026,
+                "Absolute Batman v03 [2026] [Collection] [DC] [Digital] [LeDuch-DCP]",
+            ),
+            (
+                batman,
+                2024,
+                Issue,
+                25.,
+                2026,
+                "Absolute Batman 025 [2026] [Digital] [Shan-Empire]",
+            ),
+            (
+                "Ultimate Spider-Man",
+                2001,
+                Volume,
+                13.,
+                2019,
+                "Marvel-Ultimate.Spider-Man.Vol.13.Hobgoblin.2019.HYBRID.COMIC.eBook-21A1",
+            ),
+            (
+                "Ultimate Comics Spider-Man",
+                2012,
+                Volume,
+                4.,
+                2012,
+                "Ultimate Comics Spider-Man Vol. 4 - Death Of Spider-Man (2012) (Digital TPB) (Zone-Empire)",
+            ),
+        ] {
+            let wanted = wanted(FormatFamily::Comic, title, first, span(kind, n, n));
+            let names = Names {
+                titles: wanted.titles.clone(),
+                ..Names::default()
+            };
+            let parsed = read_as(name, &names).expect(name);
+            assert_eq!(parsed.title, title.to_lowercase().replace('-', " "));
+            assert_eq!(parsed.release_year, Some(year), "{name}");
+            let number = if kind == Volume {
+                parsed.volume
+            } else {
+                parsed.bare
+            };
+            assert_eq!(number.unwrap().start, n, "{name}");
+            assert_eq!(
+                judge(&wanted, &candidate(name, None)).expect(name).0,
+                parsed
+            );
+        }
+    }
+
+    #[test]
+    fn only_collected_comics_allow_two_years_before_publication() {
+        let trade = wanted(
+            FormatFamily::Comic,
+            "Absolute Batman",
+            2025,
+            span(UnitKind::Volume, 1., 1.),
+        );
+        for (name, result) in [
+            ("Absolute Batman (2024) Vol. 1 - The Zoo (2025)", Ok(70)),
+            ("Absolute Batman (2023) v01.cbz", Ok(100)),
+            ("Absolute Batman v01 (2023).cbz", Ok(100)),
+            ("Absolute Batman (2022) v01.cbz", Err(WrongYear)),
+            ("Absolute Batman v01 (2022).cbz", Err(WrongYear)),
+            ("Absolute Batman (2026) v01.cbz", Err(WrongYear)),
+            ("DC.Comics-Absolute.Batman.Vol.02.cbz", Err(WrongUnit)),
+            ("DC.Comics-Absolute.Superman.Vol.01.cbz", Err(WrongTitle)),
+            ("DC.Comics-Absolute.Batman.Vol.01.cbr", Err(Unreadable)),
+            ("DC.Comics-Absolute.Batman.Vol.01.cbz.exe", Err(Executable)),
+        ] {
+            assert_eq!(score(&trade, name), result, "{name}");
+        }
+        assert_eq!(
+            score(&batman(2016, 1.), "DC-Batman (1940) 001"),
+            Err(WrongYear)
+        );
+        assert_eq!(
+            score(&batman(2016, 1.), "DC-Batman (2015) 001"),
+            Err(WrongYear)
+        );
+    }
+
+    #[test]
     fn comics_of_one_name_are_told_apart() {
         let (old, new) = (batman(1940, 1.0), batman(2016, 1.0));
         assert_eq!(score(&new, "Batman 001 (2016) (webrip).cbz"), Ok(80));
@@ -860,7 +977,7 @@ mod tests {
         };
         assert_eq!(score(&all, "Batman v01 (TPB) (2017).cbz"), Ok(100));
         assert_eq!(score(&all, "Batman v01 (TPB) (2016).cbz"), Ok(110));
-        assert_eq!(score(&all, "Batman v01 (TPB) (2015).cbz"), Err(WrongYear));
+        assert_eq!(score(&all, "Batman v01 (TPB) (2015).cbz"), Ok(100));
         let namesake = Wanted {
             has_namesake: true,
             first_year: Some(1940),

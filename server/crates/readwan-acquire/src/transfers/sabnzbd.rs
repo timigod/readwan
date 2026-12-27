@@ -123,33 +123,61 @@ impl Client {
     }
 
     pub async fn collect(&self, storage: &Path, spool: &Path, stage: &Stage) -> Result<PathBuf> {
-        let root = spool.canonicalize()?;
-        let path = storage.canonicalize()?;
-        if !path.starts_with(&root) || path == root {
-            return Err(Error::UnsafePath);
-        }
-        let file = if path.is_dir() {
-            let mut books = vec![];
-            for entry in std::fs::read_dir(path)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file()
-                    && entry.path().extension().is_some_and(|s| {
-                        matches!(
-                            s.to_ascii_lowercase().to_str(),
-                            Some("epub" | "zip" | "cbz" | "pdf")
-                        )
-                    })
-                {
-                    books.push(entry.path());
-                }
-            }
-            if books.len() != 1 {
-                return Err(Error::Failed);
-            }
-            books.remove(0)
-        } else {
-            path
-        };
+        let (storage, spool) = (storage.to_owned(), spool.to_owned());
+        let file = tokio::task::spawn_blocking(move || completed_file(&storage, &spool))
+            .await
+            .map_err(|_| Error::Storage)??;
         stage.copy_from(&file).await
     }
+}
+
+fn completed_file(storage: &Path, spool: &Path) -> Result<PathBuf> {
+    let root = spool.canonicalize()?;
+    if storage.symlink_metadata()?.is_symlink() {
+        return Err(Error::UnsafePath);
+    }
+    let path = storage.canonicalize()?;
+    if !path.starts_with(&root) || path == root {
+        return Err(Error::UnsafePath);
+    }
+    if !path.is_dir() {
+        return Ok(path);
+    }
+    let mut book = None;
+    collect_one(&path, &root, 4, &mut book)?;
+    book.ok_or(Error::Failed)
+}
+
+// Refuse the entire job if a subtree cannot be checked for a second book.
+fn collect_one(dir: &Path, root: &Path, remaining: u8, book: &mut Option<PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let metadata = path.symlink_metadata()?;
+        if metadata.is_symlink() {
+            return Err(Error::UnsafePath);
+        }
+        let path = path.canonicalize()?;
+        if !path.starts_with(root) {
+            return Err(Error::UnsafePath);
+        }
+        if metadata.is_dir() {
+            collect_one(
+                &path,
+                root,
+                remaining.checked_sub(1).ok_or(Error::Failed)?,
+                book,
+            )?;
+        } else if metadata.is_file()
+            && path.extension().is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().to_str(),
+                    Some("epub" | "zip" | "cbz" | "pdf")
+                )
+            })
+            && book.replace(path).is_some()
+        {
+            return Err(Error::Failed);
+        }
+    }
+    Ok(())
 }

@@ -5,6 +5,7 @@
 //! carries a link to the page it came from, and that link is shown wherever the record is.
 
 pub mod comic_vine;
+pub mod gcd;
 pub mod hardcover;
 pub(crate) mod http;
 pub mod mangaupdates;

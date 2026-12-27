@@ -629,3 +629,73 @@ async fn cancelling_during_transfer_prevents_import_and_releases_the_slot() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
+    fn trade() -> Value {
+        json!({
+            "api_url":"https://www.comics.org/api/series/226633/?format=json",
+            "name":"Absolute Batman", "year_began":2025, "language":"en",
+            "publisher":"https://www.comics.org/api/publisher/54/?format=json",
+            "publishing_format":"collected edition", "binding":"trade paperback",
+            "issue_descriptors":["1 - The Zoo", "2 - Abomination", "3 - Devil's Workshop"],
+            "active_issues":["/api/issue/81/", "/api/issue/82/", "/api/issue/83/"]
+        })
+    }
+    let mirror = Router::new()
+        .route("/api/series/name/{name}/", get(|headers: HeaderMap| async move {
+            assert!(!headers.contains_key("authorization"));
+            Json(json!({"results":[trade()]}))
+        }))
+        .route("/api/series/226633/", get(|| async { Json(trade()) }))
+        .route("/api/issue/81/", get(|| async { StatusCode::TOO_MANY_REQUESTS }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("acquire.toml");
+    fs::write(&path, format!("gcd_url = '{base}/api'")).unwrap();
+    let app = Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await;
+    let found = app.json("/api/discover?q=Absolute+Batman&format=comic", &[]).await;
+    safe(&found);
+    let work = &found["works"][0];
+    assert_eq!(work["provider"], "gcd");
+    assert_eq!(work["title"], "Absolute Batman");
+    assert_eq!(work["externalId"], "226633");
+    assert_eq!(work["publisher"], "DC Comics · Trade Paperback");
+    let details = app.json("/api/discover/work/gcd/226633", &[]).await;
+    safe(&details);
+    assert_eq!(details["credits"][0]["name"], "Grand Comics Database");
+    assert_eq!(details["latestUnit"], 3.);
+    let editions = details["editions"].as_array().unwrap();
+    assert_eq!(editions.len(), 3);
+    for (i, edition) in editions.iter().enumerate() {
+        assert_eq!(edition["kind"], "tpb");
+        assert_eq!(edition["span"]["kind"], "volume");
+        assert_eq!(edition["span"]["start"], (i + 1) as f64);
+    }
+    let id = &details["workId"];
+    let request = json!({"workId": id, "editionId": editions[0]["editionId"]});
+    let created = app.send("POST", REQUESTS, &[], Some(request)).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let first = created.json();
+    assert_eq!(first["span"], json!({"kind":"volume", "start":1., "end":1.}));
+    let by_number = app.send("POST", REQUESTS, &[], Some(json!({"workId":id,"number":1}))).await;
+    assert_eq!(by_number.status, StatusCode::OK);
+    assert_eq!(by_number.json()["id"], first["id"]);
+    let follow = app.send("POST", FOLLOWS, &[], Some(json!({"workId":id,"policy":"all_released"}))).await;
+    assert_eq!(follow.status, StatusCode::CREATED);
+    let items = app.json(REQUESTS, &[]).await;
+    let requests = items["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 3);
+    for n in 1..=3 {
+        assert!(requests.iter().any(|r| r["span"] == json!({"kind":"volume","start":n as f64,"end":n as f64})));
+    }
+    let rows: Vec<(String, f64, Option<String>)> = sqlx::query_as(
+        "SELECT unit_kind,number_start,follow_id FROM acquisition_intents WHERE work_id=? ORDER BY number_start",
+    ).bind(id.as_str().unwrap()).fetch_all(&database(&app).await).await.unwrap();
+    let follow_id = follow.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(rows, [
+        ("volume".into(),1.,None),
+        ("volume".into(),2.,Some(follow_id.clone())),
+        ("volume".into(),3.,Some(follow_id)),
+    ]);
+}

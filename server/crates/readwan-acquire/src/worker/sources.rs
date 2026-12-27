@@ -4,14 +4,16 @@ use crate::{
     rules::{
         containment::Collected,
         release::FileFormat,
-        scoring::{Candidate, Wanted, coverage, rank},
+        scoring::{Candidate, Wanted, coverage, judge, rank},
+        title::key,
     },
     source_provider::{Descriptor, Provider, Search},
     transfers::{Priority, sabnzbd, torbox},
+    types::UnitKind,
     verifier::{Format, Stage},
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Default)]
 pub struct Sources {
@@ -42,6 +44,46 @@ pub(super) enum Ticket {
     Direct,
 }
 
+/// Common spellings of one unit, before falling back to the unqualified title.
+fn targeted_queries(wanted: &Wanted) -> Vec<String> {
+    let span = wanted.unit.span;
+    let n = span.start();
+    if n != span.end() {
+        return vec![];
+    }
+    let title = wanted.titles[0].trim();
+    let mut queries = Vec::new();
+    let integer = n.fract() == 0.;
+    match span.kind() {
+        UnitKind::Volume => {
+            if integer {
+                queries.push(format!("{title} Vol {n:02.0}"));
+                queries.push(format!("{title} v{n:02.0}"));
+            } else {
+                queries.push(format!("{title} Vol {n}"));
+            }
+            if let Some(subtitle) = &wanted.edition_title {
+                let subtitle = subtitle.split_whitespace().collect::<Vec<_>>().join(" ");
+                let suffix = key(&subtitle);
+                if !suffix.is_empty() && !key(title).contains(&suffix) && subtitle.len() <= 300 {
+                    let query = format!("{title} {subtitle}");
+                    if !queries.iter().any(|q| key(q) == key(&query)) {
+                        queries.push(query);
+                    }
+                }
+            }
+        }
+        UnitKind::Issue | UnitKind::Chapter if integer => {
+            queries.push(format!("{title} {n:03.0}"));
+            if span.kind() == UnitKind::Issue && n < 100. {
+                queries.push(format!("{title} {n}"));
+            }
+        }
+        _ => {}
+    }
+    queries
+}
+
 impl Sources {
     pub(super) async fn search(&self, work_id: &str, wanted: &Wanted) -> Result<Vec<Offer<'_>>> {
         let title = &wanted.titles[0];
@@ -51,7 +93,7 @@ impl Sources {
             edition: wanted.unit.span,
             format: wanted.family,
         };
-        let mut offers = std::collections::HashMap::new();
+        let mut offers = HashMap::new();
         let mut unavailable = false;
         for (id, provider) in &self.providers {
             let Ok(found) = provider.search(&query).await else {
@@ -87,10 +129,55 @@ impl Sources {
                 );
             }
         }
+        let mut indexed = HashMap::new();
+        for text in targeted_queries(wanted) {
+            unavailable |= self.indexer_search(&text, &mut indexed).await;
+        }
+        // Count distinct, usable offers. A page of the latest issues is no
+        // reason to skip the fallback when looking for an older collection.
+        if indexed
+            .values()
+            .filter(|o| judge(wanted, &o.candidate).is_ok())
+            .take(3)
+            .count()
+            < 3
+        {
+            unavailable |= self.indexer_search(title.trim(), &mut indexed).await;
+        }
+        offers.extend(indexed);
+        let ranked = rank(wanted, offers.values().map(|o| o.candidate.clone()));
+        if unavailable && ranked.is_empty() {
+            return Err(Error::Transport);
+        }
+        Ok(ranked
+            .into_iter()
+            .filter_map(|r| {
+                let mut offer = offers.remove(&r.candidate.id)?;
+                offer.coverage = Some(coverage(wanted, &r.release).ok()?);
+                if offer.claim.is_none() && r.release.formats.len() == 1 {
+                    offer.claim = match r.release.formats.first()? {
+                        FileFormat::Cbz => Some(Format::Cbz),
+                        FileFormat::Epub => Some(Format::Epub),
+                        FileFormat::Pdf => Some(Format::Pdf),
+                        _ => None,
+                    };
+                }
+                Some(offer)
+            })
+            .collect())
+    }
+
+    /// Return whether any indexer was unavailable, keeping successful answers.
+    async fn indexer_search<'a>(
+        &'a self,
+        text: &str,
+        offers: &mut HashMap<String, Offer<'a>>,
+    ) -> bool {
+        let mut unavailable = false;
         for indexer in &self.indexers {
             let Ok(found) = indexer
                 .search(&Query {
-                    text: title,
+                    text,
                     categories: CATEGORIES,
                     limit: 100,
                 })
@@ -117,37 +204,17 @@ impl Sources {
                 } else {
                     continue;
                 };
-                offers.insert(
-                    hit.candidate.id.clone(),
-                    Offer {
+                offers
+                    .entry(hit.candidate.id.clone())
+                    .or_insert_with(|| Offer {
                         candidate: hit.candidate,
                         claim: None,
                         coverage: None,
                         route,
-                    },
-                );
+                    });
             }
         }
-        let ranked = rank(wanted, offers.values().map(|o| o.candidate.clone()));
-        if unavailable && ranked.is_empty() {
-            return Err(Error::Transport);
-        }
-        Ok(ranked
-            .into_iter()
-            .filter_map(|r| {
-                let mut offer = offers.remove(&r.candidate.id)?;
-                offer.coverage = Some(coverage(wanted, &r.release).ok()?);
-                if offer.claim.is_none() && r.release.formats.len() == 1 {
-                    offer.claim = match r.release.formats.first()? {
-                        FileFormat::Cbz => Some(Format::Cbz),
-                        FileFormat::Epub => Some(Format::Epub),
-                        FileFormat::Pdf => Some(Format::Pdf),
-                        _ => None,
-                    };
-                }
-                Some(offer)
-            })
-            .collect())
+        unavailable
     }
 
     pub(super) async fn submit(&self, offer: &Offer<'_>, priority: Priority) -> Result<Ticket> {
@@ -207,5 +274,66 @@ impl Sources {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{rules::containment::Span, types::FormatFamily};
+
+    fn wanted(kind: UnitKind, number: f64, subtitle: Option<&str>) -> Wanted {
+        Wanted {
+            family: FormatFamily::Comic,
+            titles: vec!["Absolute Batman".into()],
+            edition_title: subtitle.map(str::to_owned),
+            creators: vec![],
+            first_year: Some(2025),
+            series_volume: None,
+            has_namesake: false,
+            unit: Collected {
+                span: Span::one(kind, number).unwrap(),
+                contents: vec![],
+            },
+            collections: vec![],
+            language: None,
+        }
+    }
+
+    #[test]
+    fn index_queries_are_bounded_and_specific_to_the_unit() {
+        use UnitKind::*;
+        let queries = |kind, number, text| targeted_queries(&wanted(kind, number, text));
+        assert_eq!(
+            queries(Volume, 1., Some("  The   Zoo ")),
+            [
+                "Absolute Batman Vol 01",
+                "Absolute Batman v01",
+                "Absolute Batman The Zoo"
+            ]
+        );
+        for repeated in [" ", "Batman", "v01", "Vol. 01"] {
+            assert_eq!(
+                queries(Volume, 1., Some(repeated)),
+                ["Absolute Batman Vol 01", "Absolute Batman v01"]
+            );
+        }
+        assert_eq!(queries(Volume, 1.5, None), ["Absolute Batman Vol 1.5"]);
+        assert_eq!(
+            queries(Issue, 1., None),
+            ["Absolute Batman 001", "Absolute Batman 1"]
+        );
+        assert_eq!(
+            queries(Issue, 99., None),
+            ["Absolute Batman 099", "Absolute Batman 99"]
+        );
+        assert_eq!(queries(Issue, 100., None), ["Absolute Batman 100"]);
+        assert_eq!(queries(Chapter, 7., None), ["Absolute Batman 007"]);
+        assert!(queries(Chapter, 7.5, None).is_empty());
+        assert!(queries(Issue, 0.5, None).is_empty());
+        assert!(queries(Book, 1., None).is_empty());
+        let mut run = wanted(Volume, 1., None);
+        run.unit.span = Span::new(Volume, 1., 4.).unwrap();
+        assert!(targeted_queries(&run).is_empty());
     }
 }

@@ -10,7 +10,7 @@ use readwan_acquire::{
     db::FollowSettings,
     metadata::{
         Limit, MetadataError, MetadataProvider, MetadataRouter, Pacer, SearchQuery, Secret,
-        WorkDetails, WorkRecord, comic_vine::ComicVine, hardcover::Hardcover,
+        WorkDetails, WorkRecord, comic_vine::ComicVine, gcd::Gcd, hardcover::Hardcover,
         mangaupdates::MangaUpdates, metron::Metron, open_library::OpenLibrary,
     },
     types::*,
@@ -27,6 +27,7 @@ fn make(provider: Provider, server: &Server) -> Box<dyn MetadataProvider> {
         Provider::Hardcover => Box::new(Hardcover::at(to, &secret).unwrap()),
         Provider::MangaUpdates => Box::new(MangaUpdates::at(to).unwrap()),
         Provider::Metron => Box::new(Metron::at(to, &secret).unwrap()),
+        Provider::Gcd => Box::new(Gcd::at(to).unwrap()),
         Provider::ComicVine => Box::new(ComicVine::at(to, secret).unwrap()),
     }
 }
@@ -52,6 +53,7 @@ fn nothing(provider: Provider) -> Value {
         Provider::Hardcover => json!({ "data": { "search": { "results": { "hits": [] } } } }),
         Provider::MangaUpdates => json!({ "results": [] }),
         Provider::Metron => json!({ "count": 0, "next": null, "results": [] }),
+        Provider::Gcd => json!({"results":[]}),
         Provider::ComicVine => json!({ "status_code": 1, "error": "OK", "results": [] }),
     }
 }
@@ -571,7 +573,7 @@ async fn comic_vine_says_no_inside_a_good_answer() {
     }
 }
 
-// The same for all five.
+// Shared transport and provider-specific request budgets.
 
 #[tokio::test]
 async fn a_429_is_waited_out_for_as_long_as_it_says() {
@@ -583,6 +585,16 @@ async fn a_429_is_waited_out_for_as_long_as_it_says() {
         })
         .await;
         let client = make(*provider, &server);
+        if *provider == Provider::Gcd {
+            assert_eq!(
+                client.search(&any_query(&*client)).await,
+                Err(MetadataError::Busy {
+                    provider: *provider,
+                    retry_after: Duration::from_secs(7)
+                })
+            );
+            assert_eq!(server.seen().len(), 1);
+        }
         assert_eq!(
             client.search(&any_query(&*client)).await,
             Ok(vec![]),
@@ -629,12 +641,23 @@ async fn a_long_429_is_reported_and_respected() {
 }
 
 #[tokio::test]
-async fn a_503_is_tried_three_times_further_and_further_apart() {
+async fn a_503_obeys_each_providers_retry_budget() {
     for provider in Provider::ALL {
         let clock = ManualClock::new();
         let server = Server::start(&clock, |_, _| Reply::status(503, "<html>down</html>")).await;
         let client = make(*provider, &server);
         let answer = client.search(&any_query(&*client)).await;
+        if *provider == Provider::Gcd {
+            assert_eq!(
+                answer,
+                Err(MetadataError::Busy {
+                    provider: *provider,
+                    retry_after: Duration::from_secs(2)
+                })
+            );
+            assert_eq!(server.seen().len(), 1);
+            continue;
+        }
         assert_eq!(
             answer,
             Err(MetadataError::Busy {
@@ -665,6 +688,11 @@ async fn unreadable_answers_are_errors_and_not_panics() {
             let clock = ManualClock::new();
             let server = Server::start(&clock, move |_, _| Reply::ok(body)).await;
             let client = make(*provider, &server);
+            if *provider == Provider::Gcd && body == "[]" {
+                // An empty array is a valid unpaginated answer.
+                assert_eq!(client.search(&any_query(&*client)).await, Ok(vec![]));
+                continue;
+            }
             let malformed = MetadataError::Malformed(*provider);
             assert_eq!(
                 client.search(&any_query(&*client)).await,
@@ -767,7 +795,7 @@ async fn unusable_keys_are_refused_without_being_repeated() {
 async fn nobody_is_asked_faster_than_they_allow() {
     for provider in Provider::ALL {
         let (most, window) = match provider {
-            Provider::OpenLibrary | Provider::ComicVine => (1, 1000),
+            Provider::OpenLibrary | Provider::ComicVine | Provider::Gcd => (1, 1000),
             Provider::MangaUpdates => (2, 1000),
             Provider::Hardcover => (60, 60_000),
             Provider::Metron => (20, 60_000),
@@ -775,11 +803,11 @@ async fn nobody_is_asked_faster_than_they_allow() {
         let clock = ManualClock::new();
         let server = Server::start(&clock, |_, _| Reply::ok(nothing(*provider))).await;
         let client = make(*provider, &server);
-        // Comic Vine also has an allowance for the hour, which more than this would run into.
-        let requests = if *provider == Provider::ComicVine {
-            45
-        } else {
-            80
+        // Stay within the separate hourly allowances.
+        let requests = match provider {
+            Provider::ComicVine => 45,
+            Provider::Gcd => 12,
+            _ => 80,
         };
         for _ in 0..requests {
             client.search(&any_query(&*client)).await.unwrap();
@@ -863,6 +891,7 @@ async fn time_spent_in_the_queue_counts_as_waiting() {
 fn the_real_providers_can_be_made() {
     let clock = || -> Arc<dyn Clock> { Arc::new(SystemClock::default()) };
     let secret = Secret::new(TOKEN);
+    Gcd::new(clock()).unwrap();
     OpenLibrary::new(clock()).unwrap();
     Hardcover::new(&secret, clock()).unwrap();
     MangaUpdates::new(clock()).unwrap();
@@ -1182,4 +1211,300 @@ async fn a_record_becomes_a_work_once() {
         router.adopt(Provider::Metron, "404").await,
         Err(MetadataError::NotFound(Provider::Metron))
     ));
+}
+
+fn absolute_batman() -> Value {
+    json!({
+        "api_url": "https://www.comics.org/api/series/226633/?format=json",
+        "name": "Absolute Batman", "year_began": 2025, "language": "en", "country": "us",
+        "publisher": "https://www.comics.org/api/publisher/54/?format=json",
+        "publishing_format": "collected edition", "binding": "trade paperback",
+        "issue_descriptors": ["1 - The Zoo", "2 - Abomination", "3 - Devil's Workshop"],
+        "active_issues": ["https://www.comics.org/api/issue/81/?format=json", "/api/issue/82/", "/api/issue/83/"]
+    })
+}
+
+#[tokio::test]
+async fn gcd_ranks_runs_and_deduplicates_only_overlapping_bindings_in_one_request() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| {
+        let mut hc = absolute_batman();
+        hc["id"] = json!(226632);
+        hc["binding"] = json!("hardcover");
+        hc["issue_descriptors"] = json!(["2"]);
+        let mut separate = hc.clone();
+        separate["id"] = json!(42);
+        separate["issue_descriptors"] = json!(["4"]);
+        let mut foreign = hc.clone();
+        foreign["id"] = json!(43);
+        foreign["language"] = json!("fr");
+        Reply::ok(json!({"results":[
+            foreign, hc, separate,
+            {"id":44, "name":"Absolute Batman","language":"en","publishing_format":"promotional giveaway"},
+            {"id":45, "name":"Making Absolute Batman","language":"en"},
+            {"id":46, "name":"Absolute Batman Annual","language":"en"},
+            {"id":216143, "name":"Absolute Batman","language":"en","year_began":2024,
+             "publishing_format":"ongoing series","binding":"saddle-stitched",
+             "publisher":"/api/publisher/54/", "issue_descriptors":["1", "1 [Lee]", "25"]},
+            absolute_batman()
+        ], "next":"https://example.org/more"}))
+    }).await;
+    let client = make(Provider::Gcd, &server);
+    assert_eq!(client.families(), &[FormatFamily::Comic]);
+    let hits = client
+        .search(&query(FormatFamily::Comic, "Absolute Batman"))
+        .await
+        .unwrap();
+    let ids: Vec<_> = hits.iter().map(|w| w.external_id.as_str()).collect();
+    assert_eq!(ids, ["226633", "42", "216143", "46", "45", "44", "43"]);
+    assert_eq!(
+        hits[0].publisher.as_deref(),
+        Some("DC Comics · Trade Paperback")
+    );
+    assert_eq!(hits[0].title, "Absolute Batman");
+    assert_eq!(hits[1].publisher.as_deref(), Some("DC Comics · Hardcover"));
+    assert_eq!(hits[2].publisher.as_deref(), Some("DC Comics"));
+    assert_eq!(hits[2].latest_unit, Some(25.));
+    assert_eq!(hits[2].status, WorkStatus::Ongoing);
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/base/series/name/Absolute%20Batman/");
+    assert_eq!(seen[0].param("format"), Some("json"));
+    assert!(seen[0].header("authorization").is_none());
+}
+
+#[tokio::test]
+async fn gcd_labels_bindings_and_major_publishers_without_following_any_links() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_,_| {
+        let results:Vec<_> = [(78,"limited series"),(709,"tpb"),(273,"hardback"),(2651,"omnibus"),
+            (630,"compendium"),(5855,"absolute"),(109,"graphic novel"),(1729,"collected edition"),
+            (942,"one-shot"), (99999,"trade paperback")].into_iter().map(|(id,binding)| json!({
+                "id":id, "name": if id==78 {"Ultimate Spider-Man"} else {"Ultimate Spider-Man Special"},
+                "language":"en","binding":binding,"publisher":format!("/api/publisher/{id}/")
+            })).rev().collect();
+        Reply::ok(json!(results))
+    }).await;
+    let hits = make(Provider::Gcd, &server)
+        .search(&query(FormatFamily::Comic, "Ultimate Spider-Man"))
+        .await
+        .unwrap();
+    assert_eq!(hits[0].external_id, "78");
+    for (id, label) in [
+        ("78", "Marvel"),
+        ("709", "Image Comics · Trade Paperback"),
+        ("273", "Dark Horse Comics · Hardcover"),
+        ("2651", "IDW Publishing · Omnibus"),
+        ("630", "Vertigo · Omnibus"),
+        ("5855", "BOOM! Studios · Omnibus"),
+        ("109", "Dynamite Entertainment · Trade Paperback"),
+        ("1729", "Valiant · Trade Paperback"),
+        ("942", "Oni Press"),
+        ("99999", "Trade Paperback"),
+    ] {
+        assert_eq!(
+            hits.iter()
+                .find(|r| r.external_id == id)
+                .unwrap()
+                .publisher
+                .as_deref(),
+            Some(label)
+        );
+    }
+    assert_eq!(server.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn gcd_collects_volume_subtitles_and_enriches_only_the_first() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen,_| match seen.path.as_str() {
+        "/base/series/226633/" => {
+            let mut series = absolute_batman();
+            series["publisher"] = json!("/api/publisher/99999/");
+            Reply::ok(series)
+        }
+        "/base/issue/81/" => Reply::ok(json!({
+            "cover":"https://example.org/zoo.jpg", "isbn":"9780000000000", "on_sale_date":"2025-08-05",
+            "indicia_publisher":"DC Comics", "notes":"<p>The Zoo.</p>"
+        })),
+        _ => Reply::status(404,""),
+    }).await;
+    let details = make(Provider::Gcd, &server).fetch("226633").await.unwrap();
+    is_credited(&details, "https://www.comics.org/");
+    let work = &details.work;
+    assert_eq!(
+        work.attribution_url,
+        "https://www.comics.org/series/226633/"
+    );
+    assert_eq!(work.credits.len(), 1);
+    assert_eq!(work.credits[0].name, "Grand Comics Database");
+    assert_eq!(work.credits[0].url, "https://www.comics.org/");
+    assert_eq!(
+        work.publisher.as_deref(),
+        Some("DC Comics · Trade Paperback")
+    );
+    assert_eq!(
+        work.cover_url.as_deref(),
+        Some("https://example.org/zoo.jpg")
+    );
+    assert_eq!(work.description.as_deref(), Some("The Zoo."));
+    assert_eq!(work.latest_unit, Some(3.0));
+    assert_eq!(details.editions.len(), 3);
+    for (i, title) in ["The Zoo", "Abomination", "Devil's Workshop"]
+        .iter()
+        .enumerate()
+    {
+        let e = &details.editions[i];
+        assert_eq!(e.kind, EditionKind::Tpb);
+        assert_eq!(e.span.kind(), UnitKind::Volume);
+        assert_eq!(e.span.start(), (i + 1) as f64);
+        assert_eq!(e.title.as_ref().unwrap(), title);
+        assert_eq!(e.language.as_deref(), Some("en"));
+        assert_eq!(e.publisher.as_deref(), Some("DC Comics"));
+        assert_eq!(e.isbn.as_deref(), (i == 0).then_some("9780000000000"));
+        assert_eq!(e.release_date.as_deref(), (i == 0).then_some("2025-08-05"));
+    }
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|s| s.param("format") == Some("json")));
+    assert_eq!(seen[1].at - seen[0].at, 1000);
+}
+
+#[tokio::test]
+async fn gcd_uses_primary_descriptors_and_keeps_every_number_on_a_cover_throttle() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen,_| match seen.path.as_str() {
+        "/base/series/216143/" => {
+            let mut names = vec!["nn".to_owned(),"Annual".into(),"1 [2nd Printing]".into(),"1".into()];
+            for n in 1..=25 {
+                for cover in 0..12 {
+                    names.push(format!("{n} [Cover {cover}]"));
+                }
+            }
+            let links:Vec<_> = (0..names.len()).map(|i| format!("/api/issue/{i}/")).collect();
+            Reply::ok(json!({"id":216143,"name":"Absolute Batman","year_began":2024,"language":"en",
+                "publishing_format":"ongoing series","binding":"saddle-stitched","publisher":"/api/publisher/54/",
+                "issue_descriptors":names,"active_issues":links}))
+        }
+        "/base/issue/3/" => Reply::status(429,"").with("retry-after", 7),
+        _ => Reply::status(404,""),
+    }).await;
+    let client = make(Provider::Gcd, &server);
+    let details = client.fetch("216143").await.unwrap();
+    assert_eq!(details.work.latest_unit, Some(25.));
+    assert_eq!(details.work.cover_url, None);
+    assert_eq!(details.work.publisher.as_deref(), Some("DC Comics"));
+    assert_eq!(details.editions.len(), 25);
+    for (i, e) in details.editions.iter().enumerate() {
+        assert_eq!(e.span.kind(), UnitKind::Issue);
+        assert_eq!(e.kind, EditionKind::Issue);
+        assert_eq!(e.span.start(), (i + 1) as f64);
+        assert_eq!(e.title, None);
+    }
+    assert_eq!(
+        details.editions[0].attribution_url,
+        "https://www.comics.org/issue/3/"
+    );
+    assert_eq!(
+        details.editions[1].attribution_url,
+        "https://www.comics.org/issue/16/"
+    );
+    assert_eq!(server.seen().len(), 2);
+    assert_eq!(server.seen()[1].path, "/base/issue/3/");
+    assert_eq!(
+        client.fetch("44").await,
+        Err(MetadataError::NotFound(Provider::Gcd))
+    );
+    assert_eq!(server.seen()[2].at, 8000);
+}
+
+#[tokio::test]
+async fn gcd_keeps_zero_and_half_issues_even_without_a_cover() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_,i| if i==0 {
+        Reply::ok(json!({"name":"Ultimate Spider-Man","id":1,"publisher":"/api/publisher/78/",
+            "issue_descriptors":["0","1/2","1 [Nick Dragotta Cover]","1 [Jim Lee Variant]","nn","-1","Annual","1/0"],
+            "active_issues":["https://example.org/api/issue/45/"]}))
+    } else { Reply::status(404,"") }).await;
+    let client = make(Provider::Gcd, &server);
+    let details = client.fetch("1").await.unwrap();
+    assert_eq!(details.work.publisher.as_deref(), Some("Marvel"));
+    assert_eq!(
+        details
+            .editions
+            .iter()
+            .map(|e| e.span.start())
+            .collect::<Vec<_>>(),
+        [0., 0.5, 1.]
+    );
+    assert_eq!(
+        client.fetch("../1").await,
+        Err(MetadataError::NotFound(Provider::Gcd))
+    );
+    assert_eq!(server.seen().len(), 2);
+    assert_eq!(server.seen()[1].path, "/base/issue/45/");
+}
+
+#[tokio::test]
+async fn gcd_auth_is_optional_and_its_hourly_allowance_is_shared() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| Reply::status(404, TOKEN)).await;
+    let client = Gcd::at(server.connection())
+        .unwrap()
+        .with_basic_auth(Secret::new("reader"), Secret::new(TOKEN))
+        .unwrap();
+    for i in 1..=12 {
+        let err = client.fetch(&i.to_string()).await.unwrap_err();
+        assert_eq!(err, MetadataError::NotFound(Provider::Gcd));
+        let printed = format!("{err} {client:?}");
+        assert!(!printed.contains(TOKEN) && !printed.contains("reader"));
+    }
+    assert!(matches!(
+        client.search(&any_query(&client)).await,
+        Err(MetadataError::Busy { .. })
+    ));
+    assert_eq!(server.seen().len(), 12);
+    assert!(server.seen().iter().all(|r| {
+        r.header("authorization")
+            .is_some_and(|s| s.starts_with("Basic "))
+    }));
+}
+
+#[tokio::test]
+async fn gcd_numbered_omnibuses_are_requestable_as_their_own_volumes() {
+    use readwan_acquire::rules::scoring::{Candidate, judge};
+    let Fixture {
+        _folder,
+        clock,
+        store,
+    } = fixture().await;
+    let server = Server::start(&clock, |_, _| {
+        Reply::ok(json!({
+            "id":10, "name":"Saga", "language":"en", "binding":"hardcover",
+            "publishing_format":"omnibus", "issue_descriptors":["1", "2"]
+        }))
+    })
+    .await;
+    let router = MetadataRouter::new(store.clone(), vec![make(Provider::Gcd, &server)]);
+    let work = router.adopt(Provider::Gcd, "10").await.unwrap();
+    let editions = store.editions(&work.id).await.unwrap();
+    assert_eq!(editions[1].kind, EditionKind::Omnibus);
+    assert_eq!(editions[1].holds.span.kind(), UnitKind::Volume);
+    let wanted = store
+        .wanted(&work.id, editions[1].holds.span, None)
+        .await
+        .unwrap();
+    let matches = |n| {
+        judge(
+            &wanted,
+            &Candidate {
+                id: "a".into(),
+                name: format!("Saga Omnibus {n}.cbz"),
+                bytes: None,
+            },
+        )
+    };
+    assert!(matches(2).is_ok());
+    assert!(matches(1).is_err());
+    assert_eq!(server.seen().len(), 1);
 }

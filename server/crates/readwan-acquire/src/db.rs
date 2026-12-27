@@ -24,7 +24,11 @@ use crate::{
 };
 
 /// Each entry brings the database from one version to the next. Released entries never change.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("file_details.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("file_details.sql"),
+    include_str!("gcd_provider.sql"),
+];
 
 #[derive(Clone)]
 pub struct Store {
@@ -365,7 +369,7 @@ impl Store {
         .await?;
         let known = match tied {
             Some(id) => Some(id),
-            None => find_same_work(&mut tx, work).await?,
+            None => find_same_work(&mut tx, work, editions).await?,
         };
         let id = match known {
             Some(id) => {
@@ -681,11 +685,14 @@ impl Store {
             .ok_or(Error::NotFound("work"))?;
         let editions = editions_of(&mut db, work_id).await?;
         let has_namesake: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM works WHERE format_family = ? AND sort_title = ? AND id != ?)",
+            "SELECT EXISTS (SELECT 1 FROM works w WHERE format_family = ? AND sort_title = ? AND id != ?
+                AND (format_family != 'comic' OR NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
+                     OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?)))",
         )
         .bind(work.format_family)
         .bind(&work.sort_title)
         .bind(work_id)
+        .bind(span.kind())
         .fetch_one(&mut *db)
         .await?;
         let unit = editions
@@ -707,6 +714,10 @@ impl Store {
         });
         Ok(Wanted {
             family: work.format_family,
+            edition_title: editions
+                .iter()
+                .filter(|e| e.holds.span == span)
+                .find_map(|e| e.title.clone()),
             titles: [vec![work.canonical_title], work.aliases.0].concat(),
             creators: work.creators.0,
             first_year: work.first_year.and_then(|year| year.try_into().ok()),
@@ -765,12 +776,29 @@ async fn insert_work(
     Ok(id)
 }
 
-async fn find_same_work(db: &mut SqliteConnection, work: &NewWork) -> Result<Option<String>> {
+async fn find_same_work(
+    db: &mut SqliteConnection,
+    work: &NewWork,
+    editions: &[NewEdition],
+) -> Result<Option<String>> {
+    // An issue run and its collected volumes can begin in the same year.
+    let unit = editions
+        .first()
+        .map(|e| e.holds.span.kind())
+        .filter(|kind| {
+            work.family == FormatFamily::Comic
+                && editions.iter().all(|e| e.holds.span.kind() == *kind)
+        });
     let namesakes: Vec<Work> = sqlx::query_as(
-        "SELECT * FROM works WHERE format_family = ? AND sort_title = ? ORDER BY id",
+        "SELECT * FROM works w WHERE format_family = ? AND sort_title = ?
+            AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
+                 OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?))
+         ORDER BY id",
     )
     .bind(work.family)
     .bind(sort_title(&work.title))
+    .bind(unit)
+    .bind(unit)
     .fetch_all(db)
     .await?;
     let new = Identity {

@@ -42,6 +42,7 @@ names!(
         MangaUpdates = "mangaupdates",
         Metron = "metron",
         ComicVine = "comic_vine",
+        Gcd = "gcd",
     }
 );
 

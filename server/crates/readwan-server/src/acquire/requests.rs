@@ -50,8 +50,17 @@ impl Acquisition {
         }
         let span = match ask.span {
             Some(span) => span,
-            None => Span::one(ask.unit_kind.unwrap_or(work.format_family.default_unit()), ask.number.unwrap_or(1.))
-                .ok_or_else(invalid)?,
+            None => {
+                let kind = match ask.unit_kind {
+                    Some(kind) => kind,
+                    None if work.format_family == FormatFamily::Comic => {
+                        let editions = self.store.editions(&work.id).await?;
+                        super::follows::series_unit(work.format_family, editions.iter().map(|e| e.holds.span.kind()))
+                    }
+                    None => work.format_family.default_unit(),
+                };
+                Span::one(kind, ask.number.unwrap_or(1.)).ok_or_else(invalid)?
+            }
         };
         let valid = match work.format_family {
             FormatFamily::Book => span == Span::BOOK,

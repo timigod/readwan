@@ -988,3 +988,227 @@ async fn one_requested_issue_imports_a_trade_then_prefetches_the_first_issue_bey
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn completed_comic_jobs_must_contain_exactly_one_book_within_four_levels() {
+    let root = tempdir().unwrap();
+    let client = Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
+    let spool = root.path().join("spool");
+    let job = spool.join("job");
+    let nested = job.join("Absolute Batman Vol 02");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("readme.txt"), b"notes").unwrap();
+    let stage = Stage::new(root.path(), "nested").unwrap();
+    assert!(matches!(
+        client.collect(&job, &spool, &stage).await,
+        Err(Error::Failed)
+    ));
+    fs::write(nested.join("book.CBZ"), comic()).unwrap();
+    let copy = client.collect(&job, &spool, &stage).await.unwrap();
+    assert_eq!(fs::read(copy).unwrap(), comic());
+    let second = job.join("other/subdir");
+    fs::create_dir_all(&second).unwrap();
+    fs::write(second.join("extra.pdf"), b"another").unwrap();
+    let stage = Stage::new(root.path(), "multiple").unwrap();
+    assert!(matches!(
+        client.collect(&job, &spool, &stage).await,
+        Err(Error::Failed)
+    ));
+    assert!(!stage.file().exists());
+    let deep = spool.join("deep");
+    fs::create_dir_all(deep.join("a/b/c/d/e")).unwrap();
+    fs::write(deep.join("a/b/c/d/e/hidden.cbz"), b"hidden").unwrap();
+    assert!(matches!(
+        client.collect(&deep, &spool, &stage).await,
+        Err(Error::Failed)
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nested_links_are_refused_even_beside_a_regular_book() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let client = Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
+    let spool = root.path().join("spool");
+    let job = spool.join("job");
+    fs::create_dir_all(job.join("sub")).unwrap();
+    fs::write(job.join("book.cbz"), comic()).unwrap();
+    symlink(root.path(), job.join("sub/link")).unwrap();
+    let stage = Stage::new(root.path(), "link").unwrap();
+    assert!(matches!(
+        client.collect(&job, &spool, &stage).await,
+        Err(Error::UnsafePath)
+    ));
+    assert!(!stage.file().exists());
+}
+
+#[tokio::test]
+async fn targeted_index_queries_find_older_volumes_behind_recent_single_issues() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store
+        .add_work(&NewWork {
+            first_year: Some(2025),
+            ..NewWork::new(Comic, "Absolute Batman")
+        })
+        .await
+        .unwrap();
+    let spool = root.path().join("spool");
+    let job = spool.join("job");
+    fs::create_dir_all(job.join("books")).unwrap();
+    fs::write(job.join("books/book.cbz"), comic()).unwrap();
+    let server = Server::start(&clock, move |r, _| match r.param("mode") {
+        None => {
+            let item = |id:&str, name:&str| format!("<item><guid>{id}</guid><title>{name}</title><link>https://example.test/{id}</link></item>");
+            let items = match r.param("q").unwrap() {
+                "Absolute Batman v01" | "Absolute Batman The Zoo" => item("zoo", "Absolute Batman v01-The Zoo [2025] [digital]"),
+                "Absolute Batman Vol 02" => item("abomination", "DC.Comics-Absolute.Batman.Vol.02.Abomination.2026.HYBRID.COMIC"),
+                "Absolute Batman" => (15..=25).map(|n| item(&format!("issue-{n}"),&format!("Absolute Batman {n:03} [2026] [digital]"))).collect(),
+                "Absolute Batman v02" => return Reply::status(403,""),
+                _ => String::new(),
+            };
+            Reply::ok(format!("<rss><channel>{items}</channel></rss>"))
+        }
+        Some("queue") if r.param("nzo_ids").is_none() => Reply::ok(json!({"queue":{"diskspace1":"200"}})),
+        Some("addurl") => Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
+        Some("queue") => Reply::ok(json!({"queue":{"slots":[]}})),
+        _ => Reply::ok(json!({"history":{"slots":[{"nzo_id":"one","status":"Completed","storage":job}]}})),
+    }).await;
+    let sources = Sources {
+        indexers: vec![
+            Indexer::paced(
+                "test".into(),
+                server.base.clone(),
+                Secret::new(KEY),
+                clock,
+                Limit::spaced(1, Duration::from_secs(1)),
+            )
+            .unwrap(),
+        ],
+        sab: Some((
+            Client::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+            spool,
+        )),
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+        .await
+        .unwrap();
+    for (n, title) in [(1., "The Zoo"), (2., "Abomination")] {
+        let span = Span::one(UnitKind::Volume, n).unwrap();
+        store
+            .add_edition(
+                &work.id,
+                &NewEdition {
+                    title: Some(title.into()),
+                    ..NewEdition::new(EditionKind::Tpb, span)
+                },
+            )
+            .await
+            .unwrap();
+        let wanted = store.wanted(&work.id, span, None).await.unwrap();
+        assert_eq!(wanted.edition_title.as_deref(), Some(title));
+        let intent = request(&store, &work.id, span).await;
+        let result = worker.run(intent).await.unwrap();
+        assert_eq!(result.state, Imported);
+        assert_eq!(
+            store
+                .note_reading("reader", &work.id, UnitKind::Volume, n)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(store.jobs_of(&result.id).await.unwrap().len(), 1);
+    }
+    let seen = server.seen();
+    let queries: Vec<_> = seen.iter().filter_map(|r| r.param("q")).collect();
+    assert_eq!(
+        queries,
+        [
+            "Absolute Batman Vol 01",
+            "Absolute Batman v01",
+            "Absolute Batman The Zoo",
+            "Absolute Batman",
+            "Absolute Batman Vol 02",
+            "Absolute Batman v02",
+            "Absolute Batman Abomination",
+            "Absolute Batman"
+        ]
+    );
+    let urls: Vec<_> = seen
+        .iter()
+        .filter(|r| r.param("mode") == Some("addurl"))
+        .filter_map(|r| r.param("name"))
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.test/zoo",
+            "https://example.test/abomination"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn only_three_distinct_accepted_issue_hits_suppress_the_fallback() {
+    for count in [0, 2, 3] {
+        let root = tempdir().unwrap();
+        let clock = ManualClock::new();
+        let store = common::store(root.path(), &clock).await;
+        let work = store
+            .add_work(&NewWork::new(Comic, "Ultimate Spider-Man"))
+            .await
+            .unwrap();
+        let server = Server::start(&clock, move |r, _| match r.param("q") {
+            Some("Ultimate Spider-Man 001" | "Ultimate Spider-Man 1") if count > 0 => {
+                let items: String = (0..count).map(|n| format!(
+                    "<item><guid>{n}</guid><title>Marvel-Ultimate.Spider-Man.001.cbz</title><link>https://example.org/{n}</link></item>"
+                )).collect();
+                Reply::ok(format!("<rss><channel>{items}<item><guid>wrong</guid><title>Ultimate Spider-Man 002.cbz</title><link>https://example.org/wrong</link></item></channel></rss>"))
+            }
+            Some(_) => Reply::status(403, ""),
+            None if r.param("mode") == Some("addurl") => Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
+            None if r.param("nzo_ids").is_some() => Reply::ok(json!({"queue":{"slots":[{"nzo_id":"one","status":"Downloading"}]}})),
+            None => Reply::ok(json!({"queue":{"diskspace1":"200"}})),
+        }).await;
+        let sources = Sources {
+            indexers: vec![
+                Indexer::paced(
+                    "test".into(),
+                    server.base.clone(),
+                    Secret::new(KEY),
+                    clock,
+                    Limit::spaced(1, Duration::from_secs(1)),
+                )
+                .unwrap(),
+            ],
+            sab: Some((
+                Client::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+                root.path().into(),
+            )),
+            ..Default::default()
+        };
+        let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+            .await
+            .unwrap();
+        let intent = request(&store, &work.id, Span::one(UnitKind::Issue, 1.).unwrap()).await;
+        let result = worker.run(intent).await.unwrap();
+        assert_eq!(
+            result.state,
+            if count == 0 {
+                FailedRetryable
+            } else {
+                Downloading
+            }
+        );
+        let seen = server.seen();
+        let queries: Vec<_> = seen.iter().filter_map(|r| r.param("q")).collect();
+        let mut expected = vec!["Ultimate Spider-Man 001", "Ultimate Spider-Man 1"];
+        if count < 3 {
+            expected.push("Ultimate Spider-Man");
+        }
+        assert_eq!(queries, expected);
+    }
+}

@@ -38,6 +38,7 @@ fn wanted(family: FormatFamily, title: &str, creator: &str, year: u16, unit: Spa
     Wanted {
         family,
         titles: vec![title.into()],
+        edition_title: None,
         creators: vec![creator.into()],
         first_year: Some(year),
         series_volume: None,

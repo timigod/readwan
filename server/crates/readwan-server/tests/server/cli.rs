@@ -137,7 +137,7 @@ fn verbose_logging_keeps_private_requests_and_provider_errors_out_of_view() {
     let endpoint = format!("http://{}/private-catalogue", feed.local_addr().unwrap());
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("settings.toml");
-    std::fs::write(&config, format!("[comicvine]\nurl='{endpoint}'\nkey_env='TEST_FEED_KEY'")).unwrap();
+    std::fs::write(&config, format!("gcd_url='{endpoint}'\n[comicvine]\nurl='{endpoint}'\nkey_env='TEST_FEED_KEY'")).unwrap();
     let log = directory.path().join("log");
     let server = Running::start(readwan(directory.path())
         .env("RUST_LOG", "trace")
@@ -145,16 +145,22 @@ fn verbose_logging_keeps_private_requests_and_provider_errors_out_of_view() {
         .env("READWAN_ACQUIRE_CONFIG", config)
         .stderr(std::fs::File::create(&log).unwrap()));
     let mock = std::thread::spawn(move || {
-        let (mut stream, _) = feed.accept().unwrap();
-        let mut line = String::new();
-        let mut reader = BufReader::new(&stream);
-        reader.read_line(&mut line).unwrap();
-        assert!(line.contains("api_key=fixture-private-key"));
-        loop {
-            line.clear();
-            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+        for keyed in [true, false] {
+            let (mut stream, _) = feed.accept().unwrap();
+            let mut line = String::new();
+            let mut reader = BufReader::new(&stream);
+            reader.read_line(&mut line).unwrap();
+            if keyed {
+                assert!(line.contains("api_key=fixture-private-key"));
+            } else {
+                assert!(line.contains("/series/name/Harbour/") && !line.contains("api_key="));
+            }
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+            }
+            write!(stream, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nprivate-failure").unwrap();
         }
-        write!(stream, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nprivate-failure").unwrap();
     });
     let reply = server.get("/api/discover?q=Harbour&format=comic");
     assert!(reply.starts_with("HTTP/1.1 502"));

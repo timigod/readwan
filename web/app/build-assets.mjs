@@ -13,10 +13,10 @@ const data = (name) =>
       .slice(1)
       .join(' = '),
   );
-for (const n of [192, 512])
-  await sharp(art + '/icon.svg')
-    .resize(n)
-    .png()
+for (const n of [180, 192, 512])
+  await sharp(art + '/app-icon.png')
+    .resize(n, n)
+    .png({ compressionLevel: 9 })
     .toFile(out + '/icon-' + n + '.png');
 for (const folder of ['cmaps', 'standard_fonts', 'iccs', 'wasm'])
   cpSync('node_modules/pdfjs-dist/' + folder, out + '/pdf/' + folder, { recursive: true });

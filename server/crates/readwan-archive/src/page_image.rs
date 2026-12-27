@@ -24,8 +24,12 @@ pub struct PagePixels {
     pub luma: LumaImage,
 }
 
-/// `None` when the bytes are not a supported image at all.
-pub fn read_page_image(bytes: &[u8]) -> Option<PageImage> {
+/// Cheap header check for pages outside a verifier's decode sample.
+pub fn valid_header(bytes: &[u8]) -> bool {
+    header(bytes).is_some()
+}
+
+fn header(bytes: &[u8]) -> Option<(ImageFormat, &'static str, u32, u32)> {
     let format = image::guess_format(bytes).ok()?;
     let media_type = match format {
         ImageFormat::Jpeg => "image/jpeg",
@@ -37,6 +41,12 @@ pub fn read_page_image(bytes: &[u8]) -> Option<PageImage> {
     if width == 0 || height == 0 {
         return None;
     }
+    Some((format, media_type, width, height))
+}
+
+/// `None` when the bytes are not a supported image at all.
+pub fn read_page_image(bytes: &[u8]) -> Option<PageImage> {
+    let (format, media_type, width, height) = header(bytes)?;
     let pixels = (width as u64 * height as u64 <= MAX_ANALYSED_PIXELS)
         .then(|| {
             let mut limits = Limits::default();

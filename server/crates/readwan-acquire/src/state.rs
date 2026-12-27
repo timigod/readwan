@@ -226,9 +226,21 @@ impl Store {
         generation: i64,
         step: &Move<'_>,
     ) -> Result<Intent> {
-        let now = self.now();
         let mut tx = self.begin().await?;
-        let intent = intent_by_id(&mut tx, intent_id).await?;
+        let intent = self.transition_in(&mut tx, intent_id, generation, step).await?;
+        tx.commit().await?;
+        Ok(intent)
+    }
+
+    pub(crate) async fn transition_in(
+        &self,
+        tx: &mut SqliteConnection,
+        intent_id: &str,
+        generation: i64,
+        step: &Move<'_>,
+    ) -> Result<Intent> {
+        let now = self.now();
+        let intent = intent_by_id(tx, intent_id).await?;
         if intent.generation != generation {
             return Err(Error::Stale {
                 state: intent.state,
@@ -244,7 +256,7 @@ impl Store {
         // Going on from rest is a new start, and earlier interruptions no longer count.
         let working = intent.state == State::Approved || is_in_flight(intent.state);
         let interruptions = if working { intent.interruptions } else { 0 };
-        set_state(&mut tx, &intent, step.to, interruptions, step.note, now).await?;
+        set_state(tx, &intent, step.to, interruptions, step.note, now).await?;
         if step.to == State::Searching {
             sqlx::query(
                 "INSERT INTO acquisition_jobs (id, intent_id, attempt, started_at)
@@ -267,10 +279,9 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         if !is_in_flight(step.to) {
-            close_job(&mut tx, intent_id, step.to, step.note, now).await?;
+            close_job(tx, intent_id, step.to, step.note, now).await?;
         }
-        let intent = intent_by_id(&mut tx, intent_id).await?;
-        tx.commit().await?;
+        let intent = intent_by_id(tx, intent_id).await?;
         Ok(intent)
     }
 

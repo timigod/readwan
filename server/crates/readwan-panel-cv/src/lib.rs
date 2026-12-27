@@ -10,6 +10,7 @@
 
 mod luma;
 mod mask;
+mod newsprint;
 mod order;
 mod score;
 mod segment;
@@ -20,7 +21,7 @@ pub use order::{OrderSolution, solve_order};
 
 use readwan_core::{DetectedPanel, NormRect, PageGeometryManifest, ReadingDirection};
 
-pub const DETECTOR_VERSION: &str = "readwan-cv-1";
+pub const DETECTOR_VERSION: &str = "readwan-cv-2";
 
 /// Panel and order confidence a page must reach before Guided View may start by itself.
 pub const AUTO_GUIDED_MIN_CONFIDENCE: f32 = 0.85;
@@ -81,7 +82,13 @@ pub struct PageContext {
 /// Detect panels and their order on one page. `luma` must cover the whole uncropped page.
 pub fn detect_page(luma: &LumaImage, ctx: &PageContext) -> PageGeometryManifest {
     let small = luma.shrink_to(WORKING_LONG_EDGE);
-    let analysis = analyse(&small, ctx.direction);
+    let mut analysis = analyse(&small, ctx.direction);
+    if (analysis.order_confidence < AUTO_GUIDED_MIN_CONFIDENCE
+        || analysis.panels.iter().any(|(_, c)| *c < AUTO_GUIDED_MIN_CONFIDENCE))
+        && let Some(grid) = newsprint::detect(&small, ctx.direction)
+    {
+        analysis = grid;
+    }
     let (w, h) = (small.width() as f32, small.height() as f32);
 
     let panels: Vec<DetectedPanel> = analysis

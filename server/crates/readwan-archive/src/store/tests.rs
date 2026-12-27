@@ -277,3 +277,23 @@ async fn bad_archives_add_nothing() {
     assert!(import(&store, &good).await.is_err());
     assert!(store.editions().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn acbf_reading_order_survives_a_cbz_import_and_database_readback() {
+    let (store, _dir) = store().await;
+    let xml = br#"<ACBF><body><page><image href="page.png"/>
+        <frame points="50,0 100,200"/><frame points="0,0 50,200"/>
+        </page></body></ACBF>"#;
+    let book = ZipBuilder::new()
+        .deflated("book.acbf", xml)
+        .stored("page.png", &png_page(100, 200))
+        .write();
+    let ImportOutcome::Added { edition } = import(&store, &book).await.unwrap() else { panic!() };
+    let geometry: readwan_core::PageGeometryManifest =
+        serde_json::from_str(&store.geometry(edition, 0).await.unwrap()).unwrap();
+    assert_eq!(geometry.detector_version, "acbf-1");
+    assert_eq!(geometry.reading_order, ["p0", "p1"]);
+    assert_eq!(geometry.panels[0].rect.x, 0.5);
+    assert_eq!(geometry.panels[1].rect.x, 0.);
+    assert!(geometry.supports_auto_guided_view(1.0));
+}

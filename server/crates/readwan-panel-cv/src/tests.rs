@@ -252,3 +252,45 @@ fn slivers_and_tiny_pages_do_not_panic() {
     fill(&mut px, 600, &r(10, 449, 590, 450), 0);
     detect(600, 900, px, LTR);
 }
+
+#[test]
+fn one_pixel_rules_on_aged_paper_with_a_title_and_short_final_panel() {
+    let (w, h) = (600, 900);
+    // Cream paper, framed colour washes, no clean three-pixel gutter.
+    let mut px = vec![224; w * h];
+    let mut frames = vec![r(4, 4, 596, 147)];
+    for (y, end) in [(149, 397), (399, 896)] {
+        for (x, right) in [(4, 199), (201, 399), (401, 596)] {
+            if y == 399 && x == 401 {
+                frames.extend([r(x, y, right, 672), r(x, 674, right, end)]);
+            } else {
+                frames.push(r(x, y, right, end));
+            }
+        }
+    }
+    for frame in &frames {
+        fill(&mut px, 600, frame, 55);
+        fill(
+            &mut px,
+            600,
+            &r(frame.x0 + 1, frame.y0 + 1, frame.x1 - 1, frame.y1 - 1),
+            194,
+        );
+    }
+    let m = detect(600, 900, px.clone(), LTR);
+    assert!(m.supports_auto_guided_view(AUTO_GUIDED_MIN_CONFIDENCE), "{m:?}");
+    assert_eq!(m.panels.len(), frames.len());
+    for (panel, expected) in m.panels.iter().zip(frames) {
+        let f = panel.rect;
+        assert!(f.is_valid());
+        assert!(f.x * 600. <= expected.x0 as f32 + 0.001 && f.y * 900. <= expected.y0 as f32 + 0.001);
+        assert!(
+            (f.x + f.w) * 600. + 0.001 >= expected.x1 as f32 && (f.y + f.h) * 900. + 0.001 >= expected.y1 as f32,
+            "{f:?} {expected:?}"
+        );
+    }
+    // Broken column evidence must not be guessed from the other row.
+    fill(&mut px, 600, &r(180, 162, 222, 389), 194);
+    let image = LumaImage::new(600, 900, px).unwrap();
+    assert!(newsprint::detect(&image, LTR).is_none());
+}

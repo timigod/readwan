@@ -4,6 +4,7 @@
 //! stored entries are sent as they are, deflated entries go through a bounded decoder, and the
 //! archive is never unpacked to disk.
 
+pub mod acbf;
 pub mod comic_info;
 pub mod import;
 pub mod page_image;

@@ -67,10 +67,21 @@ pub struct ZipIndex {
     pub stamp: FileStamp,
     /// Image entries in natural reading order.
     pub pages: Vec<IndexedEntry>,
+    /// All regular entries, including metadata and non-image payloads.
+    pub entries: Vec<IndexedEntry>,
     pub comic_info: Option<IndexedEntry>,
 }
 
 pub fn index_zip(path: &Path, limits: &ArchiveLimits) -> Result<ZipIndex, ArchiveError> {
+    let index = inspect_zip(path, limits)?;
+    if index.pages.is_empty() {
+        return Err(ArchiveError::NoPages);
+    }
+    Ok(index)
+}
+
+/// Apply the same directory checks to containers that need not contain comic pages.
+pub fn inspect_zip(path: &Path, limits: &ArchiveLimits) -> Result<ZipIndex, ArchiveError> {
     let mut file = File::open(path)?;
     let stamp = FileStamp::of(&file)?;
     let declared = declared_entries(&mut file, stamp.len)?;
@@ -87,6 +98,7 @@ pub fn index_zip(path: &Path, limits: &ArchiveLimits) -> Result<ZipIndex, Archiv
     let mut expanded = 0u64;
     let mut spans = Vec::with_capacity(archive.len());
     let mut pages = Vec::new();
+    let mut entries = Vec::new();
     let mut comic_info = None;
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i)?;
@@ -128,7 +140,11 @@ pub fn index_zip(path: &Path, limits: &ArchiveLimits) -> Result<ZipIndex, Archiv
             return Err(ArchiveError::CorruptEntry { name });
         }
 
-        if entry.is_dir() || is_clutter(&name) {
+        if entry.is_dir() {
+            continue;
+        }
+        entries.push(IndexedEntry { name: name.clone(), location });
+        if is_clutter(&name) {
             continue;
         }
         let base = name.rsplit('/').next().unwrap_or(&name);
@@ -144,11 +160,8 @@ pub fn index_zip(path: &Path, limits: &ArchiveLimits) -> Result<ZipIndex, Archiv
     if !disjoint || spans.last().is_some_and(|s| s.1 > body_end) {
         return Err(ArchiveError::OverlappingEntries);
     }
-    if pages.is_empty() {
-        return Err(ArchiveError::NoPages);
-    }
     pages.sort_by(|a, b| natural_cmp(&a.name, &b.name));
-    Ok(ZipIndex { stamp, pages, comic_info })
+    Ok(ZipIndex { stamp, pages, entries, comic_info })
 }
 
 /// Entry count from the end-of-central-directory record, read before anything is allocated for

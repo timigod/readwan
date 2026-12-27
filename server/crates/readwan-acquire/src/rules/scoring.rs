@@ -177,6 +177,7 @@ fn check_language(wanted: &Wanted, release: &Release) -> Result<(), Rejection> {
 }
 
 struct UnitMatch {
+    held: Vec<Span>,
     kind: UnitKind,
     /// How many whole units the file holds.
     units: f64,
@@ -257,6 +258,24 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
         units,
         breadth: (units - asked + 1.0).max(1.0),
         certain,
+        held,
+    })
+}
+
+/// Preserve the same coverage that admitted the release. A request for one
+/// issue can bring the whole trade, including the next several issues.
+pub(crate) fn coverage(wanted: &Wanted, release: &Release) -> Result<Collected, Rejection> {
+    let mut held = match_unit(wanted, release)?.held;
+    // A file of chapters can satisfy a volume by its complete table of contents.
+    let span = if satisfied(&wanted.unit.span, &held) {
+        held.remove(0)
+    } else {
+        wanted.unit.span
+    };
+    held.retain(|part| *part != span);
+    Ok(Collected {
+        span,
+        contents: held,
     })
 }
 
@@ -594,6 +613,41 @@ mod tests {
         assert_eq!(volume("Berserk v01 (1988).cbz"), Ok(115));
         assert_eq!(volume("Berserk v01 (1987).cbz"), Err(WrongYear));
         assert_eq!(volume("Berserk (1987) v01.cbz"), Err(WrongYear));
+    }
+
+    #[test]
+    fn keep_the_exact_coverage_used_to_rank_the_release() {
+        let wanted = berserk(2.);
+        let release = parse_release("Berserk v01-v03.cbz");
+        assert_eq!(
+            coverage(&wanted, &release),
+            Ok(Collected {
+                span: span(UnitKind::Volume, 1., 3.),
+                contents: vec![],
+            })
+        );
+        assert_eq!(coverage(&berserk(4.), &release), Err(WrongUnit));
+        let mut wanted = batman(2016, 3.);
+        let volume = span(UnitKind::Volume, 1., 1.);
+        let issues = span(UnitKind::Issue, 1., 6.);
+        wanted.collections.push(Collection {
+            kind: EditionKind::Tpb,
+            number: 1.,
+            holds: vec![volume, issues],
+        });
+        let trade = Collected {
+            span: volume,
+            contents: vec![issues],
+        };
+        assert_eq!(
+            coverage(&wanted, &parse_release("Batman TPB 1.cbz")),
+            Ok(trade.clone())
+        );
+        wanted.unit = trade.clone();
+        assert_eq!(
+            coverage(&wanted, &parse_release("Batman 001-006.cbz")),
+            Ok(trade)
+        );
     }
 
     #[test]

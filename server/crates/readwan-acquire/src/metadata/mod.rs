@@ -6,7 +6,7 @@
 
 pub mod comic_vine;
 pub mod hardcover;
-mod http;
+pub(crate) mod http;
 pub mod mangaupdates;
 pub mod metron;
 pub mod open_library;
@@ -66,7 +66,7 @@ impl Secret {
         Self(secret.into())
     }
 
-    fn expose(&self) -> &str {
+    pub(crate) fn expose(&self) -> &str {
         &self.0
     }
 }

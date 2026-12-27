@@ -5,7 +5,7 @@
 //! missing at that moment, so asking twice changes nothing.
 
 use crate::{
-    rules::containment::{Collected, ReadPoint, Span, satisfied, upgrades},
+    rules::containment::{Collected, ReadPoint, Span, next_missing, satisfied, upgrades},
     types::{FollowPolicy, UnitKind},
 };
 
@@ -41,6 +41,27 @@ pub struct Series<'a> {
     pub held: &'a [Span],
     /// What is already asked for and not finished.
     pub active: &'a [Span],
+}
+
+/// For an edition-level progress event, skip neighbouring units already on
+/// the shelf. An active request still occupies the lookahead slot.
+pub(crate) fn rolling_start(series: &Series, current: f64) -> f64 {
+    let gap = next_missing(series.unit, current.floor() + 1., series.held);
+    let mut extras: Vec<_> = series
+        .extras
+        .iter()
+        .copied()
+        .filter(|&n| n > current && n < gap)
+        .collect();
+    extras.sort_by(f64::total_cmp);
+    let mut through = current;
+    for n in extras {
+        if !series.held.iter().any(|s| s.has(series.unit, n)) {
+            return through.max(n.floor());
+        }
+        through = n;
+    }
+    through.max(gap - 1.)
 }
 
 /// The units to ask for now, most useful first. `room` is how many more requests the account
@@ -172,6 +193,32 @@ mod tests {
 
     fn planned(follow: FollowRule, series: Series, reading: Option<ReadPoint>) -> Vec<f64> {
         numbers(plan(&follow, &series, reading, None))
+    }
+
+    #[test]
+    fn rolling_from_a_collected_edition_preserves_bonus_chapters_and_active_slots() {
+        let mut series = Series {
+            held: &[span(Volume, 2., 4.), span(Volume, 4.2, 4.2)],
+            extras: &[6.5, 4.5, 4.2, 0.5],
+            active: &[span(Volume, 5., 5.)],
+            ..MANGA
+        };
+        assert_eq!(rolling_start(&series, 1.), 4.2);
+        assert_eq!(rolling_start(&series, 4.2), 4.2);
+        assert_eq!(rolling_start(&series, 4.5), 4.5);
+        series.extras = &[4.5];
+        assert_eq!(rolling_start(&series, 1.), 4.);
+        series.extras = &[4.2, 6.5];
+        let start = rolling_start(&series, 1.);
+        assert_eq!(start, 4.2);
+        assert!(planned(FOLLOW, series, at(start, 0.9)).is_empty());
+        series.extras = &[];
+        assert_eq!(rolling_start(&series, 1.), 4.);
+        assert_eq!(rolling_start(&series, 5.), 5.);
+        // Ignore duplicates of the current unit and the next whole unit in
+        // an external catalogue's list of extras, even before ownership syncs.
+        series.extras = &[1.5, 5.];
+        assert_eq!(rolling_start(&series, 1.5), 4.);
     }
 
     #[test]

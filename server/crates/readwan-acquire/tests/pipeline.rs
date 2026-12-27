@@ -1,0 +1,870 @@
+mod common;
+use common::{ManualClock, Reply, Server};
+use readwan_acquire::{
+    Error, Store,
+    db::{FollowSettings, NewEdition, NewWork},
+    feeds::{self, CATEGORIES, Indexer, Query},
+    metadata::{Limit, Secret},
+    rules::containment::Span,
+    source_provider::{self, Provider, Search},
+    state::{Admission, Intent, Move, NewIntent},
+    transfers::{
+        Priority,
+        sabnzbd::{Client, Nzb},
+        torbox,
+    },
+    types::{EditionKind, FormatFamily::*, State::*, UnitKind},
+    verifier::{Failure, Format, Outcome, Stage, inspect},
+    worker::{Sources, Worker, on_account_progress, on_reading_progress},
+};
+use serde_json::json;
+use std::{
+    fs,
+    io::{Cursor, Write},
+    path::Path,
+    time::Duration,
+};
+use tempfile::tempdir;
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+const KEY: &str = "fixture-sensitive-value";
+const RSS: &str = r#"<rss xmlns:newznab="urn:newznab" xmlns:torznab="urn:torznab"><channel>
+    <item><guid>book-1</guid><title>Land &amp; Sea</title>
+    <enclosure url="https://example.test/book?id=one&amp;apikey=fixture-sensitive-value" length="567"/>
+    <newznab:attr name="category" value="7020"/></item>
+    <item><title><![CDATA[Picture 001.cbz]]></title><link>magnet:?xt=urn:btih:abcdef&amp;dn=book</link>
+    <torznab:attr name="infohash" value="abcdef"/><torznab:attr name="category" value="7030"/>
+    <torznab:attr name="size" value="1234"/></item></channel></rss>"#;
+
+#[tokio::test]
+async fn discovery_streaming_backoff_and_redaction() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, i| match i {
+        0 => Reply::status(429, KEY).with("retry-after", "4"),
+        1 => Reply::status(503, KEY),
+        2 => Reply::ok(r#"<caps><searching><search available="yes"/><book-search available="no"/></searching><categories><category id="7000"><subcat id="7060"/></category></categories></caps>"#),
+        3 => Reply::ok(RSS),
+        _ => Reply::status(403, KEY),
+    }).await;
+    let client = Indexer::paced(
+        "sample".into(),
+        server.base.clone(),
+        Secret::new(KEY),
+        clock,
+        Limit::spaced(2, Duration::from_secs(1)),
+    )
+    .unwrap();
+    let caps = client.caps().await.unwrap();
+    assert!(caps.search && !caps.book_search);
+    assert_eq!(caps.categories, [7000, 7060]);
+    let hits = client
+        .search(&Query {
+            text: "Land & Sea",
+            categories: CATEGORIES,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].candidate.name, "Land & Sea");
+    assert_eq!(hits[0].candidate.bytes, Some(567));
+    assert_eq!(hits[0].categories, [7020]);
+    assert_eq!(hits[0].indexer_id, "sample");
+    assert!(
+        hits[0]
+            .download
+            .as_ref()
+            .unwrap()
+            .url()
+            .as_str()
+            .contains(KEY)
+    );
+    assert_eq!(hits[1].candidate.name, "Picture 001.cbz");
+    assert_eq!(hits[1].candidate.bytes, Some(1234));
+    assert_eq!(hits[1].infohash.as_deref(), Some("abcdef"));
+    assert_eq!(hits[1].magnet.as_ref().unwrap().url().scheme(), "magnet");
+    let err = client.caps().await.unwrap_err();
+    assert!(!format!("{:?}", hits[0].download).contains(KEY));
+    assert!(!format!("{hits:?} {err} {err:?}").contains(KEY));
+    let seen = server.seen();
+    assert_eq!(
+        seen.iter().map(|r| r.at).collect::<Vec<_>>(),
+        [0, 4000, 6000, 6500, 7000]
+    );
+    assert_eq!(seen[0].param("t"), Some("caps"));
+    assert_eq!(seen[3].param("cat"), Some("7000,7020,7030,7060"));
+    assert_eq!(seen[3].param("q"), Some("Land & Sea"));
+    assert_eq!(seen[3].param("apikey"), Some(KEY));
+}
+
+#[tokio::test]
+async fn malformed_entities_and_oversize_xml_fail_closed() {
+    for bad in [
+        "<rss>",
+        "<rss><item></rss>",
+        "<rss/><rss/>",
+        "",
+        "<rss>&bogus;</rss>",
+        "<!DOCTYPE rss [<!ENTITY x SYSTEM 'file:///never'>]><rss>&x;</rss>",
+        "<error code='101'/>",
+        "<rss><item><title>ok</title><guid>id</guid></item><broken></rss>",
+    ] {
+        assert!(
+            feeds::parse(bad.as_bytes(), "x", false).await.is_err(),
+            "{bad}"
+        );
+    }
+    let large = format!("<rss>{}</rss>", " ".repeat(feeds::MAX_BYTES as usize));
+    assert!(matches!(
+        feeds::parse(large.as_bytes(), "x", false).await,
+        Err(Error::Oversize)
+    ));
+}
+
+#[tokio::test]
+async fn disk_floor_priority_url_upload_and_history() {
+    let server = Server::start(&ManualClock::new(), |r, i| match (r.param("mode"), i) {
+        (Some("queue"), 0) => Reply::ok(json!({"queue":{"diskspace1":"101","diskspace2":"99.99"}})),
+        (Some("queue"), _) if r.param("nzo_ids").is_none() => Reply::ok(json!({"queue":{"diskspace1":"101"}})),
+        (Some("addurl"), _) | (None, _) => Reply::ok(json!({"status":true,"nzo_ids":["job"]})),
+        (Some("queue"), 5) => Reply::ok(json!({"queue":{"slots":[{"nzo_id":"job","status":"Downloading"}]}})),
+        (Some("queue"), _) => Reply::ok(json!({"queue":{"slots":[]}})),
+        _ => Reply::ok(json!({"history":{"slots":[{"nzo_id":"job","status":"Completed","storage":"incoming/book.cbz"}]}})),
+    }).await;
+    let client = Client::new(server.base.clone(), Secret::new(KEY)).unwrap();
+    let url = "https://example.test/book.nzb".parse().unwrap();
+    assert!(matches!(
+        client.submit(Nzb::Url(&url), Priority::Low, 0).await,
+        Err(Error::DiskFloor)
+    ));
+    assert_eq!(
+        client
+            .submit(Nzb::Url(&url), Priority::High, 1 << 30)
+            .await
+            .unwrap(),
+        "job"
+    );
+    assert_eq!(
+        client
+            .submit(Nzb::Bytes(b"<nzb/>".to_vec()), Priority::Low, 0)
+            .await
+            .unwrap(),
+        "job"
+    );
+    assert!(client.poll("job").await.unwrap().is_none());
+    assert_eq!(
+        client.poll("job").await.unwrap().unwrap(),
+        Path::new("incoming/book.cbz")
+    );
+    let seen = server.seen();
+    assert_eq!(seen[2].param("priority"), Some("1"));
+    assert_eq!(seen[2].param("name"), Some(url.as_str()));
+    assert_eq!(seen[4].method, "POST");
+    for part in ["nzbfile", "<nzb/>", "addfile", "-1"] {
+        assert!(seen[4].body.contains(part));
+    }
+    assert!(client.poll("all").await.is_err());
+}
+
+#[tokio::test]
+async fn encrypted_and_incomplete_jobs_evict_only_the_requested_id() {
+    for (mode, reason) in [
+        ("queue", "ENCRYPTED"),
+        ("history", "Password protected"),
+        ("history", "Incomplete"),
+        ("history", "Failed"),
+    ] {
+        let server = Server::start(&ManualClock::new(), move |r, _| {
+            if r.param("name") == Some("delete") {
+                return Reply::ok(json!({"status":true}));
+            }
+            if r.param("mode") != Some(mode) {
+                return Reply::ok(json!({"queue":{"slots":[]}}));
+            }
+            Reply::ok(json!({(mode):{"slots":[{"nzo_id":"other","status":"Failed"},{"nzo_id":"job","labels":[reason],
+                "status":if mode == "queue" {"Paused"} else { reason }}]}}))
+        }).await;
+        let client = Client::new(server.base.clone(), Secret::new(KEY)).unwrap();
+        let error = client.poll("job").await.unwrap_err();
+        assert_eq!(
+            matches!(error, Error::Encrypted),
+            reason == "ENCRYPTED" || reason.starts_with("Password")
+        );
+        let seen = server.seen();
+        let delete = seen.last().unwrap();
+        assert_eq!(delete.param("mode"), Some(mode));
+        assert_eq!(delete.param("value"), Some("job"));
+        assert_eq!(delete.param("del_files"), Some("1"));
+    }
+}
+
+#[tokio::test]
+async fn signed_search_and_stream_then_ready_path_cannot_escape() {
+    let server = Server::start(&ManualClock::new(), |r, i| {
+        let ts = r.header("x-readwan-timestamp").unwrap().parse().unwrap();
+        assert!(source_provider::verify(KEY.as_bytes(), ts, r.body.as_bytes(), r.header("x-readwan-signature-256").unwrap()));
+        match i {
+            0 => Reply::ok(json!([{"id":"one","name":"Book","bytes":3,"quality_hints":["digital"],"format_hint":"epub","token":"opaque"}])),
+            1 => Reply::ok("abc"),
+            _ => Reply::ok(json!({"ready_path":if i == 2 {"book.epub"} else {"../other/book.epub"}})).with("content-type", "application/json; charset=utf-8"),
+        }
+    }).await;
+    let client = Provider::new(server.base.clone(), Secret::new(KEY)).unwrap();
+    let found = client
+        .search(&Search {
+            title: "Book".into(),
+            work_id: "w".into(),
+            format: Book,
+            edition: Span::BOOK,
+        })
+        .await
+        .unwrap();
+    let root = tempdir().unwrap();
+    let stage = Stage::new(root.path(), "one").unwrap();
+    assert_eq!(
+        fs::read(client.fetch(&found[0], &stage).await.unwrap()).unwrap(),
+        b"abc"
+    );
+    let other = Stage::new(root.path(), "two").unwrap();
+    let ready = root.path().join("incoming/ready/two");
+    fs::create_dir_all(&ready).unwrap();
+    fs::write(ready.join("book.epub"), b"contents").unwrap();
+    assert_eq!(
+        fs::read(client.fetch(&found[0], &other).await.unwrap()).unwrap(),
+        b"contents"
+    );
+    assert!(matches!(
+        client.fetch(&found[0], &other).await,
+        Err(Error::UnsafePath)
+    ));
+    assert_eq!(other.verify(Book, None).unwrap(), Err(Failure::Unknown));
+    let seen = server.seen();
+    assert_eq!(seen[0].path, "/base/v1/search");
+    assert_eq!(seen[1].path, "/base/v1/fetch");
+    assert_eq!(seen[1].json(), json!({"job_id":"one","token":"opaque"}));
+    assert!(
+        seen.iter()
+            .all(|r| r.method == "POST" && !r.body.contains(KEY))
+    );
+    assert!(torbox::Client::new(server.base.clone(), Secret::new(KEY)).is_err());
+}
+
+fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = ZipWriter::new(Cursor::new(vec![]));
+    for (name, data) in entries {
+        out.start_file(
+            *name,
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
+        out.write_all(data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+fn comic() -> Vec<u8> {
+    let mut png = Cursor::new(vec![]);
+    image::GrayImage::new(40, 80)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    zip(&[("page.png", png.get_ref())])
+}
+fn epub() -> Vec<u8> {
+    zip(&[("mimetype",b"application/epub+zip"),
+        ("META-INF/container.xml",br#"<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#),
+        ("OEBPS/book.opf",br#"<package><manifest><item id="p" href="text.xhtml"/></manifest><spine><itemref idref="p"/></spine></package>"#),
+        ("OEBPS/text.xhtml",b"<html><body>First chapter</body></html>")])
+}
+
+#[test]
+fn zip_sniffing_quarantine_and_atomic_no_clobber() {
+    let root = tempdir().unwrap();
+    let stage = Stage::new(root.path(), "first").unwrap();
+    assert!(Stage::new(root.path(), "../escape").is_err());
+    fs::write(stage.file(), comic()).unwrap();
+    assert_eq!(stage.verify(Comic, None).unwrap(), Ok(Format::Cbz));
+    assert_eq!(
+        stage.verify(Book, Some(Format::Epub)).unwrap(),
+        Err(Failure::Mismatch)
+    );
+    let Outcome::Imported(path) = stage.finish("../../Title", Comic, None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(path.parent().unwrap(), root.path().join("library"));
+    assert!(!stage.file().exists());
+    assert_eq!(path.extension().unwrap(), "cbz");
+    fs::write(stage.file(), comic()).unwrap();
+    assert!(stage.finish("../../Title", Comic, None).is_err());
+    assert!(stage.file().exists());
+    fs::write(stage.file(), epub()).unwrap();
+    assert_eq!(stage.verify(Book, None).unwrap(), Ok(Format::Epub));
+    let Outcome::Quarantined { path, reason } =
+        stage.finish("Book", Book, Some(Format::Pdf)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reason, Failure::Mismatch);
+    assert!(path.ends_with("incoming/quarantine/first/download"));
+    assert_eq!(
+        fs::read_to_string(path.with_file_name("download.error.txt")).unwrap(),
+        reason.to_string()
+    );
+    assert!(path.is_file() && !stage.file().exists());
+}
+
+#[test]
+fn rejects_unsafe_protected_empty_and_corrupt_payloads() {
+    let root = tempdir().unwrap();
+    let file = root.path().join("bare.zip");
+    let mut locked = comic();
+    let cd = locked.windows(4).position(|s| s == b"PK\x01\x02").unwrap();
+    locked[cd + 8] |= 1;
+    locked[6] |= 1;
+    for (data, reason) in [
+        (b"MZ".to_vec(), Failure::Executable),
+        (b"\x7fELF".to_vec(), Failure::Executable),
+        (vec![], Failure::Unknown),
+        (b"%PDF-1.7\n%%EOF".to_vec(), Failure::Pdf),
+        (locked, Failure::Protected),
+        (zip(&[("junk", b"text")]), Failure::NoPages),
+        (zip(&[("other.zip", &comic())]), Failure::Nested),
+        (zip(&[("book.jpg", b"bad")]), Failure::Image),
+        (zip(&[("../bad.png", b"bad")]), Failure::Unsafe),
+        (zip(&[("book.png", &vec![0; 2 << 20])]), Failure::Bomb),
+        (zip(&[("META-INF/rights.xml", b"locked")]), Failure::Drm),
+        (zip(&[("META-INF/encryption.xml", b"locked")]), Failure::Drm),
+        (zip(&[("META-INF/license.lcpl", b"locked")]), Failure::Drm),
+        (
+            zip(&[("META-INF/container.xml", b"<container/>")]),
+            Failure::Package,
+        ),
+        (zip(&[("evil.exe", b"bad")]), Failure::Executable),
+        (zip(&[("book.txt", b"PK\x03\x04...")]), Failure::Nested),
+        (b"PK\x03\x04broken".to_vec(), Failure::Archive),
+    ] {
+        fs::write(&file, data).unwrap();
+        assert_eq!(inspect(&file, Book, None), Err(reason), "{reason}");
+    }
+}
+
+fn pdf(locked: bool, contents: &[u8]) -> Vec<u8> {
+    use lopdf::{
+        Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream, dictionary,
+    };
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let stream = doc.add_object(Stream::new(dictionary! {}, contents.to_vec()));
+    let page = doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"Contents"=>stream,"MediaBox"=>vec![0.into(),0.into(),200.into(),300.into()]});
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {"Type"=>"Pages","Kids"=>vec![page.into()],"Count"=>1}),
+    );
+    let catalog = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    doc.trailer.set("Root", catalog);
+    if locked {
+        doc.trailer.set(
+            "ID",
+            vec![
+                Object::string_literal("test-document-id"),
+                Object::string_literal("test-document-id"),
+            ],
+        );
+        let state = EncryptionState::try_from(EncryptionVersion::V1 {
+            document: &doc,
+            owner_password: "fixture",
+            user_password: "locked",
+            permissions: Permissions::all(),
+        })
+        .unwrap();
+        doc.encrypt(&state).unwrap();
+    }
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn requires_a_readable_unencrypted_pdf_with_page_content() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("download");
+    fs::write(&path, pdf(false, b"q 0 0 10 10 re f Q")).unwrap();
+    assert_eq!(inspect(&path, Book, None), Ok(Format::Pdf));
+    fs::write(&path, pdf(false, b"")).unwrap();
+    assert_eq!(inspect(&path, Book, None), Err(Failure::Pdf));
+    for bad in [b"q Q".as_slice(), b"junk", b"BT (unterminated"] {
+        fs::write(&path, pdf(false, bad)).unwrap();
+        assert_eq!(inspect(&path, Book, None), Err(Failure::Pdf));
+    }
+    fs::write(&path, pdf(true, b"q Q")).unwrap();
+    assert_eq!(inspect(&path, Book, None), Err(Failure::EncryptedPdf));
+}
+
+async fn request(store: &Store, work: &str, span: Span) -> Intent {
+    let outcome = store
+        .request(&NewIntent {
+            work_id: work,
+            account_id: "reader",
+            follow_id: None,
+            span,
+            approved: true,
+            cap: Some(1),
+        })
+        .await
+        .unwrap();
+    let Admission::Created(intent) = outcome else {
+        panic!("{outcome:?}")
+    };
+    intent
+}
+
+#[tokio::test]
+async fn download_error_then_quarantine_then_success_using_real_ranker() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store
+        .add_work(&NewWork::new(Comic, "Seabird"))
+        .await
+        .unwrap();
+    let intent = request(&store, &work.id, Span::one(UnitKind::Issue, 1.).unwrap()).await;
+    let folder = root.path().to_owned();
+    let server = Server::start(&clock, move |r, _| {
+        if r.path.ends_with("search") {
+            return Reply::ok(json!([
+                {"id":"ok","name":"Seabird 001","bytes":123,"format_hint":"cbz","quality_hints":["scan"],"token":"opaque-ok"},
+                {"id":"bad","name":"Seabird 001","bytes":456,"format_hint":"cbz","quality_hints":["digital"],"token":"opaque-bad"},
+                {"id":"best","name":"Seabird 001","bytes":789,"format_hint":"cbz","quality_hints":["acbf"],"token":"opaque-best"},
+                {"id":"wrong","name":"Seabird 002","bytes":789,"format_hint":"cbz","quality_hints":["acbf"],"token":"opaque-wrong"}
+            ]));
+        }
+        let data = r.json();
+        match data["token"].as_str().unwrap() {
+            "opaque-best" => Reply::status(503, KEY),
+            "opaque-bad" => Reply::ok("MZ invalid"),
+            "opaque-ok" => {
+                let dir = folder.join("incoming/ready").join(data["job_id"].as_str().unwrap());
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("verified.cbz"), comic()).unwrap();
+                Reply::ok(json!({"ready_path":"verified.cbz"})).with("content-type", "application/json")
+            }
+            _ => panic!("wrong issue"),
+        }
+    }).await;
+    let sources = Sources {
+        providers: vec![(
+            "example".into(),
+            Provider::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+        )],
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+        .await
+        .unwrap();
+    let result = worker.run(intent.clone()).await.unwrap();
+    let jobs = store.jobs_of(&intent.id).await.unwrap();
+    assert_eq!(result.state, Imported, "{jobs:?}");
+    assert_eq!(
+        jobs.iter().map(|j| j.outcome.unwrap()).collect::<Vec<_>>(),
+        [FailedRetryable, Quarantined, Imported]
+    );
+    assert!(jobs[1].note.as_ref().unwrap().contains("executable"));
+    assert!(
+        root.path()
+            .join("incoming/quarantine")
+            .join(&jobs[1].id)
+            .join("download.error.txt")
+            .exists()
+    );
+    assert_eq!(store.held(&work.id).await.unwrap(), [intent.span]);
+    assert!(!format!("{jobs:?}").contains("opaque"));
+    assert!(matches!(worker.run(intent).await, Err(Error::Stale { .. })));
+    assert_eq!(server.seen().len(), 4);
+}
+
+#[tokio::test]
+async fn restart_rechecks_staged_bytes_without_fetching_and_fences_stale_workers() {
+    let root = tempdir().unwrap();
+    let store = common::store(root.path(), &ManualClock::new()).await;
+    let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+    let mut current = request(&store, &work.id, Span::BOOK).await;
+    for state in [Searching, Queued, Downloading, Verifying] {
+        current = store
+            .transition(&current.id, current.generation, &Move::to(state))
+            .await
+            .unwrap();
+    }
+    let job = &store.jobs_of(&current.id).await.unwrap()[0];
+    let stage = Stage::new(root.path(), &job.id).unwrap();
+    fs::write(stage.file(), epub()).unwrap();
+    let (worker, recovery) = Worker::start(store.clone(), root.path(), Sources::default())
+        .await
+        .unwrap();
+    assert_eq!(recovery.resumed, 1);
+    let recovered = store.intent(&current.id).await.unwrap();
+    assert_eq!(recovered.state, Downloading);
+    assert!(matches!(
+        worker.run(current).await,
+        Err(Error::Stale { .. })
+    ));
+    assert_eq!(worker.run(recovered).await.unwrap().state, Imported);
+    assert!(!stage.file().exists());
+    assert_eq!(
+        fs::read_dir(root.path().join("library")).unwrap().count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn encrypted_feed_job_is_evicted_then_exhaustion_goes_manual() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+    let intent = request(&store, &work.id, Span::BOOK).await;
+    let server = Server::start(&clock, |r, _| match r.param("mode") {
+        None => Reply::ok("<rss><channel><item><title>Island.epub</title><guid>1</guid><link>https://example.test/file</link></item></channel></rss>"),
+        Some("addurl") => Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
+        Some("queue") if r.param("name") == Some("delete") => Reply::ok(json!({"status":true})),
+        Some("queue") if r.param("nzo_ids") == Some("one") => Reply::ok(json!({"queue":{"slots":[{"status":"Paused","labels":["ENCRYPTED"],"nzo_id":"one"}]}})),
+        _ => Reply::ok(json!({"queue":{"diskspace1":"200"}})),
+    }).await;
+    let sources = Sources {
+        indexers: vec![Indexer::new("test".into(), server.base.clone(), Secret::new(KEY)).unwrap()],
+        sab: Some((
+            Client::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+            root.path().into(),
+        )),
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+        .await
+        .unwrap();
+    let result = worker.run(intent).await.unwrap();
+    assert_eq!(result.state, NeedsManual);
+    let jobs = store.jobs_of(&result.id).await.unwrap();
+    assert_eq!(jobs[0].outcome, Some(FailedRetryable));
+    assert!(jobs[0].note.as_ref().unwrap().contains("encrypted"));
+    assert_eq!(server.seen().last().unwrap().param("name"), Some("delete"));
+}
+
+#[tokio::test]
+async fn progress_frees_the_right_slot_and_schedules_only_the_next_unowned_unit() {
+    let root = tempdir().unwrap();
+    let store = common::store(root.path(), &ManualClock::new()).await;
+    let work = store.add_work(&NewWork::new(Manga, "Hills")).await.unwrap();
+    let span = Span::one(UnitKind::Volume, 1.).unwrap();
+    let mut i = request(&store, &work.id, span).await;
+    for state in [Searching, Queued, Downloading, Verifying, Imported] {
+        i = store
+            .transition(&i.id, i.generation, &Move::to(state))
+            .await
+            .unwrap();
+    }
+    let owned = store
+        .add_edition(
+            &work.id,
+            &NewEdition::new(EditionKind::Volume, span).owned_as("first"),
+        )
+        .await
+        .unwrap();
+    store
+        .add_edition(
+            &work.id,
+            &NewEdition::new(
+                EditionKind::Omnibus,
+                Span::new(UnitKind::Volume, 2., 4.).unwrap(),
+            )
+            .owned_as("set"),
+        )
+        .await
+        .unwrap();
+    store
+        .follow(&work.id, Some("reader"), &FollowSettings::default())
+        .await
+        .unwrap();
+    assert!(
+        on_reading_progress(&store, &work.id, &owned.id, 0.59)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .intent(&i.id)
+            .await
+            .unwrap()
+            .reading_started_at
+            .is_some()
+    );
+    let result = on_account_progress(&store, "reader", &work.id, "first", 0.60, Some(1))
+        .await
+        .unwrap();
+    let [Admission::Created(next)] = result.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(next.span, Span::one(UnitKind::Volume, 5.).unwrap());
+    assert_eq!(next.state, Approved);
+    assert!(
+        on_reading_progress(&store, &work.id, &owned.id, 0.9)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .follow(&work.id, Some("other"), &FollowSettings::default())
+        .await
+        .unwrap();
+    assert!(matches!(
+        on_reading_progress(&store, &work.id, &owned.id, 0.9).await,
+        Err(Error::ReaderRequired)
+    ));
+    assert!(
+        on_account_progress(&store, "other", &work.id, "first", f64::NAN, None)
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ready_paths_and_completed_jobs_cannot_follow_links_out_of_the_spool() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let stage = Stage::new(root.path(), "job").unwrap();
+    let ready = root.path().join("incoming/ready/job");
+    fs::create_dir_all(&ready).unwrap();
+    let outside = root.path().join("outside.epub");
+    fs::write(&outside, epub()).unwrap();
+    symlink(&outside, ready.join("symlink.epub")).unwrap();
+    fs::hard_link(&outside, ready.join("hardlink.epub")).unwrap();
+    for name in ["symlink.epub", "hardlink.epub", "../outside.epub"] {
+        assert!(matches!(stage.ready(name).await, Err(Error::UnsafePath)));
+    }
+    let client = Client::new("http://example.test/api".parse().unwrap(), Secret::new(KEY)).unwrap();
+    assert!(matches!(
+        client
+            .collect(&ready.join("symlink.epub"), &ready, &stage)
+            .await,
+        Err(Error::UnsafePath)
+    ));
+    assert!(!stage.file().exists());
+    symlink(&outside, stage.file()).unwrap();
+    assert!(matches!(
+        stage.finish("Island", Book, None),
+        Err(Error::UnsafePath)
+    ));
+}
+
+#[tokio::test]
+async fn cancellation_during_fetch_fences_the_worker_and_never_publishes() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    let root = tempdir().unwrap();
+    let store = common::store(root.path(), &ManualClock::new()).await;
+    let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+    let intent = request(&store, &work.id, Span::BOOK).await;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (signal, wait) = (started.clone(), release.clone());
+    let app = axum::Router::new()
+        .route(
+            "/v1/search",
+            axum::routing::post(|| async {
+                axum::Json(json!([{"id":"one","name":"Island.epub","token":"first"},
+                {"id":"two","name":"Island.epub","token":"second"}]))
+            }),
+        )
+        .route(
+            "/v1/fetch",
+            axum::routing::post(move || async move {
+                signal.notify_one();
+                wait.notified().await;
+                epub()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let sources = Sources {
+        providers: vec![(
+            "test".into(),
+            Provider::new(base, Secret::new(KEY)).unwrap(),
+        )],
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+        .await
+        .unwrap();
+    let cancel = async {
+        started.notified().await;
+        let pending = store.intent(&intent.id).await.unwrap();
+        assert_eq!(pending.state, Downloading);
+        assert!(matches!(
+            worker.run(pending.clone()).await,
+            Err(Error::Busy)
+        ));
+        store
+            .transition(&intent.id, pending.generation, &Move::to(Cancelled))
+            .await
+            .unwrap();
+        release.notify_one();
+    };
+    let (result, _) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(worker.run(intent.clone()), cancel)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        result,
+        Err(Error::Stale {
+            state: Cancelled,
+            ..
+        })
+    ));
+    assert_eq!(store.jobs_of(&intent.id).await.unwrap().len(), 1);
+    assert!(store.held(&work.id).await.unwrap().is_empty());
+    assert!(!root.path().join("library").exists());
+}
+
+#[tokio::test]
+async fn restart_polls_the_saved_sab_job_without_resubmitting() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+    let intent = request(&store, &work.id, Span::BOOK).await;
+    let spool = root.path().join("spool");
+    let dir = spool.join("job");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("island.zip"), epub()).unwrap();
+    let server = Server::start(&clock, move |r, i| match (r.param("mode"), i) {
+        (None, 0) => Reply::ok("<rss><channel><item><title>Island.epub</title><guid>1</guid><link>https://example.test/file</link></item></channel></rss>"),
+        (Some("queue"), 1) => Reply::ok(json!({"queue":{"diskspace1":"200"}})),
+        (Some("addurl"), 2) => Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
+        (Some("queue"), 3) => Reply::ok(json!({"queue":{"slots":[{"nzo_id":"one","status":"Downloading"}]}})),
+        (Some("queue"), 4) => Reply::ok(json!({"queue":{"slots":[]}})),
+        (Some("history"), 5) => Reply::ok(json!({"history":{"slots":[{"nzo_id":"one","status":"Completed","storage":dir}]}})),
+        _ => Reply::status(400, KEY),
+    }).await;
+    let sources = || Sources {
+        indexers: vec![Indexer::new("test".into(), server.base.clone(), Secret::new(KEY)).unwrap()],
+        sab: Some((
+            Client::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+            spool.clone(),
+        )),
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources())
+        .await
+        .unwrap();
+    let pending = worker.run(intent).await.unwrap();
+    assert_eq!(pending.state, Downloading);
+    drop(worker);
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources())
+        .await
+        .unwrap();
+    let result = worker.run(pending).await.unwrap();
+    assert_eq!(result.state, Imported);
+    assert_eq!(store.jobs_of(&result.id).await.unwrap().len(), 1);
+    assert_eq!(server.seen().len(), 6);
+    assert_eq!(server.seen()[5].param("nzo_ids"), Some("one"));
+}
+
+#[tokio::test]
+async fn restart_after_publication_reconciles_both_destinations() {
+    for good in [true, false] {
+        let root = tempdir().unwrap();
+        let store = common::store(root.path(), &ManualClock::new()).await;
+        let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+        let mut intent = request(&store, &work.id, Span::BOOK).await;
+        for state in [Searching, Queued, Downloading, Verifying] {
+            intent = store
+                .transition(&intent.id, intent.generation, &Move::to(state))
+                .await
+                .unwrap();
+        }
+        let job = &store.jobs_of(&intent.id).await.unwrap()[0];
+        let stage = Stage::new(root.path(), &job.id).unwrap();
+        fs::write(stage.file(), if good { epub() } else { b"MZ".to_vec() }).unwrap();
+        stage.finish("Island", Book, None).unwrap();
+        let (worker, _) = Worker::start(store.clone(), root.path(), Sources::default())
+            .await
+            .unwrap();
+        let current = store.intent(&intent.id).await.unwrap();
+        let result = worker.run(current).await.unwrap();
+        assert_eq!(result.state, if good { Imported } else { NeedsManual });
+        let jobs = store.jobs_of(&intent.id).await.unwrap();
+        assert_eq!(
+            jobs[0].outcome,
+            Some(if good { Imported } else { Quarantined })
+        );
+        assert_eq!(store.held(&work.id).await.unwrap().len(), usize::from(good));
+    }
+}
+
+#[tokio::test]
+async fn one_requested_issue_imports_a_trade_then_prefetches_the_first_issue_beyond_it() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store
+        .add_work(&NewWork::new(Comic, "Seabird"))
+        .await
+        .unwrap();
+    let trade = store
+        .add_edition(
+            &work.id,
+            &NewEdition::new(EditionKind::Tpb, Span::one(UnitKind::Volume, 1.).unwrap())
+                .holding(vec![Span::new(UnitKind::Issue, 1., 6.).unwrap()]),
+        )
+        .await
+        .unwrap();
+    let intent = request(&store, &work.id, Span::one(UnitKind::Issue, 3.).unwrap()).await;
+    let folder = root.path().to_owned();
+    let server = Server::start(&clock, move |r, _| {
+        if r.path.ends_with("search") {
+            return Reply::ok(json!([{"id":"trade","name":"Seabird TPB 1.cbz","token":"one"}]));
+        }
+        let data = r.json();
+        let dir = folder
+            .join("incoming/ready")
+            .join(data["job_id"].as_str().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("trade.cbz"), comic()).unwrap();
+        Reply::ok(json!({"ready_path":"trade.cbz"})).with("content-type", "application/json")
+    })
+    .await;
+    let sources = Sources {
+        providers: vec![(
+            "test".into(),
+            Provider::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+        )],
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+        .await
+        .unwrap();
+    let imported = worker.run(intent).await.unwrap();
+    assert_eq!(imported.state, Imported);
+    assert_eq!(store.editions(&work.id).await.unwrap().len(), 1);
+    store
+        .follow(&work.id, Some("reader"), &FollowSettings::default())
+        .await
+        .unwrap();
+    let result = on_reading_progress(&store, &work.id, &trade.id, 0.6)
+        .await
+        .unwrap();
+    let [Admission::Created(next)] = result.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(next.span, Span::one(UnitKind::Issue, 7.).unwrap());
+    assert!(
+        store
+            .intent(&imported.id)
+            .await
+            .unwrap()
+            .reading_started_at
+            .is_some()
+    );
+}

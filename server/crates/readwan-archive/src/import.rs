@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 
 use crate::{
-    ArchiveError, ArchiveLimits, PageLocation, PageReader, comic_info,
+    ArchiveError, ArchiveLimits, PageLocation, PageReader, acbf, comic_info,
     comic_info::ComicInfo,
     index_zip,
     page_image::{margin_crop, read_page_image},
@@ -119,11 +119,19 @@ fn analyse(path: &Path, content_hash: String, options: &ImportOptions) -> Result
     };
     let direction = info.direction.unwrap_or(options.default_direction);
 
+    // Optional metadata must never prevent an otherwise readable comic from opening.
+    let frames = index.entries
+        .iter()
+        .find(|e| e.name.to_ascii_lowercase().ends_with(".acbf"))
+        .filter(|e| e.location.decoded_length <= acbf::MAX_BYTES as u64)
+        .and_then(|e| acbf::parse(&e.name, &read_entry(path, index.stamp, e).ok()?))
+        .unwrap_or_default();
+
     let mut shapes = Vec::with_capacity(index.pages.len());
     let mut pages = Vec::with_capacity(index.pages.len());
     for (i, entry) in index.pages.iter().enumerate() {
         let bytes = read_entry(path, index.stamp, entry)?;
-        let page = analyse_page(i as u32, entry, bytes, &info, direction)?;
+        let page = analyse_page(i as u32, entry, bytes, &info, direction, &frames)?;
         shapes.push(page.1);
         pages.push(page.0);
     }
@@ -148,6 +156,7 @@ fn analyse_page(
     bytes: Vec<u8>,
     info: &ComicInfo,
     direction: ReadingDirection,
+    frames: &acbf::Frames,
 ) -> Result<(AnalysedPage, PageShape), ArchiveError> {
     // One very large page at a time, so parallel scans cannot multiply its memory.
     static LARGE_PAGE: Mutex<()> = Mutex::new(());
@@ -166,15 +175,15 @@ fn analyse_page(
         crop_rect: None,
         direction,
     };
-    let geometry = match image.pixels {
-        Some(pixels) => {
-            shape.edges = Some(EdgeProfiles::of(&pixels.luma));
-            ctx.is_greyscale = pixels.is_greyscale;
-            ctx.crop_rect = margin_crop(&pixels.luma);
-            detect_page(&pixels.luma, &ctx)
-        }
+    if let Some(pixels) = &image.pixels {
+        shape.edges = Some(EdgeProfiles::of(&pixels.luma));
+        ctx.is_greyscale = pixels.is_greyscale;
+        ctx.crop_rect = margin_crop(&pixels.luma);
+    }
+    let geometry = frames.manifest(&entry.name, &ctx).unwrap_or_else(|| match image.pixels {
+        Some(pixels) => detect_page(&pixels.luma, &ctx),
         None => manifest_without_panels(&ctx),
-    };
+    });
     let page = AnalysedPage {
         name: entry.name.clone(),
         media_type: image.media_type,

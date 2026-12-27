@@ -790,7 +790,7 @@ async fn forget_unattributed_details(db: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-async fn insert_edition(
+pub(crate) async fn insert_edition(
     db: &mut SqliteConnection,
     work_id: &str,
     edition: &NewEdition,

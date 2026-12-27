@@ -1,7 +1,8 @@
 import type { UiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
 import { canPerformAdminAction } from '../../../packages/core/access-policy.ts';
-import type { Snapshot, Account } from './storage';
-import { api, lock, locked } from './network';
+import { put, type Snapshot, type Account } from './storage';
+import { Unavailable, api, lock, locked } from './network';
+import { memberRole } from './rules';
 import { $, action, esc, icon, label, notice, paint, theme } from './ui';
 type Device = { id: string; label: string; current: boolean };
 type Person = Pick<Account, 'role' | 'display_name'> & {
@@ -103,7 +104,34 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   bind(root, 'pair', async () => linkDialog('Add a device', await api('account/add-device', {})));
   bind(root, 'connect', () => connect());
   bind(root, 'requests', requests);
-  bind(root, 'friends', () => people());
+  bind(
+    root,
+    'friends',
+    current(() => people()),
+  );
+  /** What is on screen can be out of date: someone else used the invite, or changed a role. */
+  function current(fn: () => unknown, again: () => unknown = () => people()) {
+    return async () => {
+      try {
+        await fn();
+      } catch (e) {
+        await renew(e, again);
+      }
+    };
+  }
+  async function renew(e: unknown, again: () => unknown) {
+    if (!(e instanceof Unavailable) || !account || !state) throw e;
+    if (e.account && e.account.role !== account.role) {
+      account.role = e.account.role;
+      state.session.role = memberRole(account.role);
+      await put('server', state);
+      await refresh();
+      notice('What you can manage here has changed.');
+      return;
+    }
+    await again();
+    notice('This was out of date. Here is the latest.');
+  }
   const devices = $('#devices', root),
     keys = $('#keys', root),
     push = $('[data-key=push]', root);
@@ -127,8 +155,10 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
           )
         )
           return;
-        await api(path + '/' + item.id, undefined, 'DELETE');
-        await again();
+        await current(async () => {
+          await api(path + '/' + item.id, undefined, 'DELETE');
+          await again();
+        }, again)();
       }),
     );
   }
@@ -161,7 +191,8 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
           await api('account/push', {
             endpoint: subscription.endpoint,
             ...subscription.toJSON().keys,
-            preference: 'mine',
+            // New books and answers to requests. One switch covers both.
+            preference: 'all',
           });
           sub = subscription;
         } catch (e) {
@@ -234,7 +265,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     );
   }
   // `seen` is the list being refreshed on its own. It is left alone once the owner has moved on.
-  async function people(seen?: HTMLElement) {
+  async function people(seen?: HTMLElement): Promise<void> {
     const [members, invites] = await Promise.all([
       api<Person[]>('owner/accounts'),
       api<Device[]>('owner/invites'),
@@ -247,13 +278,15 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
  <div id="invites"></div><div id="friends"></div>`,
     );
     bind(root, 'back', refresh);
-    $('form', root).onsubmit = action(async () => {
-      const result = await api<Link>('owner/invites', {
-        label: $<HTMLInputElement>('input', root).value.trim(),
-      });
-      await people();
-      linkDialog('Invite a friend', result, revisit);
-    });
+    $('form', root).onsubmit = action(
+      current(async () => {
+        const result = await api<Link>('owner/invites', {
+          label: $<HTMLInputElement>('input', root).value.trim(),
+        });
+        await people();
+        linkDialog('Invite a friend', result, revisit);
+      }),
+    );
     const shown = $('#friends', root);
     // Not while the owner is in the middle of something here.
     function settled(el: HTMLElement) {
@@ -269,17 +302,26 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       if (!shown.isConnected) {
         document.removeEventListener('visibilitychange', revisit);
         removeEventListener('pageshow', revisit);
-      } else if (!document.hidden && !locked && settled(shown)) void people(shown).catch(() => {});
+      } else if (!document.hidden && !locked && settled(shown))
+        void people(shown)
+          .catch((e) => {
+            if (shown.isConnected) return renew(e, () => {});
+          })
+          .catch(() => {});
     }
     document.addEventListener('visibilitychange', revisit);
     addEventListener('pageshow', revisit);
     const pending = $('#invites', root);
     pending.innerHTML = invites.map((v, i) => row(v.label, button('cancel' + i, 'Cancel invite'))).join('');
     invites.forEach((v, i) =>
-      bind(pending, 'cancel' + i, async () => {
-        await api('owner/invites/' + v.id, undefined, 'DELETE');
-        await people();
-      }),
+      bind(
+        pending,
+        'cancel' + i,
+        current(async () => {
+          await api('owner/invites/' + v.id, undefined, 'DELETE');
+          await people();
+        }),
+      ),
     );
     for (const m of members) {
       if (m.role === 'owner' || (!owner && (m.role !== 'friend' || m.invited_by !== account?.account_id)))
@@ -291,21 +333,35 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       item.innerHTML = `<h2 class="heading">${label(m.display_name)}</h2>${row('Device limit', !owner && m.device_limit === null ? 'Unlimited' : pick(limits, String(m.device_limit ?? 'unlimited'), 'Device limit'))}<div class="members"></div><div class="cluster">${owner ? button('recovery', 'Recovery link') + button('role', m.role === 'admin' ? 'Remove admin rights' : 'Make admin') : ''}${button('revoke', 'Revoke access')}</div>`;
       const select = $<HTMLSelectElement>('select', item);
       if (select)
-        select.onchange = action(async () => {
-          await api(path + '/limit', { limit: select.value === 'unlimited' ? null : Number(select.value) });
-          notice('Device limit saved.');
-        });
-      bind(item, 'role', async () => {
-        await api(path + '/role', { role: m.role === 'admin' ? 'friend' : 'admin' });
-        await people();
-      });
-      bind(item, 'recovery', async () => linkDialog('Recover account', await api(path + '/recovery', {}), revisit));
-      bind(item, 'revoke', async () => {
-        if (confirm('Revoke access on every device?')) {
-          await api(path + '/revoke', {});
+        select.onchange = action(
+          current(async () => {
+            await api(path + '/limit', { limit: select.value === 'unlimited' ? null : Number(select.value) });
+            notice('Device limit saved.');
+          }),
+        );
+      bind(
+        item,
+        'role',
+        current(async () => {
+          await api(path + '/role', { role: m.role === 'admin' ? 'friend' : 'admin' });
           await people();
-        }
-      });
+        }),
+      );
+      bind(
+        item,
+        'recovery',
+        current(async () => linkDialog('Recover account', await api(path + '/recovery', {}), revisit)),
+      );
+      bind(
+        item,
+        'revoke',
+        current(async () => {
+          if (confirm('Revoke access on every device?')) {
+            await api(path + '/revoke', {});
+            await people();
+          }
+        }),
+      );
       await list($('.members', item), path + '/devices', await api(path + '/devices'), () => people());
     }
   }

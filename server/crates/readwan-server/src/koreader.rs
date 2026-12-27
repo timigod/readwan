@@ -1,7 +1,7 @@
 //! KOReader's progress sync, over the same reading position every other device uses.
 //!
-//! KOReader names a file by its partial MD5 and has no idea of epochs, so what it sends counts as
-//! ordinary reading in the current epoch.
+//! KOReader names a file by its partial MD5 and has no idea of epochs, so what it sends counts for
+//! the current epoch.
 
 use axum::{
     Json,
@@ -17,7 +17,7 @@ use crate::{
     db::now,
     error::{ApiError, Result, from_json},
     library::{Format, Section},
-    sync::{self, Locator, ProgressKind, ProgressOp},
+    sync::{self, Locator, ProgressKind, ProgressOp, ProgressState},
 };
 
 const PREFIX: &str = "koreader:";
@@ -120,6 +120,36 @@ struct Update {
     device_id: String,
 }
 
+/// Digits in the counter that starts an event id, as `makeEventId` in the web app writes it.
+const COUNTER_WIDTH: usize = 11;
+
+/// An id that sorts after the last one, and that the web app can count on from. An id in any other
+/// form would outrank every place chosen in the web app from then on.
+fn next_event_id(previous: Option<&ProgressState>) -> String {
+    let last = previous.map_or("", |p| p.resume_event_id.as_str());
+    let counter = last
+        .split_once('-')
+        .map(|(counter, _)| counter)
+        .filter(|c| c.len() == COUNTER_WIDTH && c.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
+        .and_then(|counter| u64::from_str_radix(counter, 36).ok());
+    if counter.is_none() && previous.is_some_and(|p| p.resume_explicit) {
+        // Some other client's id. All that can be done is to come after it.
+        let mut next = last.to_owned();
+        match next.pop() {
+            Some(end @ ' '..='}') => next.push(char::from(end as u8 + 1)),
+            end => next.extend(end.into_iter().chain(['0'])),
+        }
+        return next;
+    }
+    let mut rest = counter.unwrap_or(0) + 1;
+    let mut digits = [b'0'; COUNTER_WIDTH];
+    for digit in digits.iter_mut().rev() {
+        *digit = b"0123456789abcdefghijklmnopqrstuvwxyz"[(rest % 36) as usize];
+        rest /= 36;
+    }
+    format!("{}-{}", String::from_utf8_lossy(&digits), uuid::Uuid::now_v7())
+}
+
 pub async fn write(State(app): State<App>, principal: Principal, body: Bytes) -> Result<Json<Value>> {
     let update: Update = from_json(&body)?;
     let document = document(&app, &principal, &update.document).await?;
@@ -137,11 +167,18 @@ pub async fn write(State(app): State<App>, principal: Principal, body: Bytes) ->
 
     let account = principal.account_id();
     let mut db = app.library.db.begin().await?;
-    let epoch = sync::progress(&mut db, account, &document.id).await?.map_or(1, |p| p.state.epoch);
+    let previous = sync::progress(&mut db, account, &document.id).await?.map(|p| p.state);
     let op = ProgressOp {
-        event_id: uuid::Uuid::now_v7().to_string(),
-        epoch,
-        kind: ProgressKind::Passive,
+        event_id: next_event_id(previous.as_ref()),
+        epoch: previous.as_ref().map_or(1, |p| p.epoch),
+        // Where KOReader stands is where someone is reading. Reading on needs no more than that,
+        // but only a chosen place replaces another one or goes back.
+        kind: match previous {
+            Some(p) if p.resume_explicit || update.percentage < p.resume_locator.fraction => {
+                ProgressKind::ExplicitResume
+            }
+            _ => ProgressKind::Passive,
+        },
         locator: Locator { fraction: update.percentage, canonical },
         completed: update.percentage >= 1.0,
     };
@@ -165,6 +202,42 @@ pub async fn write(State(app): State<App>, principal: Principal, body: Bytes) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_ids_come_after_the_last_one_and_can_be_counted_on() {
+        let state = |id: &str, resume_explicit| {
+            let locator = Locator { fraction: 0.5, canonical: "p:1".to_owned() };
+            ProgressState {
+                epoch: 1,
+                resume_locator: locator.clone(),
+                resume_event_id: id.to_owned(),
+                resume_explicit,
+                furthest_locator: locator,
+                completed: false,
+            }
+        };
+        assert!(next_event_id(None).starts_with("00000000001-"));
+        for (last, next) in
+            [("00000000009-ffff", "0000000000a-"), ("0000000000z-ffff", "00000000010-"), ("00zzzzzzzzz-f", "01000000000-")]
+        {
+            for explicit in [false, true] {
+                let id = next_event_id(Some(&state(last, explicit)));
+                assert!(id.starts_with(next) && id.as_str() > last, "{id} after {last}");
+            }
+        }
+        // Reading on carries any id, so counting can start afresh.
+        let old = "019b5e3a-1c2d-7000-8000-00000000000f";
+        assert!(next_event_id(Some(&state(old, false))).starts_with("00000000001-"));
+        for other in ["z", "}", "~", "\u{e9}", old, "", "0000000000A-x"] {
+            let mut last = other.to_owned();
+            for _ in 0..200 {
+                let id = next_event_id(Some(&state(&last, true)));
+                assert!(id > last, "{id} after {last}");
+                last = id;
+            }
+            assert!(last.len() < other.len() + 10, "{last}");
+        }
+    }
 
     #[test]
     fn positions_from_elsewhere_become_places_koreader_can_open() {

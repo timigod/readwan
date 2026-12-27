@@ -4,6 +4,7 @@ import type { ReadingFormat } from '../../../packages/core/interaction-contract.
 import type { ServerCapabilities, PublicationManifest } from '../../../packages/core/source-adapter.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
 import type { LocalSessionSnapshot } from '../../../packages/core/access-policy.ts';
+export type Saved = { hash: string; storage: 'opfs' | 'idb' | 'memory'; temporary?: boolean };
 export type Book = {
   editionId: string;
   title: string;
@@ -16,9 +17,10 @@ export type Book = {
   cover?: string;
   file?: string;
   geometry?: { width: number; height: number; boxes?: number[][] }[];
-  progress?: { resumeLocator: ProgressLocator; updatedAt: number };
+  progress?: { resumeLocator: ProgressLocator; furthestLocator?: ProgressLocator; updatedAt: number };
   local?: boolean;
-  storage?: 'opfs' | 'idb';
+  /** `memory` lasts until the page closes and is never written down as saved. */
+  storage?: Saved['storage'];
   manifest?: PublicationManifest;
 };
 export type Account = {
@@ -38,7 +40,10 @@ const name = 'readwan-shelf';
 let db: IDBDatabase;
 export let store: OfflineStore;
 const writers = new Set<Worker>();
+const memory = new Map<string, Blob>();
+let closed = false;
 export async function init() {
+  closed = false;
   db = await openDatabase(name, 1, (db) => db.createObjectStore('files'));
   db.onversionchange = () => db.close();
 }
@@ -54,16 +59,36 @@ export async function put(key: string, value: unknown) {
   tx.objectStore('files').put(value, key);
   await done(tx);
 }
-export async function saveFile(blob: Blob, expected?: string) {
+/** WebKit's private windows keep bytes in the database but refuse a Blob. */
+export async function putBlob(key: string, blob: Blob) {
+  try {
+    await put(key, blob);
+  } catch {
+    await put(key, { bytes: await blob.arrayBuffer(), type: blob.type });
+  }
+}
+export async function getBlob(key: string) {
+  const value = await get<Blob | { bytes: ArrayBuffer; type: string }>(key);
+  return !value || value instanceof Blob ? value : new Blob([value.bytes], { type: value.type });
+}
+export async function saveFile(blob: Blob, expected?: string): Promise<Saved> {
   const worker = new Worker(new URL('./files.worker.ts', import.meta.url), { type: 'module' });
   writers.add(worker);
   try {
-    const saved = await new Promise<{ hash: string; storage: 'idb' | 'opfs' }>((resolve, reject) => {
+    const saved = await new Promise<Saved>((resolve, reject) => {
       worker.onmessage = (e) => (e.data ? resolve(e.data) : reject(Error()));
       worker.onerror = reject;
       worker.postMessage({ blob, expected });
     });
-    if (saved.storage === 'idb') await put(saved.hash, blob);
+    if (saved.storage === 'opfs') localStorage.setItem('readwan-files', '1');
+    else
+      try {
+        await putBlob(saved.hash, blob);
+      } catch (e) {
+        if (closed) throw e;
+        memory.set(saved.hash, blob);
+        saved.storage = 'memory';
+      }
     return saved;
   } finally {
     writers.delete(worker);
@@ -71,11 +96,14 @@ export async function saveFile(blob: Blob, expected?: string) {
   }
 }
 export async function fileFor(book: Book): Promise<Blob> {
-  if (book.storage === 'idb') return (await get<Blob>(book.contentHash))!;
+  if (book.storage === 'memory') return memory.get(book.contentHash)!;
+  if (book.storage === 'idb') return (await getBlob(book.contentHash))!;
   const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('readwan');
   return (await dir.getFileHandle(book.contentHash)).getFile();
 }
 export function close() {
+  closed = true;
+  memory.clear();
   writers.forEach((worker) => worker.terminate());
   store?.close();
   db?.close();
@@ -96,10 +124,9 @@ export async function purge() {
       try {
         await (await navigator.storage.getDirectory()).removeEntry('readwan', { recursive: true });
       } catch (e) {
-        if (!(
-          e instanceof DOMException &&
-          ['NotFoundError', 'NotSupportedError', 'SecurityError'].includes(e.name)
-        ))
+        // A private window cannot open its files at all, so it has none to remove.
+        const known = ['NotFoundError', 'NotSupportedError', 'SecurityError'];
+        if (localStorage.getItem('readwan-files') && !(e instanceof DOMException && known.includes(e.name)))
           throw e;
       }
     })(),
@@ -109,5 +136,6 @@ export async function purge() {
     })(),
   ]);
   localStorage.removeItem('readwan-user');
+  localStorage.removeItem('readwan-files');
   localStorage.removeItem('readwan-locked');
 }

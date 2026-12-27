@@ -19,11 +19,15 @@ ARG JOBS=4
 WORKDIR /src
 COPY Cargo.toml Cargo.lock LICENSE-APACHE LICENSE-MIT NOTICE.md ./
 COPY server server
+# Node only runs the script that collects the crates' licences.
+COPY bench/rust/rust-notices.mjs bench/rust/rust-notices.mjs
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     CARGO_BUILD_JOBS=${JOBS} cargo build --release --locked -p readwan-server \
     && install -D -s target/release/readwan /out/usr/local/bin/readwan \
     && install -D -m 644 -t /out/usr/share/doc/readwan LICENSE-APACHE LICENSE-MIT NOTICE.md \
+    && node bench/rust/rust-notices.mjs /out/usr/share/doc/readwan/RUST-THIRD-PARTY-NOTICES.txt "$(rustc --print host-tuple)" \
     && mkdir -p /out/data /out/library /out/incoming
 
 # Certificates, the C library and nothing else: no shell, no package manager.

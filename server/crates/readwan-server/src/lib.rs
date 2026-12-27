@@ -4,6 +4,7 @@
 //! Every route is behind [`readwan_auth::Auth::guard`]. A handler that an app password can reach
 //! also checks [`readwan_auth::Principal::may`], with the book's format as the library id.
 
+mod alerts;
 pub mod catalog;
 pub mod config;
 mod db;
@@ -32,13 +33,14 @@ use axum::{
     routing::{get, patch, post, put},
 };
 use readwan_archive::{Store, zip_index::FileStamp};
-use readwan_auth::{Auth, AuthConfig, AuthMode, Principal};
+use readwan_auth::{Auth, AuthConfig, AuthMode, HttpPushTransport, Principal, PushTransport};
 use serde::Serialize;
 use tokio::{
     sync::{Notify, Semaphore},
     task::JoinHandle,
 };
 
+use alerts::Alerts;
 use config::Settings;
 use db::Db;
 use incoming::{ImportReport, Incoming};
@@ -58,6 +60,8 @@ pub struct Inner {
     incoming: Incoming,
     capabilities: Capabilities,
     webhook: Option<Webhook>,
+    /// Present only while push notifications are offered.
+    alerts: Option<Alerts>,
     web: Option<WebRoot>,
     resizing: Semaphore,
     importing: tokio::sync::Mutex<()>,
@@ -138,6 +142,15 @@ async fn push_key(auth: &Auth, wanted: Option<&str>) -> Result<Option<String>, S
 
 impl Server {
     pub async fn open(settings: &Settings, public_url: &str) -> Result<Self, StartError> {
+        Self::open_with_push(settings, public_url, HttpPushTransport::new()?).await
+    }
+
+    /// Like [`Server::open`], sending push notifications through `transport`.
+    pub async fn open_with_push(
+        settings: &Settings,
+        public_url: &str,
+        transport: impl PushTransport + Send + 'static,
+    ) -> Result<Self, StartError> {
         settings.check()?;
         let web = settings.web_dir.as_deref().map(|root| WebRoot::open(root, public_url)).transpose()?;
         let auth = open_auth(settings, public_url, web.as_ref()).await?;
@@ -161,6 +174,7 @@ impl Server {
             opds_enabled: settings.opds_enabled,
             web_push_public_key: push_key(&auth, settings.vapid_public_key.as_deref()).await?,
         };
+        let alerts = capabilities.web_push_public_key.is_some().then(|| Alerts::new(auth.clone(), transport));
         let app = App(Arc::new(Inner {
             library,
             // One spelling, so a scan recognises a file however the folder was named.
@@ -168,6 +182,7 @@ impl Server {
             incoming: Incoming::open(settings.incoming_dir())?,
             capabilities,
             webhook,
+            alerts,
             web,
             resizing: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 4)),
             importing: Default::default(),

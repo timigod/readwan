@@ -138,6 +138,66 @@ async fn koreader_and_the_web_app_share_one_place() {
 }
 
 #[tokio::test]
+async fn koreader_moves_the_place_after_someone_turned_back_on_the_web() {
+    let app = Instance::friends(&[]).await;
+    let bytes = fixtures::epub("Letters", "en", "ltr");
+    let id = app.add("b.epub", &bytes).await;
+    let hash = koreader_hash(&bytes);
+    let owner = app.owner().await;
+    let kobo = app.grant(&owner, Protocol::Koreader, &[Scope::Progress], &["epub"]).await;
+    let path = format!("/koreader/syncs/progress/{hash}");
+    let web = async |event: &str, kind: &str, fraction: f64| {
+        let op = json!({ "ops": [{ "opId": event, "editionId": id, "type": "progress", "op": { "eventId": event,
+            "epoch": 1, "kind": kind, "locator": { "fraction": fraction, "canonical": "epubcfi(/6/2)" } } }] });
+        app.send("POST", "/api/sync/ops", &owner.who(), Some(op)).await.json()["progress"][0].clone()
+    };
+    let read = async |percentage: f64| {
+        let place = format!("/body/DocFragment[1]/body/p[{}]/text().0", (percentage * 100.0) as u32);
+        let body = json!({ "document": hash, "progress": place, "percentage": percentage, "device": "Libra", "device_id": "L1" });
+        let saved = app.send("PUT", "/koreader/syncs/progress", &kobo.who(), Some(body)).await;
+        assert_eq!(saved.status, StatusCode::OK);
+        let back = app.json(&path, &kobo.who()).await;
+        assert_eq!((&back["progress"], &back["percentage"]), (&json!(place), &json!(percentage)));
+        assert_eq!(back["device"], "Libra");
+        let state = app.json("/api/sync/state", &owner.who()).await["progress"][0].clone();
+        assert_eq!(state["resumeLocator"]["fraction"], percentage);
+        state
+    };
+    web("00000000001-web", "passive", 0.3).await;
+    web("00000000002-web", "explicit_resume", 0.25).await;
+    let state = read(0.8).await;
+    assert_eq!(state["furthestLocator"]["fraction"], 0.8);
+    // Further on, back again, and on once more.
+    for percentage in [0.9, 0.4, 0.5] {
+        assert_eq!(read(percentage).await["furthestLocator"]["fraction"], 0.9);
+    }
+    // The web app counts on from the last id it saw, and the place it chooses next is kept.
+    let last = app.json("/api/sync/state", &owner.who()).await["progress"][0]["resumeEventId"].clone();
+    let last = last.as_str().unwrap();
+    assert!(last.starts_with("00000000006-"), "{last}");
+    assert_eq!(web("00000000007-web", "explicit_resume", 0.1).await["resumeLocator"]["fraction"], 0.1);
+    read(0.05).await;
+}
+
+#[tokio::test]
+async fn koreader_can_go_back_over_its_own_reading() {
+    let app = Instance::friends(&[]).await;
+    let bytes = fixtures::comic(4, 10, None);
+    app.add("a.cbz", &bytes).await;
+    let hash = koreader_hash(&bytes);
+    let owner = app.owner().await;
+    let reader = app.grant(&owner, Protocol::Koreader, &[Scope::Progress], &["manga"]).await;
+    for page in [3, 4, 2] {
+        let body = json!({ "document": hash, "progress": page, "percentage": f64::from(page) / 4.0 });
+        app.send("PUT", "/koreader/syncs/progress", &reader.who(), Some(body)).await;
+        let back = app.json(&format!("/koreader/syncs/progress/{hash}"), &reader.who()).await;
+        assert_eq!(back["progress"], page.to_string());
+    }
+    let web = app.json("/api/sync/state", &owner.who()).await;
+    assert_eq!(web["progress"][0]["furthestLocator"]["canonical"], "p:3");
+}
+
+#[tokio::test]
 async fn koreader_page_numbers_become_pages() {
     let app = Instance::friends(&[]).await;
     let bytes = fixtures::comic(4, 10, None);

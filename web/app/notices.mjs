@@ -12,8 +12,8 @@ const inside = (folder) =>
     .sort()
     .map((name) => folder + name);
 
-/** What it is, and the license files it came with. */
-export const components = [
+/** What it is, and the license files it came with. Looks in the packages, so install them first. */
+export const components = () => [
   ['@zip.js/zip.js', [modules + '@zip.js/zip.js/LICENSE']],
   ['image-size', [modules + 'image-size/LICENSE']],
   ['@simplewebauthn/browser', [modules + '@simplewebauthn/browser/LICENSE.md']],
@@ -35,7 +35,7 @@ export function notices() {
   const line = '='.repeat(78);
   return (
     'Third-party software and fonts in the Readwan web app\n\n' +
-    components
+    components()
       .flatMap(([name, files]) =>
         files.map((file) => `${line}\n${name}\n${file.split('/').at(-1)}\n${line}\n\n${license(file)}\n`),
       )

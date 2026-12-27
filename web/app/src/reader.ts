@@ -16,10 +16,10 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { device } from './device';
 import { epub } from './epub';
 import { source, releaseArchive } from './visual';
-import { pageIndex, pagesLeft } from './rules';
-import { api, locked, request, send } from './network';
+import { furtherAhead, pageIndex, pagesLeft } from './rules';
+import { api, locked, request, send, sync } from './network';
 import { store, fileFor, saveFile, get, put, type Book } from './storage';
-import { $, action, edge, icon, label, notice, paint, theme } from './ui';
+import { $, action, edge, icon, label, notice, paint, theme, UNSAVED } from './ui';
 import { names } from './shelf';
 
 export async function reader(
@@ -82,14 +82,19 @@ export async function reader(
  <button class="title" aria-label="Contents"><strong>${label(b.title)}</strong><span>Contents</span></button>
  <div class="tools"><button class="icon-button" id="mark" aria-label="Bookmark">${icon('bookmark')}</button><button class="icon-button aa" aria-label="Appearance">Aa</button></div></header>
  <footer class="hud bottom"><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><span></span></div></footer>
- <div class="float"></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
+ <div class="float"><div id="ahead" class="chip" hidden></div><div class="turns"></div></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
   const host = $('#stage'),
     panel = $('.panel'),
     slider = $<HTMLInputElement>('.scrub input'),
-    floating = $('.float');
+    floating = $('.float .turns'),
+    offer = $('#ahead');
   let marked = await get<ProgressLocator>('bookmark:' + id);
-  const resume = (await store.getProgress(id))?.resumeLocator ?? b.progress?.resumeLocator;
+  const progress = (await store.getProgress(id)) ?? b.progress;
+  const resume = progress?.resumeLocator;
   if (resume) here = resume;
+  // Everything up to here was read on this screen, or is already on offer.
+  let known = progress?.furthestLocator?.fraction ?? 0,
+    ahead = progress && furtherAhead(progress, await get<number>('ahead:' + id));
   function toggle() {
     if (!panel.hidden) {
       panel.hidden = true;
@@ -103,6 +108,40 @@ export async function reader(
       : format === 'epub' || strip
         ? `${Math.round(loc.fraction * 100)}%`
         : `p. ${pageIndex(loc, count) + 1}`;
+  let shown: ProgressLocator | undefined;
+  function drawOffer() {
+    // One page is a different fraction on every shape of screen, and two can be open at once.
+    const paper = format !== 'epub' && !strip,
+      open = paged && spread && hardware.deviceClass !== 'phone' ? 1 : 0;
+    if (ahead && (paper ? pageIndex(ahead, count) <= index + open : here.fraction >= ahead.fraction - 0.01))
+      ahead = undefined;
+    // Drawn once, so scrolling cannot swap a button out from under a finger.
+    if (shown === ahead) return;
+    shown = ahead;
+    offer.hidden = !ahead;
+    if (!ahead) return;
+    const to = ahead;
+    offer.innerHTML = `<span>Further ahead · ${paper ? 'Page ' + (pageIndex(to, count) + 1) : place(to)}</span><button><u>Jump</u></button><button aria-label="Dismiss">${icon('close')}</button>`;
+    const [go, dismiss] = offer.querySelectorAll('button');
+    go.onclick = action(async () => {
+      ahead = undefined;
+      jump(to, true, true);
+      here = to;
+      if (paper) index = pageIndex(to, count);
+      draw();
+      await record('explicit_resume');
+      // Another device may have moved in the meantime. This is the later choice.
+      await sync(true).catch(() => {});
+      if (disposed || locked) return;
+      if ((await store.getProgress(id))?.resumeLocator.fraction !== here.fraction)
+        await record('explicit_resume');
+    });
+    dismiss.onclick = action(async () => {
+      ahead = undefined;
+      drawOffer();
+      await put('ahead:' + id, to.fraction);
+    });
+  }
   function draw() {
     slider.dir = rtl ? 'rtl' : 'ltr';
     slider.value = String(Math.round(here.fraction * 1000));
@@ -129,14 +168,15 @@ export async function reader(
         jump(to, false, true);
       };
     } else if (ready) floating.replaceChildren();
+    if (ready) drawOffer();
   }
-  async function record(restart = false) {
+  async function record(kind?: 'restart' | 'explicit_resume') {
     clearTimeout(timer);
     timer = 0;
     if (locked) return;
     const loc = here;
     await store.recordProgress(id, loc, {
-      kind: restart ? 'restart' : undefined,
+      kind,
       completed: loc.fraction >= 1,
     });
     await put('time:' + id, Date.now());
@@ -146,6 +186,7 @@ export async function reader(
     if (disposed || locked) return;
     previous = here;
     here = next;
+    known = Math.max(known, here.fraction);
     if (format !== 'epub' && !strip) index = pageIndex(here, count);
     if (!ready || (previous.canonical === here.canonical && previous.fraction === here.fraction)) return;
     if (returning && !jumping && previous.canonical !== here.canonical && ++turns >= 3) returning = undefined;
@@ -180,7 +221,10 @@ export async function reader(
     if (book)
       book.frame.send({
         type: 'go-to',
-        target: loc.canonical ? { position: loc.canonical } : { fraction: loc.fraction },
+        target:
+          loc.canonical && !loc.canonical.startsWith('koreader:')
+            ? { position: loc.canonical }
+            : { fraction: loc.fraction },
       });
     panel.hidden = true;
   }
@@ -288,12 +332,19 @@ export async function reader(
     return blob;
   }
   async function save() {
-    const { storage } = await saveFile(await documentFile(), b.contentHash);
-    await put('saved:' + id, { storage, manifest: b.manifest });
+    const { storage, temporary } = await saveFile(await documentFile(), b.contentHash);
+    const kept = storage !== 'memory';
+    if (kept) await put('saved:' + id, { storage, manifest: b.manifest });
     b.storage = storage;
     await navigator.storage?.persist?.().catch(() => false);
     if (!disposed && !locked) {
-      notice('Saved on this device.');
+      notice(
+        !kept
+          ? UNSAVED
+          : temporary
+            ? 'Saved for now. Private browsing forgets saved books when you close it.'
+            : 'Saved on this device.',
+      );
       if (!panel.hidden && panel.ariaLabel === 'Contents') contents();
     }
   }
@@ -319,9 +370,10 @@ export async function reader(
     $('header button', panel).onclick = () => (panel.hidden = true);
   }
   function contents() {
+    const kept = b.storage && b.storage !== 'memory';
     sheet(
       'Contents',
-      `<div class="actions">${remote ? `<button id="save" ${b.storage ? 'disabled' : ''}>${icon('saved')}${b.storage ? 'Saved offline' : 'Save offline'}</button>` : ''}
+      `<div class="actions">${remote ? `<button id="save" ${kept ? 'disabled' : ''}>${icon('saved')}${kept ? 'Saved offline' : 'Save offline'}</button>` : ''}
  ${book || pdf ? `${ui.showSendToKindle ? '<button id="kindle">Send to Kindle</button>' : ''}<button id="apple">Open in Apple Books</button>` : ''}
  ${marked ? `<button id="bookmark">Bookmark · ${place(marked)}</button>` : ''}<button id="restart">Start over</button></div>
  <div class="toc">${toc.map((item, i) => `<button value="${i}" ${i === index && !book ? 'aria-current="true"' : ''}><span>${label(item.label)}</span></button>`).join('')}</div>`,
@@ -334,7 +386,10 @@ export async function reader(
       jump({ canonical: '', fraction: 0 }, false);
       here = page(0);
       if (book) here.canonical = '';
-      await record(true);
+      ahead = undefined;
+      known = 0;
+      await put('ahead:' + id, 0);
+      await record('restart');
     });
     panel.querySelectorAll<HTMLButtonElement>('.toc button').forEach(
       (button) =>
@@ -479,6 +534,16 @@ export async function reader(
   const flush = () => {
     if (timer && !locked) void record().catch(() => {});
   };
+  // Reading done on another device can arrive while the book is open.
+  const synced = async () => {
+    const latest = ready && !locked ? await store.getProgress(id) : null;
+    const found = latest && furtherAhead({ ...latest, resumeLocator: here }, known);
+    if (!found || disposed) return;
+    ahead = found;
+    known = found.fraction;
+    drawOffer();
+  };
+  addEventListener('synced', () => void synced().catch(() => {}), { signal: events.signal });
   addEventListener('pagehide', flush, { signal: events.signal });
   document.addEventListener(
     'visibilitychange',

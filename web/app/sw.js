@@ -29,12 +29,15 @@ self.addEventListener('fetch', (event) => {
   else if (request.mode === 'navigate' && !url.pathname.startsWith('/render-epub/')) {
     event.respondWith(
       (async () => {
+        let reply;
         if (navigator.onLine)
           try {
-            return await fetch(request);
+            reply = await fetch(request);
+            // A proxy in front of a stopped server answers in its place.
+            if (![502, 503, 504].includes(reply.status)) return reply;
           } catch {}
         const page = await caches.match('/assets/offline.txt', { cacheName: version });
-        if (!page) return Response.error();
+        if (!page) return reply ?? Response.error();
         return new Response(page.body, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
       })(),
     );

@@ -33,45 +33,46 @@ async function write(file: FileSystemFileHandle, blob: Blob, hash: string) {
     handle.close();
   }
 }
+async function keep(directory: FileSystemDirectoryHandle, blob: Blob, hash: string) {
+  const name = crypto.randomUUID();
+  const temp = await directory.getFileHandle(name, { create: true });
+  try {
+    await write(temp, blob, hash);
+    // A pre-existing verified object may already be open in a different tab.
+    try {
+      if ((await digest(await (await directory.getFileHandle(hash)).getFile())) === hash) return;
+    } catch {}
+    try {
+      await temp.move!(directory, hash);
+      return;
+    } catch {
+      // Not every browser can move a file. Write a second copy under its own name.
+    }
+    try {
+      await write(await directory.getFileHandle(hash, { create: true }), blob, hash);
+    } catch (e) {
+      // Half a file would hold on to the space the next attempt needs.
+      await directory.removeEntry(hash).catch(() => {});
+      throw e;
+    }
+  } finally {
+    await directory.removeEntry(name).catch(() => {});
+  }
+}
 async function save(blob: Blob, expected?: string) {
   const hash = await digest(blob);
   if (!blob.size || (expected && expected !== hash)) throw Error();
-  let directory: FileSystemDirectoryHandle;
+  let directory: FileSystemDirectoryHandle | undefined;
   try {
     directory = await (
       await navigator.storage.getDirectory()
     ).getDirectoryHandle('readwan', { create: true });
-  } catch {
-    return { hash, storage: 'idb' };
-  }
-  const name = crypto.randomUUID();
-  const temp = await directory.getFileHandle(name, { create: true });
-  try {
-    if (!temp.createSyncAccessHandle) return { hash, storage: 'idb' };
-    try {
-      await write(temp, blob, hash);
-    } catch (e) {
-      if (e instanceof DOMException && ['NotSupportedError', 'SecurityError'].includes(e.name))
-        return { hash, storage: 'idb' };
-      throw e;
-    }
-    // A pre-existing verified object may already be open in a different tab.
-    try {
-      if ((await digest(await (await directory.getFileHandle(hash)).getFile())) === hash)
-        return { hash, storage: 'opfs' };
-    } catch {}
-    if (temp.move) {
-      try {
-        await temp.move(directory, hash);
-        return { hash, storage: 'opfs' };
-      } catch (e) {
-        if (!(e instanceof DOMException && e.name === 'NotSupportedError')) throw e;
-      }
-    }
-    await write(await directory.getFileHandle(hash, { create: true }), blob, hash);
+    await keep(directory, blob, hash);
     return { hash, storage: 'opfs' };
-  } finally {
-    await directory.removeEntry(name).catch(() => {});
+  } catch (e) {
+    // Whatever went wrong with files, the database may still take it. A browser that has files and
+    // refuses to open them at all is in a private window.
+    return { hash, storage: 'idb', temporary: !directory && e instanceof DOMException };
   }
 }
 self.onmessage = async ({ data }) => {

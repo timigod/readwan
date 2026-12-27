@@ -52,6 +52,14 @@ impl Instance {
         Self { web: server.router(), server, dir, origin }
     }
 
+    /// An instance for friends whose push notifications go to `transport`.
+    pub async fn alerting(transport: impl PushTransport + Send + 'static, extra: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path(), &[&["--mode", "friends"], extra].concat());
+        let server = Server::open_with_push(&settings, ORIGIN, transport).await.unwrap_or_else(|e| panic!("{e}"));
+        Self { web: server.router(), server, dir, origin: ORIGIN }
+    }
+
     pub async fn local(extra: &[&str]) -> Self {
         Self::new(tempfile::tempdir().unwrap(), extra).await
     }

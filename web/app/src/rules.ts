@@ -42,6 +42,21 @@ export function visualPage(page: PageManifest, file: string, second = false): Fi
         : null,
   };
 }
+/**
+ * Turning back moves the place a book opens at, on every device. What was read past it, here or on
+ * another device, is offered instead of lost. `seen` is the furthest place that needs no mention.
+ */
+export function furtherAhead(
+  progress: Pick<ProgressState, 'resumeLocator'> & Partial<Pick<ProgressState, 'furthestLocator'>>,
+  seen = 0,
+): ProgressLocator | undefined {
+  const far = progress.furthestLocator;
+  return far && far.fraction > progress.resumeLocator.fraction + 0.01 && far.fraction > seen
+    ? far
+    : undefined;
+}
+const members = { owner: 'owner', admin: 'delegated-admin', friend: 'member' } as const;
+export const memberRole = (role: keyof typeof members) => members[role];
 export const pagesLeft = (count: number) => `${count} ${count === 1 ? 'page' : 'pages'} left`;
 type Revision = { editionId: string; syncRevision: number };
 export type Reply = {

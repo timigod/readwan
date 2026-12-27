@@ -13,4 +13,6 @@ Third-party components and libraries used in Readwan carry their own licenses:
 
 The web app ships with the full license text of every package and font it bundles, in `assets/THIRD-PARTY-NOTICES.txt`. The Docker image also has it in `/usr/share/doc/readwan/`. `web/app/notices.mjs` lists them.
 
+The Docker image has the license text of every Rust crate in the server in `/usr/share/doc/readwan/RUST-THIRD-PARTY-NOTICES.txt`. For a binary you build yourself, run `node bench/rust/rust-notices.mjs <output file>`.
+
 Zero code is copied from GPL/AGPL projects (`Readest`, `Kavita`, `Kumiko`), restrictive archive libraries (`unrar`), or non-commercial research weight distributions (`Magi v2`).

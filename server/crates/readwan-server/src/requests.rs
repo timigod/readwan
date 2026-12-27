@@ -217,6 +217,7 @@ pub async fn create(State(app): State<App>, person: Person, body: Bytes) -> Resu
     queue(&app, &mut write, "request.created", &request).await?;
     write.commit().await?;
     app.wake_webhook();
+    app.tell_managers(&request.id, &request.account_id, &request.requested_by, &request.title);
     Ok((StatusCode::CREATED, Json(request)))
 }
 
@@ -247,6 +248,9 @@ pub async fn update(
         queue(&app, &mut write, "request.updated", &request).await?;
         write.commit().await?;
         app.wake_webhook();
+        if status == Status::Fulfilled && request.account_id != person.0.account_id {
+            app.tell_requester(&request.id, &request.account_id, &request.title);
+        }
     }
     Ok(Json(request))
 }

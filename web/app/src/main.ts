@@ -3,6 +3,7 @@ import { paint, notice } from './ui';
 import { gate, capabilities } from './gate';
 import { init, get, put, openStore, purge, type Account, type Snapshot, type Book } from './storage';
 import { api, identify, lock, locked, sync } from './network';
+import { memberRole } from './rules';
 import type { ServerCapabilities } from '../../../packages/core/source-adapter.ts';
 const params = new URLSearchParams(location.search);
 const demo = params.get('demo') === '1',
@@ -57,12 +58,7 @@ async function start() {
         userId: account.account_id,
         authEpoch: account.auth_epoch ?? 0,
         deviceId: account.device_id ?? '',
-        role:
-          account.role === 'admin'
-            ? ('delegated-admin' as const)
-            : account.role === 'friend'
-              ? ('member' as const)
-              : ('owner' as const),
+        role: memberRole(account.role),
       };
       identify(session);
       const [caps, library] = await Promise.all([
@@ -86,12 +82,12 @@ async function start() {
   const { shelf } = await import('./shelf');
   await shelf(state, demo, offline);
   if (state) {
-    const role = state.account.role;
+    const { account } = state;
     const refresh = async () => {
       if (locked || !navigator.onLine || document.hidden) return;
       try {
         const current = await api<Account>('account');
-        if (current.role !== role) {
+        if (current.role !== account.role) {
           location.reload();
           return;
         }

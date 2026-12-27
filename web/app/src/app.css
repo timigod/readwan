@@ -220,3 +220,20 @@
 .reader:has(.busy) .demo {
   pointer-events: none;
 }
+.turns {
+  display: contents;
+}
+#ahead {
+  gap: 4px;
+  padding-right: 4px;
+}
+#ahead[hidden] {
+  display: none;
+}
+#ahead button {
+  min-width: var(--touch);
+  min-height: var(--touch);
+  display: grid;
+  place-items: center;
+  font-weight: inherit;
+}

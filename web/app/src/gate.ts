@@ -20,6 +20,8 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 export async function capabilities(): Promise<Auth | null> {
   const r = await fetch('/api/auth/capabilities', { cache: 'no-store' });
+  // The answer of a proxy whose server is down says nothing about this library.
+  if (r.status >= 500) throw Error();
   if (r.status === 404 || !r.headers.get('content-type')?.includes('application/json')) return null;
   if (!r.ok) throw Error();
   return r.json();

@@ -88,7 +88,7 @@ pub struct Settings {
     #[arg(long, env = "READWAN_OPDS_ENABLED", num_args = 0..=1, require_equals = true, action = ArgAction::Set,
           default_value = "false", default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub opds_enabled: bool,
-    /// Offer push notifications. `auto` uses the key this instance made for itself; a key given
+    /// Offer push notifications about new books and book requests. `auto` uses the key this instance made for itself; a key given
     /// here must be that same key.
     #[arg(long, env = "READWAN_VAPID_PUBLIC_KEY")]
     pub vapid_public_key: Option<String>,

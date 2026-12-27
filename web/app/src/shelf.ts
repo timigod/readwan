@@ -1,8 +1,8 @@
 import { resolveUiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
 import { inferFormatFromPath } from '../../../packages/core/bake-contract.ts';
-import { get, put, saveFile, store, type Snapshot, type Book } from './storage';
+import { get, getBlob, put, putBlob, saveFile, store, type Snapshot, type Book } from './storage';
 import { GONE, Unavailable, locked, request } from './network';
-import { $, action, notice, edge, icon, label } from './ui';
+import { $, action, notice, edge, icon, label, UNSAVED } from './ui';
 import { geometry } from './visual';
 import { pageIndex, isStrip } from './rules';
 import { settings } from './settings';
@@ -52,7 +52,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         (b.title + ' ' + (b.creator ?? '')).toLowerCase().includes(query),
     );
     $('#shelf').innerHTML = found.length
-      ? `<ul class="shelf">${found.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span class="cap"><strong>${label(b.title)}</strong><span>${away(b) ? 'Needs a connection' : names[b.format] + (b.storage ? icon('saved') : '')}</span></span></a></li>`).join('')}</ul>`
+      ? `<ul class="shelf">${found.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span class="cap"><strong>${label(b.title)}</strong><span>${away(b) ? 'Needs a connection' : names[b.format] + (b.storage && b.storage !== 'memory' ? icon('saved') : '')}</span></span></a></li>`).join('')}</ul>`
       : '<p class="empty">No matching titles.</p>';
   }
   function home() {
@@ -68,10 +68,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     if (!b.hasCover || b.cover) return;
     const key = 'cover:' + b.editionId;
     try {
-      let blob = await get<Blob>(key);
+      let blob = await getBlob(key);
       if (!blob && !offline) {
         blob = await (await request('editions/' + b.editionId + '/cover')).blob();
-        await put(key, blob);
+        await putBlob(key, blob).catch(() => {});
       }
       if (!blob || locked || token !== generation) return;
       b.cover = URL.createObjectURL(blob);
@@ -199,7 +199,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     }
   }
   async function add(files: FileList) {
-    let first: Book | undefined;
+    let first: Book | undefined,
+      unsaved = false;
     for (const file of files) {
       const inferred = inferFormatFromPath(file.name);
       if (!inferred) throw Error();
@@ -222,14 +223,20 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         storage,
       };
       const existing = local.find((b) => b.editionId === book.editionId);
+      if (storage === 'memory') unsaved = true;
+      else if (existing) existing.storage = storage;
       if (!existing) {
         local.unshift(book);
         books.unshift(book);
       }
       first ??= existing ?? book;
     }
-    await put('local', local);
+    await put(
+      'local',
+      local.filter((b) => b.storage !== 'memory'),
+    );
     if (first) await open(first);
+    if (unsaved && !locked) notice(UNSAVED);
   }
   document.addEventListener('change', (e) => {
     const input = e.target as HTMLInputElement;

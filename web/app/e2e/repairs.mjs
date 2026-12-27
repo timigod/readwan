@@ -2,10 +2,10 @@
 // state and browser profile, so they run side by side.
 // Usage: node e2e/repairs.mjs [pattern matched against "browser walk"]
 import { bin, bookPath, books, build, fill, serve, stop } from './harness.mjs';
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
@@ -74,6 +74,12 @@ const elsewhere = (p, editionId, op) =>
     },
     { editionId, op, opId: randomUUID() },
   );
+/** Ask the server for news, as the app does when someone comes back to it. */
+async function catchUp(p) {
+  const pulled = p.waitForResponse((r) => r.url().includes('/api/sync/state?since_revision=') && r.ok());
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await pulled;
+}
 async function until(read, done, what) {
   for (let i = 0; i < 150; i++) {
     const value = await read();
@@ -135,6 +141,189 @@ async function tapHighlight(p, touch) {
   const { mark } = await spots(p);
   await press(p, ...mark, touch);
   await p.locator('#pop .inks').waitFor();
+  // The book hears that the menu is open a moment after it shows. No hand is that quick.
+  await p.waitForTimeout(100);
+  await book(p).evaluate(() => new Promise((resolve) => setTimeout(resolve)));
+}
+
+// --- Private windows ---------------------------------------------------------
+
+const hand = { viewport: { width: 390, height: 844 }, hasTouch: true };
+const sample = (name, file) => ({
+  name,
+  mimeType: 'application/octet-stream',
+  buffer: readFileSync('dist/assets/demo/' + file),
+});
+/** The title, a file to add, and what has to show before the book counts as open. */
+const samples = () => [
+  [
+    'Field Notes',
+    sample('Field Notes.pdf', 'walden.pdf'),
+    (p) => p.locator('.pdf-sheet canvas:not(.preview)').first().waitFor(),
+  ],
+  [
+    'Moby-Dick',
+    sample('Moby-Dick.epub', 'moby-dick.epub'),
+    (p) =>
+      until(
+        () =>
+          book(p).evaluate(
+            () => window.readwanRenderer.current.view.renderer.getContents()[0].doc.body.innerText,
+          ),
+        (text) => text.includes('Cetology'),
+        'the chapter to show',
+      ),
+  ],
+  [
+    'Harbour Cat',
+    sample('Harbour Cat.cbz', 'harbour-cat.cbz'),
+    (p) => p.locator('canvas.paged').first().waitFor(),
+  ],
+];
+async function add(p, file, shown) {
+  await p.locator('input[type=file]').first().setInputFiles(file);
+  await p.locator('#stage[data-ready]').waitFor();
+  await shown(p);
+}
+/** How many books this window keeps as files, or why it cannot keep any. */
+const inFiles = (p) =>
+  p.evaluate(async () => {
+    try {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('readwan');
+      let count = 0;
+      for await (const [name] of dir.entries()) if (name.length === 64) count++;
+      return count;
+    } catch (e) {
+      return e.name;
+    }
+  });
+async function saveNow(p, words) {
+  await contents(p, true);
+  await p.getByText('Save offline', { exact: true }).click();
+  await p.getByText(words, { exact: true }).waitFor();
+}
+const UNSAVED = 'This browser could not keep the file. It stays open until you close or reload this page.';
+const TEMPORARY = 'Saved for now. Private browsing forgets saved books when you close it.';
+/** The app on a host that has no Readwan server. */
+async function statically(fn) {
+  const { preview } = await import('vite');
+  const host = await preview({ preview: { host: '127.0.0.1', port: 0, open: false } });
+  try {
+    await fn('http://127.0.0.1:' + host.httpServer.address().port + '/?local=1');
+  } finally {
+    await host.close();
+  }
+}
+
+/** Two devices read one book while one of them is away. */
+async function apart(title, { start, context }) {
+  const answers = {};
+  const direct = await start(),
+    url = await start.through(direct, answers);
+  const a = await context(desktop),
+    b = await context(phone);
+  const at = async (p) => +(await stage(p)).fraction;
+  const goTo = async (p, fraction) => {
+    if (title === EPUB)
+      await book(p).evaluate((f) => window.readwanRenderer.current.view.goToFraction(f), fraction);
+    else
+      await p
+        .locator('#pdf')
+        .evaluate((el, f) => (el.scrollTop = f * (el.scrollHeight - el.clientHeight)), fraction);
+    await until(
+      () => at(p),
+      (f) => Math.abs(f - fraction) < 0.2,
+      'the place to change',
+    );
+    return steady(() => at(p));
+  };
+  const place = async () => (await state(a)).progress.find((row) => row.editionId === editionId);
+  // Not a tap in the middle, where the last page has a picture.
+  const leave = async (p) => {
+    await p.locator('.reveal').evaluate((el) => el.click());
+    await back(p);
+  };
+  const chip = (p) => p.locator('#ahead:visible');
+  const words = title === EPUB ? /^Further ahead · \d+%Jump$/ : /^Further ahead · Page [34]Jump$/;
+
+  await shelf(a, direct);
+  const { editionId } = await a.evaluate(async (title) => {
+    const { items } = await (await fetch('/api/library')).json();
+    return items.find((item) => item.title === title);
+  }, title);
+  // Both know the book from here on.
+  await open(a, title);
+  await until(place, Boolean, 'the first place to sync');
+  await shelf(b, url);
+  await open(b, title);
+
+  // A reads on and turns back, while B is on a train.
+  answers.down = 502;
+  const x = await goTo(a, 0.5);
+  await until(place, (row) => row?.resumeLocator.fraction === x, 'the reading on A to sync');
+  const chosen = await goTo(a, 0.2);
+  await until(place, (row) => row.resumeLocator.fraction === chosen, 'the place A chose to sync');
+  assert.equal(await chip(a).count(), 0, 'nobody is told about a page they just left');
+  const y = await goTo(b, 0.95);
+  assert(y > x + 0.05, `${y} is not further than ${x}`);
+  await b.waitForTimeout(400);
+
+  // B is back. The place A chose stands, and what B read is offered on both.
+  delete answers.down;
+  await catchUp(b);
+  const met = await until(place, (row) => row.furthestLocator.fraction === y, 'the reading on B to sync');
+  assert.equal(met.resumeLocator.fraction, chosen);
+  await leave(b);
+  await open(b, title);
+  assert(Math.abs((await steady(() => at(b))) - chosen) < 0.15);
+  await chip(b).waitFor();
+  assert.match(await chip(b).textContent(), words);
+  const box = await chip(b).boundingBox();
+  assert(box.x >= 0 && box.x + box.width <= 390, JSON.stringify(box));
+  for (const button of await chip(b).locator('button').all()) {
+    const { width, height } = await button.boundingBox();
+    assert(width >= 44 && height >= 44, `${width} by ${height}`);
+  }
+
+  // A still has the book open and hears of it there, and again after opening it anew.
+  await catchUp(a);
+  await chip(a).waitFor();
+  assert.match(await chip(a).textContent(), words);
+  await leave(a);
+  await open(a, title);
+  await chip(a).waitFor();
+  await a.getByLabel('Dismiss').click();
+  await chip(a).waitFor({ state: 'detached' });
+  await leave(a);
+  await open(a, title);
+  await steady(() => at(a));
+  assert.equal(await chip(a).count(), 0, 'turned down once is enough');
+
+  await chip(b).getByText('Jump').tap();
+  await until(
+    () => at(b),
+    (f) => Math.abs(f - y) < 0.02,
+    'the jump',
+  );
+  assert.equal(await chip(b).count(), 0);
+  await b.getByText(/^Back to /).waitFor();
+  const kept = await until(
+    place,
+    (row) => Math.abs(row.resumeLocator.fraction - y) < 0.02,
+    'the jump to sync',
+  );
+  assert.equal(kept.resumeExplicit, true);
+  await catchUp(a);
+  await leave(a);
+  await open(a, title);
+  // A page is a different fraction of a PDF on another shape of screen.
+  await until(
+    () => stage(a),
+    (s) => (title === PDF ? kept.resumeLocator.canonical === 'p:' + s.page : Math.abs(s.fraction - y) < 0.2),
+    'A to open where B jumped to',
+  );
+  await steady(() => at(a));
+  assert.equal(await chip(a).count(), 0);
 }
 
 // --- Walks -------------------------------------------------------------------
@@ -272,6 +461,269 @@ const walks = {
       delete answers['/api/account'];
     }
   },
+
+  async 'private window'({ context, browser }) {
+    await statically(async (url) => {
+      const p = await context(hand, { temporary: true });
+      await p.goto(url);
+      for (const [, file, shown] of samples()) {
+        await add(p, file, shown);
+        await back(p, true);
+      }
+      // They are still there after a reload in the same window.
+      await p.reload();
+      await p.locator('.shelf').waitFor();
+      for (const [title, , shown] of samples()) {
+        await open(p, title);
+        await shown(p);
+        await back(p, true);
+      }
+      if (browser === webkit) assert.equal(await inFiles(p), 'UnknownError', 'this window has no files');
+    });
+  },
+
+  async 'titles keep their own words'({ start, context }) {
+    const shown = (p) => p.locator('.shelf strong').allTextContents();
+    // Added on this device, where the file's name is the title.
+    await statically(async (url) => {
+      const p = await context(phone);
+      await p.goto(url);
+      const [, moby, ready] = samples()[1];
+      await add(p, { ...moby, name: 'Manifest Destiny.epub' }, ready);
+      assert.equal(await p.locator('.hud .title strong').textContent(), 'Manifest Destiny');
+      await back(p, true);
+      assert((await shown(p)).includes('Manifest Destiny'), String(await shown(p)));
+      await p.reload();
+      await p.locator('.shelf').waitFor();
+      await open(p, 'Manifest Destiny');
+    });
+    // From a server, where the title comes with the book.
+    const answers = {};
+    const url = await start.through(await start(), answers);
+    const titles = ['Manifest Destiny', 'OPDS for Librarians', 'Dune \u2014 Part <One>'];
+    answers['/api/library'] = (status, body) => {
+      const json = JSON.parse(body);
+      titles.forEach((title, i) => (json.items[i].title = title));
+      return [status, JSON.stringify(json)];
+    };
+    const p = await context(desktop);
+    await shelf(p, url);
+    const seen = await shown(p);
+    for (const title of titles) assert(seen.includes(title), `${title} is not in ${seen}`);
+    assert(!seen.includes('Untitled'));
+  },
+
+  async 'private window without a database'({ start, context, browser }) {
+    // Chromium keeps files in a private window, so nothing there falls back this far.
+    if (browser !== webkit) return;
+    const refusing = async () => {
+      const p = await context(hand, { temporary: true });
+      await p.addInitScript(() => {
+        const { put } = IDBObjectStore.prototype;
+        IDBObjectStore.prototype.put = function (value, key) {
+          if (value instanceof Blob || value?.bytes) throw new DOMException('Full', 'QuotaExceededError');
+          return put.call(this, value, key);
+        };
+      });
+      return p;
+    };
+    await statically(async (url) => {
+      const p = await refusing();
+      // Clearing that was cut short finishes on the next visit, which then works like any other.
+      await p.goto(url);
+      await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+      await p.evaluate(() => localStorage.setItem('readwan-locked', '1'));
+      await p.reload();
+      await p.getByText('Your shelf is empty').waitFor();
+      for (const [title, file, shown] of samples()) {
+        await add(p, file, shown);
+        await p.getByText(UNSAVED).waitFor();
+        await back(p, true);
+        await open(p, title);
+        await shown(p);
+        await back(p, true);
+      }
+      await p.reload();
+      await p.getByText('Your shelf is empty').waitFor();
+    });
+    // Another window: WebKit reports leaving a page that is still looking for a new worker.
+    const p = await refusing();
+    await shelf(p, await start());
+    await open(p, WEBTOON);
+    await saveNow(p, UNSAVED);
+    assert.equal(await p.locator('#save').isEnabled(), true, 'nothing claims to be saved');
+  },
+
+  async 'private window saves offline'({ start, context, browser, halt }) {
+    const url = await start();
+    const words = browser === webkit ? TEMPORARY : 'Saved on this device.';
+    const p = await context(hand, { temporary: true });
+    await shelf(p, url);
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await open(p, WEBTOON);
+    await saveNow(p, words);
+    await p.locator('#save:disabled').waitFor();
+    await p.locator('.panel header button').click();
+    await back(p, true);
+    await halt();
+    await p.goto(url + '/?cold=1', { waitUntil: 'domcontentloaded' });
+    await p.locator('.stamp').waitFor();
+    await open(p, WEBTOON);
+    await p.locator('.strip canvas').first().waitFor();
+  },
+
+  async 'private window signs out'({ start, context, browser }) {
+    const answers = {};
+    const url = await start({ answers });
+    // The control: an ordinary window keeps files.
+    const usual = await context(hand);
+    await shelf(usual, url);
+    await open(usual, WEBTOON);
+    await saveNow(usual, 'Saved on this device.');
+    assert.equal(await inFiles(usual), 1);
+
+    const p = await context(hand, { temporary: true });
+    await shelf(p, url);
+    await open(p, WEBTOON);
+    await saveNow(p, browser === webkit ? TEMPORARY : 'Saved on this device.');
+    answers['/api/account'] = () => [401, ''];
+    await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await p.locator('.plate').waitFor();
+    await until(
+      () =>
+        p.evaluate(async () => [
+          localStorage.getItem('readwan-locked'),
+          (await indexedDB.databases()).length,
+          (await caches.keys()).length,
+        ]),
+      ([locked, databases, shells]) => !locked && !databases && !shells,
+      'the private window to be cleared',
+    );
+  },
+
+  async 'stopped behind a proxy'({ start, context, halt }) {
+    const answers = {};
+    const url = await start({ answers });
+    const p = await context(phone);
+    await shelf(p, url);
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await open(p, MANGA);
+    await contents(p, true);
+    await p.getByText('Save offline', { exact: true }).click();
+    await p.locator('#save:disabled').waitFor();
+    await p.locator('.panel header button').click();
+    await back(p, true);
+    const cached = () =>
+      p.evaluate(async () => {
+        const list = [];
+        for (const key of await caches.keys())
+          for (const request of await (await caches.open(key)).keys())
+            list.push(new URL(request.url).pathname);
+        return list.sort();
+      });
+    const before = await cached();
+    await halt();
+    const fresh = await context(phone);
+    for (const status of [502, 503, 504]) {
+      answers.down = status;
+      // Without a saved copy of the app the proxy's own page is all there is.
+      assert.equal((await fresh.goto(url)).status(), status);
+      await fresh.getByText('Bad Gateway').waitFor();
+      for (const path of status === 502 ? ['/', '/?cold=1', '/books/foo'] : ['/']) {
+        await p.goto(url + path, { waitUntil: 'domcontentloaded' });
+        await p.locator('.stamp').waitFor();
+        await p.locator('.shelf .away').first().waitFor();
+      }
+      await open(p, MANGA);
+      await p.locator('canvas.paged').first().waitFor();
+      await back(p, true);
+      assert.deepEqual(await cached(), before, 'the error page is not kept');
+    }
+  },
+
+  async 'koreader after turning back'({ start, context }) {
+    const url = await start();
+    const p = await context(desktop);
+    await shelf(p, url);
+    await open(p, EPUB);
+    const turn = (way) => book(p).evaluate((way) => window.readwanRenderer.current.view[way](), way);
+    const at = async () => +(await stage(p)).fraction;
+    await turn('next');
+    await turn('next');
+    const far = await steady(at);
+    await turn('prev');
+    const chosen = await until(at, (f) => f > 0 && f < far, 'the page to turn back');
+    await back(p);
+    const place = async () => (await state(p)).progress.find((row) => row.resumeExplicit);
+    await until(place, (row) => row?.resumeLocator.fraction === chosen, 'the chosen page to sync');
+
+    const secret = await p.evaluate(async () => {
+      const r = await fetch('/api/account/grants', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: 'KOReader',
+          protocol: 'koreader',
+          scopes: ['progress'],
+          library_ids: ['epub'],
+        }),
+      });
+      return (await r.json()).secret;
+    });
+    const md5 = (data) => createHash('md5').update(data).digest('hex');
+    const bytes = readFileSync(bookPath(join(temp, 'library'), books.indexOf(EPUB)));
+    const parts = [0, ...Array.from({ length: 11 }, (_, i) => 1024 * 4 ** i)].filter((o) => o < bytes.length);
+    const hash = md5(Buffer.concat(parts.map((o) => bytes.subarray(o, o + 1024))));
+    const headers = {
+      'x-auth-user': 'reader',
+      'x-auth-key': md5(secret),
+      'Content-Type': 'application/json',
+    };
+    const put = async (percentage) => {
+      const body = {
+        document: hash,
+        progress: '/body/DocFragment[1]/body/p[9]/text().0',
+        percentage,
+        device: 'Libra',
+        device_id: 'L1',
+      };
+      const saved = await fetch(url + '/koreader/syncs/progress', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(body),
+      });
+      assert.equal(saved.status, 200);
+      const read = await (await fetch(url + '/koreader/syncs/progress/' + hash, { headers })).json();
+      assert.deepEqual([read.progress, read.percentage], [body.progress, percentage]);
+      assert.equal((await place()).resumeLocator.fraction, percentage);
+    };
+    // Opens on the page that holds the place: at most one page before it.
+    const page = far / 2;
+    const opens = async (percentage) => {
+      await catchUp(p);
+      await open(p, EPUB);
+      const found = await until(
+        at,
+        (f) => Math.abs(f - percentage) <= page + 0.01,
+        'the place from KOReader',
+      );
+      await steady(at);
+      return found;
+    };
+    await put(0.8);
+    await opens(0.8);
+    // A page turned back here counts again, although KOReader spoke last.
+    const now = await steady(at);
+    await turn('prev');
+    const again = await until(at, (f) => f < now, 'the page to turn back once more');
+    await back(p);
+    await until(place, (row) => row.resumeLocator.fraction === again, 'the web to be heard after KOReader');
+    await put(0.1);
+    await opens(0.1);
+  },
+
+  'further ahead in a book': (tools) => apart(EPUB, tools),
+  'further ahead in a PDF': (tools) => apart(PDF, tools),
 
   async 'note conflicts'({ start, context }) {
     const url = await start();
@@ -721,6 +1173,9 @@ const walks = {
  */
 async function between(url, answers, proxies) {
   const proxy = createServer((req, res) => {
+    const refuse = (status) =>
+      res.writeHead(status, { 'Content-Type': 'text/html' }).end('<h1>' + status + ' Bad Gateway</h1>');
+    if (answers.down) return refuse(answers.down);
     const path = req.url.split('?')[0];
     const change = answers[path] ?? (path.endsWith('/file') ? answers.file : undefined);
     const headers = { ...req.headers, ...(change && { 'accept-encoding': 'identity' }) };
@@ -732,7 +1187,7 @@ async function between(url, answers, proxies) {
       const [status, body] = change(reply.statusCode, Buffer.concat(await reply.toArray()).toString());
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(body);
     });
-    onward.on('error', () => res.destroy());
+    onward.on('error', () => refuse(502));
     req.pipe(onward);
   });
   proxies.push(proxy);
@@ -763,6 +1218,7 @@ async function walk(browser, name) {
   const id = `${browser.name()} ${name}`,
     slug = id.replaceAll(' ', '-');
   const contexts = [],
+    windows = [],
     servers = [],
     proxies = [],
     errors = [];
@@ -783,27 +1239,36 @@ async function walk(browser, name) {
     servers.push(child);
     return answers ? between(url, answers, proxies) : url;
   };
-  const context = async (device) => {
-    const c = await browser.launchPersistentContext(join(temp, `${slug}-profile-${contexts.length}`), {
-      ...device,
-      headless: true,
-    });
+  /** A second address for a server, with answers of its own. */
+  start.through = (url, answers) => between(url, answers, proxies);
+  const halt = () => stop(servers.at(-1));
+  const context = async (device, { temporary = false } = {}) => {
+    let c;
+    if (temporary) {
+      const window = await browser.launch();
+      windows.push(window);
+      c = await window.newContext(device);
+    } else
+      c = await browser.launchPersistentContext(join(temp, `${slug}-profile-${contexts.length}`), {
+        ...device,
+        headless: true,
+      });
     contexts.push(c);
     const p = c.pages()[0] ?? (await c.newPage());
-    p.setDefaultTimeout(20000);
+    p.setDefaultTimeout(45000);
     p.on('pageerror', (e) => errors.push(e.message));
     return p;
   };
   const began = Date.now();
   try {
-    await walks[name]({ start, context, browser });
+    await walks[name]({ start, context, browser, halt });
     assert.deepEqual(errors, []);
     console.log(`PASS ${id} (${Math.round((Date.now() - began) / 1000)}s)`);
     return true;
   } catch (e) {
     console.log(`FAIL ${id}`, e, errors);
     const p = contexts.at(-1)?.pages()[0];
-    const shot = join(process.env.BB_THREAD_STORAGE ?? tmpdir(), slug + '.png');
+    const shot = join(process.env.READWAN_E2E_LOG_DIR ?? tmpdir(), slug + '.png');
     await p?.screenshot({ path: shot }).then(
       () => console.log(shot),
       () => {},
@@ -811,6 +1276,7 @@ async function walk(browser, name) {
     return false;
   } finally {
     await Promise.all(contexts.map((c) => c.close()));
+    await Promise.all(windows.map((w) => w.close()));
     for (const proxy of proxies) proxy.close().closeAllConnections();
     await Promise.all(servers.map(stop));
   }

@@ -10,7 +10,7 @@ A small, patched copy of [foliate-js](https://github.com/johnfactotum/foliate-js
 
 **Books are untrusted**
 
-- `sanitize.js` (new): removes scripts, event handlers, frames, forms, refreshes and script addresses before a chapter becomes a document, and puts a policy in its head that allows no scripts and no connections.
+- `sanitize.js` (new): removes scripts, event handlers, frames, forms, refreshes and script addresses before a chapter becomes a document, also inside templates and shadow roots, and puts a policy in its head that allows no scripts and no connections.
 - `css.js` (new): finds every address in a stylesheet, including escaped ones, and replaces it. Upstream's single expression missed `u\72l(...)` and `image-set("...")`.
 - `epub.js`: only files listed in the book are ever loaded. Everything else becomes `about:invalid`. SVG chapters are wrapped in a page so they get the policy too.
 - `sandbox.js` (new): `allow-scripts` is added to the chapter frame only in browsers that need it (WebKit bug 218086 drops the parent's listeners without it). The policy still blocks scripts there.

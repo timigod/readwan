@@ -524,7 +524,7 @@ async function run(browser, viewport, url, friends) {
       ]),
       p.frames().map((f) => f.url().split('#')[0].slice(0, 85)),
     );
-    await p.screenshot({ path: join(process.env.BB_THREAD_STORAGE ?? tmpdir(), name + '.png') });
+    await p.screenshot({ path: join(process.env.READWAN_E2E_LOG_DIR ?? tmpdir(), name + '.png') });
     throw e;
   } finally {
     await context.close();

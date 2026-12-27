@@ -1,14 +1,20 @@
 import { evaluateSessionEpoch, type LocalSessionSnapshot } from '../../../packages/core/access-policy.ts';
-import { store, close, purge, type Account } from './storage';
-import { response, type Reply } from './rules';
-import { notice } from './ui';
+import { store, close, purge, type Account } from './storage.ts';
+import { response, type Reply } from './rules.ts';
+import { notice } from './ui.ts';
 export let session: LocalSessionSnapshot | undefined;
 export let locked = false;
 export function identify(value: LocalSessionSnapshot) {
   session = value;
 }
-/** The server no longer has this book, page or cover. The reader is still welcome. */
-export class Unavailable extends Error {}
+/** The server refused this one thing, or no longer has it. The reader is still welcome. */
+export class Unavailable extends Error {
+  readonly account?: Account;
+  constructor(account?: Account) {
+    super();
+    this.account = account;
+  }
+}
 export const GONE = 'This book is no longer available.';
 const channel = new BroadcastChannel('readwan-access');
 channel.onmessage = ({ data }) => {
@@ -40,19 +46,24 @@ async function settleAccount(status: number, account?: Account) {
   // nothing about whether access changed.
   await settle(other ? 401 : status, session?.authEpoch ? account?.auth_epoch : undefined);
 }
-let asking: Promise<void> | undefined;
-/** A missing book and a person who was shut out both read as 404. The account tells them apart. */
+let asking: Promise<Account | undefined> | undefined;
+/**
+ * A missing book and a person who was shut out both read as 404. An action someone may no longer
+ * take and a person who was shut out both read as 403. The account tells them apart.
+ */
 function askAccount() {
   return (asking ??= (async () => {
     const r = await fetch('/api/account', { cache: 'no-store' });
-    await settleAccount(r.status, r.ok ? await r.json() : undefined);
+    const account: Account | undefined = r.ok ? await r.json() : undefined;
+    await settleAccount(r.status, account);
+    return account;
   })().finally(() => (asking = undefined)));
 }
 export async function check(serverStatus: number) {
-  if (serverStatus !== 404) return settle(serverStatus);
-  if (session && !locked) await askAccount();
+  if (![403, 404].includes(serverStatus)) return settle(serverStatus);
+  const account = session && !locked ? await askAccount() : undefined;
   if (locked) throw Error();
-  throw new Unavailable();
+  throw new Unavailable(account);
 }
 export async function request(path: string, init?: RequestInit) {
   if (locked) throw Error();
@@ -96,6 +107,7 @@ export function sync(pull = false) {
     if (pull) {
       const state = await api<Reply>('sync/state?since_revision=' + cursor);
       await store.applySyncResponse(response(state, cursor));
+      window.dispatchEvent(new Event('synced'));
       cursor = state.revision;
     }
     for (let i = 0; i < mutations.length; i += 50) {
@@ -106,6 +118,7 @@ export function sync(pull = false) {
       const answer = response(reply, cursor);
 
       await store.applySyncResponse(answer);
+      window.dispatchEvent(new Event('synced'));
       if (reply.results?.some((r) => r.status === 'rejected')) notice('A change could not be synced.');
     }
   });

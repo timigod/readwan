@@ -158,6 +158,15 @@ impl Auth {
         Ok(target)
     }
 
+    /// Account ids of every owner and admin, for alerts about things they decide.
+    pub async fn managers(&self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM accounts WHERE role IN ('owner', 'admin') AND revoked_at IS NULL ORDER BY created_at, id",
+        )
+        .fetch_all(&self.0.read_pool)
+        .await?)
+    }
+
     /// Everyone an owner can see, or the friends an admin invited.
     pub async fn accounts(&self, identity: &Identity) -> Result<Vec<AccountSummary>> {
         let invited_by = match identity.role {

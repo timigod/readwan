@@ -313,6 +313,16 @@ impl Library {
         Ok(self.files(id).await?.iter().any(|(path, stamp)| open_unchanged(path, *stamp).is_ok()))
     }
 
+    /// Titles of these editions, in shelf order.
+    pub async fn titles(&self, editions: &[String]) -> sqlx::Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT title FROM server_editions WHERE id IN (SELECT value FROM json_each(?)) ORDER BY sort_key, id",
+        )
+        .bind(serde_json::json!(editions).to_string())
+        .fetch_all(&self.db.read)
+        .await
+    }
+
     /// Every place these bytes were last seen.
     pub async fn files(&self, id: &str) -> sqlx::Result<Vec<(PathBuf, FileStamp)>> {
         let rows: Vec<(String, i64, i64)> =

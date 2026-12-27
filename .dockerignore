@@ -6,6 +6,7 @@
 !LICENSE-MIT
 !NOTICE.md
 !server/
+!bench/rust/rust-notices.mjs
 !packages/
 !packages/core/
 !packages/foliate-fork/

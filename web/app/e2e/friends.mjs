@@ -146,9 +146,96 @@ export async function friendWalk({ temp, bin, server, check }) {
       assert.equal((await changed).status(), 204);
     }
     await owner.getByText('Make admin').waitFor();
+
+    // Someone who helps out with a list that is out of date keeps every book on this device.
+    const held = () =>
+      friend.evaluate(async () => {
+        const files = [];
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('readwan');
+        for await (const [name] of dir.entries()) files.push(name);
+        return {
+          files: files.sort(),
+          databases: (await indexedDB.databases()).map((d) => d.name).sort(),
+          caches: await caches.keys(),
+          local: Object.keys(localStorage).sort(),
+        };
+      });
+    const entry = () => owner.locator('#friends > section').filter({ hasText: 'Renamed Friend' });
+    const promote = async (label) => {
+      const changed = owner.waitForResponse((r) => r.url().endsWith('/role'));
+      await entry().getByText(label).click();
+      assert.equal((await changed).status(), 204);
+      await entry()
+        .getByText(label === 'Make admin' ? 'Remove admin rights' : 'Make admin')
+        .waitFor();
+    };
+    const manage = async () => {
+      await friend.reload();
+      await friend.locator('.shelf').waitFor();
+      await friend.getByText('Devices', { exact: true }).click();
+      await friend.getByText('Friends & invites').click();
+      await friend.locator('#friends').waitFor({ state: 'attached' });
+    };
+    const refusal = () =>
+      friend.waitForResponse((r) => r.url().includes('/api/owner/') && r.status() === 403);
+    const before = await held();
+    assert(before.files.length && before.databases.length >= 2 && before.caches.length);
+    const intact = async () => {
+      assert.deepEqual(await held(), before);
+      assert.equal(await friend.locator('.plate').count(), 0);
+    };
+    await promote('Make admin');
+    await manage();
+    const third = friend.waitForResponse((r) => r.url().endsWith('/api/owner/invites') && r.status() === 201);
+    await friend.locator('form input').fill('Third Reader');
+    await friend.getByText('Create invite').click();
+    const link = (await (await third).json()).url;
+    await friend.locator('dialog button').first().click();
+    await friend.getByText('Cancel invite').waitFor();
+    // Not focused, so the list does not refresh on its own before the click.
+    await register(link, 'Third Reader');
+    let refused = refusal();
+    await friend.getByText('Cancel invite').click();
+    await refused;
+    await friend.getByText('This was out of date. Here is the latest.').waitFor();
+    await friend.locator('#friends').getByText('Third Reader', { exact: true }).waitFor();
+    assert.equal(await friend.getByText('Cancel invite').count(), 0);
+    await check(friend);
+    await intact();
+
+    // The owner takes the role back while the list is open. First something is clicked there.
+    await promote('Remove admin rights');
+    refused = refusal();
+    await friend.locator('form input').fill('One more');
+    await friend.getByText('Create invite').click();
+    await refused;
+    await friend.getByText('What you can manage here has changed.').waitFor();
+    await friend.locator('#devices .setting').first().waitFor();
+    assert.equal(await friend.getByText('Friends & invites').count(), 0);
+    await check(friend);
+    await intact();
+    // Then the list only refreshes itself, as it does when someone comes back to it.
+    await promote('Make admin');
+    await manage();
+    await promote('Remove admin rights');
+    refused = refusal();
+    await friend.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent('pageshow'));
+    });
+    await refused;
+    await friend.locator('#friends').waitFor({ state: 'detached' });
+    await friend.locator('nav').getByText('Devices', { exact: true }).click();
+    await friend.locator('#devices .setting').first().waitFor();
+    assert.equal(await friend.getByText('Friends & invites').count(), 0);
+    await intact();
+    await friend.locator('nav').getByText('Reading', { exact: true }).click();
+    await friend.locator('.shelf strong').getByText('low-orbit', { exact: true }).click();
+    await friend.locator('#stage[data-ready] .paged').waitFor();
+    console.log('Out of date admin PASS: claimed invite and lost role keep files, databases and caches');
+
     owner.once('dialog', (d) => d.accept());
     const revoked = owner.waitForResponse((r) => r.url().endsWith('/revoke'));
-    await owner.getByText('Revoke access').click();
+    await entry().getByText('Revoke access').click();
     assert.equal((await revoked).status(), 204);
     await friend.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await friend.locator('.plate').waitFor();

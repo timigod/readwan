@@ -21,7 +21,13 @@ The last two reading modes also work on a plain static host. One successful onli
 
 Vite imports the existing readers and adapts their fixture paths, workers and chapter loading during the build. The app uses the trusted Foliate controller in a sandboxed `srcdoc` frame. The server denies framing ordinary HTML and forbids scripts under `/render-epub/`. Sanitized book documents use nested sandboxed frames with a script-free content security policy. The service worker hands each frame a one-use chapter response under `/render-epub/`. Before activation, the fork uses its sanitized blob documents. This single-host deployment does not provide an independent renderer origin.
 
-The server refuses requests from revoked sessions. `GET /api/account` also reports `auth_epoch`, which grows when an account's access is reset. A 401, a 403 or a grown epoch locks the app and clears this device. A 404 can also mean that one book is gone, so the app asks for the account first: if the account still answers, everything stays and the reader sees "This book is no longer available."
+The server refuses requests from revoked sessions. `GET /api/account` also reports `auth_epoch`, which grows when an account's access is reset. A 401 or a grown epoch locks the app and clears this device. A 404 can also mean that one book is gone, and a 403 that someone may no longer take one action, so the app asks for the account first. Everything goes only when the account itself is refused, is another person's or has a grown epoch. Otherwise everything stays: the reader sees "This book is no longer available.", and the friends list shows its latest state.
+
+Files go to the browser's private file system. If that fails for any reason, they go to IndexedDB, as bytes where the browser refuses a `Blob` (private windows in Safari). If that fails too, a book stays open until the page closes, and the app says so.
+
+Turning back moves the place a book opens at on every device. If there is reading past that place, from any device, the reader offers "Further ahead" with a jump to it. Turning the offer down is remembered on that device.
+
+The service worker shows the saved app when a proxy answers 502, 503 or 504 for a stopped server.
 
 When devices change one note at the same time, `conflictBodies` holds every other text, oldest first. The note editor lists them all, and saving there sends `resolveConflicts` to settle on one. `conflictBody` repeats the newest of them for older clients.
 
@@ -39,7 +45,7 @@ npm run e2e
 
 The integration tests use disposable data directories and browser profiles. They build the Rust binary, import five publications, exercise Chromium and WebKit at three viewport sizes, stop the server for offline navigation, and restart it to check sync. The Friends tests use loopback TLS and Chromium virtual authenticators. A separate static-host test opens fixed-layout and vertical Japanese EPUBs. `e2e/repairs.mjs` walks through each defect that once reached a reader. Give it a pattern to run a part, for example `node e2e/repairs.mjs 'webkit pdf'`.
 
-`npm run e2e` runs the suites side by side. They look for Rust and the Playwright browsers in your home folder. Set `CARGO_HOME`, `RUSTUP_HOME` or `PLAYWRIGHT_BROWSERS_PATH` if yours are elsewhere.
+`npm run e2e` runs the suites side by side. They look for Rust and the Playwright browsers in your home folder. Set `CARGO_HOME`, `RUSTUP_HOME` or `PLAYWRIGHT_BROWSERS_PATH` if yours are elsewhere. `CARGO_TARGET_DIR` works too.
 
 The app's `semantic/mutation.json` contains the repository-relative registration for the deterministic page, panel, archive and sync adapters. Use that registration in a disposable copy of the root quality harness for `npm run coverage:task -- reader` and `npm run mutation:task -- reader`.
 

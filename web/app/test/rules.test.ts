@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePages, isStrip, pageIndex, pagesLeft, response, visualPage, type Reply } from '../src/rules.ts';
+import {
+  comparePages,
+  furtherAhead,
+  isStrip,
+  memberRole,
+  pageIndex,
+  pagesLeft,
+  response,
+  visualPage,
+  type Reply,
+} from '../src/rules.ts';
 import { confidentPanels, WHOLE_PAGE } from '../../spikes/visual/src/rules/views.ts';
 import { applyProgressOp, applyAnnotationOp } from '../../../packages/core/sync-contract.ts';
 import { label } from '../src/ui.ts';
@@ -87,7 +97,14 @@ test('partial writes cannot skip other devices, tombstones survive pulls', () =>
 });
 test('every unsettled text of a note arrives, also from a server that keeps only one', () => {
   const { conflictBodies, ...note } = {
-    ...applyAnnotationOp(null, { id: 'n', kind: 'upsert', baseRevision: 0, anchor: 'a', quote: 'q', body: 'x' }),
+    ...applyAnnotationOp(null, {
+      id: 'n',
+      kind: 'upsert',
+      baseRevision: 0,
+      anchor: 'a',
+      quote: 'q',
+      body: 'x',
+    }),
     conflictBody: 'z' as string | null,
     editionId: 'b',
     syncRevision: 1,
@@ -98,10 +115,18 @@ test('every unsettled text of a note arrives, also from a server that keeps only
   assert.deepEqual(pull(note), { ...note, conflictBodies: ['z'] });
   assert.deepEqual(pull({ ...note, conflictBody: null }), { ...note, conflictBody: null, conflictBodies });
 });
-test('metadata labels cannot inject markup or technical language', () => {
+test('titles and names keep their own words and cannot inject markup', () => {
   assert.equal(label('Book <1>'), 'Book &#60;1&#62;');
-  for (const word of ['opds', 'CFI', 'webpub', 'API key', 'manifest']) assert.equal(label(word), 'Untitled');
-  assert.equal(label('Title\u2014Book'), 'Title, Book');
+  for (const title of [
+    'Manifest Destiny',
+    'OPDS for Librarians',
+    'CFI',
+    'WebPub',
+    'API key',
+    'Title\u2014Book',
+  ])
+    assert.equal(label(title), title);
+  assert.equal(label(undefined), '');
 });
 test('archive order follows the server across numeric runs and hidden prefixes', () => {
   const files = ['B1', 'b10', 'b0', 'b000', 'b2', 'b2c', 'b1', 'b011', 'b12', 'b21', 'a1'];
@@ -151,4 +176,25 @@ test('only a majority of tall images among the first eight selects a strip', () 
   assert.equal(isStrip([tall, tall, short]), true);
   assert.equal(isStrip([tall, short]), false);
   assert.equal(isStrip([...Array(4).fill(short), ...Array(5).fill(tall)]), false);
+});
+test('a place further than where the book opens is offered once', () => {
+  const at = (fraction: number) => ({ fraction, canonical: 'p:' + fraction });
+  const offer = (resume: number, far: number, seen?: number) =>
+    furtherAhead({ resumeLocator: at(resume), furthestLocator: at(far) }, seen);
+  assert.deepEqual(offer(0.125, 0.4167), at(0.4167));
+  assert.deepEqual(offer(0.125, 0.4167, 0.4), at(0.4167));
+  assert.equal(offer(0.125, 0.4167, 0.4167), undefined, 'already turned down');
+  assert.equal(offer(0.125, 0.4167, 0.5), undefined);
+  assert.equal(offer(0.5, 0.5), undefined);
+  assert.equal(offer(0, 0.01), undefined, 'a hundredth is the same place');
+  assert.deepEqual(offer(0, 0.011), at(0.011));
+  assert.equal(offer(0.5, 0.2), undefined);
+  assert.equal(furtherAhead({ resumeLocator: at(0.2) }), undefined);
+});
+test('each role has the powers the shared contract gives it', () => {
+  assert.deepEqual((['owner', 'admin', 'friend'] as const).map(memberRole), [
+    'owner',
+    'delegated-admin',
+    'member',
+  ]);
 });

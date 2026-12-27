@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -155,6 +156,7 @@ impl App {
                 },
             }
         }
+        self.tell_about_books(report.imported.iter().map(|book| book.edition_id.clone()).collect());
         Ok(report)
     }
 
@@ -162,8 +164,9 @@ impl App {
     pub async fn scan_library(&self) -> io::Result<()> {
         let files = files_in(self.library_dir.clone()).await?;
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
+        let added = Mutex::new(Vec::new());
         futures_util::stream::iter(files)
-            .for_each_concurrent(workers, |path| async move {
+            .for_each_concurrent(workers, async |path| {
                 let relative = path.strip_prefix(&self.library_dir).unwrap_or(&path).to_owned();
                 let Some(stamp) = stamp(&path).filter(|s| s.len > 0) else { return };
                 let known_bad = |bad: &HashMap<PathBuf, FileStamp>| bad.get(&path) == Some(&stamp);
@@ -172,7 +175,12 @@ impl App {
                 }
                 match self.library.add(&path, &relative, Place::Here).await {
                     Ok(Outcome::Unchanged(_)) => {}
-                    Ok(_) => tracing::info!(file = %relative.display(), "added to the library"),
+                    Ok(outcome) => {
+                        tracing::info!(file = %relative.display(), "added to the library");
+                        if let Outcome::Added(edition) = outcome {
+                            added.lock().unwrap_or_else(|e| e.into_inner()).push(edition);
+                        }
+                    }
                     Err(AddError::Later(reason)) => {
                         tracing::warn!(file = %relative.display(), reason, "could not add a file, will try again");
                     }
@@ -183,6 +191,7 @@ impl App {
                 }
             })
             .await;
+        self.tell_about_books(added.into_inner().unwrap_or_else(|e| e.into_inner()));
         self.library.mark_missing(&self.library_dir).await.map_err(io::Error::other)
     }
 

@@ -27,7 +27,8 @@ export const env = {
   CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '4',
 };
 export const dist = resolve('dist'),
-  bin = resolve('../../target/debug/readwan');
+  // Cargo reads a relative folder from where `build` starts it.
+  bin = resolve('../..', env.CARGO_TARGET_DIR || 'target', 'debug/readwan');
 export const build = () =>
   execFileSync('cargo', ['build', '-p', 'readwan-server'], { cwd: '../..', env, stdio: 'inherit' });
 
@@ -67,7 +68,9 @@ export async function serve(args, extra = {}) {
 }
 export async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  const command = execFileSync('ps', ['-o', 'pid,ppid,cmd', '-p', String(child.pid)], { encoding: 'utf8' });
+  const command = execFileSync('ps', ['-o', 'pid=', '-o', 'ppid=', '-o', 'args=', '-p', String(child.pid)], {
+    encoding: 'utf8',
+  });
   assert(command.includes(bin));
   child.kill('SIGTERM');
   await once(child, 'exit');

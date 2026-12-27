@@ -1,8 +1,5 @@
 import { ICONS } from './icons.ts';
-import {
-  checkFriendCopyForBannedJargon,
-  type ReaderTheme,
-} from '../../../packages/core/interaction-contract.ts';
+import type { ReaderTheme } from '../../../packages/core/interaction-contract.ts';
 export const $ = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) =>
   root.querySelector<T>(selector)!;
 /** For an element that may not be there. */
@@ -13,10 +10,10 @@ export const icon = (key: string) =>
 export function esc(value: unknown) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 }
-export function label(value: unknown) {
-  const text = String(value ?? '').replaceAll('\u2014', ', ');
-  return checkFriendCopyForBannedJargon(text).length ? 'Untitled' : esc(text);
-}
+/** Words that belong to a book or a person, shown exactly as they are. */
+export const label = (value: unknown) => esc(value);
+export const UNSAVED =
+  'This browser could not keep the file. It stays open until you close or reload this page.';
 export function notice(message = 'That did not work.') {
   document.querySelector('.notice')?.remove();
   const box = document.createElement('p');

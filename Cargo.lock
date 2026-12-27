@@ -2680,6 +2680,7 @@ name = "readwan-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "futures-util",
@@ -2707,6 +2708,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "web-push-native",
  "webauthn-authenticator-rs",
  "zip",
 ]

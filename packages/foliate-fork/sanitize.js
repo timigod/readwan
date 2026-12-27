@@ -28,7 +28,8 @@ const REMOVED_ATTRIBUTES = new Set([
     'srcdoc', 'ping', 'action', 'formaction', 'target', 'download',
     'autoplay', 'nonce', 'integrity', 'crossorigin', 'manifest', 'background',
 ])
-const URL_ATTRIBUTES = new Set(['href', 'src', 'data', 'poster', 'xlink:href'])
+// matched by local name, because a book can bind any prefix to the XLink namespace
+const URL_ATTRIBUTES = new Set(['href', 'src', 'data', 'poster'])
 
 /** Browsers ignore control characters and spaces inside a scheme. */
 export const isScriptURL = value => /^(?:javascript|vbscript|livescript|data:(?:text\/html|application\/xhtml|image\/svg))/i
@@ -56,13 +57,12 @@ const shouldRemove = el => {
         || animatesDangerousAttribute(el)
 }
 
-export const sanitizeDocument = doc => {
-    // an XSLT stylesheet could generate new markup after this has run
-    for (const node of [...doc.childNodes])
-        if (node.nodeType === 7 && !/type\s*=\s*["']text\/css["']/i.test(node.data ?? ''))
-            node.remove()
-
-    for (const el of [...doc.querySelectorAll('*')]) {
+const sanitizeTree = root => {
+    for (const el of [...root.querySelectorAll('*')]) {
+        // neither of these is among the descendants that a query finds. A declarative shadow
+        // root is still a template here, and becomes live once the chapter is parsed again
+        if (el.localName.toLowerCase() === 'template' && el.content) sanitizeTree(el.content)
+        if (el.shadowRoot) sanitizeTree(el.shadowRoot)
         // scripts never run here, so the fallback content is the content
         if (el.localName.toLowerCase() === 'noscript') {
             el.replaceWith(...el.childNodes)
@@ -72,16 +72,25 @@ export const sanitizeDocument = doc => {
             el.remove()
             continue
         }
-        for (const { name, value } of [...el.attributes]) {
+        for (const { name, localName, value } of [...el.attributes]) {
             const lower = name.toLowerCase()
             if (lower.startsWith('on')
                 || REMOVED_ATTRIBUTES.has(lower)
-                || URL_ATTRIBUTES.has(lower) && isScriptURL(value)
+                || URL_ATTRIBUTES.has(localName.toLowerCase().split(':').pop()) && isScriptURL(value)
                     // a raster or font data: URL is inert; SVG in <img> runs no scripts
                     && !(el.localName.toLowerCase() === 'img' && /^\s*data:image\//i.test(value)))
                 el.removeAttribute(name)
         }
     }
+}
+
+export const sanitizeDocument = doc => {
+    // an XSLT stylesheet could generate new markup after this has run
+    for (const node of [...doc.childNodes])
+        if (node.nodeType === 7 && !/type\s*=\s*["']text\/css["']/i.test(node.data ?? ''))
+            node.remove()
+
+    sanitizeTree(doc)
     return doc
 }
 

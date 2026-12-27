@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { ensureFixtures, serveFixture } from '../../../web/spikes/visual/server/fixtures.ts';
 
@@ -48,8 +49,8 @@ export const BROWSERS = ['chromium', 'webkit'];
  * Never count a timing from a browser started that way: it measures the emulator.
  */
 export async function launch(name, { emulateGpu = false } = {}) {
-  // Browsers preinstalled for this box; a machine without them uses Playwright's own default folder.
-  const shared = '/home/bo/.cache/ms-playwright';
+  // Browsers in the home folder. A machine without them uses Playwright's own default folder.
+  const shared = path.join(os.homedir(), '.cache', 'ms-playwright');
   if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync(shared)) process.env.PLAYWRIGHT_BROWSERS_PATH = shared;
   const playwright = fromApp('playwright-core');
   if (name === 'webkit') return playwright.webkit.launch();

@@ -230,34 +230,20 @@ test('alerts need a signed-in device, then a browser that can and may show them'
   assert.equal(alertState('d1', true, 'granted', false), 'off');
   assert.equal(alertState('d1', true, 'default', false), 'off');
 });
-test('a comic opens on its panels where the whole page is too small to read', () => {
-  const opens = (panels: number[], phone = false, format = 'comic', chosen: string | null = null) =>
-    openingView(format as 'comic', panels, phone, chosen);
-  // A crowded page is too fine for any screen. An ordinary one only for a phone.
-  assert.equal(opens([13, 12, 14]), 'panels');
-  assert.equal(opens([9]), 'panels');
-  assert.equal(opens([8]), 'page');
-  assert.equal(opens([8], true), 'panels');
-  // One crowded page does not speak for the rest, whatever their order.
-  assert.equal(opens([10, 3, 4]), 'page');
-  assert.equal(opens([10, 9, 3]), 'panels');
-  assert.equal(opens([3, 10, 9, 4]), 'panels');
-  assert.equal(opens([4, 10, 5]), 'page');
-  // Known on fewer than half of the pages is not enough. Exactly half is.
-  assert.equal(opens([5, 0, 0], true), 'page');
-  assert.equal(opens([5, 0], true), 'panels');
-  assert.equal(opens([0, 0], true), 'page');
-  assert.equal(opens([], true), 'page');
+test('a comic opens on its panels wherever they are known', () => {
+  assert.equal(openingView('comic', true, null), 'panels');
+  assert.equal(openingView('comic', false, null), 'page');
   // Manga is drawn to be read whole.
-  assert.equal(opens([5, 5], true, 'manga'), 'page');
+  assert.equal(openingView('manga', true, null), 'page');
 });
 
-test('what someone chose decides how the next comic opens, when its panels are known', () => {
-  assert.equal(openingView('comic', [13], true, 'page'), 'page');
-  assert.equal(openingView('manga', [5, 0, 0], false, 'panels'), 'panels');
-  assert.equal(openingView('comic', [0, 0], true, 'panels'), 'page');
-  assert.equal(openingView('comic', [4], false, 'other'), 'page');
-  assert.equal(openingView('comic', [4], true, 'other'), 'panels');
+test('what someone chose decides how the next one opens, when its panels are known', () => {
+  assert.equal(openingView('comic', true, 'page'), 'page');
+  assert.equal(openingView('manga', true, 'panels'), 'panels');
+  assert.equal(openingView('comic', false, 'panels'), 'page');
+  // Anything else in storage is not a choice.
+  assert.equal(openingView('comic', true, 'other'), 'panels');
+  assert.equal(openingView('manga', true, 'other'), 'page');
 });
 
 test('a file says whether it is manga', () => {

@@ -211,7 +211,7 @@ function showAppearance() {
     <div class="group swatches" role="group" aria-label="Theme">${themes.map(([id, name]) => `<button data-set-theme="${id}" aria-pressed="${id === theme()}"><i data-theme="${id}">Aa</i>${name}</button>`).join('')}</div>
     ${format === 'book' ? `<div class="group faces" role="group" aria-label="Typeface">${faces.map(([id, name]) => `<button data-face="${id}" data-set-face="${id}" aria-pressed="${id === face}">${name}</button>`).join('')}</div>
       <div class="setting"><span>Text size</span><span class="stepper"><button data-do="smaller" aria-label="Smaller text">A</button><output>${size}</output><button data-do="larger" aria-label="Larger text">A</button></span></div>` : ''}
-    ${pages ? `${toggle('guided', 'Guided view', guided)}${wide() && !guided ? toggle('dual', 'Two pages', dual) : ''}
+    ${pages ? `${toggle('guided', 'Panel by panel', guided)}${wide() && !guided ? toggle('dual', 'Two pages', dual) : ''}
       <div class="setting"><span>Reading ${rtl ? 'right to left' : 'left to right'}</span><button class="text-button" data-do="direction">Change</button></div>` : ''}
     ${file.grey && theme() === 'oled-dark' ? toggle('night', 'Night ink', night) : ''}`)
 }

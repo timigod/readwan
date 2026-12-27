@@ -34,7 +34,11 @@ const edits: Record<string, (code: string, file: string) => string> = {
         'if (e.repeat)',
         'if (e.repeat || e.defaultPrevented || (e.target instanceof Element && e.target.closest("input,button,textarea,select")))',
       ],
-      // Turning the device over keeps the panel being read, not only its page.
+      // Turning the device over keeps the panel being read, not only its page. So does another theme.
+      [
+        'this.#view = options.startPage;',
+        'this.#view = options.startPage;\n    this.#panel = options.startPanel ?? null;',
+      ],
       [
         "v.includes(anchorPage)),\n      'first',",
         "v.includes(anchorPage)),\n      this.#panel ?? 'first',",

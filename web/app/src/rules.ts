@@ -91,24 +91,14 @@ export const memberRole = (role: keyof typeof members) => members[role];
 export const pagesLeft = (count: number) => `${count} ${count === 1 ? 'page' : 'pages'} left`;
 /** Which way the pages of a comic are read: a panel at a time, or whole. */
 export type PageView = 'panels' | 'page';
-/** With more panels than this on it, a page is too fine to read whole on any screen. */
-const CROWDED = 8;
 /**
- * How a book of pictures opens. `panels` holds how many are known on each page, and 0 where the
- * reader is not sure of them. What this person chose last wins. Otherwise a comic opens on its
- * panels where the whole page would be too small to read.
+ * How a book of pictures opens. A comic opens on its panels wherever they are known, on every
+ * screen. Manga is drawn to be read whole. What this person chose last wins over both.
  */
-export function openingView(
-  format: ReadingFormat,
-  panels: number[],
-  phone: boolean,
-  chosen: string | null,
-): PageView {
-  const known = panels.filter(Boolean).sort((a, b) => a - b);
-  if (!known.length || chosen === 'page') return 'page';
-  if (chosen === 'panels') return 'panels';
-  if (format !== 'comic' || known.length * 2 < panels.length) return 'page';
-  return phone || known[known.length >> 1] > CROWDED ? 'panels' : 'page';
+export function openingView(format: ReadingFormat, known: boolean, chosen: string | null): PageView {
+  if (!known) return 'page';
+  if (chosen === 'page' || chosen === 'panels') return chosen;
+  return format === 'comic' ? 'panels' : 'page';
 }
 type Revision = { editionId: string; syncRevision: number };
 export type Reply = {

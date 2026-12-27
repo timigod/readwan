@@ -1096,9 +1096,13 @@ const walks = {
     await back(p, true);
     await open(p, COMIC);
     await at({ guided: 'false', panel: 'null' });
-    assert.equal(await p.locator('.turns .chip').count(), 0);
+    // The way back to the panels is as near as the way out was, and it leaves with the first page.
+    const enter = p.getByRole('button', { name: 'Full page · Go panel by panel', exact: true });
+    await enter.waitFor();
     await press(p, ...next, true);
     await at({ page: '1' });
+    await enter.waitFor({ state: 'detached' });
+    assert.equal(await p.locator('.turns .chip').count(), 0);
     await press(p, ...prev, true);
     await at({ page: '0' });
     await controls(p, true);
@@ -1971,6 +1975,100 @@ async function lostWhileReading({ start, context }, temporary) {
   }
 }
 
+/** Someone's own comics open on the panels the server found, on every screen, until they choose otherwise. */
+async function foundPanels({ start, context }, device) {
+  const answers = {};
+  const url = await start({ answers });
+  const p = await context(device);
+  const { hasTouch: touch, viewport } = device;
+  const { next, prev } = sides(COMIC, viewport);
+  const at = (want) =>
+    until(
+      () => stage(p),
+      (now) => Object.entries(want).every(([key, value]) => now[key] === value),
+      JSON.stringify(want),
+    );
+  const chip = (name) => p.getByRole('button', { name, exact: true });
+  const leave = chip('Panel by panel · Show full page'),
+    enter = chip('Full page · Go panel by panel');
+  const chips = () => p.locator('.turns .chip').count();
+  const look = async () => {
+    await controls(p, touch);
+    await p.locator('.aa').click();
+    await p.locator('#guided').waitFor();
+  };
+  const close = () => p.locator('.panel header button').click();
+
+  await shelf(p, url);
+  // A cover is often one picture, with no panels to go through.
+  const id = await p.evaluate(
+    async (title) =>
+      (await (await fetch('/api/library')).json()).items.find((b) => b.title === title).editionId,
+    COMIC,
+  );
+  let found = 0;
+  answers[`/api/editions/${id}/manifest`] = (status, body) => {
+    const json = JSON.parse(body);
+    const [cover] = json.chapters[0].pages;
+    found = cover.panels.length;
+    delete cover.panels;
+    return [status, JSON.stringify(json)];
+  };
+  await open(p, COMIC);
+  assert(found > 1, 'the server found panels of its own');
+  await at({ guided: 'true', page: '0', panel: 'null' });
+  // The two ways look the same here, so nothing is said until there is a panel to see.
+  assert.equal(await chips(), 0);
+  await press(p, ...next, touch);
+  await at({ page: '1', panel: '0' });
+  await leave.waitFor();
+  const first = await steady(() => picture(p));
+  await press(p, ...next, touch);
+  await at({ page: '1', panel: '1' });
+  await leave.waitFor({ state: 'detached' });
+  const second = await steady(() => picture(p));
+  assert(apartBy(first, second) > 4, 'the next panel looks different');
+
+  // Another theme is not another place.
+  await look();
+  assert.equal(await p.locator('#spread').count(), 0);
+  for (const theme of ['oled-dark', 'paper']) {
+    await p.locator(`.swatches [value=${theme}]`).click();
+    await p.locator(`.swatches [value=${theme}][aria-pressed=true]`).waitFor();
+    await at({ guided: 'true', page: '1', panel: '1' });
+  }
+  await close();
+  await shows(p, second, 'the same panel in another theme and back, ' + viewport.width);
+
+  // The switch in Appearance and the one in the controls are the same choice, and it is kept.
+  await look();
+  await p.locator('#guided').click();
+  await p.locator('#guided[aria-checked=false]').waitFor();
+  await at({ guided: 'false', page: '1', panel: 'null' });
+  assert.equal(await p.locator('.views [aria-pressed=true]').textContent(), 'Full page');
+  // Two pages side by side is only a question for whole pages, where there is room.
+  assert.equal(await p.locator('#spread').count(), viewport.width === phone.viewport.width ? 0 : 1);
+  await close();
+  await back(p, touch);
+  await open(p, COMIC);
+  await at({ guided: 'false', page: '1', panel: 'null' });
+  await enter.waitFor();
+  await press(p, ...prev, touch);
+  await at({ page: '0' });
+  await enter.waitFor({ state: 'detached' });
+  await press(p, ...next, touch);
+  await at({ page: '1' });
+  assert.equal(await chips(), 0);
+  await back(p, touch);
+  await open(p, COMIC);
+  await enter.click();
+  await at({ guided: 'true', page: '1', panel: '0' });
+  await leave.waitFor();
+  await shows(p, first, 'the first panel again, ' + viewport.width);
+}
+
+for (const [name, device] of Object.entries({ phone, tablet, desktop }))
+  walks[`panels from the server, ${name}`] = (tools) => foundPanels(tools, device);
 for (const window of ['private', 'ordinary'])
   walks[`lost while reading, ${window} window`] = (tools) => lostWhileReading(tools, window === 'private');
 for (const title of Object.keys(readings))

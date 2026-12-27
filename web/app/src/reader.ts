@@ -29,6 +29,9 @@ declare module '../../spikes/visual/src/engine/paged.ts' {
   interface PagedReader {
     guide(on: boolean): void;
   }
+  interface PagedOptions {
+    startPanel: number | null;
+  }
 }
 
 export async function reader(
@@ -76,6 +79,8 @@ export async function reader(
   let reconfiguring = false;
   let panelChanged = () => {},
     lastPanel: number | null = null;
+  // Manga says which way it reads instead.
+  let told = format === 'manga';
   const viewKey = 'readwan-view-' + format;
   let face = localStorage.getItem('face') ?? 'literata',
     size = Number(localStorage.getItem('size') ?? 19);
@@ -148,7 +153,7 @@ export async function reader(
   let shown: ProgressLocator | undefined;
   function drawOffer() {
     // One page is a different fraction on every shape of screen, and two can be open at once.
-    const facing = paged && spread && hardware.deviceClass !== 'phone' ? 1 : 0;
+    const facing = paged && spread && !guided && hardware.deviceClass !== 'phone' ? 1 : 0;
     const by = ahead && aheadBy(format, ahead, here, count, facing);
     if (!by) ahead = undefined;
     const words =
@@ -314,11 +319,16 @@ export async function reader(
   }
   /** Named where it is read, so nobody has to look for it in a menu. */
   const viewChip = () => {
+    told = true;
     floating.innerHTML = `<button class="chip view">${guided ? 'Panel by panel · <u>Show full page</u>' : 'Full page · <u>Go panel by panel</u>'}</button>`;
     $('button', floating).onclick = () => {
       chooseView(guided ? 'page' : 'panels');
       if (!returning) viewChip();
     };
+  };
+  /** Said once, on the first page with panels. A cover without any looks the same either way. */
+  const tellView = () => {
+    if (!told && !returning && panelsOn(index)) viewChip();
   };
   function drawViews() {
     for (const button of views.querySelectorAll('button'))
@@ -328,6 +338,7 @@ export async function reader(
   function chooseView(view: PageView) {
     if (reconfiguring) return;
     guided = view === 'panels';
+    told = true;
     localStorage.setItem(viewKey, view);
     floating.querySelector('.view')?.remove();
     drawViews();
@@ -375,6 +386,8 @@ export async function reader(
     }
     if (reconfiguring) return;
     reconfiguring = true;
+    // Another theme or margin is not another place.
+    const startPanel = comic?.panel ?? null;
     try {
       await comic?.dispose();
       comic = undefined;
@@ -390,6 +403,7 @@ export async function reader(
           backend: 'auto',
           enhance: plan.memoryBudget.allowSettledEnhancement,
           startPage: index,
+          startPanel,
           onToggleChrome: toggle,
           onProgress: (n) => {
             index = n;
@@ -410,6 +424,7 @@ export async function reader(
         // The first step past it answers the chip.
         if (ready && current !== lastPanel && !returning) floating.replaceChildren();
         lastPanel = current;
+        if (ready) tellView();
       };
       lastPanel = comic.panel;
       host.onpointerup = reportPanel;
@@ -520,7 +535,7 @@ export async function reader(
       `<div class="group swatches">${['paper', 'warm', 'sepia', 'oled-dark'].map((name, i) => `<button value="${name}" aria-pressed="${theme() === name}"><i data-theme="${name}">Aa</i>${['Paper', 'Warm', 'Sepia', 'Dark'][i]}</button>`).join('')}</div>
  ${book ? `<div class="faces group">${['Literata', 'Newsreader', 'Atkinson', 'Inter'].map((name) => `<button data-face="${name.toLowerCase()}" aria-pressed="${face === name.toLowerCase()}">${name}</button>`).join('')}</div>` : ''}
  ${book || pdf ? `<div class="setting">${book ? 'Text size' : 'Zoom'}<div class="stepper"><button aria-label="Smaller">A</button><output>${book ? size : Math.round(zoom * 100) + '%'}</output><button aria-label="Larger">A</button></div></div>` : ''}
- ${paged ? `${!views.hidden ? setting('guided', 'Guided view', guided) : ''}${hardware.deviceClass !== 'phone' ? setting('spread', 'Two pages in landscape', spread) : ''}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
+ ${paged ? `${!views.hidden ? setting('guided', 'Panel by panel', guided) : ''}${hardware.deviceClass !== 'phone' && !guided ? setting('spread', 'Two pages in landscape', spread) : ''}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
  ${paged || pdf ? setting('crop', 'Trim margins', crop) : ''}`,
     );
     const update = async () => {
@@ -673,11 +688,9 @@ export async function reader(
       count = b.pageCount = pages.length;
       index = pageIndex(resume, count);
       if (paged) {
-        const known = pages.map((_, i) => panelsOn(i));
-        views.hidden = !known.some(Boolean);
-        guided =
-          openingView(format, known, hardware.deviceClass === 'phone', localStorage.getItem(viewKey)) ===
-          'panels';
+        const known = pages.some((_, i) => panelsOn(i));
+        views.hidden = !known;
+        guided = openingView(format, known, localStorage.getItem(viewKey)) === 'panels';
         drawViews();
       }
       await pictures();
@@ -738,7 +751,7 @@ export async function reader(
     $('.busy')?.remove();
     host.dataset.ready = 'true';
     if (format === 'manga' || (b.local && paged)) toggleChip();
-    else if (guided) viewChip();
+    else tellView();
     if (!resume) await record();
     else await put('time:' + id, Date.now());
     return dispose;

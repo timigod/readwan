@@ -1,0 +1,261 @@
+//! Catalogue records from the services that keep them.
+//!
+//! Each provider sits behind [`MetadataProvider`]. [`MetadataRouter`] picks the ones that know a
+//! format, remembers what they said, and copes with the ones nobody has a key for. Every record
+//! carries a link to the page it came from, and that link is shown wherever the record is.
+
+pub mod comic_vine;
+pub mod hardcover;
+mod http;
+pub mod mangaupdates;
+pub mod metron;
+pub mod open_library;
+mod pacer;
+mod router;
+
+use std::{sync::Arc, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+pub use pacer::{Limit, Pacer};
+pub use router::{MetadataRouter, Search};
+
+use crate::{
+    clock::{BoxFuture, Clock},
+    rules::containment::Span,
+    types::{EditionKind, FormatFamily, Provider, WorkStatus},
+};
+
+pub type Result<T> = std::result::Result<T, MetadataError>;
+
+/// Why a provider gave no answer. None of these ever holds a key, an address or anything the
+/// provider wrote.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MetadataError {
+    #[error("no metadata source is set up for {}", .0.as_str())]
+    NotConfigured(FormatFamily),
+    #[error("{} has no such record", .0.as_str())]
+    NotFound(Provider),
+    #[error("{} did not accept the credentials", .0.as_str())]
+    Refused(Provider),
+    /// It asked us to wait longer than a person would.
+    #[error("{} is busy, try again in {} s", .provider.as_str(), .retry_after.as_secs())]
+    Busy {
+        provider: Provider,
+        retry_after: Duration,
+    },
+    #[error("{} could not be reached", .0.as_str())]
+    Unreachable(Provider),
+    #[error("{} answered with HTTP {status}", .provider.as_str())]
+    Status { provider: Provider, status: u16 },
+    #[error("{} sent something unreadable", .0.as_str())]
+    Malformed(Provider),
+    #[error("the {} settings are not usable", .0.as_str())]
+    BadSettings(Provider),
+    #[error("the metadata cache failed: {0}")]
+    Cache(String),
+}
+
+/// A key or token. It prints as `[redacted]`, so it cannot reach a log by way of `Debug`.
+#[derive(Clone)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self(secret.into())
+    }
+
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+/// How to reach a provider. Only tests change the address or the clock.
+#[derive(Clone)]
+pub struct Connection {
+    pub base: Url,
+    pub clock: Arc<dyn Clock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    pub family: FormatFamily,
+    pub text: String,
+    /// The year a series began, to tell namesakes apart.
+    pub year: Option<u16>,
+    pub limit: u32,
+}
+
+/// A work as a provider describes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkRecord {
+    pub provider: Provider,
+    pub external_id: String,
+    pub family: FormatFamily,
+    pub title: String,
+    pub aliases: Vec<String>,
+    pub creators: Vec<String>,
+    pub status: WorkStatus,
+    pub first_year: Option<i64>,
+    pub series_volume: Option<i64>,
+    /// The highest number that is out.
+    pub latest_unit: Option<f64>,
+    pub publisher: Option<String>,
+    pub cover_url: Option<String>,
+    pub description: Option<String>,
+    /// The page on the provider's site. Shown wherever the record is.
+    pub attribution_url: String,
+    /// Whose words the provider itself built on. They are credited too.
+    pub credits: Vec<Credit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credit {
+    pub name: String,
+    pub url: String,
+}
+
+/// A release of a work as a provider describes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditionRecord {
+    pub kind: EditionKind,
+    pub span: Span,
+    pub title: Option<String>,
+    pub isbn: Option<String>,
+    /// Two-letter code where there is one.
+    pub language: Option<String>,
+    pub publisher: Option<String>,
+    pub release_date: Option<String>,
+    pub attribution_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkDetails {
+    pub work: WorkRecord,
+    pub editions: Vec<EditionRecord>,
+}
+
+pub trait MetadataProvider: Send + Sync {
+    fn provider(&self) -> Provider;
+    fn families(&self) -> &'static [FormatFamily];
+    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>>;
+    fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>>;
+}
+
+/// Every page of a long list costs a request. After this many the list is long enough.
+const MAX_PAGES: u32 = 5;
+
+/// Ids are numbers at every provider but Open Library. Anything else is not sent.
+fn numeric_id(provider: Provider, id: &str) -> Result<u64> {
+    id.parse().map_err(|_| MetadataError::NotFound(provider))
+}
+
+/// Trimmed text, or nothing when there is none.
+fn text(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+/// The first plausible year in a date written any way at all: "30.03.2002", "June 1965", "1989".
+fn year_in(date: &str) -> Option<i64> {
+    date.split(|c: char| !c.is_ascii_digit())
+        .filter(|run| run.len() == 4)
+        .filter_map(|run| run.parse().ok())
+        .find(|year| (1400..2100).contains(year))
+}
+
+/// Only web addresses are passed on. A record can hold anything.
+fn web_url(value: Option<String>) -> Option<String> {
+    let url = Url::parse(&text(value)?).ok()?;
+    matches!(url.scheme(), "https" | "http").then(|| url.into())
+}
+
+/// Text without its HTML tags and with the common entities read.
+fn plain_text(html: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        let (before, tag) = rest.split_at(open);
+        out.push_str(before);
+        let Some(close) = tag.find('>') else {
+            rest = tag;
+            break;
+        };
+        let name = tag[1..close].trim_start_matches('/').to_ascii_lowercase();
+        if ["p", "br", "li", "div", "h1", "h2", "h3", "h4"]
+            .iter()
+            .any(|block| name.split([' ', '/']).next() == Some(block))
+        {
+            out.push('\n');
+        }
+        rest = &tag[close + 1..];
+    }
+    out.push_str(rest);
+    let decoded = [
+        ("&nbsp;", " "),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ]
+    .iter()
+    .fold(out, |text, (entity, plain)| text.replace(entity, plain));
+    let lines: Vec<_> = decoded
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    text(Some(lines.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn years_are_found_in_any_date() {
+        assert_eq!(year_in("30.03.2002"), Some(2002));
+        assert_eq!(year_in("June 1965"), Some(1965));
+        assert_eq!(year_in("1989-1993"), Some(1989));
+        assert_eq!(year_in("0001-01-01"), None);
+        assert_eq!(year_in("12345"), None);
+        assert_eq!(year_in("soon"), None);
+    }
+
+    #[test]
+    fn only_web_addresses_are_passed_on() {
+        assert_eq!(
+            web_url(Some("https://example.com/a.jpg".into())).as_deref(),
+            Some("https://example.com/a.jpg")
+        );
+        assert_eq!(web_url(Some("javascript:alert(1)".into())), None);
+        assert_eq!(web_url(Some("  ".into())), None);
+        assert_eq!(web_url(None), None);
+    }
+
+    #[test]
+    fn markup_is_taken_out_of_descriptions() {
+        assert_eq!(
+            plain_text("<p>Guts &amp; <a href=\"/x\">Griffith</a></p><p>Two<br/>lines</p>")
+                .as_deref(),
+            Some("Guts & Griffith\nTwo\nlines")
+        );
+        assert_eq!(plain_text("1 < 2").as_deref(), Some("1 < 2"));
+        assert_eq!(plain_text("&amp;lt;").as_deref(), Some("&lt;"));
+        assert_eq!(plain_text("<p></p>"), None);
+    }
+
+    #[test]
+    fn a_secret_does_not_print() {
+        assert_eq!(format!("{:?}", Secret::new("hunter2")), "[redacted]");
+    }
+}

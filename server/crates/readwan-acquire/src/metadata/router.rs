@@ -1,0 +1,189 @@
+use std::time::Duration;
+
+use super::{MetadataError, MetadataProvider, Result, SearchQuery, WorkDetails, WorkRecord};
+use crate::{
+    db::{ExternalRef, NewEdition, NewRef, NewWork, Store, Work},
+    error::Error,
+    rules::title::words,
+    types::{FormatFamily, Provider},
+};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const SEARCH_TTL: Duration = DAY;
+const DETAILS_TTL: Duration = DAY.saturating_mul(7);
+const MAX_RESULTS: u32 = 25;
+
+/// Asks the providers that know a format, first choice first, and keeps what they say.
+pub struct MetadataRouter {
+    store: Store,
+    providers: Vec<Box<dyn MetadataProvider>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Search {
+    pub works: Vec<WorkRecord>,
+    /// Providers that were asked and could not answer, for the owner to see.
+    pub failed: Vec<(Provider, MetadataError)>,
+}
+
+impl From<Error> for MetadataError {
+    fn from(error: Error) -> Self {
+        Self::Cache(error.to_string())
+    }
+}
+
+impl MetadataRouter {
+    /// Providers in order of preference. Leave out the ones nobody has a key for.
+    pub fn new(store: Store, providers: Vec<Box<dyn MetadataProvider>>) -> Self {
+        Self { store, providers }
+    }
+
+    /// The formats that can be searched for.
+    pub fn families(&self) -> Vec<FormatFamily> {
+        let known =
+            |family: &&FormatFamily| self.providers.iter().any(|p| p.families().contains(family));
+        FormatFamily::ALL.iter().filter(known).copied().collect()
+    }
+
+    /// Search one format. The next provider is only asked when the one before it failed or knew
+    /// nothing, because every question costs someone's allowance.
+    pub async fn search(&self, query: &SearchQuery) -> Result<Search> {
+        let query = SearchQuery {
+            limit: query.limit.clamp(1, MAX_RESULTS),
+            text: query.text.trim().into(),
+            ..*query
+        };
+        let mut search = Search {
+            works: vec![],
+            failed: vec![],
+        };
+        let mut answered = false;
+        for provider in self
+            .providers
+            .iter()
+            .filter(|p| p.families().contains(&query.family))
+        {
+            match self.search_one(provider.as_ref(), &query).await {
+                Ok(works) if works.is_empty() => answered = true,
+                Ok(works) => {
+                    search.works = works;
+                    return Ok(search);
+                }
+                Err(MetadataError::Cache(error)) => return Err(MetadataError::Cache(error)),
+                Err(error) => search.failed.push((provider.provider(), error)),
+            }
+        }
+        match search.failed.first() {
+            Some((_, error)) if !answered => Err(error.clone()),
+            None if !answered => Err(MetadataError::NotConfigured(query.family)),
+            _ => Ok(search),
+        }
+    }
+
+    async fn search_one(
+        &self,
+        provider: &dyn MetadataProvider,
+        query: &SearchQuery,
+    ) -> Result<Vec<WorkRecord>> {
+        let name = provider.provider();
+        let words = words(&query.text).join(" ");
+        if words.is_empty() {
+            return Ok(vec![]);
+        }
+        let asked = format!(
+            "{}|{}|{}|{words}",
+            query.family.as_str(),
+            query.year.unwrap_or(0),
+            query.limit
+        );
+        let kept = self.store.cached_search(name, &asked).await?;
+        // Records an older version wrote may be unreadable now. Then the provider is asked again.
+        if let Some(works) = kept.and_then(|refs| refs.iter().map(|r| Some(read(r)?.0)).collect()) {
+            return Ok(works);
+        }
+        let mut works = provider.search(query).await?;
+        // The run that began in the year asked for goes first. The rest keep their order.
+        if let Some(year) = query.year {
+            works.sort_by_key(|work| work.first_year != Some(year.into()));
+        }
+        let refs: Vec<_> = works
+            .iter()
+            .map(|work| new_ref(work, None, SEARCH_TTL))
+            .collect::<Result<_>>()?;
+        self.store.cache_refs(&refs).await?;
+        let ids: Vec<_> = works.iter().map(|work| work.external_id.clone()).collect();
+        self.store
+            .cache_search(name, &asked, &ids, SEARCH_TTL)
+            .await?;
+        Ok(works)
+    }
+
+    /// The full record, from the cache while it is fresh.
+    pub async fn fetch(&self, provider: Provider, external_id: &str) -> Result<WorkDetails> {
+        let kept = self.store.cached_ref(provider, external_id).await?;
+        if let Some((work, Some(editions))) = kept.as_ref().and_then(read) {
+            return Ok(WorkDetails { work, editions });
+        }
+        let source = self.providers.iter().find(|p| p.provider() == provider);
+        let details = source
+            .ok_or(MetadataError::BadSettings(provider))?
+            .fetch(external_id)
+            .await?;
+        self.store
+            .cache_refs(&[new_ref(&details.work, Some(&details), DETAILS_TTL)?])
+            .await?;
+        Ok(details)
+    }
+
+    /// Put a provider's record in the catalogue, because someone wants it. Asking twice, or
+    /// after the cache was emptied, gives the same work.
+    pub async fn adopt(&self, provider: Provider, external_id: &str) -> Result<Work> {
+        let WorkDetails { work, editions } = self.fetch(provider, external_id).await?;
+        let editions: Vec<_> = editions
+            .into_iter()
+            .map(|edition| NewEdition {
+                title: edition.title,
+                isbn: edition.isbn,
+                language: edition.language,
+                publisher: edition.publisher,
+                release_date: edition.release_date,
+                ..NewEdition::new(edition.kind, edition.span)
+            })
+            .collect();
+        let new = NewWork {
+            aliases: work.aliases,
+            creators: work.creators,
+            status: work.status,
+            cover_url: work.cover_url,
+            description: work.description,
+            first_year: work.first_year,
+            series_volume: work.series_volume,
+            latest_unit: work.latest_unit,
+            ..NewWork::new(work.family, work.title)
+        };
+        // A merged record comes back under the id it has now.
+        Ok(self
+            .store
+            .link_work(provider, &work.external_id, &new, &editions)
+            .await?)
+    }
+}
+
+/// What is kept of a record: the work, and its editions once they were asked for.
+type Payload = (WorkRecord, Option<Vec<super::EditionRecord>>);
+
+fn read(kept: &ExternalRef) -> Option<Payload> {
+    serde_json::from_str(&kept.payload_json).ok()
+}
+
+fn new_ref(work: &WorkRecord, details: Option<&WorkDetails>, ttl: Duration) -> Result<NewRef> {
+    let payload = serde_json::to_string(&(work, details.map(|details| &details.editions)));
+    Ok(NewRef {
+        provider: work.provider,
+        external_id: work.external_id.clone(),
+        attribution_url: work.attribution_url.clone(),
+        payload_json: payload.map_err(|error| MetadataError::Cache(error.to_string()))?,
+        has_editions: details.is_some(),
+        ttl,
+    })
+}

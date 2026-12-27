@@ -1,0 +1,1334 @@
+//! Reading release names: `Batman (2016) 001 (2016) (Digital) (Zone-Empire).cbz`.
+//!
+//! A name is a title, then numbers, then tags, and any of the three can look like another:
+//! "Blade Runner 2049 001", "1984", "Digital Fortress". So a name is best read by someone who
+//! knows which titles to expect. [`read_as`] is given them. [`parse_release`] is not, and gives
+//! its best guess.
+
+use std::collections::BTreeSet;
+
+use crate::{
+    rules::title::{fold, is_silent, key, key_of, same_person, words},
+    types::EditionKind,
+};
+
+/// Bare four-digit numbers in this range are years.
+const YEARS: std::ops::RangeInclusive<f64> = 1900.0..=2039.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FileFormat {
+    Epub,
+    Pdf,
+    Cbz,
+    Cbr,
+    Mobi,
+    Azw3,
+    /// A plain archive. What is inside is unknown.
+    Archive,
+    /// A document or recording Readwan does not open.
+    Other,
+    /// A program or disk image. Never a book.
+    Executable,
+}
+
+impl FileFormat {
+    fn from_word(word: &str) -> Option<Self> {
+        Some(match word {
+            "epub" | "epub3" => Self::Epub,
+            "pdf" => Self::Pdf,
+            "cbz" => Self::Cbz,
+            "cbr" | "cb7" | "cbt" => Self::Cbr,
+            "mobi" => Self::Mobi,
+            "azw" | "azw3" | "kfx" => Self::Azw3,
+            "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" | "m4b" | "mp3" | "flac"
+            | "audiobook" | "unabridged" => Self::Other,
+            _ => return None,
+        })
+    }
+
+    fn from_extension(extension: &str) -> Option<Self> {
+        Some(match extension {
+            "zip" | "rar" | "7z" | "tar" | "gz" => Self::Archive,
+            "txt" | "doc" | "html" => Self::Other,
+            "exe" | "scr" | "bat" | "cmd" | "com" | "msi" | "vbs" | "js" | "jar" | "ps1"
+            | "lnk" | "iso" | "img" | "dmg" | "apk" | "hta" | "pif" => Self::Executable,
+            word => return Self::from_word(word),
+        })
+    }
+
+    /// Whether Readwan can open it.
+    pub fn is_readable(self) -> bool {
+        matches!(self, Self::Epub | Self::Pdf | Self::Cbz)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Hint {
+    /// Sold as a file, or taken straight from one.
+    Digital,
+    HighQuality,
+    LowQuality,
+    WebRip,
+    Scan,
+    Ocr,
+    /// Vertical strip pages.
+    Strip,
+    /// Not translated.
+    Raw,
+    /// Locked, encrypted or behind a password.
+    Protected,
+    /// A sample or preview, not the whole thing.
+    Sample,
+}
+
+/// One number or a run of them, as written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Numbers {
+    pub start: f64,
+    pub end: f64,
+    /// How many digits the first one was written with, zeros included.
+    pub digits: usize,
+}
+
+impl Numbers {
+    pub fn is_run(&self) -> bool {
+        self.start < self.end
+    }
+}
+
+/// What a release name says.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Release {
+    /// Folded words, separated by spaces.
+    pub title: String,
+    /// The year written before the number, which names the series: `Batman (2016) 050`.
+    pub series_year: Option<u16>,
+    /// The year written after the number, or where there is no number.
+    pub release_year: Option<u16>,
+    pub volume: Option<Numbers>,
+    pub chapter: Option<Numbers>,
+    pub issue: Option<Numbers>,
+    /// A number nothing explains: `Batman 001`.
+    pub bare: Option<Numbers>,
+    /// It says it is an omnibus, a trade paperback, a hardcover or a tankobon.
+    pub collection: Option<EditionKind>,
+    pub formats: Vec<FileFormat>,
+    /// Two-letter codes.
+    pub languages: Vec<&'static str>,
+    pub hints: BTreeSet<Hint>,
+    /// Page height, when it is given.
+    pub pixels: Option<u32>,
+    /// One of the expected creators is named.
+    pub names_creator: bool,
+}
+
+/// The two-letter code for a language, from its English name, its two- or three-letter code or
+/// what releases call it.
+pub fn language(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "en" | "eng" | "english" => "en",
+        "ja" | "jp" | "jpn" | "japanese" => "ja",
+        "ko" | "kr" | "kor" | "korean" => "ko",
+        "zh" | "cn" | "chi" | "zho" | "chinese" => "zh",
+        "fr" | "fre" | "fra" | "french" => "fr",
+        "de" | "ger" | "deu" | "german" => "de",
+        "es" | "spa" | "spanish" => "es",
+        "it" | "ita" | "italian" => "it",
+        "pt" | "por" | "portuguese" => "pt",
+        "nl" | "dut" | "nld" | "dutch" => "nl",
+        "pl" | "pol" | "polish" => "pl",
+        "ru" | "rus" | "russian" => "ru",
+        "sv" | "swe" | "swedish" => "sv",
+        "tr" | "tur" | "turkish" => "tr",
+        "vi" | "vie" | "vietnamese" => "vi",
+        "id" | "ind" | "indonesian" => "id",
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gap {
+    Space,
+    /// A dash with nothing around it: `v01-v03`, `EPUB-GROUP`.
+    Hyphen,
+    /// A dash with space around it: `Batman - 001`.
+    Dash,
+}
+
+#[derive(Debug, Clone)]
+struct Token {
+    text: String,
+    /// What parts it from the token before.
+    gap: Gap,
+    /// Written with a `#`.
+    hash: bool,
+    /// Which pair of brackets it is in. 0 is outside all of them.
+    group: usize,
+    at: usize,
+}
+
+impl AsRef<str> for Token {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+fn is_dash(c: char) -> bool {
+    matches!(c, '-' | '~' | '\u{2010}'..='\u{2015}')
+}
+
+/// Whether the point at `i` is a decimal point, as in `10.5`, and not a separator, as in
+/// `Batman.001.2016`.
+fn is_decimal_point(chars: &[char], i: usize) -> bool {
+    let is_digit = |c: &&char| c.is_ascii_digit();
+    let before = chars[..i].iter().rev().take_while(is_digit).count();
+    let after = chars[i + 1..].iter().take_while(is_digit).count();
+    let ends = chars
+        .get(i + 1 + after)
+        .is_none_or(|c| !c.is_alphanumeric());
+    let year = before == 4 && matches!(chars[i - 4..i - 2], ['1', '9'] | ['2', '0']);
+    before > 0 && !year && matches!(after, 1 | 2) && ends
+}
+
+fn tokens(name: &str) -> Vec<Token> {
+    let mut chars: Vec<char> = Vec::new();
+    let mut rest = name.chars().peekable();
+    while let Some(c) = rest.next() {
+        // `v01c001` is a volume and a chapter.
+        let glued = matches!(c, 'c' | 'C')
+            && chars.last().is_some_and(char::is_ascii_digit)
+            && rest.peek().is_some_and(char::is_ascii_digit);
+        chars.extend(glued.then_some(' ').into_iter().chain([c]));
+    }
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut text = String::new();
+    let (mut dash, mut space, mut hash) = (false, false, false);
+    let (mut group, mut groups) = (0, 0);
+    for i in 0..=chars.len() {
+        let c = chars.get(i).copied().unwrap_or(' ');
+        if is_silent(c) {
+            continue;
+        }
+        if c.is_alphanumeric() || (c == '.' && is_decimal_point(&chars, i)) {
+            text.extend(fold(c));
+            continue;
+        }
+        if !text.is_empty() {
+            let gap = match (dash, space) {
+                (false, _) => Gap::Space,
+                (true, false) => Gap::Hyphen,
+                (true, true) => Gap::Dash,
+            };
+            tokens.push(Token {
+                text: std::mem::take(&mut text),
+                gap,
+                hash,
+                group,
+                at: tokens.len(),
+            });
+            (dash, space, hash) = (false, false, false);
+        }
+        match c {
+            '(' | '[' | '{' => {
+                groups += 1;
+                group = groups;
+                space = true;
+            }
+            ')' | ']' | '}' => {
+                group = 0;
+                space = true;
+            }
+            '#' => hash = true,
+            '&' => tokens.push(Token {
+                text: "and".into(),
+                gap: Gap::Space,
+                hash: false,
+                group,
+                at: tokens.len(),
+            }),
+            c if is_dash(c) => dash = true,
+            _ => space = true,
+        }
+    }
+    tokens
+}
+
+/// `12`, `001` or `10.5`. Longer numbers are ISBNs, dates or ids, and `5.0` is a version.
+fn number(text: &str) -> Option<Numbers> {
+    let whole = text.split_once('.').map_or(text, |(whole, _)| whole);
+    let digits = whole.len();
+    let plain = digits <= 4
+        && !text.ends_with(".0")
+        && text.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let start = text.parse().ok().filter(|_| plain)?;
+    Some(Numbers {
+        start,
+        end: start,
+        digits,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Volume,
+    Chapter,
+    Issue,
+}
+
+impl Unit {
+    const WORDS: [(&'static str, Self); 16] = [
+        ("volumes", Self::Volume),
+        ("volume", Self::Volume),
+        ("vols", Self::Volume),
+        ("vol", Self::Volume),
+        ("v", Self::Volume),
+        ("chapters", Self::Chapter),
+        ("chapter", Self::Chapter),
+        ("chap", Self::Chapter),
+        ("ch", Self::Chapter),
+        ("c", Self::Chapter),
+        ("episodes", Self::Chapter),
+        ("episode", Self::Chapter),
+        ("eps", Self::Chapter),
+        ("ep", Self::Chapter),
+        ("issues", Self::Issue),
+        ("issue", Self::Issue),
+    ];
+}
+
+/// `v01` or `ch10.5` in one token.
+fn marked(text: &str) -> Option<(Unit, Numbers)> {
+    // A second version is written straight after the number: `c1044v2`.
+    let digits = text.find(|c: char| c.is_ascii_digit())?;
+    let end = text[digits..].find('v').map_or(text.len(), |v| digits + v);
+    let (_, unit) = *Unit::WORDS
+        .iter()
+        .find(|(word, _)| *word == &text[..digits])?;
+    Some((unit, number(&text[digits..end])?))
+}
+
+/// The unit that starts at `i`, written `v01`, `Vol. 1`, `#1` or as a run of any of them, and
+/// how many tokens it takes.
+fn unit(tokens: &[Token], i: usize) -> Option<(Unit, Numbers, usize)> {
+    let one = |i: usize| -> Option<(Unit, Numbers, usize)> {
+        let token = tokens.get(i)?;
+        if token.hash {
+            return Some((Unit::Issue, number(&token.text)?, 1));
+        }
+        if let Some((unit, numbers)) = marked(&token.text) {
+            return Some((unit, numbers, 1));
+        }
+        // A lone "V" or "C" is a word of the title.
+        let (_, unit) = Unit::WORDS
+            .iter()
+            .find(|(word, _)| *word == token.text && word.len() > 1)?;
+        let next = tokens.get(i + 1).filter(|next| next.group == token.group)?;
+        Some((*unit, number(&next.text)?, 2))
+    };
+    let (unit, mut numbers, mut taken) = one(i)?;
+    if let Some(next) = tokens
+        .get(i + taken)
+        .filter(|next| next.gap != Gap::Space && next.group == tokens[i].group)
+    {
+        let last = match one(i + taken) {
+            Some((same, last, more)) if same == unit => Some((last, more)),
+            Some(_) => None,
+            // `Vol. 1 - 3` is a run. `Vol. 1 - 100 Days` is a volume and its subtitle.
+            None => {
+                let after = i + taken + 1;
+                let ends = next.gap == Gap::Hyphen
+                    || after == tokens.len()
+                    || tag(tokens, after).is_some();
+                number(&next.text)
+                    .filter(|last| ends && !is_year(last))
+                    .map(|last| (last, 1))
+            }
+        };
+        if let Some((last, more)) = last.filter(|(last, _)| last.start >= numbers.start) {
+            numbers.end = last.start;
+            taken += more;
+        }
+    }
+    Some((unit, numbers, taken))
+}
+
+/// Unmarked numbers: `001`, `001-006`, `1 of 6`.
+fn plain(tokens: &[Token], i: usize) -> Option<(Numbers, usize)> {
+    let mut numbers = number(&tokens[i].text)?;
+    let next = tokens
+        .get(i + 1)
+        .filter(|next| next.group == tokens[i].group);
+    match next.map(|next| (next, number(&next.text))) {
+        Some((next, Some(last))) if next.gap == Gap::Hyphen && last.start > numbers.start => {
+            numbers.end = last.start;
+            Some((numbers, 2))
+        }
+        Some((next, None))
+            if next.text == "of"
+                && tokens.get(i + 2).is_some_and(|n| number(&n.text).is_some()) =>
+        {
+            Some((numbers, 3))
+        }
+        _ => Some((numbers, 1)),
+    }
+}
+
+fn is_year(numbers: &Numbers) -> bool {
+    numbers.digits == 4 && YEARS.contains(&numbers.start) && numbers.start.fract() == 0.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tag {
+    Format(FileFormat),
+    Language(&'static str),
+    Hint(Hint),
+    Collection(EditionKind),
+    Pixels(u32),
+    /// Says nothing that matters here.
+    Noise,
+}
+
+/// The tag that starts at `i`, and how many tokens it takes.
+fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
+    let word = tokens[i].text.as_str();
+    let next = tokens
+        .get(i + 1)
+        .filter(|next| next.group == tokens[i].group)
+        .map_or("", |next| &next.text);
+    let two = match (word, next) {
+        ("web", "rip") => Tag::Hint(Hint::WebRip),
+        ("web", "dl") => Tag::Hint(Hint::Digital),
+        ("high", "quality" | "res") => Tag::Hint(Hint::HighQuality),
+        ("low", "quality" | "res") => Tag::Hint(Hint::LowQuality),
+        ("long", "strip") => Tag::Hint(Hint::Strip),
+        ("trade", "paperback") => Tag::Collection(EditionKind::Tpb),
+        ("drm", "free") | ("no", "drm") | ("a", "novel") => Tag::Noise,
+        _ => return one_word_tag(word).map(|tag| (tag, 1)),
+    };
+    Some((two, 2))
+}
+
+fn one_word_tag(word: &str) -> Option<Tag> {
+    if let Some(format) = FileFormat::from_word(word) {
+        return Some(Tag::Format(format));
+    }
+    if let Some(code) = language(word).filter(|_| word.len() > 2) {
+        return Some(Tag::Language(code));
+    }
+    // `1920px` or `1280x1920`.
+    let height = word
+        .strip_suffix("px")
+        .or_else(|| word.split_once('x').map(|(_, height)| height));
+    if let Some(height) = height
+        .and_then(|height| height.parse().ok())
+        .filter(|height| *height >= 300)
+    {
+        return Some(Tag::Pixels(height));
+    }
+    let ordinal = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    if ordinal.len() < word.len() && matches!(ordinal, "st" | "nd" | "rd" | "th") {
+        return Some(Tag::Noise);
+    }
+    let version = word.starts_with('v') && word.ends_with(".0");
+    let isbn = matches!(word.len(), 10 | 13) && word.chars().all(|c| c.is_ascii_digit());
+    Some(match word {
+        "digital" | "retail" | "official" => Tag::Hint(Hint::Digital),
+        "hq" | "hd" | "uhd" => Tag::Hint(Hint::HighQuality),
+        "lq" | "compressed" => Tag::Hint(Hint::LowQuality),
+        "webrip" => Tag::Hint(Hint::WebRip),
+        "scan" | "scans" | "scanned" | "c2c" => Tag::Hint(Hint::Scan),
+        "ocr" => Tag::Hint(Hint::Ocr),
+        "webtoon" | "vertical" | "longstrip" => Tag::Hint(Hint::Strip),
+        "raw" | "raws" | "untranslated" => Tag::Hint(Hint::Raw),
+        "drm" | "encrypted" | "password" | "passworded" | "protected" => Tag::Hint(Hint::Protected),
+        "sample" | "preview" | "excerpt" => Tag::Hint(Hint::Sample),
+        "omnibus" | "deluxe" | "compendium" => Tag::Collection(EditionKind::Omnibus),
+        "tpb" => Tag::Collection(EditionKind::Tpb),
+        "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),
+        "tankobon" | "tankoubon" => Tag::Collection(EditionKind::Tankobon),
+        "ebook" | "ebooks" | "edition" | "anniversary" | "illustrated" | "revised" | "updated"
+        | "repack" | "proper" | "fixed" | "complete" | "drmfree" | "dedrm" | "comic" | "comics"
+        | "manga" | "manhwa" | "novel" => Tag::Noise,
+        _ if isbn || version => Tag::Noise,
+        _ => return None,
+    })
+}
+
+/// What is known so far while reading a name.
+#[derive(Default)]
+struct Reading {
+    release: Release,
+    years: Vec<(usize, u16)>,
+    /// Where the last number was. Years before it are the series's.
+    unit_at: Option<usize>,
+}
+
+impl Reading {
+    fn has_number(&self) -> bool {
+        let r = &self.release;
+        [r.volume, r.chapter, r.issue, r.bare]
+            .iter()
+            .any(Option::is_some)
+    }
+
+    fn add_year(&mut self, at: usize, numbers: &Numbers) {
+        self.years.push((at, numbers.start as u16));
+    }
+
+    fn slot(&mut self, unit: Unit) -> &mut Option<Numbers> {
+        match unit {
+            Unit::Volume => &mut self.release.volume,
+            Unit::Chapter => &mut self.release.chapter,
+            Unit::Issue => &mut self.release.issue,
+        }
+    }
+
+    fn add_unit(&mut self, unit: Unit, numbers: Numbers, at: usize) {
+        // `v2016` is how some libraries write the year a series began.
+        if unit == Unit::Volume && is_year(&numbers) {
+            return self.add_year(at, &numbers);
+        }
+        match self.slot(unit) {
+            slot @ None => *slot = Some(numbers),
+            // `v01 v02` is a run too.
+            Some(so_far) if numbers.start == so_far.end + 1.0 => so_far.end = numbers.end,
+            Some(_) => return,
+        }
+        self.unit_at = Some(at);
+    }
+
+    fn add_tag(&mut self, tag: Tag) {
+        let release = &mut self.release;
+        match tag {
+            Tag::Format(format) => release.formats.push(format),
+            Tag::Language(code) => release.languages.push(code),
+            Tag::Hint(hint) => {
+                release.hints.insert(hint);
+            }
+            Tag::Collection(kind) => release.collection = Some(kind),
+            Tag::Pixels(height) => release.pixels = Some(height),
+            Tag::Noise => {}
+        }
+    }
+
+    /// Read what follows a title. `None` when it holds words that nothing explains, so the
+    /// title goes on.
+    fn outside(&mut self, tokens: &[Token]) -> Option<()> {
+        // Once a number is certain, the words after it are a subtitle.
+        let mut certain = false;
+        // The number of a volume or collection can follow without zeros: `Omnibus 1`.
+        let mut number_next = false;
+        let mut i = 0;
+        while let Some(token) = tokens.get(i) {
+            if let Some((unit, numbers, taken)) = unit(tokens, i) {
+                // The number before a marked one belongs to the title: `No. 6 v01`.
+                if self.release.bare.is_some() && !certain {
+                    return None;
+                }
+                let late_volume =
+                    unit == Unit::Volume && self.has_number() && self.release.volume.is_none();
+                if !late_volume {
+                    self.add_unit(unit, numbers, token.at);
+                }
+                (certain, number_next) = (true, true);
+                i += taken;
+            } else if let Some((numbers, taken)) = plain(tokens, i) {
+                let padded = numbers.digits > 1 && token.text.starts_with('0');
+                let expected = number_next && token.gap != Gap::Dash;
+                if is_year(&numbers) {
+                    self.add_year(token.at, &numbers);
+                } else if self.release.bare.is_none()
+                    && (padded || expected || (!certain && token.gap != Gap::Hyphen))
+                {
+                    self.release.bare = Some(numbers);
+                    self.unit_at = Some(token.at);
+                    certain |= padded || taken == 3;
+                } else if !certain {
+                    return None;
+                }
+                number_next = false;
+                i += taken;
+            } else if let Some((tag, taken)) = tag(tokens, i) {
+                self.add_tag(tag);
+                if matches!(tag, Tag::Collection(_)) {
+                    (certain, number_next) = (true, true);
+                }
+                i += taken;
+            } else {
+                // The last words of `EPUB-GROUP` name who made the release.
+                let made_by = i > 0 && tokens[i..].iter().all(|token| token.gap == Gap::Hyphen);
+                if !certain && !made_by {
+                    return None;
+                }
+                number_next = false;
+                i += 1;
+            }
+        }
+        Some(())
+    }
+
+    /// Read one pair of brackets. Words that nothing explains are passed over.
+    fn group(&mut self, tokens: &[Token]) {
+        // "it" and "de" are languages only when a bracket holds nothing else.
+        let region = |word: &str| matches!(word, "us" | "gb" | "br");
+        if tokens
+            .iter()
+            .all(|token| language(&token.text).is_some() || region(&token.text))
+        {
+            self.release
+                .languages
+                .extend(tokens.iter().filter_map(|token| language(&token.text)));
+            return;
+        }
+        let numbered = self.has_number();
+        let mut dated = false;
+        let mut i = 0;
+        while let Some(token) = tokens.get(i) {
+            if let Some((unit, numbers, taken)) = unit(tokens, i) {
+                // `Omnibus 1 (Vol. 1-3)` says what the omnibus holds.
+                if !numbered || (self.release.collection.is_some() && numbers.is_run()) {
+                    *self.slot(unit) = None;
+                    self.add_unit(unit, numbers, token.at);
+                }
+                i += taken;
+            } else if let Some((numbers, taken)) = plain(tokens, i) {
+                if is_year(&numbers) && !dated {
+                    self.add_year(token.at, &numbers);
+                    dated = true;
+                } else if self.release.collection.is_some()
+                    && numbers.is_run()
+                    && !is_year(&numbers)
+                {
+                    self.release.bare = Some(numbers);
+                }
+                i += taken;
+            } else if let Some((tag, taken)) = tag(tokens, i) {
+                self.add_tag(tag);
+                i += taken;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn finish(mut self, title: &[Token]) -> Release {
+        let unit_at = self.unit_at.unwrap_or(0);
+        let mut years = self.years.iter();
+        self.release.series_year = years
+            .clone()
+            .find(|(at, _)| *at < unit_at)
+            .map(|(_, year)| *year);
+        self.release.release_year = years.find(|(at, _)| *at >= unit_at).map(|(_, year)| *year);
+        self.release.title = title
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.release
+    }
+}
+
+struct Name {
+    outside: Vec<Token>,
+    groups: Vec<Vec<Token>>,
+    /// From the end of the name, last first.
+    extensions: Vec<FileFormat>,
+}
+
+fn split(name: &str) -> Name {
+    let mut name = name.trim();
+    let mut extensions = Vec::new();
+    while let Some((rest, extension)) = name.rsplit_once('.') {
+        let extension = extension.to_ascii_lowercase();
+        let format = FileFormat::from_extension(&extension);
+        if matches!(extension.as_str(), "nzb" | "torrent") {
+            name = rest;
+            continue;
+        }
+        // Behind another extension only what can be nothing else counts: "The.Bat.epub".
+        let Some(format) = format
+            .filter(|_| extensions.is_empty() || matches!(&*extension, "exe" | "scr" | "epub"))
+        else {
+            break;
+        };
+        extensions.push(format);
+        name = rest;
+    }
+    let (outside, inside): (Vec<_>, Vec<_>) =
+        tokens(name).into_iter().partition(|token| token.group == 0);
+    let groups = inside
+        .chunk_by(|a, b| a.group == b.group)
+        .map(<[Token]>::to_vec)
+        .collect();
+    Name {
+        outside,
+        groups,
+        extensions,
+    }
+}
+
+impl Name {
+    /// Read the name with a title from `start` to `end`. `None` when what follows does not fit.
+    fn read(&self, start: usize, end: usize, after: usize) -> Option<Release> {
+        let mut reading = Reading::default();
+        reading.release.formats.clone_from(&self.extensions);
+        reading.outside(&self.outside[after..])?;
+        for group in &self.groups {
+            reading.group(group);
+        }
+        Some(reading.finish(&self.outside[start..end]))
+    }
+}
+
+/// Read a name without knowing what it should be.
+pub fn parse_release(name: &str) -> Release {
+    let name = split(name);
+    let words = name.outside.len();
+    // The shortest title that leaves nothing unexplained. All of it always does.
+    (words.min(1)..=words)
+        .find_map(|end| name.read(0, end, end))
+        .unwrap_or_default()
+}
+
+/// What a release has to be called.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Names {
+    pub titles: Vec<String>,
+    pub creators: Vec<String>,
+    /// Books are also named by series and position: `Dune 02 - Dune Messiah`. And a book may be
+    /// named without its subtitle, as long as its author is there.
+    pub is_book: bool,
+}
+
+/// Skip creators at `at`, however many there are: `Terry Pratchett & Neil Gaiman`.
+fn skip_creators(tokens: &[Token], mut at: usize, creators: &[Vec<String>]) -> usize {
+    loop {
+        let start = at
+            + usize::from(
+                tokens
+                    .get(at)
+                    .is_some_and(|token| matches!(token.text.as_str(), "and" | "by")),
+            );
+        let named = |len: usize| {
+            let Some(found) = tokens.get(start..start + len) else {
+                return false;
+            };
+            let found: Vec<String> = found.iter().map(|token| token.text.clone()).collect();
+            creators.iter().any(|name| {
+                same_person(&found, name) || (found.len() == 1 && name.last() == found.first())
+            })
+        };
+        // The longest name first, so "Frank Herbert" is not read as "Herbert" alone.
+        let Some(len) = (1..=6).rev().find(|len| named(*len)) else {
+            return at;
+        };
+        at = start + len;
+    }
+}
+
+/// Read a name as one of `names`. `None` when it is something else.
+pub fn read_as(name: &str, names: &Names) -> Option<Release> {
+    let name = split(name);
+    let tokens = &name.outside;
+    let creators: Vec<_> = names
+        .creators
+        .iter()
+        .map(|creator| words(creator))
+        .filter(|c| !c.is_empty())
+        .collect();
+    let named_in =
+        |tokens: &[Token]| (0..tokens.len()).any(|at| skip_creators(tokens, at, &creators) > at);
+
+    let key_list = |titles: &mut dyn Iterator<Item = &str>| {
+        titles.map(key).filter(|key| !key.is_empty()).collect()
+    };
+    let titles: Vec<String> = key_list(&mut names.titles.iter().map(String::as_str));
+    let without_subtitle: Vec<String> = key_list(
+        &mut names
+            .titles
+            .iter()
+            .filter_map(|title| Some(title.split_once(':')?.0))
+            .filter(|_| names.is_book),
+    );
+
+    let first = skip_creators(tokens, 0, &creators);
+    let mut starts = vec![first, 0];
+    if names.is_book {
+        let after_number =
+            (first + 1..tokens.len()).filter(|at| number(&tokens[at - 1].text).is_some());
+        starts.splice(0..0, after_number);
+    }
+    starts.into_iter().find_map(|start| {
+        // The longest title first, so "Blade Runner 2049" is not read as number 2049.
+        (start + 1..=tokens.len()).rev().find_map(|end| {
+            let after = skip_creators(tokens, end, &creators);
+            let names_creator = named_in(&tokens[..start])
+                || after > end
+                || name.groups.iter().any(|g| named_in(g));
+            let key = key_of(&tokens[start..end]);
+            if !titles.contains(&key) && !(names_creator && without_subtitle.contains(&key)) {
+                return None;
+            }
+            Some(Release {
+                names_creator,
+                ..name.read(start, end, after)?
+            })
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(start: f64, end: f64) -> Option<(f64, f64)> {
+        Some((start, end))
+    }
+
+    fn one(number: f64) -> Option<(f64, f64)> {
+        run(number, number)
+    }
+
+    fn range(numbers: Option<Numbers>) -> Option<(f64, f64)> {
+        numbers.map(|n| (n.start, n.end))
+    }
+
+    /// Title, volume, chapter, issue, bare number.
+    type Read<'a> = (
+        &'a str,
+        Option<(f64, f64)>,
+        Option<(f64, f64)>,
+        Option<(f64, f64)>,
+        Option<(f64, f64)>,
+    );
+
+    #[track_caller]
+    fn reads(name: &str, expected: Read) -> Release {
+        let release = parse_release(name);
+        let (title, volume, chapter, issue, bare) = expected;
+        assert_eq!(release.title, title, "title of {name}");
+        assert_eq!(range(release.volume), volume, "volume of {name}");
+        assert_eq!(range(release.chapter), chapter, "chapter of {name}");
+        assert_eq!(range(release.issue), issue, "issue of {name}");
+        assert_eq!(range(release.bare), bare, "bare number of {name}");
+        release
+    }
+
+    fn years(release: &Release) -> (Option<u16>, Option<u16>) {
+        (release.series_year, release.release_year)
+    }
+
+    #[test]
+    fn numbers_are_found_however_they_are_written() {
+        reads("Berserk v01-01", ("berserk", one(1.0), None, None, None));
+        reads("Batman 5-5", ("batman 5 5", None, None, None, None));
+        reads(
+            "Berserk v01-v03 (Digital)",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk v01-03",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk Vol. 1-3",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk Vol. 1 - 3",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk Vol. 1 - 3 EPUB",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk Vol. 1 - Vol. 3",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk Volumes 1\u{2013}3",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk v01 v02 v03",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads("Berserk v01 v05", ("berserk", one(1.0), None, None, None));
+        reads(
+            "Berserk Vol. 1 - 100 Days",
+            ("berserk", one(1.0), None, None, None),
+        );
+        reads(
+            "Berserk Vol. 1 - 2016",
+            ("berserk", one(1.0), None, None, None),
+        );
+        reads(
+            "Berserk v03-01",
+            ("berserk", one(3.0), None, None, one(1.0)),
+        );
+        reads(
+            "Berserk v01 - Ch. 2",
+            ("berserk", one(1.0), one(2.0), None, None),
+        );
+        reads(
+            "One Piece Ch. 42",
+            ("one piece", None, one(42.0), None, None),
+        );
+        reads(
+            "One Piece - Chapter 10.5",
+            ("one piece", None, one(10.5), None, None),
+        );
+        reads(
+            "One Piece c001-008",
+            ("one piece", None, run(1.0, 8.0), None, None),
+        );
+        reads(
+            "One.Piece.v01c001-008.cbz",
+            ("one piece", one(1.0), run(1.0, 8.0), None, None),
+        );
+        reads(
+            "One Piece c1044v2",
+            ("one piece", None, one(1044.0), None, None),
+        );
+        reads(
+            "One Piece c1044 v2",
+            ("one piece", None, one(1044.0), None, None),
+        );
+        reads(
+            "Tower of God Ep. 12",
+            ("tower of god", None, one(12.0), None, None),
+        );
+        reads("Saga #015 (2013)", ("saga", None, None, one(15.0), None));
+        reads("Saga # 15", ("saga", None, None, one(15.0), None));
+        reads("Saga Issues 1-6", ("saga", None, None, run(1.0, 6.0), None));
+        reads("Saga #1-6 TPB", ("saga", None, None, run(1.0, 6.0), None));
+        reads("Saga #1-#6", ("saga", None, None, run(1.0, 6.0), None));
+        reads("Batman 001 (2016)", ("batman", None, None, None, one(1.0)));
+        reads(
+            "Batman 001-006 (2016)",
+            ("batman", None, None, None, run(1.0, 6.0)),
+        );
+        reads("Batman 5-3", ("batman 5 3", None, None, None, None));
+        reads(
+            "Batman - 001 - The Court of Owls",
+            ("batman", None, None, None, one(1.0)),
+        );
+        reads("Batman 1 of 6", ("batman", None, None, None, one(1.0)));
+        reads(
+            "Batman 1 of 6 The End",
+            ("batman", None, None, None, one(1.0)),
+        );
+        reads(
+            "Batman 1 of Six",
+            ("batman 1 of six", None, None, None, None),
+        );
+        reads("Batman-001", ("batman", None, None, None, one(1.0)));
+    }
+
+    #[test]
+    fn numbers_in_titles_stay_there() {
+        reads("Plan C 05", ("plan c", None, None, None, one(5.0)));
+        reads("Main St", ("main st", None, None, None, None));
+        reads("Catch-22", ("catch 22", None, None, None, None));
+        reads("1984 (1949).epub", ("1984", None, None, None, None));
+        reads(
+            "100 Bullets 005 (1999)",
+            ("100 bullets", None, None, None, one(5.0)),
+        );
+        reads("Area 51 003", ("area 51", None, None, None, one(3.0)));
+        reads(
+            "Blade Runner 2049 001 (2020)",
+            ("blade runner 2049", None, None, None, one(1.0)),
+        );
+        reads("No. 6 v01", ("no 6", one(1.0), None, None, None));
+        reads(
+            "V for Vendetta (1988)",
+            ("v for vendetta", None, None, None, None),
+        );
+        reads(
+            "20th Century Boys v01",
+            ("20th century boys", one(1.0), None, None, None),
+        );
+        reads(
+            "Digital Fortress (1998).epub",
+            ("digital fortress", None, None, None, None),
+        );
+        reads(
+            "The French Dispatch",
+            ("the french dispatch", None, None, None, None),
+        );
+        reads("The Bat.epub", ("the bat", None, None, None, None));
+        reads(
+            "Fahrenheit 451 7th Printing",
+            ("fahrenheit 451 7th printing", None, None, None, None),
+        );
+        reads("Volume (2010)", ("volume", None, None, None, None));
+        reads("The Volume (3)", ("the volume", None, None, None, None));
+        reads("Batman 0 Hour", ("batman 0 hour", None, None, None, None));
+        reads("Batman 0", ("batman", None, None, None, one(0.0)));
+        reads(
+            "Heart of Darkness 10000",
+            ("heart of darkness 10000", None, None, None, None),
+        );
+    }
+
+    #[test]
+    fn dots_part_words_or_mark_decimals() {
+        reads(
+            "Batman.001.2016.Digital.cbz",
+            ("batman", None, None, None, one(1.0)),
+        );
+        reads(
+            "One.Piece.Ch.10.5.cbz",
+            ("one piece", None, one(10.5), None, None),
+        );
+        reads(
+            "One.Piece.Ch.1044.5.cbz",
+            ("one piece", None, one(1044.5), None, None),
+        );
+        reads(
+            "One.Piece.Ch.10.25.cbz",
+            ("one piece", None, one(10.25), None, None),
+        );
+        reads("Batman.2016.01.cbz", ("batman", None, None, None, one(1.0)));
+        reads("Batman.1940.01.cbz", ("batman", None, None, None, one(1.0)));
+        reads(
+            "Batman.v2.5th.Printing",
+            ("batman", one(2.0), None, None, None),
+        );
+        reads("Dune.v5.0.epub", ("dune", None, None, None, None));
+        reads("Dune (v5.0) (epub)", ("dune", None, None, None, None));
+    }
+
+    #[test]
+    fn a_year_before_the_number_is_the_series_and_after_it_the_issue() {
+        assert_eq!(
+            years(&parse_release("(1965) Dune.epub")),
+            (None, Some(1965))
+        );
+        assert_eq!(
+            years(&parse_release("Batman (2016) 050 (2018)")),
+            (Some(2016), Some(2018))
+        );
+        assert_eq!(
+            years(&parse_release("Batman (2016) #50")),
+            (Some(2016), None)
+        );
+        assert_eq!(
+            years(&parse_release("Batman 050 (2018)")),
+            (None, Some(2018))
+        );
+        assert_eq!(years(&parse_release("Batman 2016 050")), (Some(2016), None));
+        assert_eq!(
+            years(&parse_release("Batman v2016 #50")),
+            (Some(2016), None)
+        );
+        assert_eq!(
+            years(&parse_release("Batman (1940-2011) 700")),
+            (Some(1940), None)
+        );
+        assert_eq!(
+            years(&parse_release("Batman 700 (2010-08-01)")),
+            (None, Some(2010))
+        );
+        assert_eq!(
+            years(&parse_release("Batman 700 (2010 2011)")),
+            (None, Some(2010))
+        );
+        assert_eq!(
+            years(&parse_release("Dune (1965).epub")),
+            (None, Some(1965))
+        );
+        assert_eq!(
+            years(&parse_release("Dune.1965.RETAIL.EPUB-GROUP")),
+            (None, Some(1965))
+        );
+        assert_eq!(years(&parse_release("Dune 1899")), (None, None));
+        assert_eq!(years(&parse_release("Dune (2040)")), (None, None));
+        assert_eq!(
+            years(&parse_release("Batman (2016) TPB (#1-6) (2017)")),
+            (Some(2016), Some(2017))
+        );
+    }
+
+    #[test]
+    fn collections_say_what_they_are_and_hold() {
+        let kind = |name: &str| parse_release(name).collection;
+        assert_eq!(kind("Batman v01 (2017) (TPB)"), Some(EditionKind::Tpb));
+        assert_eq!(kind("Batman v01 Trade Paperback"), Some(EditionKind::Tpb));
+        assert_eq!(kind("Batman v01 HC"), Some(EditionKind::Hardcover));
+        assert_eq!(kind("Berserk Tankobon v01"), Some(EditionKind::Tankobon));
+        assert_eq!(kind("Berserk v01"), None);
+        let deluxe = reads(
+            "Berserk Deluxe Edition 1 (Vol. 1-3)",
+            ("berserk", run(1.0, 3.0), None, None, one(1.0)),
+        );
+        assert_eq!(deluxe.collection, Some(EditionKind::Omnibus));
+        reads(
+            "Berserk Omnibus v01 (v01-v03)",
+            ("berserk", run(1.0, 3.0), None, None, None),
+        );
+        reads(
+            "Berserk Omnibus (1-3)",
+            ("berserk", None, None, None, run(1.0, 3.0)),
+        );
+        reads(
+            "Berserk Omnibus (2016-2018)",
+            ("berserk", None, None, None, None),
+        );
+        reads(
+            "Berserk Omnibus The Story So Far 3",
+            ("berserk", None, None, None, None),
+        );
+        reads(
+            "Berserk Compendium v01 (v02)",
+            ("berserk", one(1.0), None, None, None),
+        );
+        // Without a collection, a second number in brackets says nothing.
+        reads(
+            "Berserk v01 (v02-v03) (4-5)",
+            ("berserk", one(1.0), None, None, None),
+        );
+        reads(
+            "Berserk (v02) (Digital)",
+            ("berserk", one(2.0), None, None, None),
+        );
+        reads("Batman v3 #001", ("batman", one(3.0), None, one(1.0), None));
+        reads("Batman v3 001", ("batman", one(3.0), None, None, one(1.0)));
+        reads("Batman v3 1", ("batman", one(3.0), None, None, one(1.0)));
+        reads(
+            "Batman v01 The 3 Jokers",
+            ("batman", one(1.0), None, None, None),
+        );
+    }
+
+    #[test]
+    fn formats_come_from_the_extension_and_the_tags() {
+        use FileFormat::*;
+        let formats = |name: &str| parse_release(name).formats;
+        assert_eq!(formats("Dune.epub"), [Epub]);
+        assert_eq!(formats("Dune.EPUB3"), [Epub]);
+        assert_eq!(formats("Dune (EPUB) (MOBI)"), [Epub, Mobi]);
+        assert_eq!(formats("Dune PDF AZW3 KFX"), [Pdf, Azw3, Azw3]);
+        assert_eq!(formats("Batman 001.cbz.nzb"), [Cbz]);
+        assert_eq!(formats("Batman 001.cbr.torrent"), [Cbr]);
+        assert_eq!(formats("Dune.epub.zip"), [Archive, Epub]);
+        assert_eq!(formats("Dune.epub.exe"), [Executable, Epub]);
+        assert_eq!(formats("Dune.exe.epub"), [Epub, Executable]);
+        assert_eq!(formats("Dune.scr.epub"), [Epub, Executable]);
+        assert_eq!(formats("Dune Audiobook M4B"), [Other, Other]);
+        assert_eq!(formats("Dune.txt"), [Other]);
+        assert_eq!(formats("The.Bat.epub"), [Epub]);
+        assert_eq!(formats("Dune (1965)"), []);
+        for program in [
+            "exe", "scr", "bat", "cmd", "com", "msi", "vbs", "js", "jar", "ps1", "lnk", "iso",
+            "img",
+        ] {
+            assert_eq!(
+                formats(&format!("Dune.{program}")),
+                [Executable],
+                "{program}"
+            );
+        }
+        for archive in ["zip", "rar", "7z", "tar", "gz"] {
+            assert_eq!(formats(&format!("Dune.{archive}")), [Archive], "{archive}");
+        }
+        assert!([Epub, Pdf, Cbz].iter().all(|format| format.is_readable()));
+        assert!(
+            ![Cbr, Mobi, Azw3, Archive, Other, Executable]
+                .iter()
+                .any(|format| format.is_readable())
+        );
+    }
+
+    #[test]
+    fn languages_are_recognised_where_they_are_meant() {
+        let languages = |name: &str| parse_release(name).languages;
+        assert_eq!(languages("Dune (en)"), ["en"]);
+        assert_eq!(languages("Dune (en-US)"), ["en"]);
+        assert_eq!(languages("Dune [EN+FR]"), ["en", "fr"]);
+        assert_eq!(languages("Dune (German) epub"), ["de"]);
+        assert_eq!(languages("Dune German EPUB"), ["de"]);
+        assert_eq!(languages("Dune (it group)"), [""; 0]);
+        assert_eq!(languages("Dune it"), [""; 0]);
+        for (words, code) in [
+            (["eng", "english"], "en"),
+            (["jpn", "japanese"], "ja"),
+            (["kor", "korean"], "ko"),
+            (["chi", "chinese"], "zh"),
+            (["fre", "french"], "fr"),
+            (["ger", "german"], "de"),
+            (["spa", "spanish"], "es"),
+            (["ita", "italian"], "it"),
+            (["por", "portuguese"], "pt"),
+            (["dut", "dutch"], "nl"),
+            (["pol", "polish"], "pl"),
+            (["rus", "russian"], "ru"),
+            (["swe", "swedish"], "sv"),
+            (["tur", "turkish"], "tr"),
+            (["vie", "vietnamese"], "vi"),
+            (["ind", "indonesian"], "id"),
+        ] {
+            assert_eq!(words.map(language), [Some(code); 2]);
+            assert_eq!(language(code), Some(code));
+        }
+        assert_eq!(language("klingon"), None);
+    }
+
+    #[test]
+    fn tags_become_hints() {
+        use Hint::*;
+        let hints = |name: &str| parse_release(name).hints.into_iter().collect::<Vec<_>>();
+        assert_eq!(hints("Dune (Retail) (HQ)"), [Digital, HighQuality]);
+        assert_eq!(hints("Dune Official"), [Digital]);
+        assert_eq!(hints("Dune (web-dl)"), [Digital]);
+        assert_eq!(hints("Dune (High Quality)"), [HighQuality]);
+        assert_eq!(hints("Dune (Low Res)"), [LowQuality]);
+        assert_eq!(hints("Dune (compressed)"), [LowQuality]);
+        assert_eq!(hints("Dune (Web-Rip)"), [WebRip]);
+        assert_eq!(hints("Dune (Webrip)"), [WebRip]);
+        assert_eq!(hints("Dune (Scan) (OCR)"), [Scan, Ocr]);
+        assert_eq!(hints("Dune (c2c)"), [Scan]);
+        assert_eq!(hints("Dune (Webtoon)"), [Strip]);
+        assert_eq!(hints("Dune (Long Strip)"), [Strip]);
+        assert_eq!(hints("Dune [Raw]"), [Raw]);
+        assert_eq!(hints("Dune (DRM)"), [Protected]);
+        assert_eq!(hints("Dune EPUB password protected"), [Protected]);
+        assert_eq!(hints("Dune encrypted"), [Protected]);
+        assert_eq!(hints("Dune.Sample.epub"), [Sample]);
+        for free in [
+            "Dune (DRM-free)",
+            "Dune no DRM",
+            "Dune (DeDRM)",
+            "Dune (drmfree)",
+            "Dune: A Novel",
+        ] {
+            assert_eq!(hints(free), [], "{free}");
+        }
+        let pixels = |name: &str| parse_release(name).pixels;
+        assert_eq!(pixels("Berserk v01 (1920px)"), Some(1920));
+        assert_eq!(pixels("Berserk v01 (1280x1920)"), Some(1920));
+        assert_eq!(pixels("Berserk v01 (300px)"), Some(300));
+        assert_eq!(pixels("Berserk v01 (6x9)"), None);
+        assert_eq!(pixels("Berserk v01 (Xerox)"), None);
+    }
+
+    #[test]
+    fn tags_do_not_lengthen_the_title() {
+        for name in [
+            "Dune 50th Anniversary Edition",
+            "Dune 9780441172719 retail epub",
+            "Dune 0441172717 epub",
+            "Dune.EPUB.eBook-Some-Group",
+            "[Group] Dune [epub]",
+            "{Group} Dune - epub",
+            "Dune (epub",
+        ] {
+            assert_eq!(parse_release(name).title, "dune", "{name}");
+        }
+        assert_eq!(
+            parse_release("Dune 97804411727190 epub").title,
+            "dune 97804411727190"
+        );
+        assert_eq!(parse_release("Dune Group-Name").title, "dune group name");
+        assert_eq!(
+            parse_release("Cloak & Dagger 001").title,
+            "cloak and dagger"
+        );
+        assert_eq!(parse_release(""), Release::default());
+        assert_eq!(parse_release("(Digital)").title, "");
+        assert_eq!(parse_release("(Digital)").hints.len(), 1);
+    }
+
+    fn book(titles: &[&str], creators: &[&str]) -> Names {
+        let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect();
+        Names {
+            titles: owned(titles),
+            creators: owned(creators),
+            is_book: true,
+        }
+    }
+
+    #[test]
+    fn a_known_title_is_found_with_its_author_anywhere() {
+        let dune = book(&["Dune"], &["Frank Herbert"]);
+        for name in [
+            "Frank Herbert - Dune (1965).epub",
+            "Herbert, Frank - Dune",
+            "Herbert - Dune",
+            "Dune by Frank Herbert",
+            "Dune - Frank Herbert [epub]",
+            "Dune (Frank Herbert) (epub)",
+            "Frank Herbert - Dune 01 - Dune.epub",
+        ] {
+            let release = read_as(name, &dune).expect(name);
+            assert_eq!(
+                (release.title.as_str(), release.names_creator, release.bare),
+                ("dune", true, None),
+                "{name}"
+            );
+        }
+        assert!(!read_as("Dune.epub", &dune).unwrap().names_creator);
+        for name in [
+            "Dune Messiah",
+            "Frank Herbert - Dune Messiah",
+            "Frank Herbert - Dune 02 of 6 x Dune Messiah - Children",
+            "Dune by Someone Else",
+            "Road to Dune",
+            "Frank Herbert",
+            "",
+        ] {
+            let read = read_as(name, &dune);
+            assert!(
+                read.is_none() || read.as_ref().unwrap().bare.is_some(),
+                "{name}: {read:?}"
+            );
+        }
+        assert_eq!(read_as("Frank Herbert - Dune Messiah", &dune), None);
+        let second = read_as("Frank Herbert - Dune 02 - Dune Messiah.epub", &dune).unwrap();
+        assert_eq!(range(second.bare), one(2.0));
+        let omens = book(&["Good Omens"], &["Terry Pratchett", "Neil Gaiman"]);
+        assert!(read_as("Terry Pratchett & Neil Gaiman - Good Omens", &omens).is_some());
+        assert!(read_as("Good Omens by Neil Gaiman and Terry Pratchett", &omens).is_some());
+    }
+
+    #[test]
+    fn a_book_may_lose_its_subtitle_when_its_author_is_named() {
+        let sapiens = book(
+            &["Sapiens: A Brief History of Humankind"],
+            &["Yuval Noah Harari"],
+        );
+        assert!(read_as("Sapiens - A Brief History of Humankind", &sapiens).is_some());
+        assert!(read_as("Yuval Noah Harari - Sapiens.epub", &sapiens).is_some());
+        assert!(read_as("Sapiens (Harari)", &sapiens).is_some());
+        assert_eq!(read_as("Sapiens.epub", &sapiens), None);
+        let comic = Names {
+            is_book: false,
+            ..sapiens
+        };
+        assert_eq!(read_as("Yuval Noah Harari - Sapiens", &comic), None);
+    }
+
+    #[test]
+    fn a_known_title_settles_what_its_numbers_mean() {
+        let names = |title: &str| Names {
+            titles: vec![title.into()],
+            creators: vec![],
+            is_book: false,
+        };
+        let number = |name, title| read_as(name, &names(title)).map(|release| range(release.bare));
+        assert_eq!(number("Space 1999 001", "Space 1999"), Some(one(1.0)));
+        assert_eq!(number("Space 1999 1999 001", "Space 1999"), Some(one(1.0)));
+        assert_eq!(number("Batman 66 001", "Batman"), None);
+        assert_eq!(number("Batman 66 001", "Batman 66"), Some(one(1.0)));
+        assert_eq!(
+            number("The Hellboy Omnibus 001", "Hellboy Omnibus"),
+            Some(one(1.0))
+        );
+        assert_eq!(number("Batman 01 Batman", "Batman"), Some(one(1.0)));
+        assert_eq!(number("Robin 01 Batman", "Batman"), None);
+        assert_eq!(number("Batman 001", "?"), None);
+        assert_eq!(number("? 001", "?"), None);
+    }
+}

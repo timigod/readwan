@@ -1,0 +1,1185 @@
+//! Each provider against a server that answers the way the real one does.
+
+mod common;
+
+use std::{sync::Arc, time::Duration};
+
+use common::{DAY, ManualClock, Reply, Seen, Server, store};
+use readwan_acquire::{
+    Clock, SystemClock,
+    db::FollowSettings,
+    metadata::{
+        Limit, MetadataError, MetadataProvider, MetadataRouter, Pacer, SearchQuery, Secret,
+        WorkDetails, WorkRecord, comic_vine::ComicVine, hardcover::Hardcover,
+        mangaupdates::MangaUpdates, metron::Metron, open_library::OpenLibrary,
+    },
+    types::*,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const TOKEN: &str = "s3cret-t0ken";
+
+fn make(provider: Provider, server: &Server) -> Box<dyn MetadataProvider> {
+    let (to, secret) = (server.connection(), Secret::new(TOKEN));
+    match provider {
+        Provider::OpenLibrary => Box::new(OpenLibrary::at(to).unwrap()),
+        Provider::Hardcover => Box::new(Hardcover::at(to, &secret).unwrap()),
+        Provider::MangaUpdates => Box::new(MangaUpdates::at(to).unwrap()),
+        Provider::Metron => Box::new(Metron::at(to, &secret).unwrap()),
+        Provider::ComicVine => Box::new(ComicVine::at(to, secret).unwrap()),
+    }
+}
+
+fn query(family: FormatFamily, text: &str) -> SearchQuery {
+    SearchQuery {
+        family,
+        text: text.into(),
+        year: None,
+        limit: 10,
+    }
+}
+
+/// A search each provider can be asked.
+fn any_query(provider: &dyn MetadataProvider) -> SearchQuery {
+    query(provider.families()[0], "Saga")
+}
+
+/// What each provider sends when it knows nothing.
+fn nothing(provider: Provider) -> Value {
+    match provider {
+        Provider::OpenLibrary => json!({ "docs": [] }),
+        Provider::Hardcover => json!({ "data": { "search": { "results": { "hits": [] } } } }),
+        Provider::MangaUpdates => json!({ "results": [] }),
+        Provider::Metron => json!({ "count": 0, "next": null, "results": [] }),
+        Provider::ComicVine => json!({ "status_code": 1, "error": "OK", "results": [] }),
+    }
+}
+
+fn is_credited(details: &WorkDetails, site: &str) {
+    assert!(
+        details.work.attribution_url.starts_with(site),
+        "{}",
+        details.work.attribution_url
+    );
+    for edition in &details.editions {
+        assert!(
+            edition.attribution_url.starts_with(site),
+            "{}",
+            edition.attribution_url
+        );
+    }
+}
+
+fn dune_doc() -> Value {
+    json!({
+        "key": "/works/OL893414W", "title": "Dune", "author_name": ["Frank Herbert"],
+        "first_publish_year": 1965, "cover_i": 11481354, "language": ["eng"]
+    })
+}
+
+fn open_library(seen: &Seen) -> Reply {
+    match seen.path.as_str() {
+        "/base/search.json" => Reply::ok(
+            json!({ "numFound": 2, "docs": [dune_doc(), { "key": "/works/../x", "title": "Odd" }] }),
+        ),
+        "/base/works/OL1W.json" => Reply::ok(
+            json!({ "key": "/works/OL1W", "location": "/works/OL893414W", "type": { "key": "/type/redirect" } }),
+        ),
+        "/base/works/OL2W.json" => {
+            Reply::ok(json!({ "key": "/works/OL2W", "type": { "key": "/type/delete" } }))
+        }
+        "/base/works/OL3W.json" => Reply::ok(
+            json!({ "key": "/works/OL3W", "location": "/works/OL3W", "type": { "key": "/type/redirect" } }),
+        ),
+        "/base/works/OL893414W.json" => Reply::ok(json!({
+            "key": "/works/OL893414W", "title": "Dune", "type": { "key": "/type/work" },
+            "description": { "type": "/type/text", "value": "Set on the desert planet Arrakis." }
+        })),
+        "/base/works/OL893414W/editions.json" => Reply::ok(json!({ "size": 2, "entries": [
+            {
+                "key": "/books/OL7525895M", "title": "Dune", "isbn_10": ["0441172717"], "isbn_13": ["9780441172719"],
+                "publishers": ["Ace"], "publish_date": "September 1, 1990", "languages": [{ "key": "/languages/eng" }]
+            },
+            { "key": "/books/OL2M", "publish_date": "19??", "languages": [{ "key": "/languages/heb" }] }
+        ] })),
+        path => Reply::status(
+            404,
+            format!("{{\"error\":\"notfound\",\"key\":\"{path}\"}}"),
+        ),
+    }
+}
+
+#[tokio::test]
+async fn open_library_finds_books() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| open_library(seen)).await;
+    let provider = make(Provider::OpenLibrary, &server);
+    let works = provider
+        .search(&query(FormatFamily::Book, "dune & messiah"))
+        .await
+        .unwrap();
+    assert_eq!(works.len(), 1, "a key that is not a work is passed over");
+    let WorkRecord {
+        external_id,
+        title,
+        creators,
+        first_year,
+        cover_url,
+        ..
+    } = &works[0];
+    assert_eq!(
+        (external_id.as_str(), title.as_str(), *first_year),
+        ("OL893414W", "Dune", Some(1965))
+    );
+    assert_eq!(creators, &["Frank Herbert"]);
+    assert_eq!(
+        cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/11481354-L.jpg")
+    );
+
+    let seen = &server.seen()[0];
+    assert_eq!(
+        (seen.param("q"), seen.param("limit")),
+        (Some("dune & messiah"), Some("10"))
+    );
+    let agent = format!(
+        "Readwan/{} (+https://readwan.org)",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(seen.header("user-agent"), Some(agent.as_str()));
+
+    // A merged work is followed to the one it became.
+    let details = provider.fetch("OL1W").await.unwrap();
+    assert_eq!(details.work.external_id, "OL893414W");
+    assert_eq!(
+        details.work.attribution_url,
+        "https://openlibrary.org/works/OL893414W"
+    );
+    assert_eq!(
+        details.work.description.as_deref(),
+        Some("Set on the desert planet Arrakis.")
+    );
+    let [first, second] = &details.editions[..] else {
+        panic!("two editions")
+    };
+    assert_eq!(
+        (first.isbn.as_deref(), first.language.as_deref()),
+        (Some("9780441172719"), Some("en"))
+    );
+    assert_eq!(
+        (first.publisher.as_deref(), first.release_date.as_deref()),
+        (Some("Ace"), Some("1990"))
+    );
+    assert_eq!(
+        (second.language.as_deref(), &second.release_date),
+        (Some("heb"), &None)
+    );
+    is_credited(&details, "https://openlibrary.org/");
+
+    let missing = Err(MetadataError::NotFound(Provider::OpenLibrary));
+    for id in [
+        "OL2W",
+        "OL3W",
+        "OL404W",
+        "../admin",
+        "OL893414W/../../x",
+        "",
+    ] {
+        assert_eq!(provider.fetch(id).await, missing, "{id}");
+    }
+    assert!(
+        server
+            .seen()
+            .iter()
+            .all(|seen| !seen.path.contains("admin") && !seen.path.contains('x'))
+    );
+}
+
+fn hardcover_book() -> Value {
+    json!({
+        "id": 312460, "slug": "dune", "title": "Dune", "subtitle": "Deluxe", "description": " Arrakis. ", "release_year": 1965,
+        "image": { "url": "https://assets.hardcover.app/dune.jpg" }
+    })
+}
+
+#[tokio::test]
+async fn hardcover_finds_books_and_leaves_audio_out() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| {
+        if seen.json()["query"].as_str().unwrap().contains("search(") {
+            let mut found = hardcover_book();
+            found["id"] = json!("312460");
+            found["author_names"] = json!(["Frank Herbert"]);
+            return Reply::ok(json!({ "data": { "search": { "results": { "found": 1, "hits": [{ "document": found }] } } } }));
+        }
+        let mut book = hardcover_book();
+        book["contributions"] = json!([{ "author": { "name": "Frank Herbert" } }]);
+        book["editions"] = json!([
+            {
+                "title": "Dune", "isbn_13": "9780441172719", "isbn_10": null, "release_date": "1990-09-01",
+                "reading_format_id": 1, "publisher": { "name": "Ace" }, "language": { "code2": "en" }
+            },
+            { "title": "Dune", "isbn_13": null, "isbn_10": null, "reading_format_id": 2, "publisher": null, "language": null }
+        ]);
+        let found = seen.json()["variables"]["id"] == 312460;
+        Reply::ok(json!({ "data": { "books": if found { vec![book] } else { vec![] } } }))
+    })
+    .await;
+    // Pasted the way their settings page shows it.
+    let provider = Hardcover::at(
+        server.connection(),
+        &Secret::new(format!(" Bearer {TOKEN}\n")),
+    )
+    .unwrap();
+    let works = provider
+        .search(&query(FormatFamily::Book, "dune"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (works[0].external_id.as_str(), &works[0].creators[..]),
+        ("312460", &["Frank Herbert".to_owned()][..])
+    );
+    assert_eq!(works[0].aliases, ["Dune: Deluxe"]);
+    let details = provider.fetch("312460").await.unwrap();
+    assert_eq!(details.work.description.as_deref(), Some("Arrakis."));
+    assert_eq!(details.work.creators, ["Frank Herbert"]);
+    assert_eq!(details.editions.len(), 1);
+    assert_eq!(details.editions[0].isbn.as_deref(), Some("9780441172719"));
+    is_credited(&details, "https://hardcover.app/books/dune");
+    assert_eq!(
+        provider.fetch("7").await,
+        Err(MetadataError::NotFound(Provider::Hardcover))
+    );
+    assert_eq!(
+        provider.fetch("7) { id } }").await,
+        Err(MetadataError::NotFound(Provider::Hardcover))
+    );
+    let seen = server.seen();
+    assert_eq!(seen.len(), 3);
+    for request in seen {
+        assert_eq!(
+            (request.method.as_str(), request.path.as_str()),
+            ("POST", "/base/graphql")
+        );
+        assert_eq!(request.header("authorization"), Some("Bearer s3cret-t0ken"));
+        assert_eq!(request.header("content-type"), Some("application/json"));
+    }
+}
+
+#[tokio::test]
+async fn hardcover_errors_do_not_repeat_the_question() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| {
+        Reply::ok(json!({ "errors": [{ "message": seen.header("authorization") }] }))
+    })
+    .await;
+    let provider = make(Provider::Hardcover, &server);
+    let error = provider.fetch("1").await.unwrap_err();
+    assert_eq!(error, MetadataError::Malformed(Provider::Hardcover));
+    assert_eq!(error.to_string(), "hardcover sent something unreadable");
+}
+
+fn mangaupdates(seen: &Seen) -> Reply {
+    let berserk = json!({
+        "series_id": 51239621230_u64, "title": "Berserk", "url": "https://www.mangaupdates.com/series/njeqwry/berserk",
+        "description": "Guts.", "image": { "url": { "original": "https://cdn.mangaupdates.com/b.jpg" } },
+        "type": "Manga", "year": "1989"
+    });
+    if seen.path.ends_with("/search") {
+        let other = |id: u64, title: &str, kind: &str| json!({ "record": { "series_id": id, "title": title, "type": kind } });
+        return Reply::ok(json!({ "total_hits": 3, "results": [
+            { "record": berserk }, other(2, "Berserk of Gluttony", "Novel"), other(3, "Tower of God", "Manhwa")
+        ] }));
+    }
+    let mut full = berserk;
+    full["associated"] = json!([{ "title": "\u{30d9}\u{30eb}\u{30bb}\u{30eb}\u{30af}" }]);
+    full["status"] = json!("43 Volumes (Ongoing)\n\nNow by Studio Gaga");
+    full["latest_chapter"] = json!(380);
+    full["authors"] = json!([{ "name": "MIURA Kentaro", "type": "Author" }, { "name": "MIURA Kentaro", "type": "Artist" }]);
+    full["publishers"] = json!([
+        { "publisher_name": "Hakusensha", "type": "Original" }, { "publisher_name": "Dark Horse", "type": "English" }
+    ]);
+    match seen.path.as_str() {
+        "/base/series/51239621230" => Reply::ok(full),
+        "/base/series/3" => Reply::ok(json!({
+            "series_id": 3, "title": "Tower of God", "type": "Manhwa", "status": "3 Seasons (Hiatus)", "latest_chapter": 550
+        })),
+        _ => Reply::status(404, "{}"),
+    }
+}
+
+#[tokio::test]
+async fn mangaupdates_finds_manga_and_webtoons_apart() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| mangaupdates(seen)).await;
+    let provider = make(Provider::MangaUpdates, &server);
+    let titles = async |family, limit| {
+        let works = provider
+            .search(&SearchQuery {
+                limit,
+                ..query(family, "berserk")
+            })
+            .await
+            .unwrap();
+        works.into_iter().map(|work| work.title).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(FormatFamily::Manga, 1).await, ["Berserk"]);
+    assert_eq!(titles(FormatFamily::Webtoon, 10).await, ["Tower of God"]);
+    assert_eq!(
+        server.seen()[0].json(),
+        json!({ "search": "berserk", "perpage": 5 })
+    );
+    let manga = provider.fetch("51239621230").await.unwrap();
+    assert_eq!(
+        (manga.work.latest_unit, manga.work.status),
+        (Some(43.0), WorkStatus::Ongoing)
+    );
+    assert_eq!(
+        (manga.work.first_year, manga.work.publisher.as_deref()),
+        (Some(1989), Some("Dark Horse"))
+    );
+    assert_eq!(manga.work.creators, ["MIURA Kentaro"]);
+    assert_eq!(manga.work.aliases.len(), 1);
+    is_credited(
+        &manga,
+        "https://www.mangaupdates.com/series/njeqwry/berserk",
+    );
+    let webtoon = provider.fetch("3").await.unwrap();
+    assert_eq!(
+        (webtoon.work.latest_unit, webtoon.work.status),
+        (Some(550.0), WorkStatus::Hiatus)
+    );
+    assert_eq!(
+        webtoon.work.attribution_url,
+        "https://www.mangaupdates.com/series/3"
+    );
+}
+
+fn metron(seen: &Seen) -> Reply {
+    match (seen.path.as_str(), seen.param("page")) {
+        ("/base/series/", _) => Reply::ok(json!({ "count": 1, "next": null, "results": [{
+            "id": 8143, "series": "Batman (2016)", "year_began": 2016, "volume": 3, "issue_count": 163,
+            "publisher": { "id": 2, "name": "DC Comics" }, "series_type": { "id": 13, "name": "Single Issue" }
+        }] })),
+        ("/base/series/8143/", _) => Reply::ok(json!({
+            "id": 8143, "name": "Batman", "alt_names": ["The Batman"], "language": "en", "volume": 3,
+            "series_type": { "id": 13, "name": "Single Issue" }, "status": "Completed",
+            "publisher": { "id": 2, "name": "DC Comics" }, "year_began": 2016, "desc": "Rebirth.", "issue_count": 163,
+            "resource_url": "https://metron.cloud/series/batman-2016/",
+            "attribution": [{ "source": "Grand Comics Database", "url": "https://www.comics.org/series/1/" }]
+        })),
+        ("/base/series/8143/issue_list/", Some("1")) => Reply::ok(
+            json!({ "next": "https://metron.cloud/x?page=2", "results": [
+            {
+                "id": 1, "number": "1", "issue": "Batman (2016) #1", "cover_date": "2016-08-01", "store_date": "2016-06-15",
+                "image": "https://static.metron.cloud/1.jpg"
+            },
+            { "id": 2, "number": "1.MU", "issue": "Batman (2016) #1.MU", "cover_date": "2017-01-01" }
+        ] }),
+        ),
+        ("/base/series/8143/issue_list/", Some("2")) => {
+            Reply::ok(json!({ "next": null, "results": [
+            { "id": 3, "number": "163", "issue": "Batman (2016) #163", "cover_date": "2025-09-01", "store_date": null }
+        ] }))
+        }
+        ("/base/series/9/", _) => Reply::ok(json!({
+            "id": 9, "name": "Saga", "series_type": { "name": "Trade Paperback" }, "status": "Ongoing", "year_began": 2012
+        })),
+        ("/base/series/9/issue_list/", _) => {
+            Reply::ok(json!({ "next": null, "results": [{ "id": 90, "number": "2" }] }))
+        }
+        _ => Reply::status(404, "{}"),
+    }
+}
+
+#[tokio::test]
+async fn metron_finds_comics_run_by_run() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| metron(seen)).await;
+    let provider = make(Provider::Metron, &server);
+    let asked = SearchQuery {
+        year: Some(2016),
+        ..query(FormatFamily::Comic, "batman")
+    };
+    let works = provider.search(&asked).await.unwrap();
+    assert_eq!(
+        (
+            works[0].title.as_str(),
+            works[0].first_year,
+            works[0].series_volume
+        ),
+        ("Batman", Some(2016), Some(3))
+    );
+    let seen = &server.seen()[0];
+    assert_eq!(
+        (seen.param("q"), seen.param("year_began")),
+        (Some("batman"), Some("2016"))
+    );
+    assert_eq!(seen.header("authorization"), Some("Bearer s3cret-t0ken"));
+
+    let batman = provider.fetch("8143").await.unwrap();
+    assert_eq!(
+        (batman.work.latest_unit, batman.work.status),
+        (Some(163.0), WorkStatus::Completed)
+    );
+    assert_eq!(
+        batman.work.cover_url.as_deref(),
+        Some("https://static.metron.cloud/1.jpg")
+    );
+    assert_eq!(batman.work.credits[0].name, "Grand Comics Database");
+    assert_eq!(
+        batman.work.attribution_url,
+        "https://metron.cloud/series/batman-2016/"
+    );
+    let issues: Vec<_> = batman
+        .editions
+        .iter()
+        .map(|e| (e.kind, e.span.start(), e.release_date.as_deref()))
+        .collect();
+    let single = EditionKind::Issue;
+    assert_eq!(
+        issues,
+        [
+            (single, 1.0, Some("2016-06-15")),
+            (single, 163.0, Some("2025-09-01"))
+        ]
+    );
+    is_credited(&batman, "https://metron.cloud/");
+
+    let books = provider.fetch("9").await.unwrap();
+    assert_eq!(
+        (books.editions[0].kind, books.editions[0].span.kind()),
+        (EditionKind::Tpb, UnitKind::Volume)
+    );
+    assert_eq!(books.work.attribution_url, "https://metron.cloud/series/9/");
+}
+
+#[tokio::test]
+async fn metron_is_left_alone_once_its_allowance_is_used_up() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, before| {
+        let reset = (common::START + 12_000) / 1000;
+        let left = if before == 0 { 0 } else { 19 };
+        Reply::ok(nothing(Provider::Metron))
+            .with("x-ratelimit-burst-remaining", left)
+            .with("x-ratelimit-burst-reset", reset)
+    })
+    .await;
+    let provider = make(Provider::Metron, &server);
+    let asked = query(FormatFamily::Comic, "saga");
+    provider.search(&asked).await.unwrap();
+    provider.search(&asked).await.unwrap();
+    assert_eq!(server.seen()[1].at, 12_000);
+}
+
+fn comic_vine(seen: &Seen) -> Reply {
+    let volume = json!({
+        "id": 91273, "name": "Batman", "aliases": "The Batman\r\nBatman Rebirth", "start_year": "2016",
+        "publisher": { "name": "DC Comics" }, "image": { "super_url": "https://comicvine.gamespot.com/a/b.jpg" },
+        "site_detail_url": "https://comicvine.gamespot.com/batman/4050-91273/", "count_of_issues": 2,
+        "description": "<p>By <a href=\"/tom\">Tom King</a> &amp; others.</p>"
+    });
+    let results = match seen.path.as_str() {
+        "/base/search/" => json!([volume]),
+        "/base/volume/4050-91273/" => volume,
+        "/base/issues/" => json!([
+            {
+                "issue_number": "1", "name": "I Am Gotham", "cover_date": "2016-08-31", "store_date": "2016-06-15",
+                "site_detail_url": "https://comicvine.gamespot.com/batman-1/4000-1/"
+            },
+            { "issue_number": "50", "name": null, "cover_date": "2018-09-01", "site_detail_url": "https://evil.example/" }
+        ]),
+        _ => {
+            return Reply::ok(
+                json!({ "status_code": 101, "error": "Object Not Found", "results": [] }),
+            );
+        }
+    };
+    Reply::ok(json!({ "status_code": 1, "error": "OK", "results": results }))
+}
+
+#[tokio::test]
+async fn comic_vine_finds_comics() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| comic_vine(seen)).await;
+    let provider = make(Provider::ComicVine, &server);
+    let works = provider
+        .search(&query(FormatFamily::Comic, "batman"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (works[0].first_year, works[0].latest_unit),
+        (Some(2016), Some(2.0))
+    );
+    assert_eq!(works[0].aliases, ["The Batman", "Batman Rebirth"]);
+    let details = provider.fetch("91273").await.unwrap();
+    assert_eq!(
+        details.work.description.as_deref(),
+        Some("By Tom King & others.")
+    );
+    assert_eq!(details.work.latest_unit, Some(50.0));
+    assert_eq!(
+        details.editions[1].attribution_url,
+        "https://comicvine.gamespot.com"
+    );
+    is_credited(&details, "https://comicvine.gamespot.com");
+    assert_eq!(
+        provider.fetch("1").await,
+        Err(MetadataError::NotFound(Provider::ComicVine))
+    );
+    for seen in server.seen() {
+        assert_eq!(
+            (seen.param("api_key"), seen.param("format")),
+            (Some(TOKEN), Some("json"))
+        );
+    }
+    assert_eq!(server.seen()[2].param("filter"), Some("volume:91273"));
+}
+
+#[tokio::test]
+async fn comic_vine_says_no_inside_a_good_answer() {
+    for (code, expected) in [
+        (100, MetadataError::Refused(Provider::ComicVine)),
+        (
+            107,
+            MetadataError::Busy {
+                provider: Provider::ComicVine,
+                retry_after: Duration::from_secs(3600),
+            },
+        ),
+        (999, MetadataError::Malformed(Provider::ComicVine)),
+    ] {
+        let clock = ManualClock::new();
+        let server = Server::start(&clock, move |_, _| {
+            Reply::ok(json!({ "status_code": code, "error": TOKEN }))
+        })
+        .await;
+        let provider = make(Provider::ComicVine, &server);
+        assert_eq!(provider.fetch("1").await.unwrap_err(), expected);
+        if code == 107 {
+            assert!(matches!(
+                provider.fetch("1").await,
+                Err(MetadataError::Busy { .. })
+            ));
+            assert_eq!(
+                server.seen().len(),
+                1,
+                "it is not asked again within the hour"
+            );
+        }
+    }
+}
+
+// The same for all five.
+
+#[tokio::test]
+async fn a_429_is_waited_out_for_as_long_as_it_says() {
+    for provider in Provider::ALL {
+        let clock = ManualClock::new();
+        let server = Server::start(&clock, |_, before| match before {
+            0 => Reply::status(429, "slow down").with("retry-after", 7),
+            _ => Reply::ok(nothing(*provider)),
+        })
+        .await;
+        let client = make(*provider, &server);
+        assert_eq!(
+            client.search(&any_query(&*client)).await,
+            Ok(vec![]),
+            "{provider:?}"
+        );
+        let seen = server.seen();
+        assert_eq!(seen.len(), 2, "{provider:?}");
+        assert_eq!(seen[1].at - seen[0].at, 7000, "{provider:?}");
+        assert_eq!(
+            seen[0].body, seen[1].body,
+            "the same question is asked again"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_long_429_is_reported_and_respected() {
+    for provider in Provider::ALL {
+        let clock = ManualClock::new();
+        let server = Server::start(&clock, |_, before| match before {
+            0 => Reply::status(429, "").with("retry-after", 300),
+            _ => Reply::ok(nothing(*provider)),
+        })
+        .await;
+        let client = make(*provider, &server);
+        let asked = any_query(&*client);
+        let busy = |seconds| {
+            Err(MetadataError::Busy {
+                provider: *provider,
+                retry_after: Duration::from_secs(seconds),
+            })
+        };
+        assert_eq!(client.search(&asked).await, busy(300));
+        clock.advance(100_000);
+        assert_eq!(client.search(&asked).await, busy(200));
+        assert_eq!(
+            server.seen().len(),
+            1,
+            "{provider:?} is not asked while it is closed"
+        );
+        clock.advance(200_000);
+        assert_eq!(client.search(&asked).await, Ok(vec![]));
+    }
+}
+
+#[tokio::test]
+async fn a_503_is_tried_three_times_further_and_further_apart() {
+    for provider in Provider::ALL {
+        let clock = ManualClock::new();
+        let server = Server::start(&clock, |_, _| Reply::status(503, "<html>down</html>")).await;
+        let client = make(*provider, &server);
+        let answer = client.search(&any_query(&*client)).await;
+        assert_eq!(
+            answer,
+            Err(MetadataError::Busy {
+                provider: *provider,
+                retry_after: Duration::from_secs(8)
+            })
+        );
+        let at: Vec<_> = server.seen().iter().map(|seen| seen.at).collect();
+        assert_eq!(at, [0, 2000, 6000], "{provider:?}");
+    }
+}
+
+#[tokio::test]
+async fn unreadable_answers_are_errors_and_not_panics() {
+    let odd = [
+        "",
+        "{",
+        "[]",
+        "null",
+        "{\"docs\":7}",
+        "{\"results\":{}}",
+        "{\"data\":[]}",
+        "<html>Maintenance</html>",
+        "\u{0}",
+    ];
+    for provider in Provider::ALL {
+        for body in odd {
+            let clock = ManualClock::new();
+            let server = Server::start(&clock, move |_, _| Reply::ok(body)).await;
+            let client = make(*provider, &server);
+            let malformed = MetadataError::Malformed(*provider);
+            assert_eq!(
+                client.search(&any_query(&*client)).await,
+                Err(malformed.clone()),
+                "{provider:?} {body}"
+            );
+            let id = if *provider == Provider::OpenLibrary {
+                "OL1W"
+            } else {
+                "1"
+            };
+            assert_eq!(
+                client.fetch(id).await,
+                Err(malformed),
+                "{provider:?} {body}"
+            );
+            assert_eq!(server.seen().len(), 2, "asking again would not help");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_endless_answer_is_cut_off() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| Reply::ok(" ".repeat((8 << 20) + 1))).await;
+    let client = make(Provider::OpenLibrary, &server);
+    assert_eq!(
+        client.search(&any_query(&*client)).await,
+        Err(MetadataError::Malformed(Provider::OpenLibrary))
+    );
+}
+
+#[tokio::test]
+async fn keys_are_never_in_an_error_or_a_printout() {
+    for provider in Provider::ALL {
+        for status in [302, 400, 401, 403, 404, 429, 500, 503] {
+            let clock = ManualClock::new();
+            // The worst kind of server: it repeats the key, and points elsewhere.
+            let server = Server::start(&clock, move |seen, _| {
+                let elsewhere = format!("http://{}/stolen", seen.header("host").unwrap());
+                Reply::status(status, format!("{:?}", seen))
+                    .with("location", elsewhere)
+                    .with("retry-after", 999)
+            })
+            .await;
+            let client = make(*provider, &server);
+            let error = client.search(&any_query(&*client)).await.unwrap_err();
+            for printed in [
+                format!("{error}"),
+                format!("{error:?}"),
+                format!("{error:#?}"),
+            ] {
+                assert!(
+                    !printed.contains(TOKEN) && !printed.contains("127.0.0.1"),
+                    "{provider:?} {status}: {printed}"
+                );
+            }
+            if status == 401 || status == 403 {
+                assert_eq!(error, MetadataError::Refused(*provider));
+            }
+            assert!(
+                server.seen().iter().all(|seen| seen.path != "/stolen"),
+                "redirects are not followed"
+            );
+        }
+        // Nobody listens here, and the address in the underlying error has the key in it.
+        let clock = ManualClock::new();
+        let mut server = Server::start(&clock, |_, _| Reply::ok("")).await;
+        server.base = "http://127.0.0.1:1/".parse().unwrap();
+        let client = make(*provider, &server);
+        let error = client.search(&any_query(&*client)).await.unwrap_err();
+        assert_eq!(error, MetadataError::Unreachable(*provider));
+        assert!(!format!("{error} {error:?}").contains(TOKEN));
+    }
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| Reply::ok("")).await;
+    let secret = Secret::new(TOKEN);
+    let printed = format!(
+        "{:?} {:?} {:?} {secret:?}",
+        Hardcover::at(server.connection(), &secret).unwrap(),
+        Metron::at(server.connection(), &secret).unwrap(),
+        ComicVine::at(server.connection(), secret.clone()).unwrap(),
+    );
+    assert!(!printed.contains(TOKEN), "{printed}");
+}
+
+#[tokio::test]
+async fn unusable_keys_are_refused_without_being_repeated() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| Reply::ok("")).await;
+    let broken = Secret::new("new\nline");
+    let error = Metron::at(server.connection(), &broken).unwrap_err();
+    assert_eq!(error, MetadataError::BadSettings(Provider::Metron));
+    assert!(!format!("{error:?} {error}").contains("line"));
+    let empty = ComicVine::at(server.connection(), Secret::new("  ")).unwrap_err();
+    assert_eq!(empty, MetadataError::BadSettings(Provider::ComicVine));
+}
+
+#[tokio::test]
+async fn nobody_is_asked_faster_than_they_allow() {
+    for provider in Provider::ALL {
+        let (most, window) = match provider {
+            Provider::OpenLibrary | Provider::ComicVine => (1, 1000),
+            Provider::MangaUpdates => (2, 1000),
+            Provider::Hardcover => (60, 60_000),
+            Provider::Metron => (20, 60_000),
+        };
+        let clock = ManualClock::new();
+        let server = Server::start(&clock, |_, _| Reply::ok(nothing(*provider))).await;
+        let client = make(*provider, &server);
+        // Comic Vine also has an allowance for the hour, which more than this would run into.
+        let requests = if *provider == Provider::ComicVine {
+            45
+        } else {
+            80
+        };
+        for _ in 0..requests {
+            client.search(&any_query(&*client)).await.unwrap();
+        }
+        let at: Vec<_> = server.seen().iter().map(|seen| seen.at).collect();
+        assert_eq!(at.len(), requests);
+        // Never more, and no more than one short of it.
+        assert!(
+            (most - 1..=most).contains(&busiest(&at, window)),
+            "{provider:?}"
+        );
+    }
+}
+
+/// The most of `at` that lie in any stretch of `window`.
+fn busiest(at: &[i64], window: i64) -> usize {
+    at.iter()
+        .map(|from| {
+            at.iter()
+                .filter(|t| (*from..from + window).contains(t))
+                .count()
+        })
+        .max()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn many_at_once_take_turns() {
+    let minute = Duration::from_secs(60);
+    for limit in [
+        Limit::spaced(1, Duration::from_secs(1)),
+        Limit::spaced(2, Duration::from_secs(1)),
+        Limit {
+            requests: 20,
+            window: minute,
+            burst: 8,
+        },
+        Limit {
+            requests: 60,
+            window: minute,
+            burst: 10,
+        },
+    ] {
+        let clock = ManualClock::new();
+        let pacer = Arc::new(Pacer::new(clock.clone(), Duration::MAX, &[limit]));
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..100 {
+            let (pacer, clock) = (pacer.clone(), clock.clone());
+            tasks.spawn(async move {
+                pacer.turn().await.unwrap();
+                clock.now()
+            });
+        }
+        let at = tasks.join_all().await;
+        let (most, busiest) = (
+            limit.requests as usize,
+            busiest(&at, limit.window.as_millis() as i64),
+        );
+        assert!((most - 1..=most).contains(&busiest), "{limit:?}: {busiest}");
+    }
+}
+
+#[tokio::test]
+async fn time_spent_in_the_queue_counts_as_waiting() {
+    let clock = ManualClock::new();
+    let limit = Limit::spaced(1, Duration::from_secs(1));
+    let pacer = Arc::new(Pacer::new(clock, Duration::from_secs(20), &[limit]));
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..100 {
+        let pacer = pacer.clone();
+        tasks.spawn(async move { pacer.turn().await });
+    }
+    let answers = tasks.join_all().await;
+    // One at once and one for each second of patience. The clock may move while they line up.
+    let served = answers.iter().filter(|a| a.is_ok()).count();
+    assert!((21..=22).contains(&served), "{served}");
+    assert!(answers.contains(&Err(Duration::from_secs(1))));
+}
+
+#[test]
+fn the_real_providers_can_be_made() {
+    let clock = || -> Arc<dyn Clock> { Arc::new(SystemClock::default()) };
+    let secret = Secret::new(TOKEN);
+    OpenLibrary::new(clock()).unwrap();
+    Hardcover::new(&secret, clock()).unwrap();
+    MangaUpdates::new(clock()).unwrap();
+    Metron::new(&secret, clock()).unwrap();
+    ComicVine::new(secret, clock()).unwrap();
+}
+
+#[tokio::test]
+async fn the_real_clock_moves() {
+    let clock = SystemClock::default();
+    let before = clock.now();
+    clock.sleep(Duration::from_millis(20)).await;
+    assert!(before > 1_700_000_000_000);
+    assert!(clock.now() - before >= 19);
+}
+
+#[tokio::test]
+async fn comic_vine_gets_200_an_hour_for_each_resource() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| comic_vine(seen)).await;
+    let client = make(Provider::ComicVine, &server);
+    let asked = query(FormatFamily::Comic, "batman");
+    let mut busy = 0;
+    while clock.elapsed() < 3_600_000 {
+        if client.search(&asked).await.is_err() {
+            busy += 1;
+            clock.advance(5000);
+        }
+    }
+    let within = server
+        .seen()
+        .iter()
+        .filter(|seen| seen.at < 3_600_000)
+        .count();
+    assert!((150..=200).contains(&within), "{within} in the first hour");
+    assert!(busy > 0, "a wait too long to sit through is reported");
+    assert!(
+        client.fetch("91273").await.is_ok(),
+        "other resources have an allowance of their own"
+    );
+}
+
+// The router.
+
+struct Fixture {
+    _folder: TempDir,
+    clock: Arc<ManualClock>,
+    store: readwan_acquire::Store,
+}
+
+async fn fixture() -> Fixture {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    Fixture {
+        _folder: folder,
+        clock,
+        store,
+    }
+}
+
+#[tokio::test]
+async fn answers_are_kept_and_asked_for_again_when_old() {
+    let Fixture {
+        clock,
+        store,
+        _folder,
+    } = fixture().await;
+    let server = Server::start(&clock, |seen, _| open_library(seen)).await;
+    let router = MetadataRouter::new(store.clone(), vec![make(Provider::OpenLibrary, &server)]);
+    let asked = query(FormatFamily::Book, "Dune");
+    let first = router.search(&asked).await.unwrap();
+    assert_eq!(
+        first,
+        router
+            .search(&query(FormatFamily::Book, " dune! "))
+            .await
+            .unwrap()
+    );
+    assert_eq!(server.seen().len(), 1);
+    let details = router
+        .fetch(Provider::OpenLibrary, "OL893414W")
+        .await
+        .unwrap();
+    let after_fetch = server.seen().len();
+    assert_eq!(
+        router
+            .fetch(Provider::OpenLibrary, "OL893414W")
+            .await
+            .unwrap(),
+        details
+    );
+    assert_eq!(server.seen().len(), after_fetch);
+    clock.advance(DAY);
+    router.search(&asked).await.unwrap();
+    assert_eq!(
+        server.seen().len(),
+        after_fetch + 1,
+        "a search is kept for a day"
+    );
+    assert_eq!(
+        router
+            .fetch(Provider::OpenLibrary, "OL893414W")
+            .await
+            .unwrap(),
+        details
+    );
+    assert_eq!(
+        server.seen().len(),
+        after_fetch + 1,
+        "a record is kept for a week"
+    );
+    store
+        .purge_provider_cache(Provider::OpenLibrary)
+        .await
+        .unwrap();
+    router.search(&asked).await.unwrap();
+    assert_eq!(server.seen().len(), after_fetch + 2);
+}
+
+#[tokio::test]
+async fn formats_nobody_is_set_up_for_say_so() {
+    let Fixture {
+        clock,
+        store,
+        _folder,
+    } = fixture().await;
+    let server = Server::start(&clock, |seen, _| open_library(seen)).await;
+    let router = MetadataRouter::new(
+        store,
+        vec![
+            make(Provider::OpenLibrary, &server),
+            make(Provider::MangaUpdates, &server),
+        ],
+    );
+    assert_eq!(
+        router.families(),
+        [
+            FormatFamily::Book,
+            FormatFamily::Manga,
+            FormatFamily::Webtoon
+        ]
+    );
+    let comics = router
+        .search(&query(FormatFamily::Comic, "Batman"))
+        .await
+        .unwrap_err();
+    assert_eq!(comics, MetadataError::NotConfigured(FormatFamily::Comic));
+    assert_eq!(comics.to_string(), "no metadata source is set up for comic");
+    assert_eq!(
+        router.fetch(Provider::Metron, "1").await,
+        Err(MetadataError::BadSettings(Provider::Metron))
+    );
+    assert_eq!(server.seen().len(), 0);
+    assert_eq!(
+        router
+            .search(&query(FormatFamily::Book, " ... "))
+            .await
+            .unwrap()
+            .works,
+        []
+    );
+    assert_eq!(server.seen().len(), 0, "nothing is not looked for");
+}
+
+#[tokio::test]
+async fn the_second_choice_answers_when_the_first_cannot() {
+    for first in [
+        Reply::status(401, ""),
+        Reply::ok(nothing(Provider::Metron)),
+        Reply::status(500, ""),
+    ] {
+        let Fixture {
+            clock,
+            store,
+            _folder,
+        } = fixture().await;
+        let failed = first.status != 200;
+        let (status, body) = (first.status, first.body);
+        let one = Server::start(&clock, move |_, _| Reply::status(status, body.clone())).await;
+        let two = Server::start(&clock, |seen, _| comic_vine(seen)).await;
+        let router = MetadataRouter::new(
+            store,
+            vec![
+                make(Provider::Metron, &one),
+                make(Provider::ComicVine, &two),
+            ],
+        );
+        let found = router
+            .search(&query(FormatFamily::Comic, "Batman"))
+            .await
+            .unwrap();
+        assert_eq!(found.works[0].provider, Provider::ComicVine);
+        assert_eq!(found.failed.len(), usize::from(failed));
+    }
+    let Fixture {
+        clock,
+        store,
+        _folder,
+    } = fixture().await;
+    let down = Server::start(&clock, |_, _| Reply::status(500, "")).await;
+    let router = MetadataRouter::new(
+        store.clone(),
+        vec![
+            make(Provider::Metron, &down),
+            make(Provider::ComicVine, &down),
+        ],
+    );
+    let error = MetadataError::Status {
+        provider: Provider::Metron,
+        status: 500,
+    };
+    assert_eq!(
+        router.search(&query(FormatFamily::Comic, "Batman")).await,
+        Err(error)
+    );
+    // The first choice answers, so the second is not asked.
+    let good = Server::start(&clock, |seen, _| metron(seen)).await;
+    let idle = Server::start(&clock, |seen, _| comic_vine(seen)).await;
+    let router = MetadataRouter::new(
+        store,
+        vec![
+            make(Provider::Metron, &good),
+            make(Provider::ComicVine, &idle),
+        ],
+    );
+    assert_eq!(
+        router
+            .search(&query(FormatFamily::Comic, "Batman"))
+            .await
+            .unwrap()
+            .works[0]
+            .provider,
+        Provider::Metron
+    );
+    assert_eq!(idle.seen().len(), 0);
+}
+
+#[tokio::test]
+async fn the_year_asked_for_comes_first() {
+    let Fixture {
+        clock,
+        store,
+        _folder,
+    } = fixture().await;
+    let server = Server::start(&clock, |_, _| {
+        let run = |id: u64, year: &str| json!({ "id": id, "name": "The Amazing Spider-Man", "start_year": year });
+        Reply::ok(json!({ "status_code": 1, "results": [run(1, "1963"), run(2, "1999"), run(3, "2018")] }))
+    })
+    .await;
+    let router = MetadataRouter::new(store, vec![make(Provider::ComicVine, &server)]);
+    let years = async |year| {
+        let asked = SearchQuery {
+            year,
+            ..query(FormatFamily::Comic, "Spider-Man")
+        };
+        router
+            .search(&asked)
+            .await
+            .unwrap()
+            .works
+            .iter()
+            .map(|w| w.first_year.unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(years(Some(2018)).await, [2018, 1963, 1999]);
+    assert_eq!(
+        years(Some(2018)).await,
+        [2018, 1963, 1999],
+        "also from the cache"
+    );
+    assert_eq!(years(None).await, [1963, 1999, 2018]);
+}
+
+#[tokio::test]
+async fn a_record_becomes_a_work_once() {
+    let Fixture {
+        clock,
+        store,
+        _folder,
+    } = fixture().await;
+    let server = Server::start(&clock, |seen, _| metron(seen)).await;
+    let router = MetadataRouter::new(store.clone(), vec![make(Provider::Metron, &server)]);
+    let work = router.adopt(Provider::Metron, "8143").await.unwrap();
+    assert_eq!(
+        (
+            work.canonical_title.as_str(),
+            work.first_year,
+            work.series_volume
+        ),
+        ("Batman", Some(2016), Some(3))
+    );
+    assert_eq!(
+        (work.details_provider, work.latest_unit),
+        (Some(Provider::Metron), Some(163.0))
+    );
+    assert_eq!(store.editions(&work.id).await.unwrap().len(), 2);
+    assert_eq!(
+        store.refs_of(&work.id).await.unwrap()[0].attribution_url,
+        "https://metron.cloud/series/batman-2016/"
+    );
+    let follow = store
+        .follow(&work.id, None, &FollowSettings::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        router.adopt(Provider::Metron, "8143").await.unwrap().id,
+        work.id
+    );
+    store.purge_provider_cache(Provider::Metron).await.unwrap();
+    let again = router.adopt(Provider::Metron, "8143").await.unwrap();
+    assert_eq!(
+        (again.id.as_str(), again.description.as_deref()),
+        (work.id.as_str(), Some("Rebirth."))
+    );
+    assert_eq!(store.follows_of(&work.id).await.unwrap(), [follow]);
+    assert!(matches!(
+        router.adopt(Provider::Metron, "404").await,
+        Err(MetadataError::NotFound(Provider::Metron))
+    ));
+}

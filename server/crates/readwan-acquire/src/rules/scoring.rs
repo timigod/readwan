@@ -1,0 +1,829 @@
+//! Choosing a release: which ones are what was asked for, and which of those is best.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    rules::{
+        containment::{Collected, Span, satisfied},
+        release::{FileFormat, Hint, Names, Numbers, Release, parse_release, read_as},
+    },
+    types::{EditionKind, FormatFamily, UnitKind},
+};
+
+/// A tankobon, omnibus or trade paperback the catalogue knows, by its own number: the first
+/// deluxe edition is number 1 and holds volumes 1 to 3.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Collection {
+    pub kind: EditionKind,
+    pub number: f64,
+    pub holds: Vec<Span>,
+}
+
+/// What a request is for, with everything the catalogue knows that can tell it from its
+/// namesakes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wanted {
+    pub family: FormatFamily,
+    /// The title and its other names.
+    pub titles: Vec<String>,
+    pub creators: Vec<String>,
+    /// When the series began, or the book first came out.
+    pub first_year: Option<u16>,
+    /// `3` for the third series of this name.
+    pub series_volume: Option<u32>,
+    /// Another work in the catalogue has this title, so a name alone proves nothing.
+    pub has_namesake: bool,
+    pub unit: Collected,
+    pub collections: Vec<Collection>,
+    /// Two-letter code.
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// How whoever offers it refers to it.
+    pub id: String,
+    pub name: String,
+    pub bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum Rejection {
+    #[error("it is a program or disk image")]
+    Executable,
+    #[error("Readwan cannot open this kind of file")]
+    Unreadable,
+    #[error("it is locked, encrypted or behind a password")]
+    Protected,
+    #[error("it is only a sample")]
+    Sample,
+    #[error("it is empty")]
+    Empty,
+    #[error("it is far too large for what it says it is")]
+    TooLarge,
+    #[error("it has another title")]
+    WrongTitle,
+    #[error("it is from another year")]
+    WrongYear,
+    #[error("it is from another series of the same name")]
+    WrongSeries,
+    #[error("it does not say which of several works with this title it is")]
+    Ambiguous,
+    #[error("it holds other volumes, chapters or issues")]
+    WrongUnit,
+    #[error("it is in another language")]
+    WrongLanguage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ranked {
+    pub candidate: Candidate,
+    pub release: Release,
+    pub score: i32,
+}
+
+/// Every candidate that is what was asked for, best first. Equal scores are ordered by name and
+/// id, so the order candidates arrive in never matters.
+pub fn rank(wanted: &Wanted, candidates: impl IntoIterator<Item = Candidate>) -> Vec<Ranked> {
+    let mut ranked: Vec<Ranked> = candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            let (release, score) = judge(wanted, &candidate).ok()?;
+            Some(Ranked {
+                candidate,
+                release,
+                score,
+            })
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        let tie = |r: &Ranked| (r.candidate.name.clone(), r.candidate.id.clone());
+        b.score.cmp(&a.score).then_with(|| tie(a).cmp(&tie(b)))
+    });
+    ranked
+}
+
+/// How well a candidate fits, or why it does not. Scores only compare candidates for the same
+/// request.
+pub fn judge(wanted: &Wanted, candidate: &Candidate) -> Result<(Release, i32), Rejection> {
+    let is_book = wanted.family == FormatFamily::Book;
+    let names = Names {
+        titles: wanted.titles.clone(),
+        creators: wanted.creators.clone(),
+        is_book,
+    };
+    let release = read_as(&candidate.name, &names);
+    // A program is reported as one whatever it is called.
+    let formats = match &release {
+        Some(release) => &release.formats,
+        None => &parse_release(&candidate.name).formats,
+    };
+    if formats.contains(&FileFormat::Executable) {
+        return Err(Rejection::Executable);
+    }
+    let release = release.ok_or(Rejection::WrongTitle)?;
+    let format = readable_format(wanted.family, &release)?;
+    if release.hints.contains(&Hint::Protected) {
+        return Err(Rejection::Protected);
+    }
+    if release.hints.contains(&Hint::Sample) {
+        return Err(Rejection::Sample);
+    }
+    check_language(wanted, &release)?;
+    let unit = match_unit(wanted, &release)?;
+    let proven = match_series(wanted, &release)?;
+    check_size(candidate.bytes, &unit)?;
+
+    let mut score = quality(wanted.family, format, &release);
+    score -= (unit.breadth - 1.0).min(10.0) as i32 * 5;
+    score -= if unit.certain { 0 } else { 40 };
+    score += if proven { 10 } else { 0 };
+    Ok((release, score))
+}
+
+/// The best of the formats a release names that Readwan can open. `Ok(None)` when it names none:
+/// comics are often posted without saying, and the file is checked before it is added.
+fn readable_format(
+    family: FormatFamily,
+    release: &Release,
+) -> Result<Option<FileFormat>, Rejection> {
+    let named = || {
+        release
+            .formats
+            .iter()
+            .copied()
+            .filter(|format| *format != FileFormat::Archive)
+    };
+    let best = named()
+        .filter(|format| format.is_readable())
+        .max_by_key(|format| format_score(family, Some(*format)));
+    if best.is_none() && named().next().is_some() {
+        return Err(Rejection::Unreadable);
+    }
+    Ok(best)
+}
+
+fn check_language(wanted: &Wanted, release: &Release) -> Result<(), Rejection> {
+    let Some(language) = wanted.language.as_deref() else {
+        return Ok(());
+    };
+    let translated = !matches!(language, "ja" | "ko" | "zh");
+    let other = !release.languages.is_empty() && !release.languages.contains(&language);
+    if other || (translated && release.hints.contains(&Hint::Raw)) {
+        return Err(Rejection::WrongLanguage);
+    }
+    Ok(())
+}
+
+struct UnitMatch {
+    kind: UnitKind,
+    /// How many whole units the file holds.
+    units: f64,
+    /// How many units it brings where one was asked for.
+    breadth: f64,
+    /// The name says what its number counts.
+    certain: bool,
+}
+
+/// Whether the release holds everything asked for.
+fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection> {
+    use FormatFamily::*;
+    let span =
+        |kind, numbers: Option<Numbers>| numbers.and_then(|n| Span::new(kind, n.start, n.end));
+    let mut certain = true;
+    let held = match wanted.family {
+        // A single book has no number. One that does is another part of a series, or all of it.
+        Book => {
+            let numbered = release
+                .volume
+                .or(release.chapter)
+                .or(release.issue)
+                .or(release.bare);
+            vec![numbered.map_or(Ok(Span::BOOK), |_| Err(Rejection::WrongUnit))?]
+        }
+        Manga | Webtoon => {
+            // A release that lists chapters holds those, whatever volume they belong to.
+            if let Some(chapters) = span(UnitKind::Chapter, release.chapter) {
+                vec![chapters]
+            } else if let Some(volumes) = release.volume {
+                numbered_volume(wanted, release, volumes)
+            } else {
+                let number = release.issue.or(release.bare).ok_or(Rejection::WrongUnit)?;
+                if release.collection.is_some() {
+                    numbered_volume(wanted, release, number)
+                } else {
+                    // `One Piece 1044` is a chapter and `Berserk 01` could be either.
+                    certain = wanted.family == Webtoon || number.digits >= 3;
+                    let kind = if certain {
+                        UnitKind::Chapter
+                    } else {
+                        wanted.unit.span.kind()
+                    };
+                    span(kind, Some(number)).into_iter().collect()
+                }
+            }
+        }
+        Comic => match release.issue.or(release.bare) {
+            // `TPB 1` is the first collection. `TPB #1-6` and `001` are issues.
+            Some(number)
+                if release.issue.is_none() && release.collection.is_some() && !number.is_run() =>
+            {
+                numbered_volume(wanted, release, number)
+            }
+            Some(number) => span(UnitKind::Issue, Some(number)).into_iter().collect(),
+            None => numbered_volume(wanted, release, release.volume.ok_or(Rejection::WrongUnit)?),
+        },
+    };
+    let whole = satisfied(&wanted.unit.span, &held);
+    let by_contents = !wanted.unit.contents.is_empty()
+        && wanted
+            .unit
+            .contents
+            .iter()
+            .all(|part| satisfied(part, &held));
+    if !whole && !by_contents {
+        return Err(Rejection::WrongUnit);
+    }
+    let first = held.first().ok_or(Rejection::WrongUnit)?;
+    let units = first.whole_units().max(1.0);
+    let asked = if whole {
+        wanted.unit.span.whole_units().max(1.0)
+    } else {
+        units
+    };
+    Ok(UnitMatch {
+        kind: first.kind(),
+        units,
+        breadth: (units - asked + 1.0).max(1.0),
+        certain,
+    })
+}
+
+/// What a release with this volume number holds. The second deluxe edition is not volume 2, so
+/// a numbered collection holds what the catalogue says it does. A run is spelled out in full.
+fn numbered_volume(wanted: &Wanted, release: &Release, numbers: Numbers) -> Vec<Span> {
+    let own = Span::new(UnitKind::Volume, numbers.start, numbers.end);
+    if numbers.is_run() {
+        return own.into_iter().collect();
+    }
+    let known = wanted.collections.iter().find(|known| {
+        // A volume that does not say what it is, is the ordinary kind.
+        let same_kind = match release.collection {
+            Some(kind) => known.kind == kind,
+            None => matches!(
+                known.kind,
+                EditionKind::Volume | EditionKind::Tankobon | EditionKind::Tpb
+            ),
+        };
+        same_kind && known.number == numbers.start
+    });
+    let holds = known
+        .into_iter()
+        .flat_map(|known| known.holds.iter().copied());
+    // Omnibuses are counted on their own. A tankobon or trade paperback is a volume.
+    own.filter(|_| release.collection != Some(EditionKind::Omnibus))
+        .into_iter()
+        .chain(holds)
+        .collect()
+}
+
+/// Whether the release is from this series and not another one of the same name. `Ok(true)` when
+/// something other than the title says so.
+fn match_series(wanted: &Wanted, release: &Release) -> Result<bool, Rejection> {
+    let is_comic = wanted.family == FormatFamily::Comic;
+    let mut proof = release.names_creator;
+    if is_comic {
+        // `Batman v3 001`: beside an issue number, the volume counts the series.
+        let issue = release.issue.or(release.bare);
+        if let (Some(series), Some(volume), Some(_)) = (wanted.series_volume, release.volume, issue)
+        {
+            if f64::from(series) != volume.start {
+                return Err(Rejection::WrongSeries);
+            }
+            proof = true;
+        }
+    }
+    if let Some(first) = wanted.first_year {
+        // Catalogues disagree by a year about when a book came out. Two comic series of one name
+        // can start a year apart.
+        let earliest = if is_comic {
+            first
+        } else {
+            first.saturating_sub(1)
+        };
+        if let Some(year) = release.series_year {
+            if year < earliest || (is_comic && year != first) {
+                return Err(Rejection::WrongYear);
+            }
+            proof |= year == first;
+        }
+        if let Some(year) = release.release_year {
+            let latest = latest_year(wanted, first);
+            if year < earliest || latest.is_some_and(|latest| year > latest) {
+                return Err(Rejection::WrongYear);
+            }
+            proof |= year == first || latest.is_some();
+        }
+    }
+    if wanted.has_namesake && !proof {
+        return Err(Rejection::Ambiguous);
+    }
+    Ok(proof)
+}
+
+/// The last year a comic issue can carry. Issue 1 comes out when the series begins, and later
+/// ones at six a year or faster. This is what keeps `Batman 001 (2016)` out of the 1940 series
+/// while issue 50 of the 2016 one may say 2018. `None` for everything else: books, manga and
+/// collections are printed again for decades.
+fn latest_year(wanted: &Wanted, first: u16) -> Option<u16> {
+    let issue = wanted.unit.span;
+    let is_issue = wanted.family == FormatFamily::Comic && issue.kind() == UnitKind::Issue;
+    is_issue.then(|| first + 1 + (issue.end() / 6.0) as u16)
+}
+
+/// Larger than any honest file of its kind.
+fn check_size(bytes: Option<u64>, unit: &UnitMatch) -> Result<(), Rejection> {
+    let each: u64 = if unit.kind == UnitKind::Volume {
+        4 << 30
+    } else {
+        1 << 30
+    };
+    match bytes {
+        Some(0) => Err(Rejection::Empty),
+        Some(bytes) if bytes as f64 > each as f64 * unit.units => Err(Rejection::TooLarge),
+        _ => Ok(()),
+    }
+}
+
+fn format_score(family: FormatFamily, format: Option<FileFormat>) -> i32 {
+    use FileFormat::*;
+    match (family, format) {
+        (FormatFamily::Book, Some(Epub)) => 100,
+        (FormatFamily::Book, Some(Pdf)) => 40,
+        // Pictures of pages, for a book.
+        (FormatFamily::Book, Some(_)) => -40,
+        (FormatFamily::Book, None) => 10,
+        (_, Some(Cbz)) => 100,
+        (_, Some(Pdf)) => 30,
+        (_, Some(_)) => 10,
+        (_, None) => 60,
+    }
+}
+
+fn quality(family: FormatFamily, format: Option<FileFormat>, release: &Release) -> i32 {
+    let hint = |hint, score| {
+        if release.hints.contains(&hint) {
+            score
+        } else {
+            0
+        }
+    };
+    let mut score = format_score(family, format);
+    if family == FormatFamily::Book {
+        // A scanned PDF is pictures of text, which cannot be resized or searched.
+        let scanned = release.hints.contains(&Hint::Scan) || release.hints.contains(&Hint::Ocr);
+        score -= if scanned { 60 } else { 0 };
+        return score + hint(Hint::Digital, 10);
+    }
+    score += hint(Hint::Digital, 20) + hint(Hint::HighQuality, 10);
+    score += hint(Hint::Scan, -20) + hint(Hint::LowQuality, -40);
+    score += match release.pixels {
+        Some(height) if height >= 1200 => 15,
+        Some(_) => -30,
+        None => 0,
+    };
+    match family {
+        // The web is where webtoons are published.
+        FormatFamily::Webtoon => score + hint(Hint::Strip, 25),
+        // Whole volumes are cleaned up for print. Loose chapters are not.
+        FormatFamily::Manga if release.chapter.is_none() => score + hint(Hint::WebRip, -30) + 15,
+        _ => score + hint(Hint::WebRip, -30),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Rejection::*;
+
+    fn span(kind: UnitKind, start: f64, end: f64) -> Span {
+        Span::new(kind, start, end).unwrap()
+    }
+
+    fn wanted(family: FormatFamily, title: &str, first_year: u16, unit: Span) -> Wanted {
+        Wanted {
+            family,
+            titles: vec![title.into()],
+            creators: vec![],
+            first_year: Some(first_year),
+            series_volume: None,
+            has_namesake: false,
+            unit: Collected {
+                span: unit,
+                contents: vec![],
+            },
+            collections: vec![],
+            language: Some("en".into()),
+        }
+    }
+
+    fn dune() -> Wanted {
+        Wanted {
+            creators: vec!["Frank Herbert".into()],
+            ..wanted(FormatFamily::Book, "Dune", 1965, Span::BOOK)
+        }
+    }
+
+    /// Dark Horse sells it as single volumes and as deluxe editions of three.
+    fn berserk(volume: f64) -> Wanted {
+        let unit = span(UnitKind::Volume, volume, volume);
+        let deluxe = |number: f64| Collection {
+            kind: EditionKind::Omnibus,
+            number,
+            holds: vec![span(UnitKind::Volume, number * 3.0 - 2.0, number * 3.0)],
+        };
+        Wanted {
+            collections: vec![deluxe(1.0), deluxe(2.0)],
+            ..wanted(FormatFamily::Manga, "Berserk", 1989, unit)
+        }
+    }
+
+    fn batman(year: u16, issue: f64) -> Wanted {
+        wanted(
+            FormatFamily::Comic,
+            "Batman",
+            year,
+            span(UnitKind::Issue, issue, issue),
+        )
+    }
+
+    fn candidate(name: &str, bytes: Option<u64>) -> Candidate {
+        Candidate {
+            id: name.into(),
+            name: name.into(),
+            bytes,
+        }
+    }
+
+    fn score(wanted: &Wanted, name: &str) -> Result<i32, Rejection> {
+        judge(wanted, &candidate(name, None)).map(|(_, score)| score)
+    }
+
+    #[test]
+    fn books_prefer_epub_then_text_pdf_then_scans() {
+        let second = Wanted {
+            titles: vec!["Dune Messiah".into()],
+            first_year: Some(1969),
+            ..dune()
+        };
+        assert_eq!(
+            score(&second, "Frank Herbert - Dune 02 - Dune Messiah.epub"),
+            Ok(110)
+        );
+        let bare = Wanted {
+            creators: vec![],
+            first_year: None,
+            ..dune()
+        };
+        assert_eq!(score(&bare, "Dune.epub"), Ok(100));
+        assert_eq!(score(&bare, "Dune.pdf"), Ok(40));
+        assert_eq!(score(&bare, "Dune (scan).pdf"), Ok(-20));
+        assert_eq!(score(&bare, "Dune (OCR).pdf"), Ok(-20));
+        assert_eq!(score(&bare, "Dune (retail).epub"), Ok(110));
+        assert_eq!(score(&bare, "Dune"), Ok(10));
+        assert_eq!(score(&bare, "Dune.cbz"), Ok(-40));
+        assert_eq!(score(&bare, "Dune (pdf) (epub)"), Ok(100));
+        assert_eq!(score(&dune(), "Frank Herbert - Dune.epub"), Ok(110));
+        assert_eq!(score(&dune(), "Dune.epub"), Ok(100));
+        assert_eq!(score(&dune(), "Dune (1965).epub"), Ok(110));
+        assert_eq!(score(&dune(), "Dune (2010).epub"), Ok(100));
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_are_refused() {
+        let refused = |name: &str| score(&dune(), name).unwrap_err();
+        assert_eq!(refused("Dune.epub.exe"), Executable);
+        assert_eq!(refused("Free Books.exe"), Executable);
+        assert_eq!(refused("Dune.mobi"), Unreadable);
+        assert_eq!(refused("Dune (Audiobook)"), Unreadable);
+        assert_eq!(refused("Dune (DRM).epub"), Protected);
+        assert_eq!(refused("Dune (sample).epub"), Sample);
+        assert_eq!(refused("Emma.epub"), WrongTitle);
+        assert_eq!(refused("Dune v02.epub"), WrongUnit);
+        assert_eq!(refused("Dune c02.epub"), WrongUnit);
+        assert_eq!(refused("Dune #2.epub"), WrongUnit);
+        assert_eq!(refused("Dune 1-6.epub"), WrongUnit);
+        assert_eq!(refused("Dune (1950).epub"), WrongYear);
+        // What is in a plain archive is only known once it is here.
+        assert_eq!(score(&dune(), "Dune (2010).zip"), Ok(10));
+        assert_eq!(
+            score(&batman(2016, 1.0), "Batman 001 (2016).cbr"),
+            Err(Unreadable)
+        );
+    }
+
+    #[test]
+    fn sizes_must_be_possible() {
+        const GIB: u64 = 1 << 30;
+        let sized =
+            |wanted: &Wanted, name: &str, bytes| judge(wanted, &candidate(name, Some(bytes))).err();
+        assert_eq!(sized(&dune(), "Dune.epub", 0), Some(Empty));
+        assert_eq!(sized(&dune(), "Dune.epub", 1), None);
+        assert_eq!(sized(&dune(), "Dune.epub", GIB), None);
+        assert_eq!(sized(&dune(), "Dune.epub", GIB + 1), Some(TooLarge));
+        assert_eq!(sized(&berserk(1.0), "Berserk v01.cbz", 4 * GIB), None);
+        assert_eq!(
+            sized(&berserk(1.0), "Berserk v01.cbz", 4 * GIB + 1),
+            Some(TooLarge)
+        );
+        assert_eq!(sized(&berserk(1.0), "Berserk v01-v03.cbz", 12 * GIB), None);
+        assert_eq!(
+            sized(&berserk(1.0), "Berserk v01-v03.cbz", 12 * GIB + 1),
+            Some(TooLarge)
+        );
+        let bonus = Wanted {
+            unit: Collected {
+                span: span(UnitKind::Chapter, 0.5, 0.5),
+                contents: vec![],
+            },
+            ..berserk(1.0)
+        };
+        assert_eq!(sized(&bonus, "Berserk c0.5.cbz", GIB), None);
+    }
+
+    #[test]
+    fn languages_must_match_when_they_are_named() {
+        assert_eq!(score(&dune(), "Dune (German).epub"), Err(WrongLanguage));
+        assert_eq!(score(&dune(), "Dune (EN FR).epub"), Ok(100));
+        assert_eq!(
+            score(&berserk(1.0), "Berserk v01 [raw].cbz"),
+            Err(WrongLanguage)
+        );
+        for original in ["ja", "ko", "zh"] {
+            let original = Wanted {
+                language: Some(original.into()),
+                ..berserk(1.0)
+            };
+            assert_eq!(score(&original, "Berserk v01 [raw].cbz"), Ok(115));
+        }
+        let any = Wanted {
+            language: None,
+            ..dune()
+        };
+        assert_eq!(score(&any, "Dune (German).epub"), Ok(100));
+    }
+
+    #[test]
+    fn manga_prefers_clean_volumes() {
+        let volume = |name: &str| score(&berserk(1.0), name);
+        assert_eq!(volume("Berserk v01 (Digital) (HQ) (1920px).cbz"), Ok(160));
+        assert_eq!(volume("Berserk v01.cbz"), Ok(115));
+        assert_eq!(volume("Berserk v01 (1200px).cbz"), Ok(130));
+        assert_eq!(volume("Berserk v01 (1199px).cbz"), Ok(85));
+        assert_eq!(volume("Berserk v01 (scan).cbz"), Ok(95));
+        assert_eq!(volume("Berserk v01 (webrip) (lq).cbz"), Ok(45));
+        assert_eq!(volume("Berserk v01.pdf"), Ok(45));
+        assert_eq!(volume("Berserk v01.epub"), Ok(25));
+        assert_eq!(volume("Berserk v01"), Ok(75));
+        assert_eq!(volume("Berserk (1989) v01.cbz"), Ok(125));
+        assert_eq!(volume("Berserk (2003) v01.cbz"), Ok(115));
+        assert_eq!(volume("Berserk v01 (1988).cbz"), Ok(115));
+        assert_eq!(volume("Berserk v01 (1987).cbz"), Err(WrongYear));
+        assert_eq!(volume("Berserk (1987) v01.cbz"), Err(WrongYear));
+    }
+
+    #[test]
+    fn an_omnibus_is_measured_by_what_it_holds() {
+        assert_eq!(score(&berserk(2.0), "Berserk v01-v03.cbz"), Ok(105));
+        assert_eq!(score(&berserk(1.0), "Berserk v01-v41.cbz"), Ok(65));
+        assert_eq!(score(&berserk(4.0), "Berserk v01-v03.cbz"), Err(WrongUnit));
+        assert_eq!(
+            score(&berserk(2.0), "Berserk Deluxe Edition 1.cbz"),
+            Ok(105)
+        );
+        assert_eq!(
+            score(&berserk(2.0), "Berserk Deluxe Edition v01.cbz"),
+            Ok(105)
+        );
+        // The second deluxe edition holds 4 to 6 and not volume 2.
+        assert_eq!(
+            score(&berserk(2.0), "Berserk Deluxe Edition v02.cbz"),
+            Err(WrongUnit)
+        );
+        assert_eq!(
+            score(&berserk(5.0), "Berserk Deluxe Edition v02.cbz"),
+            Ok(105)
+        );
+        // Nobody knows what the ninth one holds unless it says so.
+        assert_eq!(
+            score(&berserk(9.0), "Berserk Deluxe Edition v09.cbz"),
+            Err(WrongUnit)
+        );
+        assert_eq!(
+            score(&berserk(9.0), "Berserk Deluxe Edition 3 (v07-v09).cbz"),
+            Ok(105)
+        );
+        assert_eq!(score(&berserk(5.0), "Berserk v02.cbz"), Err(WrongUnit));
+        let three = Wanted {
+            unit: Collected {
+                span: span(UnitKind::Volume, 1.0, 3.0),
+                contents: vec![],
+            },
+            ..berserk(1.0)
+        };
+        assert_eq!(score(&three, "Berserk v01-v03.cbz"), Ok(115));
+        assert_eq!(score(&three, "Berserk v01.cbz"), Err(WrongUnit));
+    }
+
+    #[test]
+    fn chapters_and_volumes_are_not_mixed_up() {
+        let chapter = |n: f64| Wanted {
+            unit: Collected {
+                span: span(UnitKind::Chapter, n, n),
+                contents: vec![],
+            },
+            collections: vec![Collection {
+                kind: EditionKind::Tankobon,
+                number: 1.0,
+                holds: vec![span(UnitKind::Chapter, 1.0, 8.0)],
+            }],
+            ..berserk(1.0)
+        };
+        assert_eq!(score(&chapter(5.0), "Berserk c005 (webrip).cbz"), Ok(70));
+        assert_eq!(score(&chapter(5.0), "Berserk c005.cbz"), Ok(100));
+        assert_eq!(score(&chapter(5.0), "Berserk 005.cbz"), Ok(115));
+        assert_eq!(score(&chapter(5.0), "Berserk 05.cbz"), Ok(75));
+        assert_eq!(score(&chapter(5.0), "Berserk v05.cbz"), Err(WrongUnit));
+        assert_eq!(score(&chapter(5.0), "Berserk v01.cbz"), Ok(115));
+        assert_eq!(score(&chapter(5.0), "Berserk Tankobon v01.cbz"), Ok(115));
+        assert_eq!(
+            score(&chapter(5.0), "Berserk Omnibus v01.cbz"),
+            Err(WrongUnit)
+        );
+        assert_eq!(score(&chapter(10.5), "Berserk c10.5.cbz"), Ok(100));
+        assert_eq!(score(&chapter(10.5), "Berserk c010-011.cbz"), Ok(95));
+        assert_eq!(score(&chapter(10.5), "Berserk c010.cbz"), Err(WrongUnit));
+        assert_eq!(score(&berserk(5.0), "Berserk 05.cbz"), Ok(75));
+        assert_eq!(score(&berserk(5.0), "Berserk #05.cbz"), Ok(75));
+        assert_eq!(score(&berserk(5.0), "Berserk 005.cbz"), Err(WrongUnit));
+        assert_eq!(score(&berserk(5.0), "Berserk.cbz"), Err(WrongUnit));
+        // Chapters of a volume are the volume only when all of them are there.
+        let mut first = berserk(1.0);
+        first.unit.contents = vec![span(UnitKind::Chapter, 1.0, 8.0)];
+        assert_eq!(score(&first, "Berserk v01 c001-008.cbz"), Ok(100));
+        assert_eq!(score(&first, "Berserk v01 c001-003.cbz"), Err(WrongUnit));
+        assert_eq!(
+            score(&berserk(1.0), "Berserk v01 c001-008.cbz"),
+            Err(WrongUnit)
+        );
+    }
+
+    #[test]
+    fn webtoons_count_in_episodes_and_prefer_strips() {
+        let episode = wanted(
+            FormatFamily::Webtoon,
+            "Tower of God",
+            2010,
+            span(UnitKind::Chapter, 12.0, 12.0),
+        );
+        assert_eq!(
+            score(&episode, "Tower of God Ep. 12 (Webtoon).cbz"),
+            Ok(125)
+        );
+        assert_eq!(score(&episode, "Tower of God 12.cbz"), Ok(100));
+        assert_eq!(score(&episode, "Tower of God Ep. 12 (webrip).cbz"), Ok(100));
+        assert_eq!(score(&episode, "Tower of God Ep. 13.cbz"), Err(WrongUnit));
+        assert_eq!(score(&episode, "Tower of God v12.cbz"), Err(WrongUnit));
+    }
+
+    #[test]
+    fn comics_of_one_name_are_told_apart() {
+        let (old, new) = (batman(1940, 1.0), batman(2016, 1.0));
+        assert_eq!(score(&new, "Batman 001 (2016) (webrip).cbz"), Ok(80));
+        assert_eq!(score(&new, "Batman 001 (2016) (Digital).cbz"), Ok(130));
+        assert_eq!(
+            score(&old, "Batman 001 (2016) (Digital).cbz"),
+            Err(WrongYear)
+        );
+        assert_eq!(score(&old, "Batman 001 (1940) (c2c).cbz"), Ok(90));
+        assert_eq!(score(&new, "Batman 001 (1940) (c2c).cbz"), Err(WrongYear));
+        assert_eq!(score(&new, "Batman (2016) 001.cbz"), Ok(110));
+        assert_eq!(score(&new, "Batman (2011) 001.cbz"), Err(WrongYear));
+        assert_eq!(score(&new, "Batman (2017) 001.cbz"), Err(WrongYear));
+        assert_eq!(score(&new, "Batman 001 (2015).cbz"), Err(WrongYear));
+        assert_eq!(score(&new, "Batman 001 (2017).cbz"), Ok(110));
+        assert_eq!(score(&new, "Batman 001 (2018).cbz"), Err(WrongYear));
+        // Issue 50 of a series from 2016 came out in 2018.
+        assert_eq!(score(&batman(2016, 50.0), "Batman 050 (2018).cbz"), Ok(110));
+        assert_eq!(score(&batman(2016, 50.0), "Batman 050 (2025).cbz"), Ok(110));
+        assert_eq!(
+            score(&batman(2016, 50.0), "Batman 050 (2026).cbz"),
+            Err(WrongYear)
+        );
+        assert_eq!(
+            score(&batman(1940, 50.0), "Batman 050 (2018).cbz"),
+            Err(WrongYear)
+        );
+        // No year at all proves nothing. That is only a problem when there are two of them.
+        assert_eq!(score(&new, "Batman 001.cbz"), Ok(100));
+        let namesake = Wanted {
+            has_namesake: true,
+            ..batman(2016, 1.0)
+        };
+        assert_eq!(score(&namesake, "Batman 001.cbz"), Err(Ambiguous));
+        assert_eq!(score(&namesake, "Batman 001 (2016).cbz"), Ok(110));
+        let third = Wanted {
+            series_volume: Some(3),
+            first_year: None,
+            ..namesake
+        };
+        assert_eq!(score(&third, "Batman v3 001.cbz"), Ok(110));
+        assert_eq!(score(&third, "Batman v2 001.cbz"), Err(WrongSeries));
+        assert_eq!(score(&third, "Batman 001.cbz"), Err(Ambiguous));
+    }
+
+    #[test]
+    fn trade_paperbacks_hold_their_issues() {
+        let collection = |kind, to| Collection {
+            kind,
+            number: 1.0,
+            holds: vec![span(UnitKind::Issue, 1.0, to)],
+        };
+        let issue = |n: f64| Wanted {
+            collections: vec![
+                collection(EditionKind::Hardcover, 15.0),
+                collection(EditionKind::Tpb, 6.0),
+            ],
+            ..batman(2016, n)
+        };
+        assert_eq!(
+            score(&issue(6.0), "Batman v01 - I Am Gotham (TPB).cbz"),
+            Ok(100)
+        );
+        assert_eq!(score(&issue(6.0), "Batman TPB 1.cbz"), Ok(100));
+        assert_eq!(score(&issue(6.0), "Batman v01.cbz"), Ok(100));
+        assert_eq!(score(&issue(7.0), "Batman v01.cbz"), Err(WrongUnit));
+        assert_eq!(score(&issue(7.0), "Batman v01 (HC).cbz"), Ok(100));
+        assert_eq!(score(&issue(7.0), "Batman v02 (HC).cbz"), Err(WrongUnit));
+        assert_eq!(score(&issue(2.0), "Batman TPB #1-6.cbz"), Ok(75));
+        assert_eq!(score(&issue(2.0), "Batman TPB 1-6.cbz"), Ok(75));
+        assert_eq!(score(&issue(2.0), "Batman.cbz"), Err(WrongUnit));
+        assert_eq!(score(&issue(1.0), "Batman #1 TPB.cbz"), Ok(100));
+        let all = Wanted {
+            unit: Collected {
+                span: span(UnitKind::Volume, 1.0, 1.0),
+                contents: vec![],
+            },
+            ..issue(1.0)
+        };
+        assert_eq!(score(&all, "Batman v01 (TPB) (2017).cbz"), Ok(100));
+        assert_eq!(score(&all, "Batman v01 (TPB) (2016).cbz"), Ok(110));
+        assert_eq!(score(&all, "Batman v01 (TPB) (2015).cbz"), Err(WrongYear));
+        let namesake = Wanted {
+            has_namesake: true,
+            first_year: Some(1940),
+            ..all
+        };
+        assert_eq!(
+            score(&namesake, "Batman v01 (TPB) (2017).cbz"),
+            Err(Ambiguous)
+        );
+    }
+
+    #[test]
+    fn ranking_does_not_depend_on_the_order_things_arrive_in() {
+        let named = |name: &str, id: &str| Candidate {
+            id: id.into(),
+            name: name.into(),
+            bytes: None,
+        };
+        let mut candidates = vec![
+            named("Dune.pdf", "1"),
+            named("Dune.epub", "3"),
+            named("Dune (Retail).epub", "4"),
+            named("Dune.epub", "2"),
+            named("Emma.epub", "5"),
+            named("DUNE.epub", "6"),
+        ];
+        let ids = |candidates: Vec<Candidate>| {
+            rank(&dune(), candidates)
+                .into_iter()
+                .map(|r| r.candidate.id)
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        for _ in 0..candidates.len() {
+            candidates.rotate_left(1);
+            assert_eq!(ids(candidates.clone()), "46231");
+        }
+        let best = rank(&dune(), candidates).remove(0);
+        assert_eq!((best.score, best.release.title.as_str()), (110, "dune"));
+    }
+
+    #[test]
+    fn refusals_read_as_sentences() {
+        assert_eq!(WrongTitle.to_string(), "it has another title");
+        assert_eq!(serde_json::to_value(WrongTitle).unwrap(), "wrong_title");
+    }
+}

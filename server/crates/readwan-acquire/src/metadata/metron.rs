@@ -1,0 +1,265 @@
+//! Metron: western comics, with the owner's own API token. 20 requests a minute and 5,000 a day.
+//! A series here is one run, so the Batman that began in 1940 and the one from 2016 are two
+//! records with their own years and volume numbers.
+
+use std::time::Duration;
+
+use reqwest::header::{AUTHORIZATION, HeaderMap};
+use serde::Deserialize;
+use url::Url;
+
+use super::{
+    Connection, Credit, EditionRecord, Limit, MAX_PAGES, MetadataError, MetadataProvider, Result,
+    SearchQuery, Secret, WorkDetails, WorkRecord,
+    http::{Api, bearer},
+    numeric_id, text, web_url,
+};
+use crate::{
+    clock::{BoxFuture, Clock},
+    rules::containment::Span,
+    types::{EditionKind, FormatFamily, Provider, UnitKind, WorkStatus},
+};
+
+const PROVIDER: Provider = Provider::Metron;
+const SITE: &str = "https://metron.cloud";
+
+#[derive(Debug)]
+pub struct Metron(Api);
+
+#[derive(Deserialize)]
+struct Page<T> {
+    next: Option<String>,
+    results: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: Option<String>,
+}
+
+/// A row in a list of series. Its name carries the year: "Batman (2016)".
+#[derive(Deserialize)]
+struct Row {
+    id: u64,
+    series: Option<String>,
+    year_began: Option<i64>,
+    volume: Option<i64>,
+    issue_count: Option<u32>,
+    publisher: Option<Named>,
+}
+
+#[derive(Deserialize)]
+struct Source {
+    source: Option<String>,
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Series {
+    id: u64,
+    name: Option<String>,
+    #[serde(default)]
+    alt_names: Vec<String>,
+    language: Option<String>,
+    volume: Option<i64>,
+    series_type: Option<Named>,
+    status: Option<String>,
+    publisher: Option<Named>,
+    year_began: Option<i64>,
+    desc: Option<String>,
+    issue_count: Option<u32>,
+    resource_url: Option<String>,
+    #[serde(default)]
+    attribution: Vec<Source>,
+}
+
+#[derive(Deserialize)]
+struct Issue {
+    id: u64,
+    number: Option<String>,
+    issue: Option<String>,
+    cover_date: Option<String>,
+    store_date: Option<String>,
+    image: Option<String>,
+}
+
+/// What the numbers of a series count. A series of trade paperbacks counts books.
+fn unit_of(series_type: &str) -> (EditionKind, UnitKind) {
+    match series_type {
+        "Trade Paperback" => (EditionKind::Tpb, UnitKind::Volume),
+        "Omnibus" => (EditionKind::Omnibus, UnitKind::Volume),
+        "Hardcover" | "Graphic Novel" => (EditionKind::Hardcover, UnitKind::Volume),
+        _ => (EditionKind::Issue, UnitKind::Issue),
+    }
+}
+
+impl Row {
+    fn record(self) -> Option<WorkRecord> {
+        let name = text(self.series)?;
+        let title = self
+            .year_began
+            .and_then(|year| name.strip_suffix(&format!(" ({year})")))
+            .unwrap_or(&name);
+        Some(WorkRecord {
+            provider: PROVIDER,
+            external_id: self.id.to_string(),
+            family: FormatFamily::Comic,
+            title: title.to_owned(),
+            aliases: vec![],
+            creators: vec![],
+            status: WorkStatus::Unknown,
+            first_year: self.year_began,
+            series_volume: self.volume,
+            latest_unit: self.issue_count.map(f64::from),
+            publisher: self.publisher.and_then(|publisher| text(publisher.name)),
+            cover_url: None,
+            description: None,
+            attribution_url: format!("{SITE}/series/{}/", self.id),
+            credits: vec![],
+        })
+    }
+}
+
+impl Metron {
+    pub fn new(token: &Secret, clock: std::sync::Arc<dyn Clock>) -> Result<Self> {
+        let base = Url::parse("https://metron.cloud/api").expect("a constant address");
+        Self::at(Connection { base, clock }, token)
+    }
+
+    pub fn at(connection: Connection, token: &Secret) -> Result<Self> {
+        let headers = HeaderMap::from_iter([(AUTHORIZATION, bearer(PROVIDER, token)?)]);
+        let limits = [
+            Limit {
+                requests: 20,
+                window: Duration::from_secs(60),
+                burst: 8,
+            },
+            Limit {
+                requests: 5_000,
+                window: Duration::from_secs(24 * 60 * 60),
+                burst: 1_000,
+            },
+        ];
+        Api::new(PROVIDER, connection, headers, &limits, &[]).map(Self)
+    }
+
+    async fn find(&self, query: &SearchQuery) -> Result<Vec<WorkRecord>> {
+        // An empty last segment gives the closing slash the service insists on.
+        let mut request = self.0.get(&["series", ""])?.query(&[("q", &query.text)]);
+        if let Some(year) = query.year {
+            request = request.query(&[("year_began", year)]);
+        }
+        let page: Page<Row> = self.0.json("series", request).await?;
+        Ok(page
+            .results
+            .into_iter()
+            .filter_map(Row::record)
+            .take(query.limit as usize)
+            .collect())
+    }
+
+    async fn details(&self, id: &str) -> Result<WorkDetails> {
+        let id = numeric_id(PROVIDER, id)?.to_string();
+        let series: Series = self
+            .0
+            .json("series", self.0.get(&["series", &id, ""])?)
+            .await?;
+        let (kind, unit) = unit_of(
+            series
+                .series_type
+                .as_ref()
+                .and_then(|kind| kind.name.as_deref())
+                .unwrap_or_default(),
+        );
+        let publisher = series.publisher.and_then(|publisher| text(publisher.name));
+
+        let mut issues: Vec<Issue> = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let request = self
+                .0
+                .get(&["series", &id, "issue_list", ""])?
+                .query(&[("page", page)]);
+            let answer: Page<Issue> = self.0.json("series", request).await?;
+            issues.extend(answer.results);
+            if answer.next.is_none() {
+                break;
+            }
+        }
+        let cover_url = issues.iter().find_map(|issue| web_url(issue.image.clone()));
+        let editions: Vec<_> = issues
+            .into_iter()
+            // Numbers like "1.MU" have no place in an order.
+            .filter_map(|issue| {
+                Some(EditionRecord {
+                    kind,
+                    span: Span::one(unit, issue.number?.parse().ok()?)?,
+                    title: text(issue.issue),
+                    isbn: None,
+                    language: text(series.language.clone()),
+                    publisher: publisher.clone(),
+                    release_date: text(issue.store_date).or(text(issue.cover_date)),
+                    attribution_url: format!("{SITE}/issue/{}/", issue.id),
+                })
+            })
+            .collect();
+        let highest = editions
+            .iter()
+            .map(|edition| edition.span.end())
+            .reduce(f64::max);
+        let counted = series.issue_count.map(f64::from);
+        let page = format!("{SITE}/series/{}/", series.id);
+        let work = WorkRecord {
+            provider: PROVIDER,
+            external_id: id,
+            family: FormatFamily::Comic,
+            title: text(series.name).ok_or(MetadataError::Malformed(PROVIDER))?,
+            aliases: series.alt_names,
+            creators: vec![],
+            status: match series.status.as_deref() {
+                Some("Ongoing") => WorkStatus::Ongoing,
+                Some("Completed" | "Cancelled") => WorkStatus::Completed,
+                Some("Hiatus") => WorkStatus::Hiatus,
+                _ => WorkStatus::Unknown,
+            },
+            first_year: series.year_began,
+            series_volume: series.volume,
+            // The count is the better guess for a series longer than the pages that were read.
+            latest_unit: highest.into_iter().chain(counted).reduce(f64::max),
+            publisher,
+            cover_url,
+            description: text(series.desc),
+            attribution_url: web_url(series.resource_url)
+                .filter(|url| url.starts_with(SITE))
+                .unwrap_or(page),
+            credits: series
+                .attribution
+                .into_iter()
+                .filter_map(|source| {
+                    Some(Credit {
+                        name: text(source.source)?,
+                        url: web_url(source.url)?,
+                    })
+                })
+                .collect(),
+        };
+        Ok(WorkDetails { work, editions })
+    }
+}
+
+impl MetadataProvider for Metron {
+    fn provider(&self) -> Provider {
+        PROVIDER
+    }
+
+    fn families(&self) -> &'static [FormatFamily] {
+        &[FormatFamily::Comic]
+    }
+
+    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
+        Box::pin(self.find(query))
+    }
+
+    fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {
+        Box::pin(self.details(external_id))
+    }
+}

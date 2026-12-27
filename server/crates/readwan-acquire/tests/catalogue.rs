@@ -1,0 +1,443 @@
+//! What is kept, what is thrown away, and what survives it.
+
+mod common;
+
+use common::{DAY, ManualClock, store};
+use readwan_acquire::{
+    Clock, Error,
+    db::{FollowSettings, NewEdition, NewRef, NewWork},
+    rules::containment::Span,
+    state::{Admission, Move, NewIntent},
+    types::*,
+};
+use tempfile::TempDir;
+
+fn record(provider: Provider, id: &str, days: u64) -> NewRef {
+    NewRef {
+        provider,
+        external_id: id.into(),
+        attribution_url: format!("https://example.org/{id}"),
+        payload_json: "{}".into(),
+        has_editions: true,
+        ttl: std::time::Duration::from_secs(days * 24 * 60 * 60),
+    }
+}
+
+fn berserk() -> NewWork {
+    NewWork {
+        creators: vec!["Kentaro Miura".into()],
+        first_year: Some(1989),
+        cover_url: Some("https://example.org/cover.jpg".into()),
+        description: Some("Guts.".into()),
+        ..NewWork::new(FormatFamily::Manga, "Berserk")
+    }
+}
+
+fn volume(number: f64) -> Span {
+    Span::one(UnitKind::Volume, number).unwrap()
+}
+
+#[tokio::test]
+async fn emptying_the_cache_keeps_follows_owned_editions_and_requests() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let provider = Provider::MangaUpdates;
+    store
+        .cache_refs(&[
+            record(provider, "1", 7),
+            record(Provider::ComicVine, "9", 30),
+        ])
+        .await
+        .unwrap();
+    let work = store
+        .link_work(provider, "1", &berserk(), &[])
+        .await
+        .unwrap();
+    assert_eq!(work.details_provider, Some(provider));
+    assert_eq!(work.default_direction, Direction::Rtl);
+    let deluxe = NewEdition::new(
+        EditionKind::Omnibus,
+        Span::new(UnitKind::Volume, 1.0, 3.0).unwrap(),
+    )
+    .owned_as("lib-1");
+    store.add_edition(&work.id, &deluxe).await.unwrap();
+    let follow = store
+        .follow(&work.id, Some("ada"), &FollowSettings::default())
+        .await
+        .unwrap();
+    let ask = NewIntent {
+        work_id: &work.id,
+        account_id: "ada",
+        follow_id: Some(&follow.id),
+        span: volume(4.0),
+        approved: true,
+        cap: None,
+    };
+    let Admission::Created(intent) = store.request(&ask).await.unwrap() else {
+        panic!("not created")
+    };
+
+    // The first time by age and the second by provider.
+    for by_age in [true, false] {
+        let gone = if by_age {
+            clock.advance(8 * DAY);
+            store.purge_expired_refs().await.unwrap()
+        } else {
+            store.cache_refs(&[record(provider, "1", 7)]).await.unwrap();
+            let again = store
+                .link_work(provider, "1", &berserk(), &[])
+                .await
+                .unwrap();
+            assert_eq!(again.id, work.id, "the record finds its work again");
+            assert_eq!(again.description.as_deref(), Some("Guts."));
+            store.purge_provider_cache(provider).await.unwrap()
+        };
+        assert_eq!(gone, 1);
+        let left = store.work(&work.id).await.unwrap().unwrap();
+        // Nothing of the provider's is shown once the link to it is gone.
+        assert_eq!(
+            (left.cover_url, left.description, left.details_provider),
+            (None, None, None)
+        );
+        assert_eq!(left.canonical_title, "Berserk");
+        assert_eq!(store.refs_of(&work.id).await.unwrap(), []);
+        assert_eq!(
+            store.follows_of(&work.id).await.unwrap(),
+            std::slice::from_ref(&follow)
+        );
+        assert_eq!(store.intent(&intent.id).await.unwrap(), intent);
+        let editions = store.editions(&work.id).await.unwrap();
+        assert_eq!(editions.len(), 1);
+        assert_eq!(
+            editions[0].owned_library_edition_id.as_deref(),
+            Some("lib-1")
+        );
+    }
+    assert!(
+        store
+            .cached_ref(Provider::ComicVine, "9")
+            .await
+            .unwrap()
+            .is_some(),
+        "other providers are left alone"
+    );
+}
+
+#[tokio::test]
+async fn a_cover_someone_else_gave_is_not_cleared() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let own = store.add_work(&berserk()).await.unwrap();
+    store
+        .cache_refs(&[record(Provider::MangaUpdates, "1", 7)])
+        .await
+        .unwrap();
+    store
+        .purge_provider_cache(Provider::MangaUpdates)
+        .await
+        .unwrap();
+    assert_eq!(store.work(&own.id).await.unwrap().unwrap(), own);
+}
+
+#[tokio::test]
+async fn records_expire_and_a_search_does_not_replace_a_full_one() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let provider = Provider::Hardcover;
+    let full = NewRef {
+        payload_json: "\"full\"".into(),
+        ..record(provider, "1", 2)
+    };
+    let brief = NewRef {
+        payload_json: "\"brief\"".into(),
+        has_editions: false,
+        ..record(provider, "1", 1)
+    };
+    let kept = async || {
+        store
+            .cached_ref(provider, "1")
+            .await
+            .unwrap()
+            .map(|r| r.payload_json)
+    };
+    store
+        .cache_refs(std::slice::from_ref(&brief))
+        .await
+        .unwrap();
+    assert_eq!(kept().await.as_deref(), Some("\"brief\""));
+    store.cache_refs(std::slice::from_ref(&full)).await.unwrap();
+    store
+        .cache_refs(std::slice::from_ref(&brief))
+        .await
+        .unwrap();
+    assert_eq!(kept().await.as_deref(), Some("\"full\""));
+    clock.advance(2 * DAY - 1);
+    assert_eq!(kept().await.as_deref(), Some("\"full\""));
+    clock.advance(1);
+    assert_eq!(kept().await, None);
+    store.cache_refs(&[brief]).await.unwrap();
+    assert_eq!(kept().await.as_deref(), Some("\"brief\""));
+}
+
+#[tokio::test]
+async fn namesakes_stay_apart_and_two_providers_meet_in_one_work() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let run = |year| NewWork {
+        first_year: Some(year),
+        ..NewWork::new(FormatFamily::Comic, "The Amazing Spider-Man")
+    };
+    let refs = [
+        record(Provider::Metron, "1", 7),
+        record(Provider::Metron, "2", 7),
+        record(Provider::ComicVine, "70", 7),
+    ];
+    store.cache_refs(&refs).await.unwrap();
+    let old = store
+        .link_work(Provider::Metron, "1", &run(1963), &[])
+        .await
+        .unwrap();
+    let new = store
+        .link_work(Provider::Metron, "2", &run(2018), &[])
+        .await
+        .unwrap();
+    let same = store
+        .link_work(Provider::ComicVine, "70", &run(2018), &[])
+        .await
+        .unwrap();
+    assert_ne!(old.id, new.id);
+    assert_eq!(same.id, new.id);
+    assert_eq!(store.refs_of(&new.id).await.unwrap().len(), 2);
+    assert_eq!(old.sort_title, "amazing spider man");
+    let issue = Span::one(UnitKind::Issue, 1.0).unwrap();
+    assert!(
+        store
+            .wanted(&new.id, issue, None)
+            .await
+            .unwrap()
+            .has_namesake
+    );
+    let alone = store
+        .add_work(&NewWork::new(FormatFamily::Comic, "Saga"))
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .wanted(&alone.id, issue, None)
+            .await
+            .unwrap()
+            .has_namesake
+    );
+}
+
+#[tokio::test]
+async fn a_work_is_not_made_without_the_record_to_credit() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let made = store
+        .link_work(Provider::MangaUpdates, "404", &berserk(), &[])
+        .await;
+    assert!(matches!(made, Err(Error::NotFound("provider record"))));
+    // Nothing of the failed attempt is left.
+    store
+        .cache_refs(&[record(Provider::MangaUpdates, "1", 7)])
+        .await
+        .unwrap();
+    let work = store
+        .link_work(Provider::MangaUpdates, "1", &berserk(), &[])
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .wanted(&work.id, volume(1.0), None)
+            .await
+            .unwrap()
+            .has_namesake
+    );
+}
+
+#[tokio::test]
+async fn known_editions_are_replaced_and_owned_ones_kept() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    store
+        .cache_refs(&[record(Provider::MangaUpdates, "1", 7)])
+        .await
+        .unwrap();
+    let tankobon = |n| NewEdition::new(EditionKind::Tankobon, volume(n));
+    let link = async |editions: &[NewEdition]| {
+        store
+            .link_work(Provider::MangaUpdates, "1", &berserk(), editions)
+            .await
+            .unwrap()
+            .id
+    };
+    let id = link(&[tankobon(1.0), tankobon(2.0)]).await;
+    store
+        .add_edition(&id, &tankobon(1.0).owned_as("lib-1"))
+        .await
+        .unwrap();
+    link(&[tankobon(3.0)]).await;
+    let kept: Vec<_> = store
+        .editions(&id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.holds.span.start())
+        .collect();
+    assert_eq!(kept, [1.0, 3.0]);
+    link(&[]).await;
+    assert_eq!(
+        store.editions(&id).await.unwrap().len(),
+        2,
+        "a provider with no list does not empty it"
+    );
+    assert_eq!(store.held(&id).await.unwrap(), [volume(1.0)]);
+    assert_eq!(store.disown("lib-1").await.unwrap(), 1);
+    assert_eq!(store.held(&id).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn what_is_wanted_knows_its_collections() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let work = store.add_work(&berserk()).await.unwrap();
+    let chapters = Span::new(UnitKind::Chapter, 1.0, 8.0).unwrap();
+    let first = NewEdition::new(EditionKind::Tankobon, volume(1.0)).holding(vec![chapters]);
+    store.add_edition(&work.id, &first).await.unwrap();
+    let three = Span::new(UnitKind::Volume, 4.0, 6.0).unwrap();
+    let deluxe = NewEdition {
+        collection_number: Some(2.0),
+        ..NewEdition::new(EditionKind::Omnibus, three)
+    };
+    store.add_edition(&work.id, &deluxe).await.unwrap();
+    let wanted = store
+        .wanted(&work.id, volume(1.0), Some("en"))
+        .await
+        .unwrap();
+    assert_eq!(wanted.unit.contents, [chapters]);
+    assert_eq!(wanted.titles, ["Berserk"]);
+    assert_eq!(
+        (wanted.first_year, wanted.language.as_deref()),
+        (Some(1989), Some("en"))
+    );
+    let known: Vec<_> = wanted
+        .collections
+        .iter()
+        .map(|c| (c.kind, c.number, c.holds.clone()))
+        .collect();
+    assert_eq!(
+        known,
+        [
+            (EditionKind::Tankobon, 1.0, vec![chapters]),
+            (EditionKind::Omnibus, 2.0, vec![three])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn following_twice_changes_the_one_follow() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let new = NewWork {
+        latest_unit: Some(41.0),
+        ..berserk()
+    };
+    let work = store.add_work(&new).await.unwrap();
+    let first = store
+        .follow(&work.id, None, &FollowSettings::default())
+        .await
+        .unwrap();
+    assert_eq!(first.began_after, Some(41.0));
+    let all = FollowSettings {
+        policy: FollowPolicy::AllReleased,
+        paused: true,
+        ..FollowSettings::default()
+    };
+    let second = store.follow(&work.id, None, &all).await.unwrap();
+    assert_eq!(
+        (&second.id, second.policy, second.paused),
+        (&first.id, FollowPolicy::AllReleased, true)
+    );
+    store.follow(&work.id, Some("ada"), &all).await.unwrap();
+    assert_eq!(store.follows_of(&work.id).await.unwrap().len(), 2);
+    store.unfollow(&first.id).await.unwrap();
+    assert!(matches!(
+        store.unfollow(&first.id).await,
+        Err(Error::NotFound("follow"))
+    ));
+    assert!(matches!(
+        store.follow("nothing", None, &all).await,
+        Err(Error::NotFound("work"))
+    ));
+}
+
+#[tokio::test]
+async fn unfollowing_keeps_the_requests_it_made() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let store = store(folder.path(), &clock).await;
+    let work = store.add_work(&berserk()).await.unwrap();
+    let follow = store
+        .follow(&work.id, None, &FollowSettings::default())
+        .await
+        .unwrap();
+    let ask = NewIntent {
+        work_id: &work.id,
+        account_id: "owner",
+        follow_id: Some(&follow.id),
+        span: volume(1.0),
+        approved: true,
+        cap: None,
+    };
+    let Admission::Created(intent) = store.request(&ask).await.unwrap() else {
+        panic!("not created")
+    };
+    store.unfollow(&follow.id).await.unwrap();
+    let left = store.intent(&intent.id).await.unwrap();
+    assert_eq!((left.follow_id, left.state), (None, State::Approved));
+    store
+        .transition(&intent.id, left.generation, &Move::to(State::Cancelled))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_database_from_a_newer_version_is_refused() {
+    let (folder, clock) = (TempDir::new().unwrap(), ManualClock::new());
+    let path = folder.path().join("acquire.db");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .foreign_keys(true);
+    drop(store(folder.path(), &clock).await);
+    drop(store(folder.path(), &clock).await);
+    let pool = sqlx::SqlitePool::connect_with(options.clone())
+        .await
+        .unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "wal");
+    sqlx::query("INSERT INTO acquire_migrations VALUES (99, 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let opened = readwan_acquire::Store::open(&path, clock.clone())
+        .await
+        .err();
+    assert!(matches!(
+        opened,
+        Some(Error::NewerSchema {
+            found: 99,
+            known: 1
+        })
+    ));
+    let loose = sqlx::SqlitePool::connect_with(options.foreign_keys(false))
+        .await
+        .unwrap();
+    let opened = readwan_acquire::Store::on_pool(loose, clock.clone())
+        .await
+        .err();
+    assert!(matches!(opened, Some(Error::ForeignKeysOff)));
+    assert!(clock.now() > 0);
+}

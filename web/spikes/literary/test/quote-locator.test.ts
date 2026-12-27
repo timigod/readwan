@@ -41,6 +41,12 @@ test('distance decides when the surroundings are equally good', () => {
   assert.equal(locateQuote(text, { ...anchor, normalizedTextOffset: (first + last) / 2 })?.start, first);
 });
 
+test('a nearer quotation with the wrong surroundings does not win', () => {
+  const text = 'abcdefgh NAME ijklmnop and then ........ NAME ........';
+  const anchor = { exactQuote: 'NAME', prefix: 'abcdefgh ', suffix: ' ijklmnop', normalizedTextOffset: text.lastIndexOf('NAME') };
+  assert.equal(locateQuote(text, anchor)?.start, text.indexOf('NAME'));
+});
+
 test('context is counted outwards from the quotation on both sides', () => {
   // four characters agree on each side, which is just enough together
   const anchor = { exactQuote: 'NAME', prefix: 'xxxx1234', suffix: '5678yyyy', normalizedTextOffset: 0 };

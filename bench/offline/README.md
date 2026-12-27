@@ -7,6 +7,8 @@ node spike2-offline.mjs --only faults --seed 369 --browser webkit   # tell one s
 node --import tsx bench/gate.mjs --report bench/reports/spike2.json # from the repository root
 ```
 
+Suites can be run one at a time with `--only`. The report keeps earlier results as long as the app, the books and the checks have not changed at all, and says when each suite ran.
+
 Browsers come from Playwright 1.63.0 (`npx playwright install chromium webkit`).
 
 | Suite | What it proves |

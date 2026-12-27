@@ -5,13 +5,14 @@
 //   node spike2-offline.mjs [--only faults,dark] [--browser webkit] [--seeds 1000]
 //                           [--seed 369] [--processes 4] [--quiet-wait 120]
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildFixtures } from './fixtures.mjs';
 import { BROWSERS } from './harness.mjs';
-import { readPressure, waitForQuiet } from './quiet.mjs';
+import { waitForQuiet } from './quiet.mjs';
 import { runDark } from './suite-dark.mjs';
 import { runFaultControls, runFaults } from './suite-faults.mjs';
 import { runOffline } from './suite-offline.mjs';
@@ -50,7 +51,21 @@ if (!options['skip-build']) {
   if (built.status !== 0) process.exit(1);
 }
 const fixtures = await buildFixtures();
-const detail = {};
+
+// Suites can be run one at a time. Results are kept from an earlier run only if the
+// app, the books and the checks are the same to the byte.
+const reports = path.join(root, 'bench/reports');
+const detailFile = path.join(reports, 'spike2-detail.json');
+const fingerprint = createHash('sha256');
+for (const folder of [path.join(root, 'web/spikes/literary/dist'), path.join(root, 'web/spikes/literary/dist/assets'), here]) {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    if (entry.isFile()) fingerprint.update(entry.name).update(fs.readFileSync(path.join(folder, entry.name)));
+  }
+}
+for (const { record } of fixtures.library) fingerprint.update(record.sha256);
+const build = fingerprint.digest('hex');
+const earlier = fs.existsSync(detailFile) ? JSON.parse(fs.readFileSync(detailFile, 'utf8')) : null;
+const detail = earlier?.build === build ? earlier.suites : {};
 
 async function run(suite, browser, start) {
   if (!only.includes(suite)) return;
@@ -62,7 +77,7 @@ async function run(suite, browser, start) {
     result = { checks: [{ name: 'suite finished', passed: false, detail: error.stack }], totals: {} };
   }
   const failed = result.checks.filter((check) => !check.passed);
-  (detail[suite] ??= {})[browser] = { seconds: Math.round((performance.now() - started) / 1000), ...result };
+  (detail[suite] ??= {})[browser] = { finishedAt: new Date().toISOString(), seconds: Math.round((performance.now() - started) / 1000), ...result };
   console.log(`${failed.length ? 'FAIL' : 'ok  '} ${suite.padEnd(9)} ${browser.padEnd(9)} ${result.checks.length - failed.length}/${result.checks.length} checks  ${JSON.stringify(result.totals)}`);
   for (const { name, detail: why } of failed) console.log(`     - ${name}: ${why}`);
 }
@@ -100,7 +115,7 @@ if (only.includes('timing')) {
 
 // --- Report -----------------------------------------------------------------
 
-/** The worst browser decides. A suite that did not run reports nothing. */
+/** The worst browser decides. A suite that never ran reports nothing. */
 const worst = (suite, pick) => {
   const values = Object.values(detail[suite] ?? {}).map(({ totals }) => pick(totals));
   return values.length ? Math.max(...values.map((value) => (Number.isFinite(value) ? value : NaN))) : undefined;
@@ -117,11 +132,10 @@ const metrics = {
   'offline.divergentReplicas': worst('faults', (t) => t.violations.divergentReplicas),
   'offline.crossAccountExposure': worst('faults', (t) => t.violations.crossAccountExposure),
 };
-const reports = path.join(root, 'bench/reports');
 fs.mkdirSync(reports, { recursive: true });
 fs.writeFileSync(path.join(reports, 'spike2.json'), `${JSON.stringify(metrics, null, 2)}\n`);
-fs.writeFileSync(path.join(reports, 'spike2-detail.json'), `${JSON.stringify({
-  finishedAt: new Date().toISOString(), node: process.version, cpuPressure: readPressure(), seeds: seeds.length, metrics, suites: detail,
+fs.writeFileSync(detailFile, `${JSON.stringify({
+  build, finishedAt: new Date().toISOString(), node: process.version, metrics, suites: detail,
 }, null, 2)}\n`);
 console.log(JSON.stringify(metrics, null, 2));
 

@@ -47,6 +47,7 @@ test('escapes, comments and quotes cannot hide an address', async () => {
 
 test('a comment is not CSS, and a string that looks like a comment is not a comment', async () => {
   assert.equal((await rewrite('a { color: red /* url(x.png) */ }')).result, 'a { color: red   }');
+  assert.deepEqual(await rewrite('/* one */a { color: red }/* url(two.png) */'), { asked: [], result: ' a { color: red } ' });
   assert.equal((await rewrite('a { color: red } /* never closed url(x.png)')).result, 'a { color: red }  ');
   assert.equal((await rewrite('a::before { content: "/* kept */" }')).result, 'a::before { content: "/* kept */" }');
   assert.equal((await rewrite(`a::before { content: '/* it\\'s kept */' }`)).result, `a::before { content: '/* it\\'s kept */' }`);

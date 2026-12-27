@@ -16,7 +16,7 @@ export const parseViewport = str => {
     // NOTE: technically, only the comma is valid
     const { width, height } = Object.fromEntries(str
         .replace(/\s*=\s*/g, '=')
-        .split(/[,;\s]+/)
+        .split(/[,;\s]/)
         .map(x => x.toLowerCase().split('=')))
     return toDimensions(width, height)
 }

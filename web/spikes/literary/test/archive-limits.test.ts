@@ -25,9 +25,10 @@ test('one file that is too large', () => {
 });
 
 test('a file that expands absurdly', () => {
-  const size = RATIO_CHECK_BYTES + MAX_RATIO;
-  assert.equal(findArchiveProblem([file('a', size, Math.ceil(size / MAX_RATIO))]), null);
-  assert.equal(findArchiveProblem([file('a', size, Math.floor(size / MAX_RATIO) - 1)]), 'The book expands to a suspicious size');
+  assert.equal(RATIO_CHECK_BYTES, 8_388_608);
+  const compressed = 50_000;
+  assert.equal(findArchiveProblem([file('a', compressed * MAX_RATIO, compressed)]), null);
+  assert.equal(findArchiveProblem([file('a', compressed * MAX_RATIO + 1, compressed)]), 'The book expands to a suspicious size');
   assert.equal(findArchiveProblem([file('a', RATIO_CHECK_BYTES, 1)]), null);
 });
 

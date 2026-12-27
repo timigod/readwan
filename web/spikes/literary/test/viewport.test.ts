@@ -37,6 +37,8 @@ test("a page's own size comes before the book's, and the book's before a picture
   assert.deepEqual(getViewport(page({ image }), { width: '7', height: 8 }), { width: 7, height: 8 });
   assert.deepEqual(getViewport(page({ image }), undefined), { width: 30, height: 40 });
   assert.deepEqual(getViewport(page({ image }), 'nonsense'), { width: 30, height: 40 });
+  assert.deepEqual(getViewport(page({ image }), { width: Infinity, height: 8 }), { width: 30, height: 40 });
+  assert.deepEqual(getViewport(page({ image }), { width: 7, height: Infinity }), { width: 30, height: 40 });
 });
 
 test('a page that says nothing gets a tall default', () => {

@@ -37,7 +37,12 @@ const timeTurns = (renderer, count, isBoundary) => renderer.evaluate(async ([cou
   for (let i = 0; i < count; i += 1) {
     const { index } = pages.getContents()[0];
     if (isBoundary) await pages.goTo({ index, anchor: 1 });
-    else if (pages.page >= pages.pages - 2) await pages.goTo({ index: index + 1, anchor: 0 });
+    else {
+      // past the ends of chapters, and past chapters of a single page
+      for (let next = index + 1; pages.page >= pages.pages - 2; next += 1) {
+        await pages.goTo({ index: next % view.book.sections.length, anchor: 0 });
+      }
+    }
     await whenPreloaded();
     await frame();
     const from = { index: pages.getContents()[0].index, page: pages.page };
@@ -54,6 +59,19 @@ const timeTurns = (renderer, count, isBoundary) => renderer.evaluate(async ([cou
   return times;
 }, [count, isBoundary]);
 
+/** Two frames with nothing to do: what this computer adds to every number here. */
+const timeIdle = (renderer) => renderer.evaluate(async (count) => {
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  const times = [];
+  for (let i = 0; i < count; i += 1) {
+    const started = performance.now();
+    await frame();
+    await frame();
+    times.push(performance.now() - started);
+  }
+  return times;
+}, TURNS);
+
 export async function runTiming(name, { library }) {
   const checks = new Checks('timing', name);
   let servers = await startServers({ library });
@@ -65,6 +83,8 @@ export async function runTiming(name, { library }) {
     for (const id of ['night', 'notes']) await downloadBook(page, id);
     await openBook(page, 'notes');
     await renderer.evaluate(() => globalThis.readwanRenderer.current.view.goToFraction(0.43));
+    await renderer.evaluate(() => globalThis.readwanRenderer.whenPreloaded());
+    totals.idleFramePair = summarize(await timeIdle(renderer));
     totals.pageTurn = summarize(await timeTurns(renderer, TURNS, false));
     await page.evaluate(() => globalThis.readwan.closeBook());
     await openBook(page, 'night');

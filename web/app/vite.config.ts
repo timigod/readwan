@@ -34,6 +34,15 @@ const edits: Record<string, (code: string, file: string) => string> = {
         'if (e.repeat)',
         'if (e.repeat || e.defaultPrevented || (e.target instanceof Element && e.target.closest("input,button,textarea,select")))',
       ],
+      // Turning the device over keeps the panel being read, not only its page.
+      [
+        "v.includes(anchorPage)),\n      'first',",
+        "v.includes(anchorPage)),\n      this.#panel ?? 'first',",
+      ],
+      [
+        "(at === 'first' ? 0 : panels.length - 1)",
+        "(typeof at === 'number' ? at : at === 'first' ? 0 : panels.length - 1)",
+      ],
     ]),
   // WebKit rejects even the fork's synthetic probe event in a scriptless
   // frame. Use its documented WebKit listener mode with the publication CSP.

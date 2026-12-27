@@ -23,6 +23,45 @@ export function notice(message = 'That did not work.') {
   document.body.append(box);
   setTimeout(() => box.remove(), 4200);
 }
+/** A native list of choices, drawn like the rest of the page. */
+export const chooser = (options: string[][], value: string, name: string, id = '') =>
+  `<span class="choose"><select ${id && `id="${id}"`} aria-label="${name}">${options.map(([key, text]) => `<option value="${key}" ${key === value ? 'selected' : ''}>${text}</option>`).join('')}</select>${icon('down')}</span>`;
+export function sheetDialog(title: string, html: string, closed = () => {}) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'sheet';
+  dialog.ariaLabel = title;
+  dialog.innerHTML = `<header><h2 class="heading">${esc(title)}</h2><button type="button" class="icon-button" aria-label="Close">${icon('close')}</button></header>${html}`;
+  $('header button', dialog).onclick = () => dialog.close();
+  // The dim page around it closes it too.
+  dialog.onclick = (e) => {
+    if (e.target === dialog) dialog.close();
+  };
+  dialog.onclose = () => {
+    dialog.remove();
+    closed();
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+/** Asks before something that cannot be taken back. Closing it any other way means no. */
+export function confirmed(title: string, words: string, yes: string) {
+  return new Promise<boolean>((resolve) => {
+    let sure = false;
+    const dialog = sheetDialog(
+      title,
+      `<p>${esc(words)}</p><div class="choices"><button type="button" class="button">${esc(yes)}</button><button type="button" class="button line">Cancel</button></div>`,
+      () => resolve(sure),
+    );
+    const [go, stay] = dialog.querySelectorAll<HTMLButtonElement>('.choices button');
+    go.onclick = () => {
+      sure = true;
+      dialog.close();
+    };
+    stay.onclick = () => dialog.close();
+    stay.focus();
+  });
+}
 export const theme = () => document.documentElement.dataset.theme as ReaderTheme;
 export function paint(name: string) {
   document.documentElement.dataset.theme = name;

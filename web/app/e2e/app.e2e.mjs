@@ -215,7 +215,7 @@ async function run(browser, viewport, url, friends) {
     await click('Sign in');
     await wait('.shelf');
     await check(p);
-    await click('Devices');
+    await click('Account');
     await wait('#devices .setting');
     await check(p);
     assert.equal(await p.locator('[data-key=friends]').count(), 0);
@@ -234,7 +234,7 @@ async function run(browser, viewport, url, friends) {
       await check(p);
       await p.locator('[data-key=back]').click();
     }
-    await click('Connect another device');
+    await click('Connect an e-reader or app');
     await click('Other apps');
     await check(p);
     assert.equal(await p.locator('.steps [data-app-label]').count(), 1);
@@ -338,6 +338,14 @@ async function run(browser, viewport, url, friends) {
     await back();
     console.log(name, 'comic');
     await open(books[2]);
+    // A phone shows a panel at a time by itself. One press brings back the whole page.
+    const small = viewport.width === 390;
+    await wait(`#stage[data-guided=${small}]`);
+    if (small) {
+      await click('Show full page');
+      await wait('#stage[data-guided=false]');
+      await p.evaluate(() => document.activeElement.blur());
+    }
     await p.keyboard.press('ArrowRight');
     await wait('#stage[data-page="1"]');
     await back();

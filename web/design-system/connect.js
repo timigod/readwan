@@ -1,6 +1,6 @@
 // Read on another device. ?device=kindle|kobo|apple-books|app|computer opens a guide.
 startTheme()
-drawNav('devices')
+drawNav('account')
 
 const copy = (label, value) => `<div class="copy"><span><small>${label}</small><b>${value.replace(/([@/])(?=[a-z])/g, '$1<wbr>')}</b></span><button class="button line small" data-copy="${value}" aria-label="Copy ${label.toLowerCase()}">Copy</button></div>`
 const note = text => `<p class="quiet">${text}</p>`
@@ -38,7 +38,7 @@ view.classList.toggle('picked', Boolean(picked))
 view.innerHTML = `<header class="masthead"><a class="wordmark" href="home.html">Readwan</a></header>
   <h1 class="display">Read on another device</h1>
   <ul class="tiles">${DEVICES.map(device => `<li><a class="tile" href="connect.html?device=${device.slug ?? device.id}" ${device === picked ? 'aria-current="true"' : ''}>${icon(device.id)}<span>${device.name}</span></a></li>`).join('')}</ul>
-  ${picked ? `<section class="guide"><a class="return" href="connect.html">${icon('back')}Devices</a><h2 class="heading">${picked.name}</h2>
+  ${picked ? `<section class="guide"><a class="return" href="connect.html">${icon('back')}Account</a><h2 class="heading">${picked.name}</h2>
     <ol class="steps">${picked.steps.map(step => `<li><div>${step}</div></li>`).join('')}</ol>${picked.after ? `<p class="after">${picked.after}</p>` : ''}</section>` : ''}`
 
 $('.entry')?.addEventListener('submit', event => {

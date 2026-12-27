@@ -87,8 +87,9 @@ export async function friendWalk({ temp, bin, server, check }) {
       await p.locator('nav').waitFor();
       return p;
     }
+    const account = (p) => p.locator('nav').getByText('Account', { exact: true }).click();
     const owner = await register(ownerLink, 'Test Owner');
-    await owner.getByText('Devices', { exact: true }).click();
+    await account(owner);
     await owner.getByText('Friends & invites').click();
     await owner.getByText('Create invite').click();
     await owner.getByText('Enter a name to create an invite.').waitFor();
@@ -99,7 +100,7 @@ export async function friendWalk({ temp, bin, server, check }) {
     await owner.locator('dialog button').first().click();
     // The list follows what happened elsewhere, without a visit to another screen.
     await owner.getByText('Test Friend', { exact: true }).waitFor();
-    await friend.getByText('Devices', { exact: true }).click();
+    await account(friend);
     assert.equal(await friend.getByText('Friends & invites').count(), 0);
     await friend.getByText('Sign out').click();
     await friend.locator('.plate').waitFor();
@@ -112,7 +113,7 @@ export async function friendWalk({ temp, bin, server, check }) {
     await owner.getByLabel('Device limit').selectOption('1');
     assert.equal((await limit).status(), 204);
     await check(owner);
-    await friend.getByText('Devices', { exact: true }).click();
+    await account(friend);
     const pairing = friend.waitForResponse((r) => r.url().endsWith('/api/account/add-device'));
     await friend.getByText('Add a device', { exact: true }).click();
     await friend.locator('dialog img').waitFor();
@@ -121,7 +122,7 @@ export async function friendWalk({ temp, bin, server, check }) {
     await old.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await old.locator('.plate').waitFor();
     const renamed = friend.waitForResponse((r) => r.url().endsWith('/api/account/name'));
-    await friend.getByText('Devices', { exact: true }).click();
+    await account(friend);
     await friend.locator('input[name=name]').fill('Renamed Friend');
     await friend.getByText('Save name').click();
     await renamed;
@@ -155,12 +156,16 @@ export async function friendWalk({ temp, bin, server, check }) {
     assert.equal((await recovery).status(), 201);
     await owner.locator('dialog img').waitFor();
     await owner.locator('dialog button').first().click();
-    for (const label of ['Make admin', 'Remove admin rights']) {
+    const entry = () => owner.locator('#friends > section').filter({ hasText: 'Renamed Friend' });
+    /** Turns the admin switch of the friend over, and waits until the list says so. */
+    const admin = async (on) => {
       const changed = owner.waitForResponse((r) => r.url().endsWith('/role'));
-      await owner.getByText(label).click();
+      await entry().getByRole('switch', { name: 'Admin', exact: true, checked: !on }).click();
       assert.equal((await changed).status(), 204);
-    }
-    await owner.getByText('Make admin').waitFor();
+      await entry().getByRole('switch', { name: 'Admin', exact: true, checked: on }).waitFor();
+    };
+    await admin(true);
+    await admin(false);
 
     // Someone who helps out with a list that is out of date keeps every book on this device.
     const held = () =>
@@ -175,19 +180,10 @@ export async function friendWalk({ temp, bin, server, check }) {
           local: Object.keys(localStorage).sort(),
         };
       });
-    const entry = () => owner.locator('#friends > section').filter({ hasText: 'Renamed Friend' });
-    const promote = async (label) => {
-      const changed = owner.waitForResponse((r) => r.url().endsWith('/role'));
-      await entry().getByText(label).click();
-      assert.equal((await changed).status(), 204);
-      await entry()
-        .getByText(label === 'Make admin' ? 'Remove admin rights' : 'Make admin')
-        .waitFor();
-    };
     const manage = async () => {
       await friend.reload();
       await friend.locator('.shelf').waitFor();
-      await friend.getByText('Devices', { exact: true }).click();
+      await account(friend);
       await friend.getByText('Friends & invites').click();
       await friend.locator('#friends').waitFor({ state: 'attached' });
     };
@@ -199,7 +195,7 @@ export async function friendWalk({ temp, bin, server, check }) {
       assert.deepEqual(await held(), before);
       assert.equal(await friend.locator('.plate').count(), 0);
     };
-    await promote('Make admin');
+    await admin(true);
     await manage();
     const third = friend.waitForResponse((r) => r.url().endsWith('/api/owner/invites') && r.status() === 201);
     await friend.locator('form input').fill('Third Reader');
@@ -224,13 +220,14 @@ export async function friendWalk({ temp, bin, server, check }) {
         (r) => r.title === 'A Long Voyage',
       );
     const requests = async (p) => {
-      await p.locator('nav').getByText('Devices', { exact: true }).click();
+      await account(p);
       await p.getByRole('button', { name: 'Requests', exact: true }).click();
       await p.getByText('Ask for a title').first().waitFor();
     };
     const line = (p) => p.locator('.setting').filter({ hasText: 'A Long Voyage' });
     const answer = async (p, value) => {
-      await line(p).getByText('A Long Voyage · Third Reader', { exact: true }).waitFor();
+      await line(p).getByText('A Long Voyage', { exact: true }).waitFor();
+      await line(p).getByText('Asked by Third Reader', { exact: true }).waitFor();
       const changed = p.waitForResponse((r) => r.request().method() === 'PATCH');
       await line(p).getByLabel('Status').selectOption(value);
       const code = (await changed).status();
@@ -242,7 +239,7 @@ export async function friendWalk({ temp, bin, server, check }) {
     await reader.locator('form input').fill('A Long Voyage');
     await reader.getByRole('button', { name: 'Ask for a title' }).click();
     await line(reader)
-      .filter({ hasText: /pending$/ })
+      .filter({ hasText: /Waiting$/ })
       .waitFor();
     assert.equal(await reader.locator('select').count(), 0);
     assert.doesNotMatch(await line(reader).textContent(), /Third Reader/);
@@ -270,12 +267,12 @@ export async function friendWalk({ temp, bin, server, check }) {
     assert.equal((await status(reader)).status, 'fulfilled');
     await requests(reader);
     await line(reader)
-      .filter({ hasText: /fulfilled$/ })
+      .filter({ hasText: /Added$/ })
       .waitFor();
     // The role goes away while the requests are open.
     await owner.locator('[data-key=back]').click();
     await owner.getByText('Friends & invites').click();
-    await promote('Remove admin rights');
+    await admin(false);
     assert.equal(await answer(friend, 'declined'), 403);
     await friend.getByText('What you can manage here has changed.').waitFor();
     await requests(friend);
@@ -285,16 +282,16 @@ export async function friendWalk({ temp, bin, server, check }) {
     console.log('Requests PASS: owner and admin see who asked and answer, a friend cannot');
 
     // This browser refuses notifications, and says so before and after a tap.
-    await friend.locator('nav').getByText('Devices', { exact: true }).click();
+    await account(friend);
     await friend.getByText('Notifications are blocked in this browser.', { exact: true }).waitFor();
     await friend.getByText('Turn on notifications', { exact: true }).click();
     await friend.getByText(/Allow them in browser settings to turn alerts on\.$/).waitFor();
     await check(friend);
-    await promote('Make admin');
+    await admin(true);
     await manage();
 
     // The owner takes the role back while the list is open. First something is clicked there.
-    await promote('Remove admin rights');
+    await admin(false);
     refused = refusal();
     await friend.locator('form input').fill('One more');
     await friend.getByText('Create invite').click();
@@ -305,16 +302,16 @@ export async function friendWalk({ temp, bin, server, check }) {
     await check(friend);
     await intact();
     // Then the list only refreshes itself, as it does when someone comes back to it.
-    await promote('Make admin');
+    await admin(true);
     await manage();
-    await promote('Remove admin rights');
+    await admin(false);
     refused = refusal();
     await friend.evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent('pageshow'));
     });
     await refused;
     await friend.locator('#friends').waitFor({ state: 'detached' });
-    await friend.locator('nav').getByText('Devices', { exact: true }).click();
+    await account(friend);
     await friend.locator('#devices .setting').first().waitFor();
     assert.equal(await friend.getByText('Friends & invites').count(), 0);
     await intact();
@@ -323,9 +320,20 @@ export async function friendWalk({ temp, bin, server, check }) {
     await friend.locator('#stage[data-ready] .paged').waitFor();
     console.log('Out of date admin PASS: claimed invite and lost role keep files, databases and caches');
 
-    owner.once('dialog', (d) => d.accept());
+    // Asked first. Saying no changes nothing.
+    const asked = owner.locator('dialog[open]');
+    const revokes = [];
+    owner.on('request', (r) => r.url().endsWith('/revoke') && revokes.push(r.url()));
+    await entry().getByText('Revoke access').click();
+    await asked.getByText('Revoke access for Renamed Friend?', { exact: true }).waitFor();
+    await asked.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    await check(owner);
+    await asked.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await asked.waitFor({ state: 'detached' });
+    assert.deepEqual(revokes, []);
     const revoked = owner.waitForResponse((r) => r.url().endsWith('/revoke'));
     await entry().getByText('Revoke access').click();
+    await asked.getByRole('button', { name: 'Revoke access', exact: true }).click();
     assert.equal((await revoked).status(), 204);
     await friend.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await friend.locator('.plate').waitFor();

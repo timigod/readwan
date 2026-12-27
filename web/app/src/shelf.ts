@@ -22,8 +22,8 @@ import { prepare } from './runtime';
 import { maybePromptInstall } from './install';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
-const picker = (shared: boolean) =>
-  `<label class="button line small" title="Stays private on this device.${shared ? ' Never uploaded to the shared library.' : ''}">${icon('file')}Open on this device<input type="file" class="sr" multiple accept=".zip,.cbz,.epub,.pdf"></label>`;
+const picker = (shared: boolean, look = 'button line small') =>
+  `<label class="${look}" title="Stays private on this device.${shared ? ' Never uploaded to the shared library.' : ''}">${icon('file')}<span>Open<span class="long"> on this device</span></span><input type="file" class="sr" multiple accept=".zip,.cbz,.epub,.pdf"></label>`;
 export async function shelf(state: Snapshot | undefined, demo: boolean, offline: boolean) {
   const ui = resolveUiSurfaceCapabilities(state?.caps ?? null);
   const originals: Book[] = demo
@@ -40,7 +40,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     originals.map(async (book) => Object.assign(book, await get<Book>('saved:' + book.editionId))),
   );
   if (locked) return;
-  const tabNames = { reading: 'Reading', library: 'Library', devices: state ? 'Devices' : 'Settings' };
+  const tabNames = { reading: 'Reading', library: 'Library', account: state ? 'Account' : 'Settings' };
   type Tab = keyof typeof tabNames;
   let tab: Tab = 'reading',
     filter = 'all',
@@ -71,7 +71,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         (b.title + ' ' + (b.creator ?? '')).toLowerCase().includes(query),
     );
     $('#shelf').innerHTML = found.length
-      ? `<ul class="shelf">${found.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span class="cap"><strong>${label(b.title)}</strong><span>${away(b) ? 'Needs a connection' : names[b.format] + (b.storage && b.storage !== 'memory' ? icon('saved') : '')}</span></span></a></li>`).join('')}</ul>`
+      ? `<ul class="shelf">${found.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span class="cap"><strong>${label(b.title).replace(/&amp;|[/_]/g, '$&<wbr>')}</strong><span>${away(b) ? 'Needs a connection' : names[b.format] + (b.storage && b.storage !== 'memory' ? icon('saved') : '')}</span></span></a></li>`).join('')}</ul>`
       : '<p class="empty">No matching titles.</p>';
   }
   function home() {
@@ -81,7 +81,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     return first
       ? `<h1 class="display">${first.progress ? 'Currently reading' : 'Start reading'}</h1><section class="now"><article class="hero"><a ${link(first)} tabindex="-1" aria-hidden="true">${cover(first)}</a><div><h2 class="title">${label(first.title)}</h2><p class="quiet by">${label(first.creator)}</p></div><div class="place">${edge(at(first), first.defaultDirection === 'rtl')}<div class="row"><p class="far num">${place(first)}<br><span class="quiet">${names[first.format]}</span></p><a ${link(first)} class="button">${first.progress ? 'Continue' : 'Read'}</a></div></div></article>
  <ul class="also">${list.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span><strong>${label(b.title)}</strong>${edge(at(b), b.defaultDirection === 'rtl')}<span class="quiet num">${away(b) ? 'Needs a connection' : place(b) + ' · ' + names[b.format]}</span></span></a></li>`).join('')}</ul></section>`
-      : '';
+      : '<h1 class="display">No books saved offline</h1>';
   }
   async function loadCover(b: Book, token: number) {
     if (!b.hasCover || b.cover) return;
@@ -111,8 +111,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     tab = next;
     if (locked || token !== generation) return;
     document.body.className = 'shell';
-    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead"><span class="wordmark">Readwan</span>${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${tab !== 'devices' && books.length ? picker(!!state) : ''}</div></header><div id="view"></div></div></main>
- <nav aria-label="Main"><a class="wordmark" href="#reading">Readwan</a>${(Object.keys(tabNames) as Tab[]).map((id) => `<a class="tab" href="#${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${tabNames[id]}</a>`).join('')}</nav>`;
+    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead"><span class="wordmark">Readwan</span>${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${tab !== 'account' && books.length ? picker(!!state) : ''}</div></header><div id="view"></div></div></main>
+ <nav aria-label="Main"><a class="wordmark" href="#reading">Readwan</a>${(Object.keys(tabNames) as Tab[]).map((id) => `<a class="tab" href="#${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id === 'account' && !state ? 'settings' : id)}${tabNames[id]}</a>`).join('')}</nav>`;
     $('nav').onclick = (e) => {
       const a = (e.target as Element).closest('a');
       if (a) {
@@ -123,14 +123,14 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       }
     };
     const view = $('#view');
-    if (tab === 'devices') {
+    if (tab === 'account') {
       await settings(view, offline ? undefined : state, ui).catch(() => {
-        if (!locked && view.isConnected) notice('Could not load all devices.');
+        if (!locked && view.isConnected) notice('Could not load everything here.');
       });
       return;
     }
     if (!books.length) {
-      view.innerHTML = `<section class="empty"><h1 class="display">Your shelf is empty</h1><p>${state ? 'Books you open from this device stay private here. They are never uploaded to the shared library.' : 'Books you open from this device stay on it.'}</p>${picker(!!state)}</section>`;
+      view.innerHTML = `<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i></div><h1 class="display">Your shelf is empty</h1><p>${state ? 'Books you open from this device stay private here. They are never uploaded to the shared library.' : 'Books you open from this device stay on it.'}</p>${picker(!!state, 'button')}<p class="quiet">EPUB, PDF, CBZ or ZIP</p></section>`;
       return;
     }
     const snapshot = await store.snapshot();

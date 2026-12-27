@@ -34,7 +34,7 @@ function view(img: HTMLImageElement, onToggle: (open: boolean) => void) {
   const done = document.createElement('button');
   done.textContent = 'Close';
   done.style.cssText =
-    'position:fixed;top:16px;right:16px;padding:14px;color:black;background:white;border:0;border-radius:6px';
+    'position:fixed;top:calc(16px + env(safe-area-inset-top));right:calc(16px + env(safe-area-inset-right));min-height:44px;padding:0 18px;color:#fff;background:#1b1b19;border:1px solid #8f8f88;border-radius:22px;font:600 15px/1 system-ui,sans-serif;cursor:pointer';
   done.onclick = () => dialog.close();
   // On touch the tap that opened this is followed by a click at the same spot, which would
   // enlarge the picture or close it at once. A real press starts inside the dialog.

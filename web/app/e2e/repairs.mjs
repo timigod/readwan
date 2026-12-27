@@ -261,6 +261,11 @@ const sides = (title, { width, height }) => {
   return title === MANGA ? { next: left, prev: right } : { next: right, prev: left };
 };
 const onPage = (p, index) => p.locator(`#stage[data-ready][data-page="${index}"]`).waitFor();
+/** What someone can choose once for every comic. The pictures compared here are of whole pages. */
+const wholePages = (p) =>
+  p.addInitScript(() => {
+    if (location.protocol === 'http:' && window === top) localStorage.setItem('readwan-view-comic', 'page');
+  });
 /** Like `Promise.all`, but nothing is still running when it fails, so everything can be closed. */
 async function together(jobs) {
   const failed = (await Promise.allSettled(jobs)).find((job) => job.status === 'rejected');
@@ -285,6 +290,7 @@ async function everyScreen({ start, context, browser }, look) {
         cpSync(join(temp, 'data'), data, { recursive: true });
         const url = await start({ data });
         const p = await context(device, { temporary });
+        await wholePages(p);
         const plain = kind === 'plain';
         if (plain)
           await p.addInitScript(() => {
@@ -328,7 +334,11 @@ async function match(p, wanted, key, plain, what, different = WHITE) {
 const readings = {
   [MANGA]: tapped,
   [COMIC]: tapped,
-  [WEBTOON]: scrolled('.strip', 700),
+  [WEBTOON]: async (p, on) => {
+    await scrolled('.strip', 700)(p, on);
+    // The strip takes no taps for up to a second after it moves, so a fling can be stopped.
+    await p.waitForTimeout(1100);
+  },
   [EPUB]: async (p, on) => {
     await book(p).evaluate((on) => {
       const { view } = window.readwanRenderer.current;
@@ -367,6 +377,7 @@ const wording = {
 async function savedThenOffline({ start, context, halt }, title, temporary) {
   const url = await start();
   let p = await context(phone, { temporary });
+  await wholePages(p);
   // Reading what is saved may not ask the network for anything.
   const refused = [];
   let connected = true;
@@ -385,6 +396,7 @@ async function savedThenOffline({ start, context, halt }, title, temporary) {
   const visit = async () => {
     const before = p;
     p = await context.another(before);
+    await wholePages(p);
     watch();
     await shelf(p, url);
     await before.close();
@@ -1004,11 +1016,115 @@ const walks = {
       await shows(p, wanted['p. 1'], what + ' to show p. 1 again');
       await back(p, touch);
     }),
+  async 'comic panel by panel'({ start, context }) {
+    const url = await start();
+    const p = await context(phone);
+    const label = () => p.locator('.scrub-label span').first().textContent();
+    const at = (want) =>
+      until(
+        () => stage(p),
+        (now) => Object.entries(want).every(([key, value]) => now[key] === value),
+        JSON.stringify(want),
+      );
+    /** The page around a panel is quiet, and never the panel itself. */
+    const quiet = () => p.locator('.shades').evaluate((el) => el.classList.contains('on'));
+    const pressed = () => p.locator('.views [aria-pressed=true]').textContent();
+    const { next, prev } = sides(COMIC, phone.viewport);
+
+    // Nobody has to look for it. A comic starts on its first panel and says how to leave.
+    await shelf(p, url + '/?demo=1');
+    await open(p, COMIC);
+    await at({ guided: 'true', page: '0', panel: '0' });
+    assert.equal(await quiet(), true);
+    const leave = p.getByRole('button', { name: 'Panel by panel · Show full page', exact: true });
+    await leave.waitFor();
+    const first = await steady(() => picture(p));
+    await press(p, ...next, true);
+    await at({ page: '0', panel: '1' });
+    await leave.waitFor({ state: 'detached' });
+    const second = await steady(() => picture(p));
+    assert(apartBy(first, second) > 12, 'the next panel looks different');
+
+    // The panel stays named whatever else is drawn again, and the way back is beside it.
+    await controls(p, true);
+    const words = await label();
+    assert.match(words, /^p\. 1 · Panel 2 of \d+$/);
+    await p.locator('#mark').click();
+    assert.equal(await label(), words);
+    const upright = await steady(() => picture(p));
+    await p.setViewportSize(turned(phone.viewport));
+    await until(
+      () => picture(p),
+      (now) => apartBy(now, upright) > 4,
+      'the panel to be drawn on its side',
+    );
+    await steady(label);
+    assert.equal(await label(), words);
+    await at({ page: '0', panel: '1' });
+    await p.setViewportSize(phone.viewport);
+    await shows(p, upright, 'the same panel upright again');
+    assert.equal(await label(), words);
+    assert.equal(await pressed(), 'Panel by panel');
+    await p.locator('.views').getByText('Full page', { exact: true }).click();
+    await at({ guided: 'false', page: '0', panel: 'null' });
+    assert.equal(await label(), 'p. 1');
+    assert.equal(await quiet(), false);
+    assert.equal(await pressed(), 'Full page');
+    await p.locator('.views').getByText('Panel by panel', { exact: true }).click();
+    await at({ guided: 'true', page: '0', panel: '0' });
+    assert.match(await label(), /^p\. 1 · Panel 1 of \d+$/);
+
+    // Past the last panel is the next page. Back is the panel before.
+    const count = Number(words.split(' ').at(-1));
+    await p.evaluate(() => document.activeElement.blur());
+    for (let i = 1; i < count; i++) {
+      await p.keyboard.press('ArrowRight');
+      await at({ page: '0', panel: String(i) });
+    }
+    await p.keyboard.press('ArrowRight');
+    await at({ page: '1' });
+    await p.keyboard.press('ArrowLeft');
+    await at({ page: '0' });
+
+    // What was chosen last is how the next one opens.
+    await p.locator('.views').getByText('Full page', { exact: true }).click();
+    await at({ guided: 'false' });
+    await back(p, true);
+    await open(p, COMIC);
+    await at({ guided: 'false', panel: 'null' });
+    assert.equal(await p.locator('.turns .chip').count(), 0);
+    await press(p, ...next, true);
+    await at({ page: '1' });
+    await press(p, ...prev, true);
+    await at({ page: '0' });
+    await controls(p, true);
+    await p.locator('.aa').click();
+    await p.locator('#guided').click();
+    await p.locator('#guided[aria-checked=true]').waitFor();
+    await at({ guided: 'true', panel: '0' });
+    assert.equal(await pressed(), 'Panel by panel');
+    await p.locator('.panel header button').click();
+    await back(p, true);
+    // The controls hold the same choice, so what floats over the page never contradicts them.
+    await open(p, COMIC);
+    await leave.waitFor();
+    await controls(p, true);
+    await leave.waitFor({ state: 'hidden' });
+    await p.locator('.views').getByText('Full page', { exact: true }).click();
+    await at({ guided: 'false', panel: 'null' });
+    assert.equal(await p.locator('.turns .chip').count(), 0);
+    await back(p, true);
+    // Manga is drawn to be read whole, whatever was chosen for comics.
+    await open(p, MANGA);
+    await at({ guided: 'false' });
+    assert.equal(await quiet(), false);
+  },
   async 'pictures drawn late'({ start, context, browser }) {
     // WebKit once drew the second page into the memory of the first, before the first was shown.
     const url = await start();
     for (const title of [MANGA, COMIC]) {
       const p = await context(phone);
+      await wholePages(p);
       await p.addInitScript(() => {
         const { getContext } = HTMLCanvasElement.prototype;
         HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
@@ -1073,7 +1189,7 @@ const walks = {
   async 'notifications without a password'({ start, context }) {
     const p = await context(phone);
     await shelf(p, await start({ args: ['--vapid-public-key', 'auto'] }));
-    await p.locator('nav').getByText('Devices', { exact: true }).click();
+    await p.locator('nav').getByText('Account', { exact: true }).click();
     await p.locator('#devices .setting, #devices .quiet').first().waitFor();
     assert.equal(await p.evaluate(async () => (await (await fetch('/api/account')).json()).device_id), null);
     assert.equal(
@@ -1093,7 +1209,7 @@ const walks = {
       await p.locator('#password').fill(password);
       await p.locator('form button').click();
       await p.locator('.shelf').waitFor();
-      await p.locator('nav').getByText('Devices', { exact: true }).click();
+      await p.locator('nav').getByText('Account', { exact: true }).click();
       await p.locator('#alerts p').waitFor();
       return p;
     };
@@ -1560,7 +1676,7 @@ const walks = {
       await tab('Settings');
       const usual = p.getByLabel('Default for new comic files');
       assert.equal(await usual.inputValue(), 'comic');
-      await usual.selectOption({ label: 'Manga (right to left)' });
+      await usual.selectOption({ label: 'Manga' });
       await p.reload();
       await p.locator('.shelf').waitFor();
       await tab('Settings');
@@ -1717,12 +1833,12 @@ const walks = {
     await cover.locator('img').waitFor();
     const { width, height } = await cover.boundingBox();
     assert(Math.abs(width / height - 2 / 3) < 0.02, `${width} by ${height}`);
-    await p.locator('nav').getByText('Devices', { exact: true }).click();
-    await p.getByText('Connect another device').click();
+    await p.locator('nav').getByText('Account', { exact: true }).click();
+    await p.getByText('Connect an e-reader or app').click();
     assert.equal(await p.locator('[data-key=kobo]').count(), 0);
-    const tiles = await p.locator('.tiles').boundingBox(),
-      account = await p.locator('[data-key=back]').boundingBox();
-    assert(account.y - tiles.y - tiles.height >= 16);
+    const account = await p.locator('[data-key=back]').boundingBox(),
+      choices = await p.locator('.card').boundingBox();
+    assert(choices.y - account.y - account.height >= 16);
     await p.locator('nav').getByText('Reading', { exact: true }).click();
     await open(p, MANGA);
     await controls(p, true);

@@ -4,6 +4,7 @@
 @import '../../design-system/gate.css';
 @import '../../design-system/reader.css';
 @import '../../design-system/connect.css';
+@import '../../design-system/account.css';
 @import './visual.css';
 @import './pdf.css';
 .strip > .column {
@@ -35,8 +36,6 @@
 .wrap,
 .also a,
 .hero,
-.setting,
-.guide,
 .panel {
   overflow-wrap: anywhere;
 }
@@ -48,8 +47,7 @@
 .masthead > .stamp {
   white-space: nowrap;
 }
-.masthead .tools,
-.cluster {
+.masthead .tools {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -67,43 +65,16 @@
   object-fit: cover;
   object-position: top;
 }
-.stack {
-  display: grid;
-  gap: var(--s4);
-  margin: var(--s5) 0;
-  max-width: 680px;
-}
-.stack section {
-  border-top: 1px solid var(--rule);
-  padding: var(--s4) 0;
-}
-#alerts p {
-  margin-bottom: var(--s4);
-}
-.stack .setting {
-  border-bottom: 1px solid var(--rule);
-  padding: 6px 0;
-  flex-wrap: wrap;
-}
-.stack .button {
-  justify-self: start;
-}
-.stack input,
-.stack select,
-.closed input,
-.stack textarea {
+.closed input {
   width: 100%;
-  padding: 10px;
-  min-height: 46px;
-  border: 1px solid var(--rule-strong);
-  background: var(--sheet);
-  color: var(--ink);
+  min-height: 48px;
+  margin-top: 6px;
+  padding: 0 14px;
+  border: 0;
   border-radius: var(--radius-control);
+  color: var(--on-label);
+  background: var(--label);
   font: inherit;
-}
-.stack select {
-  width: auto;
-  max-width: 100%;
 }
 .closed form {
   display: grid;
@@ -118,15 +89,23 @@
   background: var(--weave), var(--cloth);
   box-shadow: var(--shadow);
   padding: 10%;
-  font: 500 clamp(13px, 1.6vw, 22px)/1.1 var(--font-display);
+  font: 500 clamp(10px, 11.5cqi, 24px)/1.12 var(--font-display);
   text-align: center;
   overflow: hidden;
+}
+.cover:has(.cloth) {
+  container-type: inline-size;
 }
 .cloth span {
   border-block: 1px solid currentColor;
   padding: 10% 0;
   width: 100%;
   overflow-wrap: anywhere;
+}
+/* Too small for words, and the title is beside it. */
+.also .cloth span {
+  padding: 26% 0;
+  font-size: 0;
 }
 .away .cloth {
   filter: grayscale(1);
@@ -135,11 +114,26 @@
   position: fixed;
   left: 50%;
   bottom: calc(80px + var(--safe-b));
-  transform: translateX(-50%);
-  padding: 16px;
   z-index: 20;
   width: max-content;
-  max-width: 90%;
+  max-width: min(420px, calc(100% - 32px));
+  padding: 13px 18px;
+  border-radius: 22px;
+  color: var(--page);
+  background: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: center;
+  text-wrap: balance;
+  transform: translateX(-50%);
+  animation: arrive var(--settle) var(--ease);
+}
+/* Solid from the first frame, so it can be read at once. */
+@keyframes arrive {
+  from {
+    translate: 0 12px;
+    scale: 0.96;
+  }
 }
 .bar {
   bottom: calc(18px + var(--safe-b));
@@ -177,17 +171,52 @@
   position: absolute;
   inset: 0;
 }
-@media (max-width: 699px) {
-  .guide {
-    margin-top: var(--s5);
+.display + .shelf-head {
+  margin-top: var(--s5);
+}
+@media (min-width: 700px) {
+  .wrap .masthead:not(:has(.stamp, .tools > *)) {
+    display: none;
+  }
+}
+/* Beside the title of the page, where there is room for both. */
+@media (min-width: 700px) {
+  .wrap {
+    position: relative;
+  }
+  .masthead:not(:has(.stamp)) {
+    position: absolute;
+    top: calc(var(--safe-t) + var(--s6));
+    right: calc(var(--gutter) + var(--safe-r));
+    z-index: 1;
+    min-height: 48px;
+    margin: 0;
+  }
+  .shelf-head:has(.search) {
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--s6);
+    align-items: center;
+  }
+  .shelf-head .search {
+    width: min(320px, 100% - 216px);
+  }
+}
+@media (min-width: 1000px) {
+  .masthead:has(.stamp) {
+    position: absolute;
+    top: calc(var(--safe-t) + var(--s6));
+    right: calc(var(--gutter) + var(--safe-r));
+    z-index: 1;
+    min-height: 48px;
+    margin: 0;
   }
 }
 @media (max-width: 420px) {
-  .filters {
-    gap: 4px;
-  }
   .filters button {
     font-size: var(--text-sm);
+  }
+  .masthead:has(.stamp) .long {
+    display: none;
   }
   .masthead .tools {
     gap: 4px;
@@ -198,32 +227,6 @@
 }
 .tile {
   width: 100%;
-}
-.qr {
-  max-width: min(380px, 90vw);
-  padding: 24px;
-  color: var(--ink);
-}
-.qr header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.qr img {
-  width: min(240px, 100%);
-  margin: 16px auto;
-  background: #fff;
-}
-.qr::backdrop {
-  background: rgb(0 0 0 / 0.45);
-}
-.qr .copy,
-.guide .copy {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
 }
 .reader:has(.busy) .demo {
   pointer-events: none;
@@ -244,10 +247,6 @@
   display: grid;
   place-items: center;
   font-weight: inherit;
-}
-.guide > [data-key='choices'],
-.guide > [data-key='back'] {
-  margin-bottom: var(--s3);
 }
 /* Full-screen Home Screen prompt on phones and tablets in browser mode. */
 dialog.install-gate {

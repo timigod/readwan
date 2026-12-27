@@ -74,12 +74,20 @@ mark.noted { border-bottom: 2px solid var(--ink); }
 .scrub output { position: absolute; bottom: calc(100% + 6px); padding: 8px 12px; border-radius: var(--radius-control); color: var(--page); background: var(--ink); font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
 .scrub-label { display: flex; justify-content: space-between; gap: var(--s4); max-width: 1120px; margin: 0 auto; font-size: var(--text-sm); }
 .scrub-label span + span { color: var(--ink-2); }
+/* Panel by panel or the whole page: in reach while reading, not in a menu. */
+.views { max-width: 360px; margin: 6px auto 8px; }
+.views[hidden] { display: none; }
+.views button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--touch); }
+.views .icon { width: 18px; height: 18px; }
 
 /* Things that sit just above the bottom edge: the direction chip and the way back. */
 .float { position: absolute; z-index: 2; left: 16px; right: 16px; bottom: calc(var(--safe-b) + 18px); display: grid; justify-items: center; gap: 8px; pointer-events: none; transition: transform var(--settle) var(--ease); }
 .controls .float { transform: translateY(-88px); }
-.chip { display: inline-flex; align-items: center; gap: 8px; min-height: var(--touch); padding: 0 16px; border-radius: 22px; color: var(--page); background: var(--ink); font-size: var(--text-sm); font-weight: 600; pointer-events: auto; white-space: nowrap; }
+.controls:has(.views:not([hidden])) .float { transform: translateY(-146px); }
+.chip { display: inline-flex; align-items: center; gap: 8px; min-height: var(--touch); padding: 0 16px; border-radius: 22px; color: var(--page); background: var(--ink); font-size: var(--text-sm); font-weight: 600; pointer-events: auto; white-space: nowrap; box-shadow: 0 0 0 1px color-mix(in srgb, var(--page) 55%, transparent), 0 4px 16px rgb(0 0 0 / 0.28); }
 .chip u { text-underline-offset: 3px; }
+/* The controls have the same choice, in full. */
+.controls .chip.view { display: none; }
 .chip .icon { width: 18px; height: 18px; }
 
 /* Panels: a bottom sheet in the hand, a card on a desk. */
@@ -107,12 +115,13 @@ mark.noted { border-bottom: 2px solid var(--ink); }
 .stepper button { width: 52px; height: 44px; border: 1px solid var(--rule-strong); font-family: var(--font-display); }
 .stepper button:first-child { font-size: 1rem; border-radius: var(--radius-control) 0 0 var(--radius-control); }
 .stepper button:last-child { font-size: 1.5rem; border-radius: 0 var(--radius-control) var(--radius-control) 0; }
-.stepper output { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; font-size: var(--text-sm); font-weight: 600; }
+.stepper output { display: grid; place-items: center; min-width: 64px; height: 44px; border-block: 1px solid var(--rule-strong); font-variant-numeric: tabular-nums; font-size: var(--text-sm); font-weight: 600; }
 .switch { position: relative; width: 52px; height: 32px; margin: 6px 0; border: 1px solid var(--rule-strong); border-radius: 16px; background: var(--well); }
 .switch::before { content: ""; position: absolute; top: 4px; left: 4px; width: 22px; height: 22px; border-radius: 50%; background: var(--rule-strong); transition: transform var(--quick) var(--ease); }
 .switch::after { content: ""; position: absolute; inset: -7px 0; }
 .switch[aria-checked="true"] { background: var(--ink); border-color: var(--ink); }
 .switch[aria-checked="true"]::before { background: var(--page); transform: translateX(20px); }
+.actions + .toc { margin-top: var(--s2); }
 .toc button { display: flex; justify-content: space-between; gap: var(--s4); width: 100%; min-height: 48px; align-items: center; text-align: left; border-top: 1px solid var(--rule); }
 .toc button span:first-child { font: 400 1.0625rem/1.25 var(--font-display); }
 .toc [aria-current] span:first-child { font-weight: 650; }
@@ -142,6 +151,7 @@ mark.noted { border-bottom: 2px solid var(--ink); }
 /* Demo */
 .demo { position: absolute; z-index: 4; inset: 0 0 auto; height: var(--demo); display: flex; align-items: center; gap: var(--s2); padding: var(--safe-t) calc(var(--safe-r) + 8px) 0 calc(var(--safe-l) + 8px); background: var(--sheet); border-bottom: 1px solid var(--rule); }
 .demo .seg { flex: 1; }
+.demo .seg { grid-auto-columns: auto; }
 .demo .seg button { min-height: 44px; padding: 0 4px; }
 .demo .icon-button { position: relative; }
 .demo .wide { display: none; }

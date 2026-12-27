@@ -163,7 +163,7 @@ function readerView() {
 function settingsView() {
   document.body.className = 'plain'
   document.body.innerHTML = `<div class="shell"><main class="scroll"><div class="wrap guide-page" id="view"></div></main><nav aria-label="Main"></nav></div>`
-  drawNav('devices')
+  drawNav('account')
   const [reading, library] = $$('.tab')
   reading.href = $('nav .wordmark').href = address('saved')
   library.href = address('')

@@ -8,7 +8,8 @@ import { PagedReader } from '../../spikes/visual/src/engine/paged.ts';
 import { StripReader } from '../../spikes/visual/src/engine/strip.ts';
 import { Probe } from '../../spikes/visual/src/engine/probe.ts';
 import { inEdgeGutter, tapZone } from '../../spikes/visual/src/rules/gestures.ts';
-import { confidentPanels } from '../../spikes/visual/src/rules/views.ts';
+import { framePanel } from '../../spikes/visual/src/rules/camera.ts';
+import { confidentPanels, placeView } from '../../spikes/visual/src/rules/views.ts';
 import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
 import type { ThemeSettings, TocEntry } from '../../spikes/literary/src/bridge.ts';
 import type { PdfViewer } from '../../spikes/literary/pdf-viewer.ts';
@@ -17,7 +18,7 @@ import { epub } from './epub';
 import { bytesOf } from './bytes';
 import { holdsPdfAssets, pdfAsset, pdfViewer, pdfWorker, prepare } from './runtime';
 import { source, releaseArchive } from './visual';
-import { aheadBy, furtherAhead, pageIndex, pagesLeft } from './rules';
+import { aheadBy, furtherAhead, openingView, pageIndex, pagesLeft, type PageView } from './rules';
 import { api, locked, request, send, sync } from './network';
 import { store, fileFor, saveFile, get, put, type Book } from './storage';
 import { $, action, edge, icon, label, notice, paint, theme, UNSAVED } from './ui';
@@ -66,7 +67,9 @@ export async function reader(
     viewing = false,
     timer = 0;
   let reconfiguring = false;
-  let panelChanged = () => {};
+  let panelChanged = () => {},
+    lastPanel: number | null = null;
+  const viewKey = 'readwan-view-' + format;
   let face = localStorage.getItem('face') ?? 'literata',
     size = Number(localStorage.getItem('size') ?? 19);
   const style = (): ThemeSettings => ({
@@ -83,13 +86,16 @@ export async function reader(
  <header class="hud top"><div><button id="back" class="icon-button" aria-label="Back">${icon('back')}</button></div>
  <button class="title" aria-label="Contents"><strong>${label(b.title)}</strong><span>Contents</span></button>
  <div class="tools"><button class="icon-button" id="mark" aria-label="Bookmark">${icon('bookmark')}</button><button class="icon-button aa" aria-label="Appearance">Aa</button></div></header>
- <footer class="hud bottom"><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><span></span></div></footer>
+ <footer class="hud bottom"><div class="seg views" role="group" aria-label="How to read the page" hidden><button value="panels">${icon('panels')}Panel by panel</button><button value="page">${icon('page')}Full page</button></div><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><span></span></div></footer>
  <div class="float"><div id="ahead" class="chip" hidden></div><div class="turns"></div></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
   const host = $('#stage'),
     panel = $('.panel'),
     slider = $<HTMLInputElement>('.scrub input'),
     floating = $('.float .turns'),
     offer = $('#ahead');
+  const views = $('.views');
+  // Held, because a resize can still report a page while this screen is being taken away.
+  const [spotted, remaining] = host.parentElement!.querySelectorAll<HTMLElement>('.scrub-label span');
   let marked = await get<ProgressLocator>('bookmark:' + id);
   const progress = (await store.getProgress(id)) ?? b.progress;
   const resume = progress?.resumeLocator;
@@ -111,6 +117,27 @@ export async function reader(
       : format === 'epub' || strip
         ? percent(loc)
         : `p. ${pageIndex(loc, count) + 1}`;
+  const panelsOn = (i: number) => confidentPanels(pages[i]?.panels ?? null)?.length ?? 0;
+  /** Quiets the page around the panel in view, which the engine always holds in the middle. */
+  const shades = document.createElement('div');
+  shades.className = 'shades';
+  shades.innerHTML = '<i></i>'.repeat(4);
+  function shade() {
+    const panel = comic?.panel;
+    const box = panel == null ? undefined : confidentPanels(pages[index]?.panels ?? null)?.[panel];
+    const { clientWidth: w, clientHeight: h } = host;
+    const [at] = box ? placeView([index], pages, crop, 'ltr', w, h) : [];
+    shades.classList.toggle('on', !!at);
+    if (!box || !at) return;
+    const { z } = framePanel(box, at, w, h);
+    shades.style.setProperty('--across', (box.w / at.source.w) * at.rect.w * z * 0.5 + 2 + 'px');
+    shades.style.setProperty('--down', (box.h / at.source.h) * at.rect.h * z * 0.5 + 2 + 'px');
+  }
+  /** The page, and the panel on it when that is how it is being read. */
+  const spot = () => {
+    const panel = comic?.panel;
+    return place(here) + (panel == null ? '' : ` · Panel ${panel + 1} of ${panelsOn(index)}`);
+  };
   let shown: ProgressLocator | undefined;
   function drawOffer() {
     // One page is a different fraction on every shape of screen, and two can be open at once.
@@ -162,8 +189,8 @@ export async function reader(
     const line = $('.scrub .edge');
     line.dir = slider.dir;
     line.style.setProperty('--at', String(here.fraction));
-    $('.scrub-label span').textContent = place(here);
-    $('.scrub-label span+span').textContent =
+    spotted.textContent = spot();
+    remaining.textContent =
       strip || format === 'epub'
         ? `${100 - Math.round(here.fraction * 100)}% left`
         : pagesLeft(count - index - 1);
@@ -278,6 +305,36 @@ export async function reader(
     // The way back to an earlier page has the same spot, and is not offered again.
     if (!returning) toggleChip();
   }
+  /** Named where it is read, so nobody has to look for it in a menu. */
+  const viewChip = () => {
+    floating.innerHTML = `<button class="chip view">${guided ? 'Panel by panel · <u>Show full page</u>' : 'Full page · <u>Go panel by panel</u>'}</button>`;
+    $('button', floating).onclick = action(async () => {
+      await chooseView(guided ? 'page' : 'panels');
+      if (!returning) viewChip();
+    });
+  };
+  function drawViews() {
+    for (const button of views.querySelectorAll('button'))
+      button.ariaPressed = String((button.value === 'panels') === guided);
+  }
+  /** Kept for the next comic too, on this device. */
+  async function chooseView(view: PageView) {
+    if (reconfiguring) return;
+    guided = view === 'panels';
+    localStorage.setItem(viewKey, view);
+    floating.querySelector('.view')?.remove();
+    drawViews();
+    await pictures();
+    draw();
+  }
+  views.querySelectorAll('button').forEach(
+    (button) =>
+      (button.onclick = action(async () => {
+        if ((button.value === 'panels') === guided) return;
+        await chooseView(button.value as PageView);
+        if (!panel.hidden && panel.ariaLabel === 'Appearance') appearance();
+      })),
+  );
   async function pictures() {
     const kind = b.format as 'manga' | 'comic' | 'webtoon';
     const manifest = {
@@ -312,6 +369,7 @@ export async function reader(
     reconfiguring = true;
     try {
       await comic?.dispose();
+      comic = undefined;
       if (disposed || locked) return;
       comic = await PagedReader.open(
         host,
@@ -328,19 +386,29 @@ export async function reader(
           onProgress: (n) => {
             index = n;
             move(page(n));
+            panelChanged();
           },
         },
         new Probe(),
       );
+      host.append(shades);
       host.dataset.guided = String(guided);
       const reportPanel = () => {
-        const current = comic?.panel;
+        const current = comic?.panel ?? null;
         host.dataset.panel = String(current);
-        if (!disposed && !locked)
-          $('.scrub-label span').textContent =
-            place(here) + (current == null ? '' : ' · Panel ' + (current + 1));
+        shade();
+        if (disposed || locked) return;
+        spotted.textContent = spot();
+        // The first step past it answers the chip.
+        if (ready && current !== lastPanel && !returning) floating.replaceChildren();
+        lastPanel = current;
       };
+      lastPanel = comic.panel;
       host.onpointerup = reportPanel;
+      // A second finger is a pinch, which leaves the panels.
+      host.onpointerdown = (e) => {
+        if (!e.isPrimary) shades.classList.remove('on');
+      };
       panelChanged = reportPanel;
       reportPanel();
       if (disposed) await comic.dispose();
@@ -402,8 +470,8 @@ export async function reader(
     sheet(
       'Contents',
       `<div class="actions">${remote ? `<button id="save" ${kept ? 'disabled' : ''}>${icon('saved')}${kept ? 'Saved offline' : 'Save offline'}</button>` : ''}
- ${book || pdf ? `${ui.showSendToKindle ? '<button id="kindle">Send to Kindle</button>' : ''}<button id="apple">Open in Apple Books</button>` : ''}
- ${marked ? `<button id="bookmark">Bookmark · ${place(marked)}</button>` : ''}<button id="restart">Start over</button></div>
+ ${book || pdf ? `${ui.showSendToKindle ? `<button id="kindle">${icon('kindle')}Send to Kindle</button>` : ''}<button id="apple">${icon('books')}Open in Apple Books</button>` : ''}
+ ${marked ? `<button id="bookmark">${icon('bookmark')}Bookmark · ${place(marked)}</button>` : ''}<button id="restart">${icon('scan')}Start over</button></div>
  <div class="toc">${toc.map((item, i) => `<button value="${i}" ${i === index && !book ? 'aria-current="true"' : ''}><span>${label(item.label)}</span></button>`).join('')}</div>`,
     );
     if (remote) $('#save').onclick = action(save);
@@ -444,7 +512,7 @@ export async function reader(
       `<div class="group swatches">${['paper', 'warm', 'sepia', 'oled-dark'].map((name, i) => `<button value="${name}" aria-pressed="${theme() === name}"><i data-theme="${name}">Aa</i>${['Paper', 'Warm', 'Sepia', 'Dark'][i]}</button>`).join('')}</div>
  ${book ? `<div class="faces group">${['Literata', 'Newsreader', 'Atkinson', 'Inter'].map((name) => `<button data-face="${name.toLowerCase()}" aria-pressed="${face === name.toLowerCase()}">${name}</button>`).join('')}</div>` : ''}
  ${book || pdf ? `<div class="setting">${book ? 'Text size' : 'Zoom'}<div class="stepper"><button aria-label="Smaller">A</button><output>${book ? size : Math.round(zoom * 100) + '%'}</output><button aria-label="Larger">A</button></div></div>` : ''}
- ${paged ? `${pages.some((p) => confidentPanels(p.panels)) ? setting('guided', 'Guided view', guided) : ''}${hardware.deviceClass !== 'phone' ? setting('spread', 'Two pages in landscape', spread) : ''}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
+ ${paged ? `${!views.hidden ? setting('guided', 'Guided view', guided) : ''}${hardware.deviceClass !== 'phone' ? setting('spread', 'Two pages in landscape', spread) : ''}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
  ${paged || pdf ? setting('crop', 'Trim margins', crop) : ''}`,
     );
     const update = async () => {
@@ -487,8 +555,7 @@ export async function reader(
       el.onclick = action(() => {
         switch (el.id) {
           case 'guided':
-            guided = !guided;
-            break;
+            return chooseView(guided ? 'page' : 'panels').then(appearance);
           case 'rtl':
             return changeDirection().then(appearance);
           case 'spread':
@@ -557,6 +624,7 @@ export async function reader(
     },
     { signal: events.signal, capture: true },
   );
+  addEventListener('keydown', () => requestAnimationFrame(() => panelChanged()), { signal: events.signal });
   addEventListener('keyup', () => panelChanged(), { signal: events.signal });
   const flush = () => {
     if (timer && !locked) void record().catch(() => {});
@@ -595,6 +663,14 @@ export async function reader(
       pages = await source(b, b.storage || b.file ? await documentFile() : undefined, urls);
       count = b.pageCount = pages.length;
       index = pageIndex(resume, count);
+      if (paged) {
+        const known = pages.map((_, i) => panelsOn(i));
+        views.hidden = !known.some(Boolean);
+        guided =
+          openingView(format, known, hardware.deviceClass === 'phone', localStorage.getItem(viewKey)) ===
+          'panels';
+        drawViews();
+      }
       await pictures();
     } else if (plan.engine === 'bounded-pdf-tiles') {
       const file = await documentFile();
@@ -653,6 +729,7 @@ export async function reader(
     $('.busy')?.remove();
     host.dataset.ready = 'true';
     if (format === 'manga' || (b.local && paged)) toggleChip();
+    else if (guided) viewChip();
     if (!resume) await record();
     else await put('time:' + id, Date.now());
     return dispose;

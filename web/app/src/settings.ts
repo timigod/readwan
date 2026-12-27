@@ -4,8 +4,8 @@ import { put, usualFormat, type Snapshot, type Account } from './storage';
 import { Unavailable, api, lock, locked } from './network';
 import { alertState, memberRole } from './rules';
 import { canPromptInstall, openInstallPrompt } from './install';
-import { $, action, esc, icon, label, notice, paint, theme } from './ui';
-type Device = { id: string; label: string; current: boolean };
+import { $, action, chooser, confirmed, icon, label, notice, paint, sheetDialog, theme } from './ui';
+type Device = { id: string; label: string; current?: boolean; kind?: string; last_seen_at?: number };
 type Person = Pick<Account, 'role' | 'display_name'> & {
   id: string;
   invited_by: string;
@@ -13,11 +13,19 @@ type Person = Pick<Account, 'role' | 'display_name'> & {
 };
 type Link = { url: string; qr_svg: string };
 type RequestRow = { id: string; title: string; status: string; requestedBy: string };
-const button = (key: string, text: string) =>
-  `<button type="button" class="button small line" data-key="${key}">${text}</button>`;
-const levels = ['pending', 'approved', 'declined', 'fulfilled'];
-const pick = (values: string[], current: string, title: string) =>
-  `<select aria-label="${title}">${values.map((v) => `<option value="${v}" ${v === current ? 'selected' : ''}>${v[0].toUpperCase() + v.slice(1)}</option>`).join('')}</select>`;
+const button = (key: string, text: string, look = 'text') =>
+  `<button type="button" class="${look}" data-key="${key}">${text}</button>`;
+/** One line of a card: what it is, and what can be done about it. */
+const row = (mark: string, name: string, detail = '', control = '') =>
+  `<li class="setting">${mark && icon(mark)}<span><strong>${label(name)}</strong>${detail && `<small>${label(detail)}</small>`}</span>${control}</li>`;
+/** The same line, pressed as a whole. `go` opens another screen, the rest happen here. */
+const link = (key: string, mark: string, name: string, detail = '', go = true) =>
+  `<li><button type="button" class="setting" data-key="${key}">${icon(mark)}<span><strong>${name}</strong>${detail && `<small>${detail}</small>`}</span>${go ? icon('forward') : ''}</button></li>`;
+const section = (title: string, body: string, extra = '') =>
+  `<section class="part" ${extra}><h2 class="heading">${title}</h2><div class="card">${body}</div></section>`;
+const list = (rows: string, id = '') => `<ul class="rows" ${id && `id="${id}"`}>${rows}</ul>`;
+const READERS = 'E-readers &amp; apps';
+const REQUESTS = { pending: 'Waiting', approved: 'Approved', declined: 'Declined', fulfilled: 'Added' };
 const ALERTS = {
   'signed-out': 'Set a password and sign in to turn on notifications on this device.',
   unavailable: 'Notifications are not available in this browser.',
@@ -25,42 +33,64 @@ const ALERTS = {
   on: 'Notifications are on.',
   off: 'Notifications are off.',
 };
-const row = (name: string, control: string) =>
-  `<div class="setting"><span>${label(name)}</span>${control}</div>`;
+const day = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+/** Someone reading in a browser or from the Home Screen, not an app with a password of its own. */
+const person = ({ kind = 'browser' }: Device) => ['browser', 'pwa'].includes(kind);
+/** Which of these is still in use, for someone deciding what to take out. */
+const used = (at?: number) =>
+  at ? 'last used ' + day.format(-Math.floor(Math.max(0, Date.now() - at) / 86_400_000), 'day') : '';
+/** The server says "Safari · iPhone". The machine comes first here, because that is what people look for. */
+function machine(name: string, seen?: number) {
+  const [browser, system] = name.split(' · ');
+  const app = browser === 'App' ? 'Home Screen app' : browser;
+  return {
+    name: system ?? app,
+    detail: [system && app, used(seen)].filter(Boolean).join(', '),
+    mark: /iPhone|iPad|Android/.test(name) ? 'phone' : 'computer',
+  };
+}
 function bind(root: HTMLElement, key: string, fn: () => unknown) {
   const el = $('[data-key="' + key + '"]', root);
   if (el) el.onclick = action(fn);
 }
+async function copied(control: HTMLElement, value: string) {
+  await navigator.clipboard.writeText(value);
+  control.textContent = 'Copied';
+}
 function copy(root: HTMLElement, name: string, value: string) {
   const box = document.createElement('div');
   box.className = 'copy';
-  box.innerHTML = `<strong>${name}</strong><button class="button line small">Copy</button>`;
+  box.innerHTML = `<span><small>${name}</small><b>${label(value)}</b></span><button type="button" class="button line small">Copy<span class="sr"> ${name.toLowerCase()}</span></button>`;
   const control = $('button', box);
-  control.onclick = action(async () => {
-    await navigator.clipboard.writeText(value);
-    control.textContent = 'Copied';
-  });
+  control.onclick = action(() => copied(control, value));
   root.append(box);
 }
-function linkDialog(title: string, result: Link, closed = () => {}) {
+/** A link that opens Readwan for one person, once. */
+function linkDialog(title: string, words: string, result: Link, closed = () => {}) {
   if (locked) return;
-  const dialog = document.createElement('dialog');
-  dialog.className = 'sheet qr';
-  dialog.innerHTML = `<header><h2 class="heading">${title}</h2><button class="icon-button" aria-label="Close">${icon('close')}</button></header><img alt="Scan to open on another device"><p>Only share this link with the person who will use it.</p>`;
-  $('button', dialog).onclick = () => dialog.close();
+  const share = !!navigator.share;
+  const dialog = sheetDialog(
+    title,
+    `<img alt="Scan to open on another device"><p>${words}</p><div class="choices">${share ? button('share', 'Share link', 'button') : ''}${button('copy', 'Copy link', share ? 'button line' : 'button')}</div>`,
+    closed,
+  );
+  dialog.classList.add('qr');
   $<HTMLImageElement>('img', dialog).src =
     'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(result.qr_svg);
-  copy(dialog, 'One-time link', result.url);
-  dialog.onclose = () => {
-    dialog.remove();
-    closed();
-  };
-  document.body.append(dialog);
-  dialog.showModal();
+  const control = $('[data-key=copy]', dialog);
+  control.onclick = action(() => copied(control, result.url));
+  bind(dialog, 'share', () =>
+    navigator.share({ url: result.url }).catch((e: Error) => {
+      // Closing the share sheet is an answer, not a failure.
+      if (e.name !== 'AbortError') throw e;
+    }),
+  );
 }
 /** Always says how things stand, and every tap changes the words or the state. */
 function alerts(box: HTMLElement, device: string | null | undefined, key: string) {
   const words = $('p', box);
+  const act = (name: string, text: string) =>
+    $('.card', box).insertAdjacentHTML('beforeend', button(name, text, 'button line small'));
   const supported = 'PushManager' in window && 'Notification' in window && !!navigator.serviceWorker;
   let sub: PushSubscription | null = null;
   let permission: NotificationPermission = supported ? Notification.permission : 'default';
@@ -68,13 +98,11 @@ function alerts(box: HTMLElement, device: string | null | undefined, key: string
   const state = look();
   if (state === 'unavailable' && canPromptInstall()) {
     words.textContent = 'Add Readwan to your Home Screen to turn on notifications.';
-    box.insertAdjacentHTML('beforeend', button('install-alerts', 'Add to Home Screen'));
-    bind(box, 'install-alerts', () => openInstallPrompt(true));
     return;
   }
   words.textContent = ALERTS[state];
   if (state === 'signed-out' || state === 'unavailable') return;
-  box.insertAdjacentHTML('beforeend', button('push', 'Turn on notifications'));
+  act('push', 'Turn on notifications');
   const push = $('button', box);
   const show = () => {
     words.textContent = ALERTS[look()];
@@ -143,36 +171,109 @@ function alerts(box: HTMLElement, device: string | null | undefined, key: string
     }
   });
 }
+/** What each device or app needs, one thing at a time. The box is where the password appears. */
+const PASSWORD = '<div id="credentials"></div>';
+const GUIDES: Record<string, string[]> = {
+  kindle: ['Open a book and tap its title.', 'Choose <strong>Send to Kindle</strong>.'],
+  books: ['Open a book and tap its title.', 'Choose <strong>Open in Apple Books</strong>.'],
+  koreader: [
+    'Create a password for KOReader.' + PASSWORD,
+    'In KOReader, open <strong>Progress sync</strong> and choose a custom server.',
+    'Enter the address, username and password.',
+  ],
+  kobo: ['Create an address for your Kobo.' + PASSWORD, 'Use it as the server address on your Kobo.'],
+  app: [
+    'Create a password for the app.' + PASSWORD,
+    'In the app, add a library. Look for <strong data-app-label>OPDS</strong>.',
+    'Enter the address, username and password.',
+  ],
+};
 export async function settings(root: HTMLElement, state: Snapshot | undefined, ui: UiSurfaceCapabilities) {
   const account = state?.account,
     owner = account?.role === 'owner',
     canManageRequests = owner || account?.role === 'admin',
     friends = state && ui.showFriendsAdmin;
   const canManage = friends && canPerformAdminAction(state.session.role, 'create-invite');
-  const render = (title: string, body: string) => {
-    root.className = '';
-    root.innerHTML = `<h1 class="display">${title}</h1><div class="stack">${body}</div>`;
-  };
-  const back = button('back', icon('back') + 'Account');
+  const scroller = root.closest('.scroll');
+  /** Every screen behind this one starts at its top, with the same way back above its name. */
   const refresh = () => settings(root, state, ui);
+  const open = (title: string, body: string, from = 'Account', back: () => unknown = refresh) => {
+    root.className = 'account inner';
+    root.innerHTML = `${button('back', icon('back') + from, 'return')}<h1 class="display">${title}</h1>${body}`;
+    scroller?.scrollTo(0, 0);
+    bind(root, 'back', () => {
+      scroller?.scrollTo(0, 0);
+      return back();
+    });
+  };
   const installable = canPromptInstall();
-  render(
-    account ? 'Account & devices' : 'Settings',
-    `
- <div class="swatches">${['paper', 'warm', 'sepia', 'oled-dark'].map((value, i) => `<button value="${value}" aria-pressed="${theme() === value}"><i data-theme="${value}">Aa</i>${['Paper', 'Warm', 'Sepia', 'Dark'][i]}</button>`).join('')}</div>
- <div class="setting"><span>Default for new comic files</span><select id="comics" aria-label="Default for new comic files"><option value="comic">Comic (left to right)</option><option value="manga">Manga (right to left)</option></select></div>
- ${
-   account
-     ? `<form class="stack"><label>Display name<input required name="name" maxlength="50" value="${esc(account.display_name)}"></label><button class="button small">Save name</button></form>
- <div class="cluster">${installable ? button('install', 'Add to Home Screen') : ''}${button('connect', 'Connect another device')}${canManage ? button('friends', 'Friends & invites') : ''}${ui.showRequests ? button('requests', 'Requests') : ''}${owner ? button('scan', 'Rescan library') : ''}</div>
- <section><h2 class="heading">Devices</h2><div id="devices"></div>${friends ? button('pair', 'Add a device') : ''}</section>
- <section hidden id="linked"><h2 class="heading">App passwords</h2><div id="grants"></div></section>
- ${friends ? '<section><h2 class="heading">Passkeys</h2><div id="keys"></div></section>' : ''}
- ${ui.showPushNotifications ? '<section id="alerts"><h2 class="heading">Notifications</h2><p role="status"></p></section>' : ''}
- ${account.device_id ? button('logout', 'Sign out') : ''}`
-     : '<p class="quiet">Files you add stay on this device.</p>'
- }`,
-  );
+  const readers = [ui.showSendToKindle && 'Kindle', 'Apple Books', 'KOReader'].filter(Boolean).join(', ');
+  const shelves =
+    (canManage ? link('friends', 'friends', 'Friends & invites') : '') +
+    (ui.showRequests ? link('requests', 'request', 'Requests') : '') +
+    (owner ? link('scan', 'scan', 'Rescan library', '', false) : '');
+  root.className = 'account';
+  root.innerHTML = `<header class="part"><h1 class="display">${account ? 'Account' : 'Settings'}</h1>${
+    account
+      ? `<form class="nameplate"><label>Display name<input required name="name" maxlength="50" autocomplete="off" value="${label(account.display_name)}"></label><button class="button small" hidden>Save name</button></form>`
+      : ''
+  }</header>${
+    account
+      ? section(
+          'Devices',
+          list('', 'devices') +
+            list(
+              (friends
+                ? link(
+                    'pair',
+                    'plus',
+                    'Add a device',
+                    'Open Readwan on another phone, tablet or computer',
+                    false,
+                  )
+                : '') +
+                (installable
+                  ? link(
+                      'install',
+                      'add',
+                      'Add to Home Screen',
+                      'Read full screen and keep books offline',
+                      false,
+                    )
+                  : ''),
+            ),
+        ) +
+        section(
+          READERS,
+          list(link('connect', 'kindle', 'Connect an e-reader or app', readers)) + list('', 'grants'),
+        ) +
+        (shelves && section('Library', list(shelves)))
+      : ''
+  }${section(
+    'Appearance',
+    `<div class="swatches">${['paper', 'warm', 'sepia', 'oled-dark'].map((value, i) => `<button type="button" value="${value}" aria-pressed="${theme() === value}"><i data-theme="${value}">Aa</i>${['Paper', 'Warm', 'Sepia', 'Dark'][i]}</button>`).join('')}</div><ul class="rows"><li class="setting">${icon('reading')}<span><strong>New comics open as</strong><small>If the file does not say</small></span>${chooser(
+      [
+        ['comic', 'Comic'],
+        ['manga', 'Manga'],
+      ],
+      usualFormat.get(),
+      'Default for new comic files',
+      'comics',
+    )}</li></ul>`,
+  )}${
+    account
+      ? (ui.showPushNotifications
+          ? section('Notifications', `${icon('bell')}<p role="status"></p>`, 'id="alerts"')
+          : '') +
+        (friends || account.device_id
+          ? section(
+              'Sign-in',
+              (friends ? list('', 'keys') : '') +
+                (account.device_id ? list(link('logout', 'leave', 'Sign out', '', false)) : ''),
+            )
+          : '')
+      : ''
+  }`;
   root.querySelectorAll<HTMLButtonElement>('.swatches button').forEach(
     (el) =>
       (el.onclick = () => {
@@ -182,14 +283,18 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       }),
   );
   const comics = $<HTMLSelectElement>('#comics', root);
-  comics.value = usualFormat.get();
   comics.onchange = () => usualFormat.set(comics.value);
   if (!account || !state) return;
-  const form = $('form', root);
+  const form = $('form', root),
+    name = $<HTMLInputElement>('input', form),
+    save = $('button', form);
+  name.oninput = () => (save.hidden = name.value.trim() === account.display_name);
   form.onsubmit = action(async () => {
-    const display_name = $<HTMLInputElement>('input', form).value.trim();
+    const display_name = name.value.trim();
     await api('account/name', { display_name });
     account.display_name = display_name;
+    save.hidden = true;
+    name.blur();
     notice('Name saved.');
   });
   bind(root, 'scan', async () => {
@@ -200,7 +305,13 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     await api('account/logout', {});
     await lock();
   });
-  bind(root, 'pair', async () => linkDialog('Add a device', await api('account/add-device', {})));
+  bind(root, 'pair', async () =>
+    linkDialog(
+      'Add a device',
+      'Scan this with the other device, or open the link there. It works once, for 10 minutes.',
+      await api('account/add-device', {}),
+    ),
+  );
   bind(root, 'install', () => openInstallPrompt(ui.showPushNotifications));
   bind(root, 'connect', () => connect());
   bind(root, 'requests', requests);
@@ -234,29 +345,46 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   }
   const devices = $('#devices', root),
     keys = $('#keys', root),
+    grants = $('#grants', root),
     box = $('#alerts', root);
   // Not after the lists. A tap must not come before there is something to answer it.
   if (box) alerts(box, account.device_id, state.caps.webPushPublicKey!);
-  async function list(el: HTMLElement, path: string, items: Device[], again: () => unknown = refresh) {
-    el.innerHTML =
-      items
-        .map((item, i) =>
-          row(
-            item.label + (item.current ? ' · This device' : ''),
-            item.current ? '' : button('remove' + i, 'Remove'),
-          ),
-        )
-        .join('') || '<p class="quiet">None added.</p>';
+  /** What was added before, each with a way to take it out again. */
+  function fill(el: HTMLElement, path: string, items: Device[], again: () => unknown = refresh) {
+    const kind = path.split('/').pop();
+    const shown = items.map((item) =>
+      kind === 'grants' || !person(item)
+        ? { name: item.label, detail: 'App password', mark: 'key' }
+        : kind === 'passkeys'
+          ? { name: 'Passkey', detail: item.label.split(' · ').reverse().join(', '), mark: 'key' }
+          : machine(item.label, item.last_seen_at),
+    );
+    el.innerHTML = shown
+      .map(({ mark, name, detail }, i) =>
+        row(
+          mark,
+          name,
+          detail,
+          items[i].current ? '<b class="tag">This device</b>' : button('remove' + i, 'Remove'),
+        ),
+      )
+      .join('');
+    if (!items.length && kind === 'devices')
+      el.innerHTML = '<li class="setting quiet">No password is set, so devices are not listed.</li>';
     items.forEach((item, i) =>
       bind(el, 'remove' + i, async () => {
-        if (
-          !confirm(
-            'Remove this ' +
-              (path.endsWith('grants') ? 'app password' : path.endsWith('passkeys') ? 'passkey' : 'device') +
-              '?',
-          )
-        )
-          return;
+        const { name } = shown[i];
+        const sure =
+          kind === 'grants'
+            ? confirmed(`Remove ${name}?`, 'It will need a new app password to connect again.', 'Remove')
+            : kind === 'passkeys'
+              ? confirmed('Remove this passkey?', 'It can no longer be used to sign in.', 'Remove')
+              : confirmed(
+                  `Remove ${name}?`,
+                  'It is signed out, and books saved on it are cleared.',
+                  'Remove',
+                );
+        if (!(await sure)) return;
         await current(async () => {
           await api(path + '/' + item.id, undefined, 'DELETE');
           await again();
@@ -264,39 +392,49 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       }),
     );
   }
-  await list(devices, 'account/devices', (await api<{ devices: Device[] }>('account/devices')).devices);
-  if (keys) await list(keys, 'account/passkeys', await api('account/passkeys'));
-  const linked = $('#linked', root);
-  if (linked) {
-    const grants = await api<Device[]>('account/grants');
-    if (grants.length && linked.isConnected) {
-      linked.hidden = false;
-      await list($('#grants', linked), 'account/grants', grants);
-    }
-  }
+  // Each list is shown as it arrives. One that fails does not hold back the others.
+  await Promise.all([
+    api<{ devices: Device[] }>('account/devices').then((found) =>
+      // Apps with a password of their own are listed with the e-readers.
+      fill(
+        devices,
+        'account/devices',
+        found.devices.filter(person).sort((a, b) => Number(b.current) - Number(a.current)),
+      ),
+    ),
+    keys && api<Device[]>('account/passkeys').then((found) => fill(keys, 'account/passkeys', found)),
+    api<Device[]>('account/grants').then((found) => fill(grants, 'account/grants', found)),
+  ]);
   function connect(selected = '') {
     const choices = [
-      ...(ui.showSendToKindle ? [['kindle', 'Kindle']] : []),
-      ...(ui.showKoboSync ? [['kobo', 'Kobo']] : []),
-      ['books', 'Apple Books'],
-      ['koreader', 'KOReader'],
-      ...(ui.showOpds ? [['app', 'Other apps']] : []),
+      ...(ui.showSendToKindle ? [['kindle', 'Kindle', 'Send a book or PDF']] : []),
+      ...(ui.showKoboSync ? [['kobo', 'Kobo', 'Read your library and keep your place']] : []),
+      ['books', 'Apple Books', 'Open a book or PDF'],
+      ['koreader', 'KOReader', 'Keep your place on both'],
+      ...(ui.showOpds ? [['app', 'Other apps', 'Browse and download your library']] : []),
     ];
-    const name = choices.find((c) => c[0] === selected)?.[1] ?? '';
-    root.className = selected ? 'picked' : '';
-    root.innerHTML = `<h1 class="display">Connect another device</h1>
- <ul class="tiles">${choices.map(([key, text]) => `<li><button class="tile" data-key="${key}" ${key === selected ? 'aria-current="true"' : ''}>${icon(key === 'koreader' ? 'devices' : key)}${text}</button></li>`).join('')}</ul>
- <section class="guide">${selected ? button('choices', icon('back') + 'Devices') : back}${selected ? `<h2 class="heading">${name}</h2><ol class="steps"><li><div>${selected === 'books' || selected === 'kindle' ? 'Open a book and tap its title. Choose <strong>' + (selected === 'books' ? 'Open in Apple Books' : 'Send to Kindle') + '</strong>.' : selected === 'app' ? 'Add a library in your app. Look for <strong data-app-label>OPDS</strong>.' : selected === 'kobo' ? 'Use this server address on your Kobo.' : 'Open Progress sync and choose a custom server.'}</div></li></ol>` : ''}<div class="stack" id="credentials"></div></section>`;
-    bind(root, 'back', refresh);
-    bind(root, 'choices', () => connect());
-    for (const [key] of choices) bind(root, key, () => connect(key));
-    if (!['kobo', 'koreader', 'app'].includes(selected)) return;
+    if (!selected) {
+      open(
+        READERS,
+        `<div class="card">${list(choices.map(([key, text, use]) => link(key, key, text, use)).join(''))}</div>`,
+      );
+      for (const [key] of choices) bind(root, key, () => connect(key));
+      return;
+    }
+    const name = choices.find((c) => c[0] === selected)![1];
+    open(
+      name,
+      `<div class="card"><ol class="steps">${GUIDES[selected].map((step) => `<li><div>${step}</div></li>`).join('')}</ol></div>`,
+      READERS,
+      () => connect(),
+    );
     const box = $('#credentials', root);
-    box.innerHTML = button('grant', 'Create app password');
+    if (!box) return;
+    box.innerHTML = button('grant', 'Create app password', 'button small');
     bind(box, 'grant', async () => {
       const protocol = selected === 'app' ? 'opds' : selected;
       const { secret } = await api<{ secret: string }>('account/grants', {
-        label: name,
+        label: selected === 'app' ? 'Reading app' : name,
         protocol,
         scopes:
           protocol === 'koreader'
@@ -312,17 +450,32 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         copy(box, 'Username', 'reader');
         copy(box, 'App password', secret);
       }
+      box.insertAdjacentHTML('beforeend', '<p class="quiet">Copy it now. It is only shown once.</p>');
     });
   }
   async function requests() {
     const { requests: items } = await api<{ requests: RequestRow[] }>('requests');
-    render(
+    open(
       'Requests',
-      back +
-        `<form class="stack"><h2 class="heading">Ask for a title</h2><label>Title<input required maxlength="200"></label><button class="button">Ask for a title</button></form>
- <section>${items.map((r) => row(r.title + (canManageRequests ? ' · ' + r.requestedBy : ''), canManageRequests ? pick(levels, r.status, 'Status') : label(r.status))).join('')}</section>`,
+      `<form class="ask"><label>Title<input required maxlength="200" autocomplete="off"></label><button class="button">Ask for a title</button></form>${
+        items.length
+          ? `<div class="card">${list(
+              items
+                .map((r) =>
+                  row(
+                    '',
+                    r.title,
+                    canManageRequests ? 'Asked by ' + r.requestedBy : '',
+                    canManageRequests
+                      ? chooser(Object.entries(REQUESTS), r.status, 'Status')
+                      : `<b class="tag">${REQUESTS[r.status as keyof typeof REQUESTS] ?? label(r.status)}</b>`,
+                  ),
+                )
+                .join(''),
+            )}</div>`
+          : ''
+      }`,
     );
-    bind(root, 'back', refresh);
     $('form', root).onsubmit = action(async () => {
       await api('requests', { title: $<HTMLInputElement>('input', root).value.trim() });
       await requests();
@@ -343,17 +496,20 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       api<Person[]>('owner/accounts'),
       api<Device[]>('owner/invites'),
     ]);
-    if (seen && !settled(seen)) return;
-    render(
-      'Friends & invites',
-      back +
-        `<form class="stack" novalidate><label>Friend’s name<input required maxlength="50"></label><button class="button">Create invite</button></form>
- <div id="invites"></div><div id="friends"></div>`,
+    const theirs = members.filter(
+      (m) => m.role !== 'owner' && (owner || (m.role === 'friend' && m.invited_by === account?.account_id)),
     );
-    bind(root, 'back', refresh);
+    const held = await Promise.all(theirs.map((m) => api<Device[]>('owner/accounts/' + m.id + '/devices')));
+    if (seen && !settled(seen)) return;
+    // A change to one friend leaves the list where it was.
+    const top = $('#friends', root) ? scroller?.scrollTop : 0;
+    open(
+      'Friends & invites',
+      `<form class="ask" novalidate><label>Friend’s name<input required maxlength="50" autocomplete="off"></label><button class="button">Create invite</button></form><div id="invites"></div><div id="friends"></div>`,
+    );
     $('form', root).onsubmit = action(
       current(async () => {
-        const input = $<HTMLInputElement>('input', root),
+        const input = $<HTMLInputElement>('form input', root),
           name = input.value.trim();
         if (!name) {
           notice('Enter a name to create an invite.');
@@ -362,7 +518,12 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         }
         const result = await api<Link>('owner/invites', { label: name });
         await people();
-        linkDialog('Invite a friend', result, revisit);
+        linkDialog(
+          'Invite a friend',
+          `Send this link to ${label(name)}. It works once, for 7 days.`,
+          result,
+          revisit,
+        );
       }),
     );
     const shown = $('#friends', root);
@@ -390,7 +551,12 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     document.addEventListener('visibilitychange', revisit);
     addEventListener('pageshow', revisit);
     const pending = $('#invites', root);
-    pending.innerHTML = invites.map((v, i) => row(v.label, button('cancel' + i, 'Cancel invite'))).join('');
+    if (invites.length)
+      pending.innerHTML = `<div class="card">${list(
+        invites
+          .map((v, i) => row('account', v.label, 'Has not joined yet', button('cancel' + i, 'Cancel invite')))
+          .join(''),
+      )}</div>`;
     invites.forEach((v, i) =>
       bind(
         pending,
@@ -401,14 +567,19 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         }),
       ),
     );
-    for (const m of members) {
-      if (m.role === 'owner' || (!owner && (m.role !== 'friend' || m.invited_by !== account?.account_id)))
-        continue;
+    for (const [n, m] of theirs.entries()) {
       const path = 'owner/accounts/' + m.id;
       const item = document.createElement('section');
+      item.className = 'card';
       shown.append(item);
-      const limits = ['1', '2', '3', '4', '5', ...(owner ? ['unlimited'] : [])];
-      item.innerHTML = `<h2 class="heading">${label(m.display_name)}</h2>${row('Device limit', !owner && m.device_limit === null ? 'Unlimited' : pick(limits, String(m.device_limit ?? 'unlimited'), 'Device limit'))}<div class="members"></div><div class="cluster">${owner ? button('recovery', 'Recovery link') + button('role', m.role === 'admin' ? 'Remove admin rights' : 'Make admin') : ''}${button('revoke', 'Revoke access')}</div>`;
+      const limits = ['1', '2', '3', '4', '5'].map((v) => [v, v === '1' ? '1 device' : v + ' devices']);
+      if (owner) limits.push(['unlimited', 'No limit']);
+      const admin = m.role === 'admin';
+      item.innerHTML = `<header><h2 class="heading">${label(m.display_name)}</h2></header>${list('')}<ul class="rows"><li class="setting">${icon('devices')}<span><strong>Device limit</strong></span>${
+        !owner && m.device_limit === null
+          ? 'No limit'
+          : chooser(limits, String(m.device_limit ?? 'unlimited'), 'Device limit')
+      }</li>${owner ? `<li class="setting">${icon('friends')}<span><strong>Admin</strong><small>Can invite friends and answer requests</small></span><button type="button" class="switch" role="switch" aria-label="Admin" aria-checked="${admin}" data-key="role"></button></li>` : ''}</ul><footer>${owner ? button('recovery', 'Recovery link') : ''}${button('revoke', 'Revoke access')}</footer>`;
       const select = $<HTMLSelectElement>('select', item);
       if (select)
         select.onchange = action(
@@ -421,26 +592,40 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         item,
         'role',
         current(async () => {
-          await api(path + '/role', { role: m.role === 'admin' ? 'friend' : 'admin' });
+          await api(path + '/role', { role: admin ? 'friend' : 'admin' });
           await people();
         }),
       );
       bind(
         item,
         'recovery',
-        current(async () => linkDialog('Recover account', await api(path + '/recovery', {}), revisit)),
+        current(async () =>
+          linkDialog(
+            'Recover account',
+            `Send this link to ${label(m.display_name)} to make a new passkey. It works once, for a day.`,
+            await api(path + '/recovery', {}),
+            revisit,
+          ),
+        ),
       );
       bind(
         item,
         'revoke',
         current(async () => {
-          if (confirm('Revoke access on every device?')) {
+          if (
+            await confirmed(
+              `Revoke access for ${m.display_name}?`,
+              'They are signed out on every device, and books saved there are cleared.',
+              'Revoke access',
+            )
+          ) {
             await api(path + '/revoke', {});
             await people();
           }
         }),
       );
-      await list($('.members', item), path + '/devices', await api(path + '/devices'), () => people());
+      fill($('.rows', item), path + '/devices', held[n], () => people());
     }
+    if (top) scroller?.scrollTo(0, top);
   }
 }

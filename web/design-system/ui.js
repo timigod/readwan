@@ -4,7 +4,7 @@
 const ICONS = {
   reading: '<path d="M12 6.2C9.700 4.700 6.700 4.300 3.500 4.600v13.200c3.200-.3 6.200.1 8.500 1.600 2.300-1.500 5.300-1.900 8.500-1.600V4.600c-3.200-.3-6.200.1-8.500 1.600zM12 6.200v13.200"/>',
   library: '<path d="M4 4.500h4v15H4zM8 4.500h4v15H8zM13.200 5.600l3.800-1.100 4 14-3.800 1.100z"/>',
-  devices: '<rect x="3" y="4.500" width="12" height="15" rx="1.500"/><path d="M18 8.500h1.500A1.500 1.500 0 0 1 21 10v8a1.500 1.500 0 0 1-1.500 1.500H18M8 16.500h2"/>',
+  account: '<circle cx="12" cy="8.300" r="3.800"/><path d="M4.800 20c.5-3.700 3.300-5.700 7.200-5.700s6.700 2 7.200 5.700"/>',
   search: '<circle cx="10.500" cy="10.500" r="6"/><path d="m15 15 5 5"/>',
   offline: '<path d="M3 3l18 18M8.500 15.500a5 5 0 0 1 6-.7M5.300 12.200a9.500 9.500 0 0 1 4-2.400M13.500 9.300a9.500 9.500 0 0 1 5.200 2.900M2.500 8.700A14 14 0 0 1 6 6.500M10.500 5.200a14 14 0 0 1 11 3.500M12 19v.01"/>',
   saved: '<path d="M12 4v10M8 10.500l4 4 4-4M5 19h14"/>',
@@ -64,7 +64,7 @@ function keepTheme(theme) {
 }
 
 function drawNav(current) {
-  const tabs = [['reading', 'Reading', 'home.html'], ['library', 'Library', 'home.html?view=library'], ['devices', 'Devices', 'connect.html']]
+  const tabs = [['reading', 'Reading', 'home.html'], ['library', 'Library', 'home.html?view=library'], ['account', 'Account', 'connect.html']]
   $('.shell > nav').innerHTML = `<a class="wordmark" href="home.html">Readwan</a>` + tabs.map(([id, name, href]) =>
     `<a class="tab" href="${href}" ${id === current ? 'aria-current="page"' : ''}>${icon(id)}${name}</a>`).join('')
 }

@@ -111,6 +111,7 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 /* Currently reading */
 .now { display: grid; gap: var(--s6); margin: var(--s4) 0 var(--s7); }
 .hero { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--s5); align-items: end; }
+.hero > a { text-decoration: none; }
 .hero .title { font: 500 1.75rem/1.05 var(--font-display); letter-spacing: -0.02em; text-wrap: balance; }
 .hero .by { margin-top: var(--s1); }
 .hero .where { margin-top: var(--s4); }
@@ -128,12 +129,16 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 /* Filters */
 .shelf-head { display: grid; gap: var(--s2); }
 .filters { display: flex; justify-content: space-between; max-width: 420px; gap: var(--s2); }
-.filters button { position: relative; min-width: var(--touch); min-height: var(--touch); color: var(--ink-2); font-size: 0.9375rem; font-weight: 500; }
-.filters button[aria-pressed="true"] { color: var(--ink); font-weight: 650; }
-.filters button[aria-pressed="true"]::after { content: ""; position: absolute; inset: auto 0 6px; height: 2px; background: var(--ink); }
+.filters button { min-width: var(--touch); min-height: var(--touch); color: var(--ink-2); font-size: 0.9375rem; font-weight: 500; text-align: left; }
+/* The first word is shorter than a fingertip. Its spare room is shared with the gap after it. */
+.filters button:first-child { margin-right: -14px; }
+.filters button[aria-pressed="true"] { color: var(--ink); font-weight: 650; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 9px; }
 .search { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 var(--s4); border: 1px solid var(--rule-strong); border-radius: var(--radius-control); background: var(--sheet); }
 .search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; font-size: var(--text-md); }
 .search input::placeholder { color: var(--ink-2); opacity: 1; }
+.search input::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; width: 28px; height: 28px; margin-right: -8px; cursor: pointer;
+  background: linear-gradient(45deg, transparent calc(50% - 0.9px), currentColor calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.9px)) center / 14px 14px no-repeat,
+    linear-gradient(-45deg, transparent calc(50% - 0.9px), currentColor calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.9px)) center / 14px 14px no-repeat; }
 .search:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 /* The shelf. Each row's covers stand on one line; captions hang below it. */
@@ -148,7 +153,14 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 .shelf .cap .icon { width: 15px; height: 15px; }
 .away .cover img { filter: grayscale(1); opacity: 0.45; box-shadow: none; }
 .empty { max-width: 30rem; padding: var(--s7) 0; }
+.empty p { margin-top: var(--s3); }
 .empty .button { margin-top: var(--s5); }
+.empty .button + p { margin-top: var(--s4); }
+/* Where the first books will stand. */
+.gaps { display: flex; align-items: flex-end; gap: var(--s4); width: min(336px, 100%); margin-bottom: var(--s6); padding: 0 var(--s4); border-bottom: 1px solid var(--rule-strong); }
+.gaps i { flex: 1; aspect-ratio: 2 / 3; border: 1px dashed var(--rule-strong); border-bottom: 0; border-radius: var(--radius-cover) var(--radius-cover) 0 0; }
+.gaps i:nth-child(2) { aspect-ratio: 2 / 2.7; }
+.gaps i:nth-child(3) { aspect-ratio: 2 / 2.85; }
 
 @media (min-width: 700px) {
   .shelf { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: var(--s6); row-gap: var(--s6); }
@@ -159,9 +171,13 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
   .shelf-head .search { width: 320px; }
   .shelf-head .search + .filters { grid-column: 1 / -1; }
   .filters { gap: var(--s5); }
+  .filters button:first-child { margin-right: -20px; }
 }
 @media (min-width: 1000px) {
-  .now { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: var(--s7); align-items: end; }
+  .now { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: var(--s7); }
+  /* Three places the height of the book beside them, however many are filled. */
+  .also { grid-template-rows: repeat(3, minmax(0, 1fr)); }
+  .also a { height: 100%; grid-template-columns: 64px minmax(0, 1fr); gap: var(--s5); }
   .shelf { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 

@@ -88,9 +88,7 @@ fn check_origin(url: &Url, local: bool, operator: bool) -> Result<()> {
     let permitted = match url.host().ok_or(Error::Invalid)? {
         Host::Ipv4(ip) => address_ok(ip.into(), local, operator),
         Host::Ipv6(ip) => address_ok(ip.into(), local, operator),
-        Host::Domain(host) => {
-            (!local || host == "localhost") && host.split('.').next() != Some("bo-runtime-lhr-1")
-        }
+        Host::Domain(host) => !local || host == "localhost",
     };
     if !permitted {
         return Err(Error::Invalid);

@@ -177,3 +177,23 @@ test('Friend copy jargon guard catches banned technical terms case-insensitively
   assert.deepEqual(checkFriendCopyForBannedJargon('Use api-key for login'), ['API key']);
   assert.deepEqual(checkFriendCopyForBannedJargon('Enter your apikey here'), ['API key']);
 });
+
+test('Long-press frames a panel or region in visual formats and PDF, never in EPUB, gutters, or flings', () => {
+  const mangaCtx: InteractionContext = {
+    format: 'manga',
+    mode: 'paged',
+    direction: 'rtl',
+    deviceClass: 'phone',
+    isZoomed: false,
+    isFlinging: false,
+    hasTextSelection: false,
+    footnoteOpen: false,
+    hasConfidentPanels: true,
+  };
+  assert.equal(resolveGesture(mangaCtx, { kind: 'long_press', zone: 'center' }), 'open_region_ask');
+  assert.equal(resolveGesture(mangaCtx, { kind: 'long_press', zone: 'left', inInertEdgeGutter: true }), 'noop');
+  assert.equal(resolveGesture({ ...mangaCtx, isFlinging: true }, { kind: 'long_press', zone: 'center' }), 'noop');
+  assert.equal(resolveGesture({ ...mangaCtx, format: 'webtoon', mode: 'scroll' }, { kind: 'long_press', zone: 'center' }), 'open_region_ask');
+  assert.equal(resolveGesture({ ...mangaCtx, format: 'pdf' }, { kind: 'long_press', zone: 'center' }), 'open_region_ask');
+  assert.equal(resolveGesture({ ...mangaCtx, format: 'epub' }, { kind: 'long_press', zone: 'center' }), 'noop');
+});

@@ -49,6 +49,7 @@ export interface UiSurfaceCapabilities {
   showKoboSync: boolean;
   showOpds: boolean;
   showPushNotifications: boolean;
+  showCompanion: boolean;
 }
 
 export interface ReaderRuntimePlan {
@@ -169,6 +170,7 @@ export function resolveUiSurfaceCapabilities(
       showKoboSync: false,
       showOpds: false,
       showPushNotifications: false,
+      showCompanion: false,
     };
   }
 
@@ -184,6 +186,7 @@ export function resolveUiSurfaceCapabilities(
     showKoboSync: server.koboSyncEnabled,
     showOpds: server.opdsEnabled,
     showPushNotifications: server.webPushPublicKey !== null && server.webPushPublicKey.trim().length > 0,
+    showCompanion: Boolean(server.companionEnabled),
   };
 }
 

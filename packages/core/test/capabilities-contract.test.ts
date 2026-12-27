@@ -189,6 +189,7 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
     showKoboSync: false,
     showOpds: false,
     showPushNotifications: false,
+    showCompanion: false,
   });
 
   const soloCaps: ServerCapabilities = {
@@ -223,7 +224,7 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
     opdsEnabled: true,
     webPushPublicKey: 'BEl62iUYgUivxIkv69yViEuiBIa',
   };
-  const friends = resolveUiSurfaceCapabilities(friendsCaps);
+  const friends = resolveUiSurfaceCapabilities({ ...friendsCaps, companionEnabled: true });
   assert.equal(friends.connectionMode, 'friends-server');
   assert.equal(friends.showSignIn, true);
   assert.equal(friends.showFriendsAdmin, true);
@@ -232,6 +233,8 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
   assert.equal(friends.showSendToKindle, true);
   assert.equal(friends.showKoboSync, false);
   assert.equal(friends.showPushNotifications, true);
+  assert.equal(friends.showCompanion, true);
+  assert.equal(resolveUiSurfaceCapabilities(friendsCaps).showCompanion, false);
 });
 
 test('validatePublicationManifest accepts valid manifest and rejects each malformed field individually', () => {

@@ -31,6 +31,11 @@
       "tests": ["packages/core/test/bake-contract.test.ts"],
       "runner": "node"
     },
+    "companion-contract": {
+      "source": "packages/core/companion-contract.ts",
+      "tests": ["packages/core/test/companion-contract.test.ts"],
+      "runner": "node"
+    },
     "fixture-manifest": {
       "source": "bench/fixtures/lib/manifest.ts",
       "tests": ["bench/fixtures/manifest.test.ts"],

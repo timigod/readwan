@@ -8,8 +8,12 @@ export type TapZone = 'left' | 'center' | 'right';
 /** Taps this close to the left or right edge do nothing: that is where phones are held. */
 export const EDGE_GUTTER_PX = 20;
 
+/** Stationary hold duration before framing a comic, manga, webtoon, or PDF region. */
+export const HOLD_DELAY_MS = 420;
+
 export type GestureInput =
   | { kind: 'tap'; zone: TapZone; inInertEdgeGutter?: boolean; hitLink?: boolean; hitFootnote?: boolean; hitIllustration?: boolean }
+  | { kind: 'long_press'; zone: TapZone; inInertEdgeGutter?: boolean }
   | { kind: 'double_tap'; zone: TapZone }
   | { kind: 'swipe'; axis: 'horizontal' | 'vertical'; delta: number; startedInInertEdgeGutter?: boolean }
   | { kind: 'pinch' }
@@ -39,6 +43,7 @@ export type InteractionAction =
   | 'dismiss_footnote'
   | 'follow_link'
   | 'open_image_viewer'
+  | 'open_region_ask'
   | 'stop_fling_only'
   | 'native_scroll'
   | 'native_pinch_zoom'
@@ -143,6 +148,13 @@ export function resolveGesture(ctx: InteractionContext, gesture: GestureInput): 
       return forwardOrBack(ctx, isNextFromHorizontal(ctx.direction, false));
     }
     return 'noop';
+  }
+
+  if (gesture.kind === 'long_press') {
+    if (gesture.inInertEdgeGutter || ctx.isFlinging || ctx.format === 'epub') {
+      return 'noop';
+    }
+    return 'open_region_ask';
   }
 
   // Tap gesture

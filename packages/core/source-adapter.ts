@@ -58,6 +58,7 @@ export interface ServerCapabilities {
   koboSyncEnabled: boolean;
   opdsEnabled: boolean;
   webPushPublicKey: string | null;
+  companionEnabled?: boolean;
 }
 
 export interface SourceAdapter {

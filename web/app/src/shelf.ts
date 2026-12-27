@@ -24,6 +24,7 @@ import { bookDetails, isStrip, namedFile, pageIndex, pictureFormat } from './rul
 import { settings } from './settings';
 import { reader } from './reader';
 import { prepare } from './runtime';
+import { holdDictionary } from './dictionary/index.ts';
 import { maybePromptInstall } from './install';
 import { startAsking } from './asking';
 import type { Host } from './arrivals';
@@ -424,8 +425,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   }
   /** A window without a service worker has only this visit to get ready for reading offline. */
   function ready() {
-    for (const format of new Set(books.filter((b) => b.storage).map((b) => b.format)))
-      void prepare(format).catch(() => {});
+    const saved = books.filter((b) => b.storage);
+    for (const format of new Set(saved.map((b) => b.format))) void prepare(format).catch(() => {});
+    // Opening a book asks for the dictionary as well.
+    if (saved.length) void holdDictionary().catch(() => {});
   }
   async function add(files: FileList) {
     let first: Book | undefined,

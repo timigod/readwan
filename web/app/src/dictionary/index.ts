@@ -15,6 +15,9 @@ export async function loadPack(account: string, language: string) {
   return readerPack(account, card);
 }
 
+/** A window without a service worker fetches these while it still has a connection. */
+export const holdDictionary = () => import('./reader.ts');
+
 type Packs = typeof import('./pack.ts');
 // Revocation can happen before the module arrives and takes its account lock.
 async function withPack<T>(account: string, run: (packs: Packs) => Promise<T>) {

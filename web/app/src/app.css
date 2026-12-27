@@ -9,6 +9,52 @@
 @import './pdf.css';
 @import './discover.css';
 @import './companion.css';
+/* The app's own shapes. What is pressed is a little rounder here, and a sheet is a card of paper. */
+:root {
+  --radius-control: 8px;
+  --radius-sheet: 14px;
+}
+/* A button is cut from ink and catches the light along its top edge. The quiet one is a slip of the sheet. */
+.button {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 1px 2px rgb(0 0 0 / 0.22);
+}
+.button.line {
+  background: var(--raise);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 2px rgb(40 34 20 / 0.06);
+}
+.button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+@media (hover: hover) {
+  .button.line:hover {
+    opacity: 1;
+    background: var(--well);
+  }
+}
+.text-button,
+.rows .text,
+.card > footer .text {
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.icon-button {
+  transition: transform var(--quick) var(--ease);
+}
+/* The ring of the thing in use follows its own corners, and a field is ringed once, on its edge. */
+.button:focus-visible,
+.icon-button:focus-visible {
+  border-radius: var(--radius-control);
+}
+:is(input:not([type='range'], [type='radio'], [type='checkbox']), textarea, select):focus-visible {
+  outline-offset: -1px;
+}
+.icon-button:active {
+  transform: scale(0.92);
+}
 .strip > .column {
   margin: 0;
   background: transparent;
@@ -69,28 +115,47 @@
 }
 .closed input {
   width: 100%;
-  min-height: 48px;
-  margin-top: 6px;
+  min-height: 52px;
+  margin-top: 8px;
   padding: 0 14px;
   border: 0;
   border-radius: var(--radius-control);
   color: var(--on-label);
   background: var(--label);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.25);
   font: inherit;
+}
+.closed label {
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 .closed form {
   display: grid;
   gap: 16px;
   width: 100%;
 }
+.closed form h2 {
+  font: 500 var(--text-xl)/1.15 var(--font-display);
+  text-align: center;
+}
+/* A book bound in cloth, with no picture: a hinge beside the spine, and the title between two rules. */
 .cloth {
   display: grid;
   place-items: center;
   aspect-ratio: 2/3;
+  border-radius: var(--radius-cover);
   color: var(--on-cloth);
-  background: var(--weave), var(--cloth);
+  background:
+    linear-gradient(
+      90deg,
+      rgb(0 0 0 / 0.3),
+      rgb(255 255 255 / 0.07) 5%,
+      rgb(0 0 0 / 0.22) 8%,
+      transparent 11%
+    ),
+    var(--weave), var(--cloth);
   box-shadow: var(--shadow);
-  padding: 10%;
+  padding: 10% 10% 10% 15%;
   font: 500 clamp(10px, 11.5cqi, 24px)/1.12 var(--font-display);
   text-align: center;
   overflow: hidden;
@@ -111,10 +176,20 @@
   overflow: hidden;
   font-weight: inherit;
 }
-/* Too small for words, and the title is beside it. */
-.also .cloth span {
-  padding: 26% 0;
-  font-size: 0;
+/* Too small for words, and the title is beside it: one letter, as on a narrow spine. */
+:is(.also, .coming, .arrival) .cloth {
+  padding: 0 0 0 9%;
+}
+:is(.also, .coming, .arrival) .cloth span {
+  display: none;
+}
+:is(.also, .coming, .arrival) .cloth::after {
+  content: attr(data-initial);
+  width: 64%;
+  padding: 16% 0 14%;
+  border-block: 1px solid color-mix(in srgb, currentColor 55%, transparent);
+  font-size: 44cqi;
+  line-height: 1;
 }
 .away .cloth {
   filter: grayscale(1);
@@ -126,10 +201,13 @@
   z-index: 20;
   width: max-content;
   max-width: min(420px, calc(100% - 32px));
-  padding: 13px 18px;
-  border-radius: 22px;
+  padding: 13px 20px;
+  border-radius: 24px;
   color: var(--page);
   background: var(--ink);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--page) 30%, transparent),
+    0 12px 28px -10px rgb(0 0 0 / 0.5);
   font-size: var(--text-sm);
   font-weight: 600;
   text-align: center;
@@ -290,11 +368,13 @@ dialog.install-gate::backdrop {
   margin-top: auto;
 }
 .install-icon {
-  width: 72px;
-  height: 72px;
+  width: 76px;
+  height: 76px;
   border-radius: 18px;
-  box-shadow: var(--shadow);
-  margin-bottom: var(--s4);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.25),
+    0 16px 28px -14px rgb(0 0 0 / 0.5);
+  margin-bottom: var(--s5);
 }
 .install-body h1 {
   margin: 0 0 var(--s2);
@@ -323,8 +403,15 @@ dialog.install-gate::backdrop {
 .install-steps {
   width: 100%;
   margin: var(--s5) 0 var(--s4);
+  padding: 0 var(--s4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sheet);
+  background: var(--sheet);
+  box-shadow: var(--lift);
   text-align: left;
-  gap: var(--s4);
+}
+.install-steps > li:first-child {
+  border-top: 0;
 }
 .install-steps p {
   margin: 4px 0 0;

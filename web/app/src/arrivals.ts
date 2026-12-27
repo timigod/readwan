@@ -12,7 +12,7 @@ import {
   type Family,
   type FollowPolicy,
 } from './rules';
-import type { Account, Book } from './storage';
+import { get, put, type Account, type Book } from './storage';
 import { $, busy, button, chooser, confirmed, coverOf, esc, label, notice } from './ui';
 
 /** What these screens need from the shelf around them. */
@@ -37,6 +37,17 @@ export type Follow = {
 export const answers = ({ role }: Account) => role !== 'friend';
 
 export let arrivals: Arrival[] = [];
+/** Covers this device has seen in a catalogue, by title. What is on its way borrows them. */
+let art: Record<string, string> = {};
+const seen = get<Record<string, string>>('art')
+  .then((kept) => (art = { ...kept, ...art }))
+  .catch(() => {});
+export function picture(workId?: string | null, url?: string | null) {
+  if (!workId || !url || art[workId] === url) return;
+  const rest = Object.entries(art).filter(([id]) => id !== workId);
+  art = Object.fromEntries([...rest.slice(-199), [workId, url]]);
+  void put('art', art).catch(() => {});
+}
 let asked = 0;
 let timer = 0;
 let latest: Promise<void>;
@@ -44,7 +55,7 @@ let latest: Promise<void>;
 export const look = () => (latest = ask());
 async function ask(): Promise<void> {
   const token = ++asked;
-  const { requests } = await api<{ requests: Arrival[] }>('acquire/requests');
+  const [{ requests }] = await Promise.all([api<{ requests: Arrival[] }>('acquire/requests'), seen]);
   // Whoever asked before has the newer answer too.
   if (token !== asked) return latest;
   if (JSON.stringify(requests) === JSON.stringify(arrivals)) return;
@@ -64,12 +75,33 @@ export async function watch() {
 document.addEventListener('visibilitychange', () => void (document.hidden || watch()));
 
 const about = (r: Arrival) => (r.formatFamily === 'book' ? '' : unitName(r.span));
-/** Where a book will stand: an empty place until it is here, then its cover. */
+/**
+ * Where a book will stand. Until it is here that is the cover a catalogue showed for it, or a small
+ * cloth binding with its letter. Then it is the book's own cover.
+ */
 const place = (r: Arrival, book?: Book) =>
-  book ? coverOf(book.format, book.title, book.cover) : '<span class="place-kept" aria-hidden="true"></span>';
+  book
+    ? coverOf(book.format, book.title, book.cover)
+    : coverOf(r.formatFamily, r.title, art[r.workId], `referrerpolicy="no-referrer" data-work="${esc(r.workId)}"`);
+/** A cover that does not arrive becomes cloth, and is not asked for again in this visit. */
+function mend(root: HTMLElement) {
+  root.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target as HTMLImageElement;
+      const r = img.tagName === 'IMG' && arrivals.find((r) => r.workId === img.dataset.work);
+      if (!r) return;
+      delete art[r.workId];
+      img.closest('.cover')!.outerHTML = coverOf(r.formatFamily, r.title);
+    },
+    true,
+  );
+}
 /** A cover that comes in later finds its line by this. */
 const of = (book?: Book) => (book ? ` data-edition="${esc(book.editionId)}"` : '');
-const stage = (r: Arrival) => `<b class="tag">${esc(r.stage)}</b>`;
+const TONES: Record<string, string> = { 'Ready to read': 'ready', 'Needs attention': 'stuck' };
+const stage = (r: Arrival) =>
+  `<b class="tag"${TONES[r.stage] ? ` data-tone="${TONES[r.stage]}"` : ''}>${esc(r.stage)}</b>`;
 
 const FEW = 4;
 /** On the page where reading starts: what this person waits for. Nothing at all when that is nothing. */
@@ -90,6 +122,8 @@ export function comingShelf(root: HTMLElement, host: Host) {
         })
         .join('')}</ul>`
     : '';
+  if (!root.dataset.mended) mend(root);
+  root.dataset.mended = '1';
   root.onclick = (e) => {
     const control = (e.target as Element).closest('button');
     if (control?.dataset.open) void host.open(host.book(control.dataset.open)!);
@@ -141,6 +175,7 @@ export async function requestsScreen(
   ]);
   draw('<div id="requests"></div>');
   const box = $('#requests', root);
+  mend(box);
   const long = new Set<string>();
   const again = async () => {
     const [latest] = await Promise.all([api<{ follows: Follow[] }>('acquire/follows'), look()]);

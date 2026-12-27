@@ -53,6 +53,11 @@
   --safe-l: env(safe-area-inset-left, 0px);
 
   --grain: url("grain.png"); /* tools/make-grain.py */
+  /* A raised control is a piece of the sheet. A quiet one has a soft line. A card lies on the page. */
+  --raise: var(--sheet);
+  --knob: var(--sheet);
+  --line: color-mix(in srgb, var(--ink) 26%, transparent);
+  --lift: 0 1px 0 rgb(40 34 20 / 0.03), 0 14px 28px -24px rgb(40 34 20 / 0.55);
   --weave:
     repeating-linear-gradient(0deg, rgb(255 255 255 / 0.045) 0 1px, transparent 1px 3px),
     repeating-linear-gradient(90deg, rgb(0 0 0 / 0.14) 0 1px, transparent 1px 3px);
@@ -127,25 +132,32 @@
   --hl-rose: #e6b3a2;
 }
 
-/* OLED Dark: true black, so the page and the phone become one object. */
+/*
+ * OLED Dark: true black, so the page and the phone become one object. What is raised above it is a
+ * few close tones of slate, told apart by tone and never by a bright outline.
+ */
 [data-theme="oled-dark"] {
   color-scheme: dark;
   --page: #000000;
-  --sheet: #121211;
-  --well: #1c1c1a;
+  --sheet: #141615;
+  --well: #1b1d1c;
+  --raise: #2b2e2c;
+  --knob: #a19e96;
   --ink: #dcd9d0;
   --ink-2: #b1aea5;
-  --rule: #2b2b28;
+  --rule: #272927;
   --rule-strong: #77756d;
+  --line: #3a3d3a;
   --leaf: #55534c;
   --ribbon: #ea4c72;
-  --cloth: #0b100f;
-  --on-cloth: #cfccc3;
+  --cloth: #131d1b;
+  --on-cloth: #d6d3ca;
   --label: #dcd9d0;
   --on-label: #111110;
   --grain: none;
-  --shadow: 0 0 0 1px rgb(255 255 255 / 0.08);
-  --shadow-sheet: 0 0 0 1px #2b2b28;
+  --shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 10px 24px -12px #000;
+  --shadow-sheet: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 60px -24px #000;
+  --lift: 0 0 0 0 transparent;
   --hl-straw: #493d12;
   --hl-sage: #263d27;
   --hl-slate: #223749;

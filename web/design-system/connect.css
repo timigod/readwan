@@ -1,6 +1,6 @@
 /* Read on another device. */
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s5); }
-.tile { display: flex; flex-direction: column; justify-content: space-between; gap: var(--s5); min-height: 116px; height: 100%; padding: var(--s4); border: 1px solid var(--rule-strong); border-radius: var(--radius-control); background: var(--sheet); font-weight: 600; line-height: 1.25; text-decoration: none; }
+.tile { display: flex; flex-direction: column; justify-content: space-between; gap: var(--s5); min-height: 116px; height: 100%; padding: var(--s4); border: 1px solid var(--rule); border-radius: var(--radius-sheet); background: var(--sheet); box-shadow: var(--lift); font-weight: 600; line-height: 1.25; text-decoration: none; }
 .tile .icon { width: 28px; height: 28px; stroke-width: 1.4; }
 .tile[aria-current] { color: var(--page); background: var(--ink); border-color: var(--ink); }
 .tiles li:last-child:nth-child(odd) { grid-column: 1 / -1; }
@@ -11,15 +11,15 @@
 .guide .return { display: inline-flex; align-items: center; gap: 6px; min-height: var(--touch); margin-left: -6px; font-weight: 600; text-decoration: none; }
 .steps { counter-reset: step; margin-top: var(--s5); }
 .steps > li { counter-increment: step; display: grid; grid-template-columns: 34px minmax(0, 1fr); padding: var(--s4) 0; border-top: 1px solid var(--rule); }
-.steps > li::before { content: counter(step); font: 400 var(--text-xl)/1 var(--font-display); }
+.steps > li::before { content: counter(step); color: var(--ink-2); font: 400 var(--text-xl)/1 var(--font-display); font-variant-numeric: lining-nums; }
 .steps .quiet { margin-top: var(--s2); }
 .steps .button { margin-top: var(--s3); }
 .steps .copy .button { margin-top: 0; }
 .entry { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
-.entry input { flex: 1 1 200px; min-width: 0; height: 48px; padding: 0 var(--s4); border: 1px solid var(--rule-strong); border-radius: var(--radius-control); background: var(--sheet); font-size: var(--text-md); }
+.entry input { flex: 1 1 200px; min-width: 0; height: 48px; padding: 0 var(--s4); border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--sheet); font-size: var(--text-md); }
 .entry input::placeholder { color: var(--ink-2); opacity: 1; }
 .entry .button { margin: 0; }
-.code { margin-top: var(--s3); font: 400 2.5rem/1.1 var(--font-display); letter-spacing: 0.04em; font-variant-numeric: lining-nums tabular-nums; }
+.code { margin-top: var(--s3); font: 400 2.5rem/1.1 var(--font-display); letter-spacing: 0.05em; font-variant-numeric: lining-nums tabular-nums; }
 .after { padding: var(--s4) 0; border-top: 1px solid var(--rule); }
 
 @media (max-width: 699px) { .picked .display, .picked .tiles { display: none; } }

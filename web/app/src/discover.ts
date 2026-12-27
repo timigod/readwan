@@ -1,6 +1,16 @@
 // Finding what is not on the shelf yet, and the sheet about one title. Only loaded where the server
 // can look for books.
-import { answers, arrivals, everything, follow, look, watch, type Follow, type Host } from './arrivals';
+import {
+  answers,
+  arrivals,
+  everything,
+  follow,
+  look,
+  picture,
+  watch,
+  type Follow,
+  type Host,
+} from './arrivals';
 import { Refused, api } from './network';
 import {
   FAMILIES,
@@ -254,6 +264,7 @@ function details(summary: Work, host: Host, closed: () => void) {
         : { provider: work.provider, externalId: work.externalId };
       try {
         const made = await api<Arrival>('acquire/requests', { ...target, ...body });
+        picture(made.workId, work.coverUrl);
         summary.onTheWay = work.onTheWay = true;
         for (const e of work.editions ?? []) if (brings(made.span, e.span)) e.onTheWay = true;
         await look().catch(() => {});
@@ -407,6 +418,8 @@ function details(summary: Work, host: Host, closed: () => void) {
   async function load() {
     const latest = await api<Details>(path);
     work = latest;
+    // What is asked for or followed from here keeps this cover while it is on its way.
+    if (latest.onTheWay || latest.follow) picture(latest.workId, latest.coverUrl);
     // The line behind the sheet says the same as the sheet.
     Object.assign(summary, { alreadyOwned: latest.alreadyOwned, onTheWay: latest.onTheWay });
     if (!dialog.isConnected) return;

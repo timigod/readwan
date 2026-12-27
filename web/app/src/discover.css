@@ -85,8 +85,17 @@
   -webkit-line-clamp: 3;
   overflow: hidden;
   overflow-wrap: anywhere;
-  font: 500 var(--text-lg)/1.2 var(--font-display);
+  font: 500 1.25rem/1.18 var(--font-display);
+  letter-spacing: -0.005em;
   text-align: left;
+}
+.found .cover {
+  transition: transform var(--settle) var(--ease);
+}
+@media (hover: hover) {
+  .found > li:hover .cover {
+    transform: translateY(-2px);
+  }
 }
 /* The whole line opens the book. The names of the catalogues lie above it. */
 .found h3 button::after {
@@ -106,8 +115,9 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  margin-top: 3px;
+  margin-top: 4px;
   color: var(--ink);
+  font-size: 0.9375rem;
 }
 .found .num {
   margin-top: 2px;
@@ -146,7 +156,7 @@
 /* While the catalogues are asked, the places where the answers will stand. */
 .waiting i {
   display: block;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--well);
 }
 .found.waiting .cover i {
@@ -195,7 +205,7 @@ dialog.sheet.work {
   top: 0;
   z-index: 2;
   margin: 0 -10px var(--s4) 0;
-  padding: var(--s4) 0 var(--s3);
+  padding: var(--s5) 0 var(--s3);
   background: var(--sheet);
 }
 .work > header h2 {
@@ -216,8 +226,16 @@ dialog.sheet.work {
   overflow-wrap: anywhere;
 }
 .facts .by {
-  margin-bottom: 4px;
-  font-weight: 500;
+  margin-bottom: 6px;
+  font: 500 var(--text-lg)/1.25 var(--font-display);
+}
+.facts .quiet {
+  line-height: 1.5;
+}
+.blurb {
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  text-wrap: pretty;
 }
 .facts .act {
   margin-top: var(--s4);
@@ -268,7 +286,10 @@ dialog.sheet.work {
   display: flex;
   align-items: center;
   gap: var(--s4);
-  margin-bottom: 2px;
+  margin-bottom: 4px;
+}
+.kept strong {
+  font: 500 var(--text-lg)/1.2 var(--font-display);
 }
 .kept p {
   flex: 1;
@@ -348,17 +369,12 @@ dialog.sheet.work {
   gap: 4px 10px;
   margin-top: 5px;
 }
-.place-kept {
-  display: block;
-  width: 100%;
+/* A cover from a catalogue is any shape. Here it is cut to the place kept for it. */
+.coming img[data-work],
+.arrival img[data-work] {
   aspect-ratio: 2 / 3;
-  border: 1px dashed var(--rule-strong);
-  border-radius: var(--radius-cover);
-}
-.coming .cloth span,
-.arrival .cloth span {
-  padding: 26% 0;
-  font-size: 0;
+  object-fit: cover;
+  object-position: top;
 }
 
 #requests > section + section {
@@ -369,13 +385,13 @@ dialog.sheet.work {
 }
 .card .arrival {
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr);
+  grid-template-columns: 42px minmax(0, 1fr);
   gap: var(--s2) var(--s4);
-  padding: var(--s3) var(--s4);
+  padding: 14px var(--s4);
 }
 .arrival .tag {
   display: inline-block;
-  margin-top: 6px;
+  margin-top: 7px;
 }
 .arrival .answers {
   grid-column: 2;
@@ -389,7 +405,7 @@ dialog.sheet.work {
 }
 /* One thing to press stands at the end of the line, more of them below it. */
 .arrival:has(.answers > :only-child) {
-  grid-template-columns: 38px minmax(0, 1fr) auto;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
   align-items: center;
 }
 .arrival .answers:has(> :only-child) {
@@ -445,7 +461,7 @@ dialog.sheet.work {
     border-bottom: 1px solid var(--rule);
   }
   .card .arrival {
-    grid-template-columns: 38px minmax(0, 1fr) auto;
+    grid-template-columns: 42px minmax(0, 1fr) auto;
     align-items: center;
   }
   .arrival .answers {

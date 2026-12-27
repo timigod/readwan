@@ -25,9 +25,12 @@ export function notice(message = 'That did not work.') {
   document.body.append(box);
   setTimeout(() => box.remove(), 4200);
 }
-/** A cover, or cloth with the title on it. */
+/** The letter a binder would stamp on a small spine: the first of the title, past "The" and "A". */
+const initial = (title: string) =>
+  (title.replace(/^(?:the|an?)\s+/i, '').match(/[\p{L}\p{N}]/u)?.[0] ?? '').toUpperCase();
+/** A cover, or cloth with the title on it. Where that is too small for words, the cloth has one letter. */
 export const coverOf = (format: string, title: string, src?: string | null, attributes = '') =>
-  `<span class="cover" data-format="${format}">${src ? `<img src="${esc(src)}" alt="" ${attributes}>` : `<span class="cloth"><span><b>${label(title)}</b></span></span>`}</span>`;
+  `<span class="cover" data-format="${format}">${src ? `<img src="${esc(src)}" alt="" ${attributes}>` : `<span class="cloth" data-initial="${esc(initial(title))}"><span><b>${label(title)}</b></span></span>`}</span>`;
 export const button = (key: string, text: string, look = 'text') =>
   `<button type="button" class="${look}" data-key="${key}">${text}</button>`;
 /** One line of a card, pressed as a whole. `go` opens another screen, the rest happen here. */

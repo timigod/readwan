@@ -41,6 +41,9 @@
   width: min(340px, calc(100% - 24px));
   max-height: min(60vh, 420px);
   border: 0;
+  border-radius: 14px;
+  /* A card on a page already lies on something. This one is held above it. */
+  box-shadow: var(--shadow-sheet);
 }
 .headword {
   display: flex;
@@ -51,8 +54,8 @@
   overflow-wrap: anywhere;
 }
 .headword h2 {
-  font: 500 var(--text-xl)/1.15 var(--font-display);
-  letter-spacing: -0.01em;
+  font: 500 1.625rem/1.15 var(--font-display);
+  letter-spacing: -0.012em;
 }
 .headword i {
   color: var(--ink-2);
@@ -97,10 +100,11 @@ ol.senses.one {
 }
 .pop.card .ink i,
 .keep .ink i {
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--rule-strong);
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 30%, transparent);
+  transition: transform var(--quick) var(--ease);
 }
 .pop.card .text {
   flex: 1;
@@ -281,7 +285,7 @@ ol.senses.one {
   grid-template-rows: auto minmax(0, 1fr) auto;
   max-height: min(66%, 580px, calc(var(--seen, 100vh) - 24px));
   overflow: hidden;
-  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  border-radius: 16px 16px 0 0;
   outline: 0;
 }
 .slip > header {
@@ -499,8 +503,9 @@ ol.senses.one {
   width: 100%;
   min-height: 48px;
   padding: 11px 14px;
-  border: 1px solid var(--rule-strong);
+  border: 1px solid var(--line);
   border-radius: var(--radius-control);
+  box-shadow: inset 0 1px 2px rgb(40 34 20 / 0.05);
   color: var(--ink);
   background: var(--page);
   font: 400 var(--text-md)/1.5 var(--font-ui);
@@ -539,7 +544,7 @@ ol.senses.one {
     bottom: 24px;
     width: min(620px, calc(100% - 48px));
     max-height: 60%;
-    border-radius: var(--radius-sheet);
+    border-radius: 16px;
     transform: translateX(-50%);
   }
   .slip .talk,
@@ -663,11 +668,16 @@ ol.senses.one {
 .asking .heading + .hint {
   margin: calc(var(--s2) * -1) 0 var(--s3);
 }
+/* Something to know before going on: set apart on the tone of the well, with a rule of ink beside it. */
 .asking .warning {
-  padding: var(--s4);
-  border-bottom: 1px solid var(--rule);
-  font-weight: 500;
-  line-height: 1.45;
+  margin: var(--s4) var(--s4) 0;
+  padding: 14px var(--s4);
+  border-left: 2px solid var(--ink);
+  border-radius: 2px var(--radius-control) var(--radius-control) 2px;
+  background: var(--well);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  text-wrap: pretty;
 }
 .asking #finish {
   display: grid;
@@ -700,8 +710,14 @@ ol.senses.one {
   flex-wrap: wrap;
   gap: var(--s3);
 }
+/* The code is set like a number on a ticket: large, evenly spaced, on a strip of its own. */
 .asking .code {
   overflow-wrap: anywhere;
+  margin: var(--s3) 0;
+  padding: 18px var(--s4) 14px;
+  border-radius: var(--radius-control);
+  background: var(--well);
+  text-align: center;
 }
 /* All of a long address is in the link and in what is copied. */
 .asking .copy b {
@@ -732,7 +748,7 @@ ol.senses.one {
   width: 100%;
   height: 48px;
   padding: 0 14px;
-  border: 1px solid var(--rule-strong);
+  border: 1px solid var(--line);
   border-radius: var(--radius-control);
   color: var(--ink);
   background: var(--page);
@@ -770,8 +786,9 @@ ol.senses.one {
   margin: 0;
   appearance: none;
   -webkit-appearance: none;
-  border: 1px solid var(--rule-strong);
+  border: 1.5px solid var(--rule-strong);
   border-radius: 50%;
+  background: var(--page);
 }
 .choice input:checked {
   border: 7px solid var(--ink);

@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  arrange,
   bookDetails,
+  brings,
   comicTitle,
+  POLICIES,
   comparePages,
+  creditsOf,
+  expected,
+  followWords,
   aheadBy,
   alertState,
   furtherAhead,
@@ -12,15 +18,27 @@ import {
   isStrip,
   memberRole,
   namedFile,
+  onShelf,
   openingView,
+  ownTitle,
   pageIndex,
   pagesLeft,
+  paragraphs,
+  partsOf,
   pictureFormat,
+  ranked,
   response,
   shouldPromptInstall,
   statedFormat,
+  stretches,
+  unitName,
   visualPage,
+  workFacts,
+  type Arrival,
   type Reply,
+  type Span,
+  type Unit,
+  type Work,
 } from '../src/rules.ts';
 import { confidentPanels, WHOLE_PAGE } from '../../spikes/visual/src/rules/views.ts';
 import { applyProgressOp, applyAnnotationOp } from '../../../packages/core/sync-contract.ts';
@@ -569,4 +587,231 @@ test('a comic is called by its series and number, or by its own title', () => {
   assert.equal(comicTitle('Saga', '1', 'Saga, Volume One'), 'Saga, Volume One');
   assert.equal(comicTitle(undefined, '1', 'Chapter One'), 'Chapter One');
   assert.equal(comicTitle(), undefined);
+});
+
+const span = (kind: Span['kind'], start: number, end = start): Span => ({ kind, start, end });
+const work = (more: Partial<Work> = {}): Work => ({
+  provider: 'metron',
+  externalId: '1',
+  formatFamily: 'manga',
+  title: 'Harbour',
+  creators: [],
+  alreadyOwned: false,
+  onTheWay: false,
+  credits: [],
+  ...more,
+});
+const unit = (at: Span, more: Partial<Unit> = {}): Unit => ({
+  span: at,
+  alreadyOwned: false,
+  onTheWay: false,
+  ...more,
+});
+
+test('a part of a series is named the way its cover names it', () => {
+  assert.deepEqual(
+    [
+      span('volume', 1),
+      span('volume', 1, 3),
+      span('issue', 12),
+      span('issue', 1, 6),
+      span('chapter', 10.5),
+      span('chapter', 1, 8),
+      span('book', 1),
+    ].map(unitName),
+    ['Vol. 1', 'Vol. 1 to 3', 'Issue #12', 'Issues #1 to 6', 'Chapter 10.5', 'Chapters 1 to 8', 'Book'],
+  );
+});
+test('a work is told apart by its year, kind, state and length', () => {
+  const facts = (more: Partial<Work>) => workFacts(work(more));
+  assert.deepEqual(facts({ firstYear: 2021, status: 'ongoing', latestUnit: 42 }), [
+    '2021 · Manga',
+    'Ongoing · 42\u00a0volumes',
+  ]);
+  assert.deepEqual(facts({ status: 'completed', latestUnit: 1 }), ['Manga', 'Complete · 1\u00a0volume']);
+  assert.deepEqual(facts({ status: 'hiatus' }), ['Manga', 'On hiatus']);
+  assert.deepEqual(facts({ status: 'unknown', latestUnit: null, firstYear: null }), ['Manga']);
+  assert.deepEqual(facts({ formatFamily: 'webtoon', latestUnit: 179 }), ['Webtoon', '179\u00a0chapters']);
+  assert.deepEqual(facts({ formatFamily: 'comic', latestUnit: 2 }), ['Comic', '2\u00a0issues']);
+  // Every book is complete, and there is one of it.
+  assert.deepEqual(facts({ formatFamily: 'book', firstYear: 1851, status: 'completed', latestUnit: 3 }), [
+    '1851 · Book',
+  ]);
+});
+test('a catalogue is named with everyone it credits', () => {
+  const url = 'https://example.org/1';
+  const names = (provider: string) => creditsOf(work({ provider, attributionUrl: url })).map((c) => c.name);
+  assert.deepEqual(
+    ['open_library', 'hardcover', 'mangaupdates', 'metron', 'comic_vine', 'later'].flatMap(names),
+    ['Open Library', 'Hardcover', 'MangaUpdates', 'Metron', 'Comic Vine', 'Catalogue'],
+  );
+  const other = { name: 'Original catalogue', url: 'https://example.org/2' };
+  assert.deepEqual(creditsOf(work({ attributionUrl: url, credits: [other] })), [
+    { name: 'Metron', url },
+    other,
+  ]);
+  assert.deepEqual(creditsOf(work({ credits: [other] })), [other]);
+});
+test('the title that was asked for comes first, then each format in turn', () => {
+  const found = [
+    work({ formatFamily: 'book', title: 'A Harbour Guide' }),
+    work({ formatFamily: 'book', title: 'Harbours of the North' }),
+    work({ formatFamily: 'book', title: 'The Harbour' }),
+    work({ formatFamily: 'manga', title: 'Old Harbour' }),
+    work({ formatFamily: 'manga', title: ' HÁRBOUR!' }),
+    work({ formatFamily: 'comic', title: 'Low Harbour' }),
+  ];
+  assert.deepEqual(
+    ranked(found, '¿Harbour? ').map((w) => w.title),
+    [' HÁRBOUR!', 'Harbours of the North', 'A Harbour Guide', 'Old Harbour', 'Low Harbour', 'The Harbour'],
+  );
+  assert.deepEqual(
+    ranked([work({ title: 'Moby Dicky' }), work({ title: 'Moby-Dick' })], 'moby  dick').map((w) => w.title),
+    ['Moby-Dick', 'Moby Dicky'],
+  );
+});
+test('a single book is found on the shelf by its title and who wrote it', () => {
+  const book = work({ formatFamily: 'book', title: 'Moby Dick', creators: ['Herman Melville', 'B'] });
+  const epub = { format: 'epub' as const, title: 'Moby-Dick', creator: 'herman melville' };
+  assert.equal(onShelf(book, [epub]), epub);
+  const pdf = { ...epub, format: 'pdf' as const, creator: undefined };
+  assert.equal(onShelf(book, [{ ...epub, creator: 'Someone Else' }, pdf]), pdf);
+  assert.equal(onShelf({ ...book, creators: [] }, [epub]), epub);
+  assert.equal(onShelf(book, [{ ...epub, creator: 'Someone Else' }]), undefined);
+  assert.equal(onShelf(book, [{ ...epub, title: 'Typee' }]), undefined);
+  assert.equal(onShelf(book, [{ ...epub, format: 'comic' }]), undefined);
+  assert.equal(onShelf({ ...book, formatFamily: 'comic' }, [epub]), undefined);
+});
+test('a description loses its marks, its links and what follows the line', () => {
+  assert.deepEqual(
+    paragraphs(
+      '\n **At** sea, by [Ada](https://example.org/a) and [Lee][1].\n\n  She stays [sic].\n[1]: https://example.org/b\n----\nAlso in:\n- [More](https://example.org)',
+    ),
+    ['At sea, by Ada and Lee.', 'She stays [sic].'],
+  );
+  assert.deepEqual(paragraphs('  ===  \nAfter the line'), ['After the line']);
+  assert.deepEqual(paragraphs('One -- two\nthree --- four'), ['One -- two', 'three --- four']);
+  assert.deepEqual(paragraphs('He waited ---\n--- and she came'), ['He waited ---', '--- and she came']);
+  assert.deepEqual(paragraphs(' \n----\nThe story'), ['The story']);
+  assert.deepEqual(paragraphs('See [1]: this'), ['See [1]: this']);
+  assert.deepEqual(paragraphs('By [Ada][12]\n[12]: https://example.org'), ['By Ada']);
+  assert.deepEqual(paragraphs(' \n '), []);
+});
+test('every part is listed once, in order, with volumes, issues and chapters apart', () => {
+  const listed = [
+    unit(span('chapter', 1)),
+    unit(span('issue', 2)),
+    unit(span('issue', 1)),
+    unit(span('volume', 2)),
+    unit(span('volume', 4)),
+    unit(span('volume', 4, 6)),
+    unit(span('volume', 1, 3)),
+    unit(span('volume', 1), { editionId: 'plain' }),
+    unit(span('volume', 1), { editionId: 'named', title: 'Low Tide' }),
+    unit(span('volume', 1), { editionId: 'later', title: 'Another' }),
+  ];
+  const parts = partsOf(listed);
+  assert.deepEqual(
+    parts.map((part) => part.map((u) => unitName(u.span))),
+    [['Vol. 1 to 3', 'Vol. 1', 'Vol. 2', 'Vol. 4 to 6', 'Vol. 4'], ['Issue #1', 'Issue #2'], ['Chapter 1']],
+  );
+  assert.equal(parts[0][1].editionId, 'named');
+  assert.deepEqual(partsOf([]), []);
+});
+test('a long series opens at the first part that is missing', () => {
+  const run = (count: number, here = 0, coming = 0) =>
+    Array.from({ length: count }, (_, i) =>
+      unit(span('issue', i + 1), { alreadyOwned: i < here, onTheWay: i >= here && i < here + coming }),
+    );
+  const short = run(30);
+  assert.deepEqual(stretches(short), { names: [''], parts: [short], opening: 0 });
+  const long = stretches(run(51, 20, 5));
+  assert.deepEqual(long.names, ['1 to 25', '26 to 50', '51']);
+  assert.deepEqual(
+    long.parts.map((part) => part.length),
+    [25, 25, 1],
+  );
+  assert.equal(long.opening, 1);
+  assert.equal(stretches(run(51)).opening, 0);
+  assert.equal(stretches(run(51, 30)).opening, 1);
+  assert.equal(stretches(run(31, 31)).opening, 0);
+  assert.equal(stretches(run(50)).parts.length, 2);
+});
+test('a part has a title of its own only when it says something new', () => {
+  const own = (title: string | null | undefined) => ownTitle(unit(span('issue', 1), { title }), 'Low Orbit');
+  for (const title of [
+    'Low Orbit 1',
+    'Low Orbit (2016) #1',
+    'LOW ORBIT Volume 12',
+    'Low Orbit, Vol. 2',
+    'Low Orbit Issue 3',
+    'Low Orbit Chapter 4',
+    null,
+    undefined,
+  ])
+    assert.equal(own(title), '');
+  for (const title of ['Low Orbit: Issues', 'The Long Way Down', 'Volumes']) assert.equal(own(title), title);
+});
+test('a collection on its way brings the parts inside it', () => {
+  const collection = span('volume', 1, 3);
+  assert.deepEqual(
+    [span('volume', 1), span('volume', 3), span('volume', 1, 3), span('volume', 2, 4), span('volume', 0)]
+      .concat(span('chapter', 2))
+      .map((part) => brings(collection, part)),
+    [true, true, true, false, false, false],
+  );
+});
+test('following says what will come, and who decides', () => {
+  assert.equal(
+    followWords('pilot_rolling', 'manga', false),
+    'Gets the first volume, then the next one when you are past halfway.',
+  );
+  assert.equal(followWords('all_released', 'webtoon', true), 'Asks for every chapter that is out.');
+  assert.equal(
+    followWords('ongoing_only', 'comic', false),
+    'Gets only the issues that come out from now on.',
+  );
+  assert.equal(followWords('ongoing_only', 'book', false), 'Gets only the books that come out from now on.');
+  assert.deepEqual(POLICIES, [
+    ['pilot_rolling', 'As you read', 'One ahead as you read'],
+    ['all_released', 'All released', 'Every release'],
+    ['ongoing_only', 'New only', 'New releases only'],
+  ]);
+});
+test('requests are sorted by what they still need, and old ones leave', () => {
+  const now = 100 * 86_400_000,
+    day = 86_400_000;
+  const request = (id: string, more: Partial<Arrival> = {}): Arrival => ({
+    id,
+    workId: 'w',
+    title: 'Harbour',
+    formatFamily: 'manga',
+    span: span('volume', 1),
+    stage: 'Looking for a copy',
+    updatedAt: now - 30 * day,
+    canCancel: true,
+    ...more,
+  });
+  const ready = { editionId: 'e', stage: 'Ready to read', canCancel: false };
+  const all = [
+    request('ask', { canApprove: true, stage: 'Requested', accountId: 'friend' }),
+    request('mine', { canApprove: false, accountId: 'me' }),
+    request('checking', { canCancel: false, stage: 'Checking file', editionId: null }),
+    request('ready', { ...ready, updatedAt: now - 13 * day }),
+    request('opened', { ...ready, editionId: 'read', updatedAt: now }),
+    request('old', { ...ready, updatedAt: now - 14 * day }),
+    request('cancelled', { stage: 'Cancelled', updatedAt: now }),
+    request('own', { canApprove: true, stage: 'Requested', accountId: 'me' }),
+  ];
+  const ids = (list: Arrival[]) => list.map((r) => r.id);
+  const { asking, coming, earlier } = arrange(all, now);
+  assert.deepEqual(ids(asking), ['ask', 'own']);
+  assert.deepEqual(ids(coming), ['mine', 'checking']);
+  assert.deepEqual(ids(earlier), ['ready', 'opened', 'cancelled']);
+  assert.deepEqual(ids(expected(all, 'me', (id) => id === 'read', now)), [
+    'ready',
+    'own',
+    'mine',
+    'checking',
+  ]);
 });

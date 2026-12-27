@@ -15,6 +15,8 @@ export class Unavailable extends Error {
     this.account = account;
   }
 }
+/** The server said no, or not now, and why, in words for the reader. */
+export class Refused extends Error {}
 export const GONE = 'This book is no longer available.';
 const channel = new BroadcastChannel('readwan-access');
 channel.onmessage = ({ data }) => {
@@ -69,6 +71,11 @@ export async function request(path: string, init?: RequestInit) {
   if (locked) throw Error();
   const r = await fetch('/api/' + path, { ...init, cache: 'no-store' });
   await (path === 'account' ? settle(r.status) : check(r.status));
+  if ([400, 409, 502, 503].includes(r.status)) {
+    // A proxy whose server is down answers with a page of its own.
+    const { error } = await r.json().catch(() => ({}));
+    if (error) throw new Refused(error);
+  }
   if (!r.ok) throw Error();
   return r;
 }

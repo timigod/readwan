@@ -7,7 +7,11 @@ build();
 const parts = [
   ...['chromium', 'webkit'].flatMap((browser) => [
     ['repairs.mjs', browser],
-    ...[390, 768, 1280].map((width) => ['app.e2e.mjs', `${browser}-${width}`]),
+    ...[390, 768, 1280].flatMap((width) => [
+      ['app.e2e.mjs', `${browser}-${width}`],
+      ['acquire.mjs', `${browser}-${width}`],
+    ]),
+    ['acquire.mjs', `${browser}-without`],
   ]),
   ['app.e2e.mjs', 'friends'],
   ['local.mjs'],

@@ -1,49 +1,14 @@
-import { createServer } from 'node:https';
-import { request } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { once } from 'node:events';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
+import { check } from './check.mjs';
+import { newcomer, secure } from './people.mjs';
 
 // Disposable loopback TLS and software authenticators. No accounts outside the test instance.
-export async function friendWalk({ temp, bin, server, check }) {
-  const key = join(temp, 'key.pem'),
-    cert = join(temp, 'cert.pem');
-  execFileSync(
-    'openssl',
-    [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-keyout',
-      key,
-      '-out',
-      cert,
-      '-days',
-      '1',
-      '-subj',
-      '/CN=localhost',
-      '-addext',
-      'subjectAltName=DNS:localhost',
-    ],
-    { stdio: 'ignore' },
-  );
-  let upstream;
-  const proxy = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
-    const proxied = request(upstream + req.url, { method: req.method, headers: req.headers }, (r) => {
-      res.writeHead(r.statusCode, r.headers);
-      r.pipe(res);
-    });
-    proxied.on('error', () => res.destroy());
-    req.pipe(proxied);
-  });
-  proxy.listen(0, '127.0.0.1');
-  await once(proxy, 'listening');
-  const origin = 'https://localhost:' + proxy.address().port;
+export async function friendWalk({ temp, bin, server }) {
+  const front = await secure(temp);
+  const { origin } = front;
   const browser = await chromium.launch({ args: ['--ignore-certificate-errors'] });
   try {
     const ownerLink = execFileSync(
@@ -51,42 +16,9 @@ export async function friendWalk({ temp, bin, server, check }) {
       ['owner-link', '--data-dir', join(temp, 'friends'), '--mode', 'friends', '--public-url', origin],
       { encoding: 'utf8' },
     ).trim();
-    upstream = await server(true, origin);
+    front.upstream = await server(true, origin);
     const errors = [];
-    async function register(url, name, replace = false) {
-      const context = await browser.newContext({ ignoreHTTPSErrors: true });
-      const p = await context.newPage();
-      p.setDefaultTimeout(15000);
-      p.on('pageerror', (e) => errors.push(e.message));
-      const cdp = await context.newCDPSession(p);
-      await cdp.send('WebAuthn.enable');
-      await cdp.send('WebAuthn.addVirtualAuthenticator', {
-        options: {
-          protocol: 'ctap2',
-          transport: 'internal',
-          hasResidentKey: true,
-          hasUserVerification: true,
-          isUserVerified: true,
-          automaticPresenceSimulation: true,
-        },
-      });
-      await p.goto(url);
-      await p.locator('#name').fill(name);
-      assert.equal(await p.evaluate(() => location.hash), '');
-      await check(p);
-      const answer = p.waitForResponse((r) => r.url().endsWith('/api/auth/link/finish'));
-      await p.getByText('Create Passkey').click();
-      assert.equal((await answer).status(), replace ? 409 : 200);
-      if (replace) {
-        await p.getByText('Replace a device').waitFor();
-        await check(p);
-        const slot = p.waitForResponse((r) => r.url().endsWith('/api/auth/slot'));
-        await p.locator('form button').first().click();
-        assert.equal((await slot).status(), 200);
-      }
-      await p.locator('nav').waitFor();
-      return p;
-    }
+    const register = (url, name, replace) => newcomer(browser, url, name, { errors, replace });
     const account = (p) => p.locator('nav').getByText('Account', { exact: true }).click();
     const owner = await register(ownerLink, 'Test Owner');
     await account(owner);
@@ -388,6 +320,6 @@ export async function friendWalk({ temp, bin, server, check }) {
     );
   } finally {
     await browser.close();
-    proxy.close();
+    front.close();
   }
 }

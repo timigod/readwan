@@ -726,10 +726,12 @@ const walks = {
         what + ' to clear this device',
       );
     };
-    // The shelf still lists the comic, and the server no longer has it.
+    // The shelf still lists the comic, and the server no longer has it. Asking for its cover would
+    // already tell who lost access, sometimes before the press does.
     answers['/api/library'] = (status, body) => {
       const json = JSON.parse(body);
-      json.items.push({ ...json.items[0], editionId: 'f'.repeat(32), title: COMIC, format: 'comic' });
+      const gone = { editionId: 'f'.repeat(32), title: COMIC, format: 'comic', hasCover: false };
+      json.items.push({ ...json.items[0], ...gone });
       return [status, JSON.stringify(json)];
     };
     for (const [what, account] of [

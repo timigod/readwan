@@ -3,8 +3,24 @@ import { canPerformAdminAction } from '../../../packages/core/access-policy.ts';
 import { put, usualFormat, type Snapshot, type Account } from './storage';
 import { Unavailable, api, lock, locked } from './network';
 import { alertState, memberRole } from './rules';
+import type { Host } from './arrivals';
 import { canPromptInstall, openInstallPrompt } from './install';
-import { $, action, chooser, confirmed, icon, label, notice, paint, sheetDialog, theme } from './ui';
+import {
+  $,
+  action,
+  bind,
+  button,
+  chooser,
+  confirmed,
+  icon,
+  label,
+  link,
+  list,
+  notice,
+  paint,
+  sheetDialog,
+  theme,
+} from './ui';
 type Device = { id: string; label: string; current?: boolean; kind?: string; last_seen_at?: number };
 type Person = Pick<Account, 'role' | 'display_name'> & {
   id: string;
@@ -13,17 +29,11 @@ type Person = Pick<Account, 'role' | 'display_name'> & {
 };
 type Link = { url: string; qr_svg: string };
 type RequestRow = { id: string; title: string; status: string; requestedBy: string };
-const button = (key: string, text: string, look = 'text') =>
-  `<button type="button" class="${look}" data-key="${key}">${text}</button>`;
 /** One line of a card: what it is, and what can be done about it. */
 const row = (mark: string, name: string, detail = '', control = '') =>
   `<li class="setting">${mark && icon(mark)}<span><strong>${label(name)}</strong>${detail && `<small>${label(detail)}</small>`}</span>${control}</li>`;
-/** The same line, pressed as a whole. `go` opens another screen, the rest happen here. */
-const link = (key: string, mark: string, name: string, detail = '', go = true) =>
-  `<li><button type="button" class="setting" data-key="${key}">${icon(mark)}<span><strong>${name}</strong>${detail && `<small>${detail}</small>`}</span>${go ? icon('forward') : ''}</button></li>`;
 const section = (title: string, body: string, extra = '') =>
   `<section class="part" ${extra}><h2 class="heading">${title}</h2><div class="card">${body}</div></section>`;
-const list = (rows: string, id = '') => `<ul class="rows" ${id && `id="${id}"`}>${rows}</ul>`;
 const READERS = 'E-readers &amp; apps';
 const REQUESTS = { pending: 'Waiting', approved: 'Approved', declined: 'Declined', fulfilled: 'Added' };
 const ALERTS = {
@@ -48,10 +58,6 @@ function machine(name: string, seen?: number) {
     detail: [system && app, used(seen)].filter(Boolean).join(', '),
     mark: /iPhone|iPad|Android/.test(name) ? 'phone' : 'computer',
   };
-}
-function bind(root: HTMLElement, key: string, fn: () => unknown) {
-  const el = $('[data-key="' + key + '"]', root);
-  if (el) el.onclick = action(fn);
 }
 async function copied(control: HTMLElement, value: string) {
   await navigator.clipboard.writeText(value);
@@ -188,7 +194,13 @@ const GUIDES: Record<string, string[]> = {
     'Enter the address, username and password.',
   ],
 };
-export async function settings(root: HTMLElement, state: Snapshot | undefined, ui: UiSurfaceCapabilities) {
+export async function settings(
+  root: HTMLElement,
+  state: Snapshot | undefined,
+  ui: UiSurfaceCapabilities,
+  host?: Host,
+  screen?: 'arrivals',
+) {
   const account = state?.account,
     owner = account?.role === 'owner',
     canManageRequests = owner || account?.role === 'admin',
@@ -196,7 +208,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   const canManage = friends && canPerformAdminAction(state.session.role, 'create-invite');
   const scroller = root.closest('.scroll');
   /** Every screen behind this one starts at its top, with the same way back above its name. */
-  const refresh = () => settings(root, state, ui);
+  const refresh = () => settings(root, state, ui, host);
   const open = (title: string, body: string, from = 'Account', back: () => unknown = refresh) => {
     root.className = 'account inner';
     root.innerHTML = `${button('back', icon('back') + from, 'return')}<h1 class="display">${title}</h1>${body}`;
@@ -210,7 +222,12 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   const readers = [ui.showSendToKindle && 'Kindle', 'Apple Books', 'KOReader'].filter(Boolean).join(', ');
   const shelves =
     (canManage ? link('friends', 'friends', 'Friends & invites') : '') +
-    (ui.showRequests ? link('requests', 'request', 'Requests') : '') +
+    // Asking for a title in words is for a server that cannot look for it.
+    (ui.showAcquire
+      ? link('arrivals', 'request', 'Requests &amp; following')
+      : ui.showRequests
+        ? link('requests', 'request', 'Requests')
+        : '') +
     (owner ? link('scan', 'scan', 'Rescan library', '', false) : '');
   root.className = 'account';
   root.innerHTML = `<header class="part"><h1 class="display">${account ? 'Account' : 'Settings'}</h1>${
@@ -315,6 +332,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   bind(root, 'install', () => openInstallPrompt(ui.showPushNotifications));
   bind(root, 'connect', () => connect());
   bind(root, 'requests', requests);
+  bind(root, 'arrivals', coming);
   bind(
     root,
     'friends',
@@ -343,6 +361,9 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
     await again();
     notice('This was out of date. Here is the latest.');
   }
+  if (screen === 'arrivals' && ui.showAcquire) return coming();
+  const waiting = $('[data-key=arrivals] span', root);
+  if (waiting) void count(waiting);
   const devices = $('#devices', root),
     keys = $('#keys', root),
     grants = $('#grants', root),
@@ -452,6 +473,22 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
       }
       box.insertAdjacentHTML('beforeend', '<p class="quiet">Copy it now. It is only shown once.</p>');
     });
+  }
+  /** Says beside its name what is on its way, for as long as that line is on screen. */
+  async function count(line: HTMLElement) {
+    const { summary } = await import('./arrivals');
+    const say = () => {
+      if (!line.isConnected) removeEventListener('arrivals', say);
+      $('small', line)?.remove();
+      const words = summary();
+      if (words) line.insertAdjacentHTML('beforeend', `<small>${words}</small>`);
+    };
+    addEventListener('arrivals', say);
+    say();
+  }
+  async function coming() {
+    const { requestsScreen } = await import('./arrivals');
+    await requestsScreen(root, host!, (body) => open('Requests &amp; following', body), current);
   }
   async function requests() {
     const { requests: items } = await api<{ requests: RequestRow[] }>('requests');

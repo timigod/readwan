@@ -14,8 +14,8 @@ import {
   type Snapshot,
   type Book,
 } from './storage';
-import { GONE, Unavailable, locked, request } from './network';
-import { $, confirmed, edge, icon, label, maybe, notice, UNSAVED } from './ui';
+import { GONE, Unavailable, api, locked, request } from './network';
+import { $, button, confirmed, coverOf, edge, icon, label, maybe, notice, UNSAVED } from './ui';
 import { statedIn } from './archive';
 import { geometry } from './visual';
 import { blobsWork } from './bytes';
@@ -25,6 +25,7 @@ import { settings } from './settings';
 import { reader } from './reader';
 import { prepare } from './runtime';
 import { maybePromptInstall } from './install';
+import type { Host } from './arrivals';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
 const picker = (shared: boolean, look = 'button line small') =>
@@ -55,6 +56,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   let tab: Tab = 'reading',
     filter = 'all',
     query = '',
+    // The other half of the library: what is not on the shelf yet.
+    finding = false,
+    wanted: string | undefined,
     dispose: (() => Promise<void>) | undefined;
   let generation = 0;
   const urls = new Set<string>();
@@ -65,24 +69,52 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   const away = (b: Book) => offline && !b.storage && !b.file;
   const at = (b: Book) => b.progress?.resumeLocator.fraction ?? 0;
   const place = (b: Book) =>
-    b.pageCount && b.format !== 'webtoon'
+    // What a server counts in a book of flowing text are its chapters.
+    b.pageCount && !['webtoon', 'epub'].includes(b.format)
       ? `Page ${pageIndex(b.progress?.resumeLocator, b.pageCount) + 1} of ${b.pageCount}`
       : `${Math.round(at(b) * 100)}% read`;
-  const cover = (b: Book) =>
-    `<span class="cover" data-format="${b.format}">${b.cover ? `<img src="${b.cover}" alt="">` : `<span class="cloth"><span><b>${label(b.title)}</b></span></span>`}</span>`;
+  const cover = (b: Book) => coverOf(b.format, b.title, b.cover);
   const link = (b: Book) =>
     away(b) ? 'aria-disabled="true"' : `href="#read" data-book="${books.indexOf(b)}"`;
+  const searches = () => ui.showDiscover && !!state && !offline;
+  const comes = () => ui.showAcquire && searches();
+  // Fetched once a server says it can look for books. No other shelf needs any of it.
+  const wait = () => import('./arrivals');
+  const host: Host | undefined = state && {
+    ui,
+    account: state.account,
+    books: () => books,
+    book: (id) => books.find((b) => b.editionId === id),
+    open: (b) => open(b),
+    find(words) {
+      finding = true;
+      wanted = words;
+      return show('library');
+    },
+    requests: () => show('account', 'arrivals'),
+  };
+  /** The two halves of the library, side by side. */
+  const halves = () =>
+    searches()
+      ? `<div class="seg halves" role="group" aria-label="Library">${['On your shelf', 'Find more'].map((name, i) => `<button type="button" value="${i}" aria-pressed="${finding === !!i}">${name}</button>`).join('')}</div>`
+      : '';
   function fill() {
+    const words = query.toLowerCase().trim();
     const found = books.filter(
       (b) =>
         (filter === 'all' ||
           filter === b.format ||
           (filter === 'book' && ['epub', 'pdf'].includes(b.format))) &&
-        (b.title + ' ' + (b.creator ?? '')).toLowerCase().includes(query),
+        (b.title + ' ' + (b.creator ?? '')).toLowerCase().includes(words),
     );
     $('#shelf').innerHTML = found.length
       ? `<ul class="shelf">${found.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span class="cap"><strong>${label(b.title).replace(/&amp;|[/_]/g, '$&<wbr>')}</strong><span>${away(b) ? 'Needs a connection' : names[b.format] + (b.storage && b.storage !== 'memory' ? icon('saved') : '')}</span></span></a>${b.local ? `<button class="icon-button manage" value="${books.indexOf(b)}" aria-label="Manage ${label(b.title)}">${icon('more')}</button>` : ''}</li>`).join('')}</ul>`
       : '<p class="empty">No matching titles.</p>';
+    if (words && found.length < 3 && searches())
+      $('#shelf').insertAdjacentHTML(
+        'beforeend',
+        `<p class="elsewhere"><span>Not on your shelf?</span> ${button('elsewhere', `Search the catalogue for “${label(query.trim())}”`, 'text-button')}</p>`,
+      );
   }
   function home() {
     const sorted = [...books].sort((a, b) => (b.progress?.updatedAt ?? 0) - (a.progress?.updatedAt ?? 0));
@@ -109,7 +141,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (!blob || locked || token !== generation) return;
       picture(b, blob);
       document
-        .querySelectorAll(`[data-book="${books.indexOf(b)}"] .cover`)
+        .querySelectorAll(
+          `[data-book="${books.indexOf(b)}"] .cover, [data-edition="${CSS.escape(b.editionId)}"] .cover`,
+        )
         .forEach((el) => (el.outerHTML = cover(b)));
     } catch {}
   }
@@ -151,6 +185,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       const title = maybe('.hud .title strong');
       if (title) title.textContent = b.title;
     }
+    redraw();
+  }
+  /** The same shelf again, after a book on it changed. */
+  function redraw() {
     const now = maybe('.now');
     if (now) {
       const fresh = document.createElement('template');
@@ -158,6 +196,31 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       now.replaceWith($('.now', fresh.content));
     }
     if (maybe('#shelf')) fill();
+  }
+  /** Puts what just came into the library on this shelf too, without a visit to it. */
+  async function bring() {
+    const { items } = await api<{ items: Book[] }>('library');
+    const fresh = items.filter((item) => !originals.some((b) => b.editionId === item.editionId));
+    if (!fresh.length || locked) return;
+    // As the server sent it. What this visit adds to a book stays out of what is kept.
+    await put('server', { ...state, items });
+    await Promise.all(fresh.map(async (b) => Object.assign(b, await get<Book>('saved:' + b.editionId))));
+    const first = !books.length;
+    originals.push(...fresh);
+    books.push(...fresh);
+    if (first && document.body.matches('.shell') && tab !== 'account' && !finding) await show();
+    else redraw();
+    for (const b of fresh) void loadCover(b, generation);
+    // Now there is a book to open wherever its request is shown.
+    window.dispatchEvent(new Event('arrivals'));
+  }
+  let bringing = Promise.resolve();
+  async function arrived() {
+    const { arrivals, comingShelf } = await wait();
+    if (arrivals.some((r) => r.editionId && !host!.book(r.editionId)))
+      await (bringing = bringing.then(bring).catch(() => {}));
+    const coming = maybe('#coming');
+    if (coming && !locked) comingShelf(coming, host!);
   }
   /** Asks first, unless it is one tap to have it back. */
   async function remove(b: Book) {
@@ -203,7 +266,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     dispose = undefined;
     if (previous) await previous();
   }
-  async function show(next: Tab = tab) {
+  async function show(next: Tab = tab, screen?: 'arrivals') {
     const token = ++generation;
     await leave();
     tab = next;
@@ -217,18 +280,52 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         e.preventDefault();
         query = '';
         filter = 'all';
+        finding = false;
         void show(a.hash.slice(1) as Tab);
       }
     };
+    // Every visit to a screen asks again, and looking goes on from there.
+    if (ui.showAcquire && state)
+      void wait()
+        .then(({ watch }) => watch())
+        .catch(() => {});
     const view = $('#view');
     if (tab === 'account') {
-      await settings(view, offline ? undefined : state, ui).catch(() => {
+      await settings(view, offline ? undefined : state, ui, host, screen).catch(() => {
         if (!locked && view.isConnected) notice('Could not load everything here.');
       });
       return;
     }
+    const library = tab === 'library';
+    if (!searches()) finding = false;
+    view.onclick = (e) => {
+      const half = (e.target as Element).closest<HTMLButtonElement>('.halves button');
+      if (half && finding !== !!+half.value) {
+        finding = !finding;
+        void show();
+      }
+    };
+    if (library && finding) {
+      view.innerHTML = `<div class="shelf-head"><h1 class="display">Library</h1>${halves()}</div><div id="find"></div>`;
+      const { find } = await import('./discover').catch(() => ({ find: undefined }));
+      if (token !== generation || locked) return;
+      if (!find) {
+        finding = false;
+        wanted = undefined;
+        notice('Could not open this. Check your connection and try again.');
+        return show();
+      }
+      find($('#find'), host!, wanted);
+      wanted = undefined;
+      return;
+    }
     if (!books.length) {
-      view.innerHTML = `<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i></div><h1 class="display">Your shelf is empty</h1><p>${state ? 'Books you open from this device stay private here. They are never uploaded to the shared library.' : 'Books you open from this device stay on it.'}</p>${picker(!!state, 'button')}<p class="quiet">EPUB, PDF, CBZ or ZIP</p></section>`;
+      const looks = searches();
+      const heads = library && looks;
+      const stays = `<p>${state ? 'Books you open from this device stay private here. They are never uploaded to the shared library.' : 'Books you open from this device stay on it.'}</p>`;
+      view.innerHTML = `${heads ? `<div class="shelf-head"><h1 class="display">Library</h1>${halves()}</div>` : ''}${comes() ? '<section id="coming" hidden></section>' : ''}<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i></div><${heads ? 'h2 class="heading"' : 'h1 class="display"'}>Your shelf is empty</${heads ? 'h2' : 'h1'}>${looks ? `<div class="starts">${button('find', 'Find books', 'button')}${picker(!!state, 'button line')}</div>` + stays : stays + picker(!!state, 'button')}<p class="quiet">EPUB, PDF, CBZ or ZIP</p></section>`;
+      if (looks) $('[data-key=find]', view).onclick = () => void host!.find();
+      if (comes()) void arrived().catch(() => {});
       return;
     }
     const snapshot = await store.snapshot();
@@ -242,8 +339,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         };
     }
     if (locked || token !== generation) return;
-    const library = tab === 'library';
-    view.innerHTML = `${library ? '' : home()}<div class="shelf-head">${library ? `<h1 class="display">Library</h1><label class="search">${icon('search')}<input type="search" placeholder="Title or author" aria-label="Search library"></label>` : '<h2 class="heading">On your shelf</h2>'}
+    view.innerHTML = `${library ? '' : home() + (comes() ? '<section id="coming" hidden></section>' : '')}<div class="shelf-head">${library ? `<h1 class="display">Library</h1>${halves()}<label class="search">${icon('search')}<input type="search" placeholder="Title or author" aria-label="Search library"></label>` : '<h2 class="heading">On your shelf</h2>'}
  <div class="filters">${[
    ['all', 'All'],
    ['book', 'Books'],
@@ -257,15 +353,18 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       const input = $<HTMLInputElement>('input[type=search]');
       input.value = query;
       input.oninput = () => {
-        query = input.value.toLowerCase().trim();
+        query = input.value;
         fill();
       };
     }
+    const switched = view.onclick;
     view.onclick = (e) => {
+      switched?.call(view, e);
       const target = e.target as Element,
         anchor = target.closest<HTMLElement>('[data-book]'),
         button = target.closest<HTMLButtonElement>('.filters button'),
         manage = target.closest<HTMLButtonElement>('.manage');
+      if (target.closest('[data-key=elsewhere]')) void host!.find(query.trim());
       if (manage) void remove(books[+manage.value]).catch(() => !locked && notice());
       if (anchor) {
         e.preventDefault();
@@ -278,6 +377,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       }
     };
     fill();
+    if (comes()) void arrived().catch(() => {});
     const queue = [...books];
     for (let i = 0; i < 4; i++)
       void (async () => {
@@ -286,16 +386,16 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   }
   // One history entry stands for the open book, so the browser's Back returns to the shelf.
   const reading = () => history.state?.readwanView === 'reader';
-  let arrived: (() => void) | undefined;
+  let returned: (() => void) | undefined;
   async function back() {
     if (!reading()) return show();
-    const shown = new Promise<void>((resolve) => (arrived = resolve));
+    const shown = new Promise<void>((resolve) => (returned = resolve));
     history.back();
     await shown;
   }
   addEventListener('popstate', () => {
-    const done = arrived;
-    arrived = undefined;
+    const done = returned;
+    returned = undefined;
     const book = reading() && books.find((b) => b.editionId === history.state.editionId);
     if (locked || (!book && document.body.classList.contains('shell'))) done?.();
     else void (book ? open(book) : show()).finally(done);
@@ -385,6 +485,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     release();
     void leave();
   });
+  if (ui.showAcquire && state) addEventListener('arrivals', () => void arrived().catch(() => {}));
   await show();
   ready();
   describe();

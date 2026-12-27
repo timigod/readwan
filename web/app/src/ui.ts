@@ -23,6 +23,19 @@ export function notice(message = 'That did not work.') {
   document.body.append(box);
   setTimeout(() => box.remove(), 4200);
 }
+/** A cover, or cloth with the title on it. */
+export const coverOf = (format: string, title: string, src?: string | null, attributes = '') =>
+  `<span class="cover" data-format="${format}">${src ? `<img src="${esc(src)}" alt="" ${attributes}>` : `<span class="cloth"><span><b>${label(title)}</b></span></span>`}</span>`;
+export const button = (key: string, text: string, look = 'text') =>
+  `<button type="button" class="${look}" data-key="${key}">${text}</button>`;
+/** One line of a card, pressed as a whole. `go` opens another screen, the rest happen here. */
+export const link = (key: string, mark: string, name: string, detail = '', go = true) =>
+  `<li><button type="button" class="setting" data-key="${key}">${icon(mark)}<span><strong>${name}</strong>${detail && `<small>${detail}</small>`}</span>${go ? icon('forward') : ''}</button></li>`;
+export const list = (rows: string, id = '') => `<ul class="rows" ${id && `id="${id}"`}>${rows}</ul>`;
+export function bind(root: HTMLElement, key: string, fn: () => unknown) {
+  const el = $('[data-key="' + key + '"]', root);
+  if (el) el.onclick = action(fn);
+}
 /** A native list of choices, drawn like the rest of the page. */
 export const chooser = (options: string[][], value: string, name: string, id = '') =>
   `<span class="choose"><select ${id && `id="${id}"`} aria-label="${name}">${options.map(([key, text]) => `<option value="${key}" ${key === value ? 'selected' : ''}>${text}</option>`).join('')}</select>${icon('down')}</span>`;
@@ -72,18 +85,19 @@ export function paint(name: string) {
 }
 export const edge = (at: number, rtl: boolean) =>
   `<span class="edge" dir="${rtl ? 'rtl' : 'ltr'}" style="--at:${at}"><i></i><b></b></span>`;
-export function action(fn: () => unknown) {
-  return async (event: Event) => {
-    event.preventDefault();
-    const el = event.currentTarget as HTMLElement;
-    if (el.ariaBusy === 'true') return;
-    el.ariaBusy = 'true';
-    try {
-      await fn();
-    } catch {
-      if (el.isConnected) notice();
-    } finally {
-      el.ariaBusy = 'false';
-    }
-  };
+/** Runs what a control does, once at a time. If it fails, that is said. */
+export async function busy(el: HTMLElement, fn: () => unknown) {
+  if (el.ariaBusy === 'true') return;
+  el.ariaBusy = 'true';
+  try {
+    await fn();
+  } catch {
+    if (el.isConnected) notice();
+  } finally {
+    el.ariaBusy = 'false';
+  }
 }
+export const action = (fn: () => unknown) => (event: Event) => {
+  event.preventDefault();
+  return busy(event.currentTarget as HTMLElement, fn);
+};

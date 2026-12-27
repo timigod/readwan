@@ -1,0 +1,489 @@
+/* Finding a book, the sheet about it, and what is on its way. */
+
+/* The two halves of the library. */
+.halves {
+  width: 100%;
+}
+.wrap .shelf-head:has(.halves) {
+  row-gap: var(--s4);
+}
+.halves button {
+  min-height: var(--touch);
+}
+.elsewhere {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  margin-top: var(--s5);
+}
+/* Two ways to fill an empty shelf. */
+.starts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-top: var(--s5);
+}
+.empty .starts .button {
+  margin-top: 0;
+}
+/* Nothing found and where to look instead are one message. */
+.empty:has(+ .elsewhere) {
+  padding: var(--s5) 0 0;
+}
+.empty + .elsewhere {
+  margin-top: 0;
+}
+#found .empty p,
+#requests .empty p,
+#follow .quiet {
+  text-wrap: pretty;
+}
+.elsewhere .text-button {
+  text-align: left;
+}
+.finder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s2);
+  margin: var(--s4) 0 var(--s2);
+}
+.finder .button {
+  padding: 0 18px;
+}
+
+/* What was found: a cover, and beside it only what tells two books apart. */
+.found > li {
+  --width: 84px;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--width) minmax(0, 1fr);
+  /* The place for a cover is there before the cover is. */
+  grid-template-rows: minmax(calc(var(--width) * 1.5), auto);
+  gap: var(--s4);
+  align-items: start;
+  padding: var(--s4) 0;
+  border-top: 1px solid var(--rule);
+}
+.found {
+  margin-top: var(--s3);
+}
+.found > li:first-child {
+  border-top: 0;
+}
+/* Whole, as it was printed. Only one that is very tall loses a little at its foot. */
+.found .cover img,
+.bookplate .cover img {
+  aspect-ratio: auto 2 / 3;
+  max-height: calc(var(--width) * 1.5);
+  object-fit: cover;
+  object-position: top;
+}
+.found h3 button {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font: 500 var(--text-lg)/1.2 var(--font-display);
+  text-align: left;
+}
+/* The whole line opens the book. The names of the catalogues lie above it. */
+.found h3 button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.found h3 button:focus-visible {
+  outline: 0;
+}
+.found > li:has(h3 button:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.found .by {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--ink);
+}
+.found .num {
+  margin-top: 2px;
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--s2);
+}
+.credits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 5px;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+.credits a {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+.credits i {
+  margin-left: -5px;
+  font-style: normal;
+}
+.more {
+  margin-top: var(--s4);
+}
+
+/* While the catalogues are asked, the places where the answers will stand. */
+.waiting i {
+  display: block;
+  border-radius: 2px;
+  background: var(--well);
+}
+.found.waiting .cover i {
+  aspect-ratio: 2 / 3;
+}
+.found.waiting div i {
+  width: 72%;
+  height: 20px;
+  margin-top: 4px;
+}
+.found.waiting div i + i {
+  width: 46%;
+  height: 14px;
+  margin-top: 12px;
+}
+.found.waiting div i:last-child {
+  width: 30%;
+}
+.card.waiting {
+  padding: var(--s4);
+}
+.lines i {
+  height: 14px;
+  margin-bottom: 11px;
+}
+.lines i:last-child {
+  width: 45%;
+}
+.card.waiting i {
+  height: 20px;
+  width: 40%;
+  margin: 14px 0 28px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .waiting {
+    animation: working 1.6s ease-in-out infinite;
+  }
+}
+
+/* One title. The whole height of a phone, a page in the middle of a desk. */
+dialog.sheet.work {
+  padding-top: 0;
+}
+.work > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: 0 -10px var(--s4) 0;
+  padding: var(--s4) 0 var(--s3);
+  background: var(--sheet);
+}
+.work > header h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.bookplate {
+  --width: 116px;
+  display: grid;
+  grid-template-columns: var(--width) minmax(0, 1fr);
+  gap: var(--s5);
+  align-items: start;
+}
+.facts {
+  outline: 0;
+  overflow-wrap: anywhere;
+}
+.facts .by {
+  margin-bottom: 4px;
+  font-weight: 500;
+}
+.facts .act {
+  margin-top: var(--s4);
+}
+.facts .act:empty {
+  display: none;
+}
+.refusal {
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+.work .refusal {
+  color: var(--ink);
+  font-weight: 500;
+}
+.work p.refusal:not(:empty) {
+  margin-top: var(--s2);
+}
+.work small.refusal {
+  margin-top: 4px;
+  text-wrap: pretty;
+}
+.work .refusal:empty {
+  display: none;
+}
+#about:not(:empty),
+#follow:not(:empty),
+#parts > *,
+.work > footer {
+  margin-top: var(--s5);
+}
+.blurb p + p {
+  margin-top: var(--s2);
+}
+.blurb.short {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.blurb.short p + p {
+  margin-top: 0;
+}
+#follow .quiet {
+  margin-top: var(--s2);
+}
+.kept {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  margin-bottom: 2px;
+}
+.kept p {
+  flex: 1;
+}
+.kept .text {
+  min-width: var(--touch);
+  min-height: var(--touch);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+#parts section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  min-height: var(--touch);
+  margin-bottom: var(--s2);
+}
+#parts section {
+  /* Below the title, which stays in view. */
+  scroll-margin-top: 88px;
+}
+#parts .setting {
+  min-height: 60px;
+  outline: 0;
+}
+#parts .setting .button {
+  min-width: 92px;
+}
+.trouble {
+  display: grid;
+  justify-items: start;
+  gap: var(--s3);
+}
+.work > footer {
+  border-top: 1px solid var(--rule);
+  padding-top: var(--s2);
+}
+
+/* What is on its way. An empty place on the shelf is kept for it. */
+#coming {
+  margin-bottom: var(--s7);
+}
+#coming > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+}
+.coming {
+  display: grid;
+  margin-top: var(--s2);
+}
+.coming > li {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  gap: var(--s4);
+  align-items: center;
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--rule);
+}
+.coming > li:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+.coming strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font: 500 var(--text-lg)/1.2 var(--font-display);
+}
+.coming p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 5px;
+}
+.place-kept {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--radius-cover);
+}
+.coming .cloth span,
+.arrival .cloth span {
+  padding: 26% 0;
+  font-size: 0;
+}
+
+#requests > section + section {
+  margin-top: var(--s6);
+}
+#requests > section > .heading {
+  margin-bottom: var(--s3);
+}
+.card .arrival {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: var(--s2) var(--s4);
+  padding: var(--s3) var(--s4);
+}
+.arrival .tag {
+  display: inline-block;
+  margin-top: 6px;
+}
+.arrival .answers {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+.arrival .answers .text {
+  margin: 0 0 0 -10px;
+}
+/* One thing to press stands at the end of the line, more of them below it. */
+.arrival:has(.answers > :only-child) {
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  align-items: center;
+}
+.arrival .answers:has(> :only-child) {
+  grid-column: 3;
+}
+.arrival .answers .text:only-child {
+  margin: 0 -10px 0 0;
+}
+.card .followed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.followed .answers {
+  grid-column: 1;
+}
+.followed .choose {
+  width: 100%;
+  max-width: none;
+}
+
+@media (max-width: 699px) {
+  dialog.sheet.work {
+    height: calc(100dvh - var(--safe-t) - 24px);
+  }
+}
+@media (min-width: 700px) {
+  dialog.sheet.work {
+    width: min(640px, calc(100vw - 64px));
+    max-height: min(860px, calc(100dvh - 64px));
+    padding: 0 var(--s6) var(--s5);
+  }
+  .work > header {
+    padding: var(--s5) 0 var(--s4);
+  }
+  .bookplate {
+    --width: 148px;
+  }
+  /* The first line is shared with the button for files, so the halves stand below it. */
+  .wrap .shelf-head:has(.halves) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wrap .shelf-head:has(.halves) .search,
+  .halves {
+    width: min(420px, 100%);
+  }
+  .finder {
+    width: min(520px, 100%);
+  }
+  .coming {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--s6);
+  }
+  .coming > li:nth-last-child(2):nth-child(odd) {
+    border-bottom: 1px solid var(--rule);
+  }
+  .card .arrival {
+    grid-template-columns: 38px minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .arrival .answers {
+    grid-column: 3;
+  }
+  .card .followed {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .followed .answers {
+    grid-column: 2;
+  }
+  .followed .choose {
+    width: auto;
+  }
+}
+@media (min-width: 900px) {
+  .found {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--s7);
+  }
+  .found > li {
+    --width: 96px;
+  }
+  .found > li:nth-child(2) {
+    border-top: 0;
+  }
+}
+@media (min-width: 1000px) {
+  .wrap .shelf-head:has(.halves) {
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--s6);
+    align-items: center;
+  }
+  .halves {
+    width: 300px;
+  }
+  .wrap .shelf-head:has(.halves) .search {
+    grid-column: 1 / -1;
+  }
+}

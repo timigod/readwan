@@ -284,3 +284,208 @@ export function shouldPromptInstall(
   if (justSignedUp) return true;
   return dismissedAt === null || now - dismissedAt >= INSTALL_COOLDOWN_MS;
 }
+
+/** What a catalogue can hold. */
+export type Family = 'book' | 'manga' | 'webtoon' | 'comic';
+export const FAMILIES = { book: 'Book', manga: 'Manga', webtoon: 'Webtoon', comic: 'Comic' };
+/** A run of a series, both ends included. A book that stands alone is one `book`. */
+export type Span = { kind: 'book' | 'volume' | 'issue' | 'chapter'; start: number; end: number };
+const NUMBERED = {
+  volume: ['Vol. ', 'Vol. '],
+  issue: ['Issue #', 'Issues #'],
+  chapter: ['Chapter ', 'Chapters '],
+};
+export function unitName({ kind, start, end }: Span) {
+  if (kind === 'book') return 'Book';
+  const [one, many] = NUMBERED[kind];
+  return start === end ? one + start : `${many}${start} to ${end}`;
+}
+/** What each kind of series is counted in. */
+const COUNTED = { book: 'book', manga: 'volume', webtoon: 'chapter', comic: 'issue' };
+
+export type Credit = { name: string; url: string };
+export type Work = {
+  provider: string;
+  externalId: string;
+  workId?: string | null;
+  formatFamily: Family;
+  title: string;
+  creators: string[];
+  firstYear?: number | null;
+  coverUrl?: string | null;
+  status?: string | null;
+  latestUnit?: number | null;
+  publisher?: string | null;
+  alreadyOwned: boolean;
+  onTheWay: boolean;
+  attributionUrl?: string | null;
+  credits: Credit[];
+};
+const STATUS: Record<string, string> = { ongoing: 'Ongoing', completed: 'Complete', hiatus: 'On hiatus' };
+/** What there is to say about a work: when and what it is, then whether it goes on and how long it is. */
+export function workFacts({ firstYear, formatFamily, status, latestUnit }: Work) {
+  const series = formatFamily !== 'book';
+  const count = `${latestUnit}\u00a0${COUNTED[formatFamily]}${latestUnit === 1 ? '' : 's'}`;
+  const line = (facts: unknown[]) => facts.filter(Boolean).join(' · ');
+  return [
+    line([firstYear, FAMILIES[formatFamily]]),
+    line(series ? [STATUS[status!], latestUnit && count] : []),
+  ].filter(Boolean);
+}
+const SOURCES: Record<string, string> = {
+  open_library: 'Open Library',
+  hardcover: 'Hardcover',
+  mangaupdates: 'MangaUpdates',
+  metron: 'Metron',
+  comic_vine: 'Comic Vine',
+};
+/** Everyone to thank for a record: the catalogue it is from, then whoever that catalogue names. */
+export const creditsOf = ({ provider, attributionUrl, credits }: Work): Credit[] => [
+  ...(attributionUrl ? [{ name: SOURCES[provider] ?? 'Catalogue', url: attributionUrl }] : []),
+  ...credits,
+];
+
+/** A title without its accents, capitals and signs, for telling whether two are the same. */
+const bare = (text: string) =>
+  text
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .toLowerCase();
+/** The answers come one format after another. The title that was asked for goes first, then each in turn. */
+export function ranked(works: Work[], query: string) {
+  const wanted = bare(query),
+    seen: Record<string, number> = {};
+  return works
+    .map((work) => {
+      const title = bare(work.title);
+      const near = title === wanted ? 0 : title.startsWith(wanted) ? 1 : 2;
+      return { work, near, turn: (seen[work.formatFamily] = (seen[work.formatFamily] ?? 0) + 1) };
+    })
+    .sort((a, b) => a.near - b.near || a.turn - b.turn)
+    .map(({ work }) => work);
+}
+/** The book on this shelf that a single book in the catalogue is. */
+export function onShelf<T extends Named & { format: ReadingFormat }>(work: Work, books: T[]) {
+  if (work.formatFamily !== 'book') return undefined;
+  const by = work.creators.map(bare);
+  return books.find(
+    ({ format, title, creator }) =>
+      ['epub', 'pdf'].includes(format) &&
+      bare(title) === bare(work.title) &&
+      (!creator || !by.length || by.includes(bare(creator))),
+  );
+}
+/** A description without the marks and lists of links of the page it was written for. */
+export function paragraphs(text: string) {
+  const [first] = text.split(/^ *[-_=*]{3,} *$/m).filter((part) => part.trim());
+  return (first ?? '')
+    .replace(/^\[\d+\]:.*/gm, '')
+    .replace(/\[([^\]]+)\](?:\([^)]*\)|\[\d+\])/g, '$1')
+    .replace(/\*/g, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** One part of a series that can be asked for. A catalogue that only counts gives no `editionId`. */
+export type Unit = {
+  editionId?: string;
+  span: Span;
+  title?: string | null;
+  releaseDate?: string | null;
+  alreadyOwned: boolean;
+  onTheWay: boolean;
+};
+const ORDER = ['volume', 'issue', 'chapter'];
+/**
+ * The parts of a series in the order they are read, each once: the shelf can add a part that the
+ * catalogue lists too. A collection comes before the parts it holds. Volumes, issues and chapters
+ * stay apart.
+ */
+export function partsOf(units: Unit[]) {
+  const found = new Map<string, Unit>();
+  for (const unit of units) {
+    const name = unitName(unit.span);
+    if (!found.get(name)?.title) found.set(name, unit);
+  }
+  const all = [...found.values()].sort(({ span: a }, { span: b }) => a.start - b.start || b.end - a.end);
+  return ORDER.map((kind) => all.filter(({ span }) => span.kind === kind)).filter((part) => part.length);
+}
+/** A long run is shown a stretch at a time, opening where the first missing part is. */
+export function stretches(units: Unit[], size = 25, whole = 30) {
+  if (units.length <= whole) return { names: [''], parts: [units], opening: 0 };
+  const parts = Array.from({ length: Math.ceil(units.length / size) }, (_, i) =>
+    units.slice(i * size, (i + 1) * size),
+  );
+  return {
+    names: parts.map((part) => {
+      const from = part[0].span.start,
+        to = part.at(-1)!.span.end;
+      return from === to ? `${from}` : `${from} to ${to}`;
+    }),
+    parts,
+    opening: Math.max(
+      0,
+      parts.findIndex((part) => part.some((unit) => !unit.alreadyOwned && !unit.onTheWay)),
+    ),
+  };
+}
+/** The title of one part, unless it only repeats the name of the series and the number. */
+export function ownTitle({ title }: Unit, series: string) {
+  const left = bare(title ?? '')
+    .replace(bare(series), '')
+    .replace(/\d|\b(?:vol|volume|issue|chapter)\b/g, '');
+  return left.trim() ? title! : '';
+}
+/** Whether what is on its way brings this part too: volumes 1 to 3 bring volume 2. */
+export const brings = (span: Span, part: Span) =>
+  span.kind === part.kind && span.start <= part.start && part.end <= span.end;
+
+export type FollowPolicy = 'pilot_rolling' | 'all_released' | 'ongoing_only';
+/** Each way to follow a series: its name where there is little room, and its name in a list. */
+export const POLICIES: [FollowPolicy, string, string][] = [
+  ['pilot_rolling', 'As you read', 'One ahead as you read'],
+  ['all_released', 'All released', 'Every release'],
+  ['ongoing_only', 'New only', 'New releases only'],
+];
+/** What following does. Someone whose requests are answered by another person asks. */
+export function followWords(policy: FollowPolicy, family: Family, asks: boolean) {
+  const verb = asks ? 'Asks for' : 'Gets',
+    unit = COUNTED[family];
+  if (policy === 'all_released') return `${verb} every ${unit} that is out.`;
+  if (policy === 'ongoing_only') return `${verb} only the ${unit}s that come out from now on.`;
+  return `${verb} the first ${unit}, then the next one when you are past halfway.`;
+}
+
+export type Arrival = {
+  id: string;
+  workId: string;
+  title: string;
+  formatFamily: Family;
+  span: Span;
+  stage: string;
+  editionId?: string | null;
+  updatedAt: number;
+  canCancel: boolean;
+  accountId?: string;
+  canApprove?: boolean;
+  canRetry?: boolean;
+};
+const FORTNIGHT = 14 * 86_400_000;
+/** Which requests wait for an answer, which are on their way, and what came of the latest others. */
+export function arrange(requests: Arrival[], now: number) {
+  const over = (r: Arrival) => !!r.editionId || r.stage === 'Cancelled';
+  return {
+    asking: requests.filter((r) => r.canApprove),
+    coming: requests.filter((r) => !r.canApprove && !over(r)),
+    earlier: requests.filter((r) => over(r) && now - r.updatedAt < FORTNIGHT),
+  };
+}
+/** What this person waits for, after what came in and was not opened yet. An owner sees everyone's. */
+export function expected(requests: Arrival[], me: string, opened: (id: string) => boolean, now: number) {
+  const { asking, coming, earlier } = arrange(requests, now);
+  const ready = earlier.filter((r) => r.editionId && !opened(r.editionId));
+  return [...ready, ...asking, ...coming].filter((r) => (r.accountId ?? me) === me);
+}

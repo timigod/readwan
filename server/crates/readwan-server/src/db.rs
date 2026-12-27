@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS server_editions (
   page_count INTEGER,
   sections TEXT NOT NULL,             -- JSON; what a manifest lists as chapters for a book
   has_cover INTEGER NOT NULL,
+  display_version INTEGER NOT NULL DEFAULT 0,
   archive_edition INTEGER,            -- editions.id for picture archives
   manifest_revision INTEGER NOT NULL DEFAULT 1,
   added_at INTEGER NOT NULL
@@ -154,6 +155,11 @@ impl Db {
 /// Bring a database made by an earlier version up to [`SCHEMA`].
 async fn upgrade(write: &SqlitePool) -> sqlx::Result<()> {
     let mut db = write.begin_with("BEGIN IMMEDIATE").await?;
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('server_editions') WHERE name = 'display_version')",
+    ).fetch_one(&mut *db).await? {
+        db.execute("ALTER TABLE server_editions ADD COLUMN display_version INTEGER NOT NULL DEFAULT 0").await?;
+    }
     let current: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('server_annotations') WHERE name = 'conflict_bodies')",
     )

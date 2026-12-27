@@ -8,13 +8,22 @@ use readwan_server::{
     import_path, open_auth, open_library,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing_subscriber::{filter::filter_fn, prelude::*};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     // Colour codes are noise in a container's log.
     let colour = std::io::stderr().is_terminal();
-    tracing_subscriber::fmt().with_env_filter(filter).with_ansi(colour).with_writer(std::io::stderr).init();
+    // Even with RUST_LOG=trace, transport diagnostics must not expose private URLs or headers.
+    let safe = filter_fn(|event| !matches!(
+        event.target().split("::").next(),
+        Some("hyper" | "hyper_util" | "h2" | "reqwest" | "rustls" | "tower_http")
+    ));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_ansi(colour).with_writer(std::io::stderr).with_filter(safe))
+        .init();
     let done = match Cli::parse().command {
         Command::Serve(settings) => serve(settings).await,
         Command::OwnerLink(settings) => owner_link(settings).await,

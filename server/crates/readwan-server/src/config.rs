@@ -53,6 +53,8 @@ pub enum Mode {
 pub struct Settings {
     #[command(flatten)]
     pub companion: CompanionSettings,
+    #[command(flatten)]
+    pub acquire: AcquireSettings,
     /// Address to listen on.
     #[arg(long, env = "READWAN_BIND", default_value = DEFAULT_BIND)]
     pub bind: SocketAddr,
@@ -230,5 +232,48 @@ impl CompanionSettings {
                 &self.ask_friends_model, &self.ask_friends_depth)?,
             endpoints,
         })
+    }
+}
+
+#[derive(Clone, Args)]
+pub struct AcquireSettings {
+    /// Enable discovery and requests. By default, supplying a provider enables both.
+    #[arg(id = "acquire_enabled", long = "acquire-enabled", env = "READWAN_ACQUIRE_ENABLED", num_args = 0..=1, require_equals = true,
+          action = ArgAction::Set, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub enabled: Option<bool>,
+    /// JSON or TOML file with catalogue, download and source settings.
+    #[arg(long = "acquire-config", env = "READWAN_ACQUIRE_CONFIG")]
+    pub config: Option<PathBuf>,
+    #[arg(long, env = "READWAN_HARDCOVER_KEY_FILE")]
+    pub hardcover_key_file: Option<PathBuf>,
+    /// Optional account label. Metron authenticates with a token.
+    #[arg(long, env = "READWAN_METRON_USER", hide_env_values = true)]
+    pub metron_user: Option<String>,
+    /// File containing a Metron API token.
+    #[arg(long, env = "READWAN_METRON_PASSWORD_FILE")]
+    pub metron_password_file: Option<PathBuf>,
+    #[arg(long, env = "READWAN_COMICVINE_KEY_FILE")]
+    pub comicvine_key_file: Option<PathBuf>,
+    #[arg(long, env = "READWAN_SABNZBD_URL", hide_env_values = true)]
+    pub sabnzbd_url: Option<String>,
+    #[arg(long, env = "READWAN_SABNZBD_KEY_FILE")]
+    pub sabnzbd_key_file: Option<PathBuf>,
+    #[arg(long, env = "READWAN_TORBOX_KEY_FILE")]
+    pub torbox_key_file: Option<PathBuf>,
+    #[arg(long, env = "READWAN_MIN_FREE_GIB", default_value_t = 100)]
+    pub min_free_gib: u64,
+    #[arg(long, env = "READWAN_FRIEND_ACTIVE_CAP", default_value_t = readwan_acquire::state::FRIEND_CAP)]
+    pub friend_active_cap: u32,
+    #[arg(long, env = "READWAN_AUTO_APPROVE_FRIENDS", num_args = 0..=1, require_equals = true,
+          action = ArgAction::Set, default_value = "false", default_missing_value = "true",
+          value_parser = BoolishValueParser::new())]
+    pub auto_approve_friends: bool,
+}
+
+impl AcquireSettings {
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled.unwrap_or_else(|| self.config.is_some() || self.hardcover_key_file.is_some()
+            || self.metron_user.is_some() || self.metron_password_file.is_some() || self.comicvine_key_file.is_some()
+            || self.sabnzbd_url.is_some() || self.sabnzbd_key_file.is_some() || self.torbox_key_file.is_some())
     }
 }

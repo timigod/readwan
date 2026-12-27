@@ -10,6 +10,9 @@ name = "readwan"
 path = "src/main.rs"
 
 [dependencies]
+readwan-acquire = { path = "../readwan-acquire" }
+lopdf = { version = "0.48", default-features = false }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 readwan-archive = { path = "../readwan-archive" }
 readwan-auth = { path = "../readwan-auth" }
 readwan-companion = { path = "../readwan-companion" }

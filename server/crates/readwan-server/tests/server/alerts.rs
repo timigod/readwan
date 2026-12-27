@@ -26,14 +26,14 @@ impl PushTransport for Service {
 }
 
 /// Every browser that turned notifications on, by the last part of its address.
-struct Phones {
+pub(super) struct Phones {
     inbox: Mutex<mpsc::UnboundedReceiver<Request<Vec<u8>>>>,
     keys: std::sync::Mutex<Vec<(String, SecretKey)>>,
 }
 
 const SECRET: [u8; 16] = [7; 16];
 
-async fn instance(extra: &[&str]) -> (Instance, Arc<Phones>) {
+pub(super) async fn instance(extra: &[&str]) -> (Instance, Arc<Phones>) {
     let (sender, inbox) = mpsc::unbounded_channel();
     let app = Instance::alerting(Service(sender), extra).await;
     (app, Arc::new(Phones { inbox: Mutex::new(inbox), keys: Default::default() }))
@@ -41,7 +41,7 @@ async fn instance(extra: &[&str]) -> (Instance, Arc<Phones>) {
 
 impl Phones {
     /// What the web app does when someone turns on notifications.
-    async fn turn_on(&self, app: &Instance, who: &Member, name: &str, preference: &str) {
+    pub(super) async fn turn_on(&self, app: &Instance, who: &Member, name: &str, preference: &str) {
         let key = SecretKey::generate();
         let subscription = json!({
             "endpoint": format!("https://web.push.apple.com/{name}"),
@@ -55,7 +55,7 @@ impl Phones {
     }
 
     /// The next alert: whose phone it reaches, and what that phone can read in it.
-    async fn next(&self) -> (String, Value) {
+    pub(super) async fn next(&self) -> (String, Value) {
         let next = tokio::time::timeout(Duration::from_secs(60), async { self.inbox.lock().await.recv().await });
         let request = next.await.expect("an alert was sent").unwrap();
         assert!(request.headers()["authorization"].to_str().unwrap().starts_with("vapid t="));

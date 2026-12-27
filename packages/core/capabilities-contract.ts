@@ -49,6 +49,8 @@ export interface UiSurfaceCapabilities {
   showKoboSync: boolean;
   showOpds: boolean;
   showPushNotifications: boolean;
+  showDiscover: boolean;
+  showAcquire: boolean;
   showCompanion: boolean;
 }
 
@@ -170,6 +172,8 @@ export function resolveUiSurfaceCapabilities(
       showKoboSync: false,
       showOpds: false,
       showPushNotifications: false,
+      showDiscover: false,
+      showAcquire: false,
       showCompanion: false,
     };
   }
@@ -186,6 +190,8 @@ export function resolveUiSurfaceCapabilities(
     showKoboSync: server.koboSyncEnabled,
     showOpds: server.opdsEnabled,
     showPushNotifications: server.webPushPublicKey !== null && server.webPushPublicKey.trim().length > 0,
+    showDiscover: Boolean(server.discoverEnabled),
+    showAcquire: Boolean(server.acquireEnabled),
     showCompanion: Boolean(server.companionEnabled),
   };
 }

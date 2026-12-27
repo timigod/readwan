@@ -189,6 +189,8 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
     showKoboSync: false,
     showOpds: false,
     showPushNotifications: false,
+    showDiscover: false,
+    showAcquire: false,
     showCompanion: false,
   });
 
@@ -205,6 +207,8 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
   const solo = resolveUiSurfaceCapabilities(soloCaps);
   assert.equal(solo.connectionMode, 'solo-server');
   assert.equal(solo.showLibrarySync, true);
+  assert.equal(solo.showDiscover, false);
+  assert.equal(solo.showAcquire, false);
   assert.equal(solo.showSignIn, false);
   assert.equal(solo.showFriendsAdmin, false);
   assert.equal(solo.showKoboSync, true);
@@ -233,6 +237,8 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
   assert.equal(friends.showSendToKindle, true);
   assert.equal(friends.showKoboSync, false);
   assert.equal(friends.showPushNotifications, true);
+  assert.equal(resolveUiSurfaceCapabilities({ ...friendsCaps, discoverEnabled: true }).showDiscover, true);
+  assert.equal(resolveUiSurfaceCapabilities({ ...friendsCaps, acquireEnabled: true }).showAcquire, true);
   assert.equal(friends.showCompanion, true);
   assert.equal(resolveUiSurfaceCapabilities(friendsCaps).showCompanion, false);
 });

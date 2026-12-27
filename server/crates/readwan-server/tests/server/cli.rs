@@ -96,3 +96,73 @@ fn help_never_prints_the_webhook_secret() {
         run(readwan(dir.path()).args(["serve", "--help"]).env("READWAN_REQUEST_WEBHOOK_SECRET", "hunter22"));
     assert!(help.contains("READWAN_REQUEST_WEBHOOK_SECRET") && !help.contains("hunter22"), "{help}");
 }
+
+#[test]
+fn acquisition_environment_switches_and_credentials_are_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let file = dir.path().join("provider.key");
+    let config = dir.path().join("sources.toml");
+    std::fs::write(&file, "fixture-private-key\n").unwrap();
+    std::fs::write(&config, "[[indexers]]\nid='books'\nurl='https://example.org/private'\nkey_env='TEST_FEED_KEY'").unwrap();
+    let setup = || {
+        let mut command = readwan(&data);
+        command.env("READWAN_ACQUIRE_CONFIG", &config)
+            .env("TEST_FEED_KEY", "fixture-private-key")
+            .env("READWAN_HARDCOVER_KEY_FILE", &file)
+            .env("READWAN_SABNZBD_KEY_FILE", &file)
+            .env("READWAN_SABNZBD_URL", "https://example.org/private")
+            .env("READWAN_METRON_USER", "private-account")
+            .env("READWAN_METRON_PASSWORD_FILE", &file)
+            .env("READWAN_TORBOX_KEY_FILE", &file)
+            .env("READWAN_COMICVINE_KEY_FILE", &file);
+        command
+    };
+    let (ok, help, _) = run(setup().args(["serve", "--help"]));
+    assert!(ok && help.contains("READWAN_FRIEND_ACTIVE_CAP") && help.contains("READWAN_MIN_FREE_GIB"));
+    assert!(!help.contains("private"));
+    let disabled = Running::start(setup().env("READWAN_ACQUIRE_ENABLED", "false"));
+    assert!(disabled.get("/api/capabilities").contains("\"discoverEnabled\":false"));
+    drop(disabled);
+    assert!(!data.join("acquire.db").exists());
+    let server = Running::start(&mut setup());
+    let caps = server.get("/api/capabilities");
+    assert!(caps.contains("\"acquireEnabled\":true") && !caps.contains("private"));
+    assert!(data.join("acquire.db").exists());
+}
+
+#[test]
+fn verbose_logging_keeps_private_requests_and_provider_errors_out_of_view() {
+    let feed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/private-catalogue", feed.local_addr().unwrap());
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("settings.toml");
+    std::fs::write(&config, format!("[comicvine]\nurl='{endpoint}'\nkey_env='TEST_FEED_KEY'")).unwrap();
+    let log = directory.path().join("log");
+    let server = Running::start(readwan(directory.path())
+        .env("RUST_LOG", "trace")
+        .env("TEST_FEED_KEY", "fixture-private-key")
+        .env("READWAN_ACQUIRE_CONFIG", config)
+        .stderr(std::fs::File::create(&log).unwrap()));
+    let mock = std::thread::spawn(move || {
+        let (mut stream, _) = feed.accept().unwrap();
+        let mut line = String::new();
+        let mut reader = BufReader::new(&stream);
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("api_key=fixture-private-key"));
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+        }
+        write!(stream, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nprivate-failure").unwrap();
+    });
+    let reply = server.get("/api/discover?q=Harbour&format=comic");
+    assert!(reply.starts_with("HTTP/1.1 502"));
+    mock.join().unwrap();
+    drop(server);
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert!(!logged.is_empty());
+    for private in ["fixture-private-key", "private-catalogue", "private-failure", &endpoint] {
+        assert!(!reply.contains(private) && !logged.contains(private));
+    }
+}

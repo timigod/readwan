@@ -1,0 +1,196 @@
+//! The acquisition catalogue lives in acquire.db. Only display data and verified
+//! files cross into the library, and only public fields cross the HTTP boundary.
+mod discover;
+mod follows;
+mod requests;
+mod settings;
+mod worker;
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use axum::{
+    Router,
+    http::StatusCode,
+    routing::{delete, get, patch, post},
+};
+use readwan_acquire::{
+    Error, Store, SystemClock,
+    db::Work,
+    metadata::{MetadataError, MetadataRouter},
+    types::Provider,
+    worker::Worker,
+};
+use readwan_auth::{Identity, Role};
+use serde::Deserialize;
+use sqlx::{
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+};
+use tokio::sync::{Mutex, Notify};
+
+use crate::{
+    App, StartError,
+    config::Settings,
+    error::{ApiError, Result},
+};
+
+pub(super) struct Acquisition {
+    store: Store,
+    // Reverse lookups and server-only bookkeeping absent from the engine's public API.
+    db: SqlitePool,
+    metadata: MetadataRouter,
+    worker: Worker,
+    published: PathBuf,
+    wake: Notify,
+    cap: u32,
+    auto_approve: bool,
+    catalogue: Mutex<()>,
+    pub(crate) handoff: Mutex<()>,
+    running: Mutex<()>,
+}
+
+impl Acquisition {
+    pub(super) async fn open(settings: &Settings) -> std::result::Result<Option<Arc<Self>>, StartError> {
+        let args = &settings.acquire;
+        if !args.enabled() {
+            return Ok(None);
+        }
+        // Signed providers have a ready folder too. Keep it away from the ordinary
+        // incoming watcher, which otherwise could take a file before verification.
+        let root = settings.data_dir.join("acquisition");
+        crate::create_private(&root)?;
+        let root = root.canonicalize()?;
+        for folder in [settings.library_dir(), settings.incoming_dir()] {
+            let folder = crate::config::absolute(&folder)?;
+            if folder.starts_with(&root) || root.starts_with(&folder) {
+                return Err("Keep the acquisition folder separate from library and incoming folders.".into());
+            }
+        }
+        let connections =
+            settings::load(args, &root).map_err(|_| "Check the acquisition settings and credential files.")?;
+        if let Some((_, spool)) = &connections.sources.sab {
+            for folder in [settings.library_dir(), settings.incoming_dir()] {
+                let folder = crate::config::absolute(&folder)?;
+                if folder.starts_with(spool) || spool.starts_with(folder) {
+                    return Err("Keep completed downloads separate from library and incoming folders.".into());
+                }
+            }
+        }
+        let path = settings.data_dir.join("acquire.db");
+        let store = Store::open(&path, Arc::new(SystemClock::default())).await?;
+        let db = SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(
+                SqliteConnectOptions::new().filename(&path).foreign_keys(true).busy_timeout(Duration::from_secs(10)),
+            )
+            .await?;
+        sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS server_imports (
+                intent_id TEXT PRIMARY KEY REFERENCES acquisition_intents(id) ON DELETE CASCADE,
+                shelf_id TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS server_missing (
+                edition_id TEXT PRIMARY KEY REFERENCES editions(id) ON DELETE CASCADE,
+                shelf_id TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS server_retries (
+                intent_id TEXT PRIMARY KEY REFERENCES acquisition_intents(id) ON DELETE CASCADE,
+                generation INTEGER NOT NULL
+             ) STRICT;",
+        )
+        .execute(&db)
+        .await?;
+        let metadata = MetadataRouter::new(store.clone(), connections.providers);
+        // Worker::start calls recover_inflight_jobs once, before any background polls.
+        let (worker, _) = Worker::start(store.clone(), &root, connections.sources).await?;
+        Ok(Some(Arc::new(Self {
+            store,
+            db,
+            metadata,
+            worker,
+            published: root.join("library"),
+            cap: args.friend_active_cap,
+            auto_approve: args.auto_approve_friends,
+            wake: Notify::new(),
+            catalogue: Mutex::new(()),
+            handoff: Mutex::new(()),
+            running: Mutex::new(()),
+        })))
+    }
+
+    fn cap(&self, person: &Identity) -> Option<u32> {
+        (!manager(person)).then_some(self.cap)
+    }
+
+    async fn work(&self, id: &str) -> Result<Work> {
+        self.store.work(id).await?.ok_or(ApiError::NOT_FOUND)
+    }
+
+    async fn resolve(&self, app: &App, target: Target) -> Result<Work> {
+        match (target.work_id, target.provider, target.external_id) {
+            (Some(id), None, None) => {
+                let _guard = self.catalogue.lock().await;
+                let work = self.work(&id).await?;
+                self.link_shelf(app, &work).await?;
+                Ok(work)
+            }
+            (None, Some(provider), Some(id)) => Ok(self.adopt(app, provider, &id).await?.0),
+            _ => Err(ApiError::bad("Choose a work.")),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Target {
+    work_id: Option<String>,
+    provider: Option<Provider>,
+    external_id: Option<String>,
+}
+
+fn manager(person: &Identity) -> bool {
+    matches!(person.role, Role::Owner | Role::Admin)
+}
+
+fn conflict() -> ApiError {
+    ApiError::Refused(StatusCode::CONFLICT, "This request has changed. Check its status and try again.")
+}
+
+impl From<Error> for ApiError {
+    fn from(value: Error) -> Self {
+        match value {
+            Error::NotFound(_) => Self::NOT_FOUND,
+            Error::Stale { .. } | Error::Illegal { .. } | Error::Busy => conflict(),
+            _ => Self::Refused(StatusCode::SERVICE_UNAVAILABLE, "Please try again later."),
+        }
+    }
+}
+
+impl From<MetadataError> for ApiError {
+    fn from(value: MetadataError) -> Self {
+        match value {
+            MetadataError::NotFound(_) | MetadataError::BadSettings(_) => Self::NOT_FOUND,
+            MetadataError::NotConfigured(_) => Self::bad("That format is unavailable."),
+            _ => Self::Refused(StatusCode::BAD_GATEWAY, "Could not look up books right now. Try again later."),
+        }
+    }
+}
+
+impl App {
+    fn acquire(&self) -> &Acquisition {
+        self.acquisition.as_deref().expect("routes are mounted only when enabled")
+    }
+}
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/discover", get(discover::search))
+        .route("/api/discover/work/{provider}/{external_id}", get(discover::details))
+        .route("/api/acquire/requests", get(requests::list).post(requests::create))
+        .route("/api/acquire/requests/{id}", delete(requests::cancel))
+        .route("/api/acquire/requests/{id}/approve", post(requests::approve))
+        .route("/api/acquire/requests/{id}/decline", post(requests::decline))
+        .route("/api/acquire/requests/{id}/retry", post(requests::retry))
+        .route("/api/acquire/follows", get(follows::list).post(follows::create))
+        .route("/api/acquire/follows/{id}", patch(follows::update).delete(follows::remove))
+}

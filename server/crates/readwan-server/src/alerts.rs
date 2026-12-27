@@ -83,12 +83,21 @@ impl App {
         });
     }
 
+    pub(crate) fn tell_ready(&self, request: &str, account: String, title: &str) {
+        let alert = message(format!("{} is ready to read", short(title)), String::new(), format!("request-{request}"));
+        self.send_to_reader(account, alert);
+    }
+
     /// Tell the person who asked for a book that it is here.
     pub(crate) fn tell_requester(&self, request: &str, asked_by: &str, title: &str) {
-        let (app, message, asked_by) = (self.clone(), ready(request, title), asked_by.to_owned());
+        self.send_to_reader(asked_by.to_owned(), ready(request, title));
+    }
+
+    fn send_to_reader(&self, account: String, message: PushMessage) {
+        let app = self.clone();
         tokio::spawn(async move {
             if let Some(alerts) = &app.alerts {
-                alerts.send(PushAudience::Account(&asked_by), &message).await;
+                alerts.send(PushAudience::Account(&account), &message).await;
             }
         });
     }

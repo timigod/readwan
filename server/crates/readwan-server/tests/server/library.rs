@@ -320,3 +320,102 @@ async fn the_watcher_imports_by_itself() {
     tasks.iter().for_each(|task| task.abort());
     assert_eq!(total, 1);
 }
+
+#[tokio::test]
+async fn pdf_import_counts_pages_cleans_filename_and_caches_rendered_cover() {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let app = Instance::local(&[]).await;
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let mut kids = Vec::new();
+    for color in ["1 0 0", "0 0 1"] {
+        let data = format!("{color} rg 0 0 200 300 re f");
+        let stream = doc.add_object(Stream::new(dictionary! {}, data.into_bytes()));
+        let page = doc.add_object(dictionary! {
+            "Type"=>"Page", "Parent"=>pages, "Contents"=>stream,
+            "MediaBox"=>vec![0.into(),0.into(),200.into(),300.into()]
+        });
+        kids.push(page.into());
+    }
+    doc.objects.insert(pages, Object::Dictionary(dictionary! {"Type"=>"Pages","Kids"=>kids,"Count"=>2}));
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages,"Lang"=>Object::string_literal("en")});
+    doc.trailer.set("Root", root);
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    let name = "Robin Wall Kimmerer - Braiding Sweetgrass_ Indigenous Wisdom (2013, Milkweed Editions) - libgen.li.pdf";
+    let id = app.add(name, &bytes).await;
+    let list = app.json("/api/library?q=kimmerer", &[]).await;
+    let item = &list["items"][0];
+    assert_eq!(item["title"], "Braiding Sweetgrass Indigenous Wisdom");
+    assert_eq!(item["creator"], "Robin Wall Kimmerer");
+    assert_eq!(item["language"], "en");
+    assert_eq!(item["pageCount"], 2);
+    assert_eq!(item["hasCover"], true);
+    let url = format!("/api/editions/{id}/cover");
+    let cover = app.get(&url, &[]).await;
+    assert_eq!(cover.header("content-type"), "image/jpeg");
+    let picture = image::load_from_memory(&cover.body).unwrap().to_rgb8();
+    assert!(picture.height() <= 640);
+    let red = picture.get_pixel(100, 100);
+    assert!(red[0] > 230 && red[2] < 20);
+    assert_eq!(cover.body, fs::read(app.dir.path().join(format!("data/covers/{id}.jpg"))).unwrap());
+    assert_eq!(app.get(&url, &[("if-none-match", cover.header("etag"))]).await.status, StatusCode::NOT_MODIFIED);
+
+    let db = sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(app.dir.path().join("data/library.db"))).await.unwrap();
+    sqlx::query("UPDATE server_editions SET display_version=0, title='Old name', has_cover=0, page_count=NULL")
+        .execute(&db).await.unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.json("/api/library", &[]).await["items"][0], *item);
+}
+
+#[tokio::test]
+async fn svg_cover_print_page_list_and_comic_front_cover_are_respected() {
+    let app = Instance::local(&[]).await;
+    let epub = fixtures::zip(&[
+        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+        ("book.opf", br#"<package><metadata><title>Unknown</title><creator>Unknown Author</creator></metadata>
+            <manifest><item id="front" properties="cover-image" href="front.svg" media-type="image/svg+xml"/>
+            <item id="body" properties="nav" href="body.xhtml" media-type="application/xhtml+xml"/></manifest>
+            <spine><itemref idref="body"/></spine></package>"#),
+        ("body.xhtml", br#"<html><nav type="page-list"><a>1</a><a>2</a><a>3</a></nav></html>"#),
+        ("front.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="160">
+            <rect width="100" height="160" fill="blue"/></svg>"#),
+    ]);
+    let id = app.add("Ada Lake - Winter_Stars (2020, Books) [Retail].epub", &epub).await;
+    let item = &app.json("/api/library", &[]).await["items"][0];
+    assert_eq!(item["pageCount"], 3);
+    assert_eq!(item["title"], "Winter Stars");
+    assert_eq!(item["creator"], "Ada Lake");
+    let cover = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
+    let pixels = image::load_from_memory(&cover.body).unwrap().to_rgb8();
+    assert!(pixels.get_pixel(10, 10)[2] > 230);
+    let comic = fixtures::zip(&[
+        ("1.png", &fixtures::page(100, 200, 15)),
+        ("2.png", &fixtures::page(220, 330, 20)),
+        ("ComicInfo.xml", br#"<ComicInfo><Series>North</Series><Number>2</Number><Author>Ada</Author>
+            <Pages><Page Type="FrontCover" Image="1"/></Pages></ComicInfo>"#),
+    ]);
+    let id = app.add("scan.cbz", &comic).await;
+    let item = &app.json("/api/library?format=manga", &[]).await["items"][0];
+    assert_eq!(item["title"], "North #2");
+    assert_eq!(item["creator"], "Ada");
+    let front = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
+    assert_eq!(image::load_from_memory(&front.body).unwrap().width(), 220);
+}
+
+#[tokio::test]
+async fn epub_two_uses_the_ncx_print_pages_instead_of_the_spine_length() {
+    let app = Instance::local(&[]).await;
+    let epub = fixtures::zip(&[
+        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+        ("book.opf", br#"<package><metadata><title>Sunrise</title><creator>Ada</creator></metadata>
+            <manifest><item id="toc" href="book.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/></manifest>
+            <spine toc="toc"><itemref idref="body"/></spine></package>"#),
+        ("body.xhtml", br#"<html><body>Text</body></html>"#),
+        ("book.ncx", br#"<ncx><pageList><pageTarget value="1"/><pageTarget value="2"/></pageList></ncx>"#),
+    ]);
+    app.add("sunrise.epub", &epub).await;
+    assert_eq!(app.json("/api/library", &[]).await["items"][0]["pageCount"], 2);
+}

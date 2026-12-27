@@ -1,0 +1,622 @@
+use std::{
+    collections::HashMap,
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::Query,
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use readwan_acquire::{
+    Store, SystemClock,
+    db::NewWork,
+    rules::containment::Span,
+    source_provider,
+    state::{Admission, Move, NewIntent},
+    types::{FormatFamily, State},
+};
+use readwan_auth::{Protocol, Role, Scope};
+use serde_json::{Value, json};
+use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+
+use crate::{alerts, common::*, fixtures};
+
+const REQUESTS: &str = "/api/acquire/requests";
+const FOLLOWS: &str = "/api/acquire/follows";
+const WORK: &str = "/api/discover/work/mangaupdates/7";
+const KEY: &str = "fixture-private-key";
+const OPAQUE: &str = "private-transfer-reference";
+
+async fn listen(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
+
+fn write_settings(dir: &Path, config: Value) -> String {
+    let path = dir.join("settings.json");
+    fs::write(dir.join("key"), KEY).unwrap();
+    fs::write(&path, config.to_string()).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+fn safe(reply: &Value) {
+    let text = reply.to_string().to_lowercase();
+    for word in [
+        KEY,
+        OPAQUE,
+        "127.0.0.1",
+        "newznab",
+        "indexer",
+        "sabnzbd",
+        "torbox",
+        "sqlite",
+        "quarantined",
+        "failed_retryable",
+        "needs_manual",
+        "transfer_ref",
+        "\"note\"",
+        "acquire.db",
+    ] {
+        assert!(!text.contains(word), "unexpected field or value: {word}");
+    }
+}
+
+async fn store(dir: &Path) -> Store {
+    Store::open(&dir.join("data/acquire.db"), Arc::new(SystemClock::default())).await.unwrap()
+}
+
+async fn database(app: &Instance) -> SqlitePool {
+    SqlitePool::connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/acquire.db")))
+        .await
+        .unwrap()
+}
+
+async fn wait_for(app: &Instance, who: &[(&str, &str)], stage: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let list = app.json(REQUESTS, who).await;
+            safe(&list);
+            if let Some(item) = list["requests"].as_array().unwrap().iter().find(|i| i["stage"] == stage) {
+                return item.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never reached {stage}"))
+}
+
+fn series() -> Value {
+    json!({
+        "series_id": 7, "title": "Harbour", "type": "Manga", "authors": [{"name": "Ada"}],
+        "year": "2021", "status": "3 Volumes (Ongoing)", "description": "At sea.",
+        "image": {"url":{"original":"https://images.example/book.jpg"}}
+    })
+}
+
+fn metadata() -> Router {
+    Router::new()
+        .route("/series/search", post(|| async { Json(json!({"results":[{"record":series()}]})) }))
+        .route("/series/7", get(|| async { Json(series()) }))
+        .route("/series/42", get(|| async { (StatusCode::FORBIDDEN, KEY) }))
+        .route("/search.json", get(|| async { Json(json!({"docs":[{
+            "key":"/works/OL1W","title":"Island","author_name":["Ada"],"cover_i":22,
+        }]})) }))
+        .route("/works/OL1W.json", get(|| async { Json(json!({"type":{"key":"/type/work"},"title":"Island"})) }))
+        .route("/works/OL1W/editions.json", get(|| async { Json(json!({"entries":[{
+            "key":"/books/OL2M","title":"Island","languages":[{"key":"/languages/eng"}],"isbn_13":["1234567890123"]
+        }]})) }))
+}
+
+#[tokio::test]
+async fn disabled_routes_are_absent_and_bad_settings_do_not_echo_input() {
+    let app = Instance::local(&["--acquire-enabled=false", "--acquire-config", "absent"]).await;
+    assert!(!app.dir.path().join("data/acquire.db").exists());
+    for path in [REQUESTS, FOLLOWS, "/api/discover?q=x", WORK] {
+        assert_eq!(app.get(path, &[]).await.status, StatusCode::NOT_FOUND);
+    }
+    let config = write_settings(app.dir.path(), json!({"indexers":[{"url":"https://example.org", "key": KEY}]}));
+    let invalid = settings(app.dir.path(), &["--acquire-config", &config]);
+    let error = readwan_server::Server::open(&invalid, LOCAL).await.err().unwrap();
+    assert!(!error.to_string().contains(KEY));
+}
+
+#[tokio::test]
+async fn discovery_credits_ownership_and_edition_requests() {
+    let base = listen(metadata()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    fs::write(&path, format!("open_library_url = '{base}'\nmangaupdates_url = '{base}'")).unwrap();
+    let app = Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await;
+    let caps = app.json("/api/capabilities", &[]).await;
+    assert_eq!(caps["discoverEnabled"], true);
+    assert_eq!(caps["acquireEnabled"], true);
+    safe(&caps);
+    let result = app.json("/api/discover?q=Island&format=book", &[]).await;
+    let item = &result["works"][0];
+    assert_eq!(item["title"], "Island");
+    assert_eq!(item["creators"], json!(["Ada"]));
+    assert_eq!(item["attributionUrl"], "https://openlibrary.org/works/OL1W");
+    assert_eq!(item["alreadyOwned"], false);
+    assert_eq!(item["coverUrl"], "https://covers.openlibrary.org/b/id/22-L.jpg");
+    let details = app.json("/api/discover/work/open_library/OL1W", &[]).await;
+    let edition = &details["editions"][0];
+    assert_eq!(edition["language"], "en");
+    assert_eq!(edition["attributionUrl"], "https://openlibrary.org/books/OL2M");
+    let create = json!({"workId": details["workId"], "editionId": edition["editionId"]});
+    let request = app.send("POST", REQUESTS, &[], Some(create)).await;
+    assert_eq!(request.status, StatusCode::CREATED);
+    assert_eq!(request.json()["stage"], "Looking for a copy");
+    let updated = app.json("/api/discover/work/open_library/OL1W", &[]).await;
+    assert_eq!(updated["editions"][0]["onTheWay"], true);
+    assert_eq!(updated["editions"][0]["editionId"], edition["editionId"]);
+    assert_eq!(updated["onTheWay"], true);
+    let failed = app.get("/api/discover/work/mangaupdates/42", &[]).await;
+    assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+    safe(&failed.json());
+    let previous = app.json(WORK, &[]).await;
+    let book = fixtures::comic(
+        1,
+        51,
+        Some("<ComicInfo><Series>Harbour</Series><Number>2</Number><Writer>Ada</Writer></ComicInfo>"),
+    );
+    app.add("Harbour v2.cbz", &book).await;
+    let second = json!({"workId":previous["workId"],"number":2});
+    assert_eq!(app.send("POST", REQUESTS, &[], Some(second)).await.status, StatusCode::CONFLICT);
+    let found = app.json("/api/discover?q=Harbour&format=manga", &[]).await;
+    assert_eq!(found["works"][0]["alreadyOwned"], true);
+    let owned = app.json(WORK, &[]).await;
+    assert_eq!(owned["alreadyOwned"], true);
+    assert!(
+        owned["editions"].as_array().unwrap().iter().any(|e| e["span"]["start"] == 2. && e["alreadyOwned"] == true)
+    );
+    let path = app.library().join("Harbour v2.cbz");
+    let away = app.dir.path().join("away.cbz");
+    fs::rename(&path, &away).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.json(WORK, &[]).await["alreadyOwned"], false);
+    fs::rename(&away, &path).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.json(WORK, &[]).await["alreadyOwned"], true);
+}
+
+#[tokio::test]
+async fn only_people_can_request_and_only_managers_can_review() {
+    let app = Instance::friends(&["--acquire-enabled", "--friend-active-cap", "1"]).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Ada").await;
+    let other = app.friend(&owner, "Lee").await;
+    let admin = app.friend(&owner, "Jo").await;
+    app.server.auth.set_role(&app.identity(&owner).await, &admin.id, Role::Admin).await.unwrap();
+    let db = store(app.dir.path()).await;
+    let book = db.add_work(&NewWork::new(FormatFamily::Manga, "Harbour")).await.unwrap();
+    let want = |n| json!({"workId":book.id,"number":n});
+    assert_eq!(app.get(REQUESTS, &[]).await.status, StatusCode::UNAUTHORIZED);
+    for protocol in [Protocol::Opds, Protocol::Koreader, Protocol::Kobo, Protocol::Api] {
+        let scopes = if protocol == Protocol::Koreader { vec![Scope::Progress] } else { vec![Scope::Browse] };
+        let grant = app.grant(&owner, protocol, &scopes, &["manga"]).await;
+        for (method, path) in [
+            ("GET", "/api/discover?q=x"),
+            ("GET", WORK),
+            ("GET", REQUESTS),
+            ("POST", REQUESTS),
+            ("GET", FOLLOWS),
+            ("POST", FOLLOWS),
+            ("PATCH", "/api/acquire/follows/x"),
+            ("DELETE", "/api/acquire/follows/x"),
+            ("DELETE", "/api/acquire/requests/x"),
+            ("POST", "/api/acquire/requests/x/approve"),
+            ("POST", "/api/acquire/requests/x/decline"),
+            ("POST", "/api/acquire/requests/x/retry"),
+        ] {
+            let reply = app.send(method, path, &grant.who(), Some(want(1))).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{protocol:?} {method} {path}");
+        }
+    }
+    let ask = async |member: &Member, n| app.send("POST", REQUESTS, &member.who(), Some(want(n))).await;
+    let pending = ask(&friend, 1).await.json();
+    assert_eq!(pending["stage"], "Requested");
+    assert!(pending.get("accountId").is_none());
+    let url = format!("{REQUESTS}/{}", pending["id"].as_str().unwrap());
+    assert_eq!(ask(&friend, 2).await.status, StatusCode::CONFLICT);
+    assert_eq!(app.json(REQUESTS, &other.who()).await["requests"], json!([]));
+    assert_eq!(ask(&other, 1).await.status, StatusCode::CONFLICT);
+    assert_eq!(app.send("DELETE", &url, &other.who(), None).await.status, StatusCode::FORBIDDEN);
+    for action in ["approve", "decline", "retry"] {
+        assert_eq!(
+            app.send("POST", &format!("{url}/{action}"), &friend.who(), None).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let review = app.json(REQUESTS, &admin.who()).await;
+    assert_eq!(review["requests"][0]["canApprove"], true);
+    assert_eq!(review["requests"][0]["accountId"], friend.id);
+    assert_eq!(app.send("POST", &format!("{url}/decline"), &admin.who(), None).await.json()["stage"], "Cancelled");
+    let next = ask(&friend, 2).await.json();
+    let url = format!("{REQUESTS}/{}", next["id"].as_str().unwrap());
+    assert_eq!(app.send("DELETE", &url, &friend.who(), None).await.json()["stage"], "Cancelled");
+    assert_eq!(ask(&friend, 3).await.status, StatusCode::CREATED);
+    for (who, n) in [(&owner, 4), (&admin, 5), (&admin, 6)] {
+        assert_eq!(ask(who, n).await.json()["stage"], "Looking for a copy");
+    }
+    let tasks = app.server.start_background();
+    let failed = wait_for(&app, &admin.who(), "Needs attention").await;
+    assert_eq!(failed["canRetry"], true);
+    let id = failed["id"].as_str().unwrap();
+    let db2 = database(&app).await;
+    sqlx::query("UPDATE acquisition_intents SET note=? WHERE id=?").bind(KEY).bind(id).execute(&db2).await.unwrap();
+    safe(&app.json(REQUESTS, &owner.who()).await);
+    assert_eq!(
+        app.send("POST", &format!("{REQUESTS}/{id}/retry"), &admin.who(), None).await.status,
+        StatusCode::ACCEPTED
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while db.jobs_of(id).await.unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(app.send("DELETE", &format!("{REQUESTS}/{id}"), &owner.who(), None).await.status, StatusCode::OK);
+    for task in tasks {
+        task.abort();
+    }
+}
+
+fn signed(headers: &HeaderMap, body: &[u8]) {
+    let timestamp = headers["x-readwan-timestamp"].to_str().unwrap().parse().unwrap();
+    let signature = headers["x-readwan-signature-256"].to_str().unwrap();
+    assert!(source_provider::verify(KEY.as_bytes(), timestamp, body, signature));
+}
+
+async fn source() -> String {
+    let search = |headers: HeaderMap, body: Bytes| async move {
+        signed(&headers, &body);
+        let query: Value = serde_json::from_slice(&body).unwrap();
+        let n = query["edition"]["start"].as_f64().unwrap() as u32;
+        Json(json!([{"id":format!("v{n}"), "name":format!("Harbour v{n:02}"), "token":format!("{OPAQUE}{n}"),
+            "format_hint":"cbz", "quality_hints":["digital"]}]))
+    };
+    let fetch = |headers: HeaderMap, body: Bytes| async move {
+        signed(&headers, &body);
+        let query: Value = serde_json::from_slice(&body).unwrap();
+        let n: u8 = query["token"].as_str().unwrap().strip_prefix(OPAQUE).unwrap().parse().unwrap();
+        fixtures::comic(1, n, None)
+    };
+    listen(metadata().route("/v1/search", post(search)).route("/v1/fetch", post(fetch))).await
+}
+
+async fn progress(app: &Instance, reader: &Member, edition: &Value, fraction: f64) {
+    let op = json!({ "ops": [{
+        "opId": format!("at-{fraction}"), "editionId": edition, "type": "progress",
+        "op": {"epoch":1, "kind":"passive", "locator":{"fraction":fraction,"canonical":"p:1"}}
+    }] });
+    let reply = app.send("POST", "/api/sync/ops", &reader.who(), Some(op)).await;
+    assert_eq!(reply.json()["results"][0]["status"], "applied");
+}
+
+#[tokio::test]
+async fn signed_transfer_progress_prefetch_and_push_are_scoped_to_the_reader() {
+    let base = source().await;
+    let config = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        config.path(),
+        json!({
+            "mangaupdates_url":base, "source_providers":[{"id":"source", "url":base, "key_file":"key"}],
+        }),
+    );
+    let (app, phones) =
+        alerts::instance(&["--vapid-public-key", "auto", "--acquire-config", &path, "--friend-active-cap", "1"]).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Ada").await;
+    let other = app.friend(&owner, "Lee").await;
+    phones.turn_on(&app, &friend, "ada", "mine").await;
+    let found = app.json("/api/discover?q=Harbour&format=manga", &friend.who()).await;
+    assert_eq!(found["works"][0]["formatFamily"], "manga");
+    assert_eq!(found["works"][0]["attributionUrl"], "https://www.mangaupdates.com/series/7");
+    let detail = app.json(WORK, &friend.who()).await;
+    assert_eq!(detail["credits"], json!([]));
+    assert_eq!(detail["editions"].as_array().unwrap().len(), 3);
+    assert_eq!(detail["description"], "At sea.");
+    let work = &detail["workId"];
+    let follow = app.send("POST", FOLLOWS, &friend.who(), Some(json!({"workId":work}))).await.json();
+    assert_eq!(follow["policy"], "pilot_rolling");
+    assert_eq!(follow["prefetchThresholdFraction"], 0.6);
+    let url = format!("{FOLLOWS}/{}", follow["id"].as_str().unwrap());
+    let patch = async |input| app.send("PATCH", &url, &friend.who(), Some(input)).await.json();
+    assert_eq!(patch(json!({"paused":true,"upgradeChaptersToVolumes":true})).await["paused"], true);
+    assert_eq!(app.send("DELETE", &url, &other.who(), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.json(FOLLOWS, &other.who()).await["follows"], json!([]));
+    assert_eq!(app.json(WORK, &other.who()).await["follow"], Value::Null);
+    assert_eq!(patch(json!({"paused":false})).await["upgradeChaptersToVolumes"], true);
+    assert_eq!(app.json(WORK, &friend.who()).await["follow"]["paused"], false);
+    let first = wait_for(&app, &friend.who(), "Requested").await;
+    assert_eq!(first["span"]["start"], 1.);
+    let db = database(&app).await;
+    sqlx::raw_sql(
+        "CREATE TABLE moves(stage TEXT);
+                   CREATE TRIGGER watch AFTER UPDATE OF state ON acquisition_intents
+                   BEGIN INSERT INTO moves VALUES(new.state); END;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let tasks = app.server.start_background();
+    let approve = format!("{REQUESTS}/{}/approve", first["id"].as_str().unwrap());
+    assert_eq!(app.send("POST", &approve, &owner.who(), None).await.status, StatusCode::OK);
+    let ready = wait_for(&app, &friend.who(), "Ready to read").await;
+    let moves: Vec<String> = sqlx::query_scalar("SELECT stage FROM moves ORDER BY rowid").fetch_all(&db).await.unwrap();
+    assert_eq!(moves, ["approved", "searching", "queued", "downloading", "verifying", "imported"]);
+    let edition = &ready["editionId"];
+    let shelf = app.json("/api/library", &friend.who()).await;
+    assert_eq!(shelf["items"][0]["editionId"], *edition);
+    assert_eq!(shelf["items"][0]["creator"], "Ada");
+    assert_eq!(shelf["items"][0]["title"], "Harbour Volume 1");
+    assert_eq!(shelf["items"][0]["series"], "Harbour");
+    let engine = store(app.dir.path()).await;
+    let owned = engine.editions(work.as_str().unwrap()).await.unwrap().remove(0);
+    assert_eq!(owned.owned_library_edition_id.as_deref(), edition.as_str());
+    assert!(engine.file_details(&owned.id).await.unwrap().unwrap().cover_png.is_some());
+    assert_eq!(shelf["items"][0]["hasCover"], true);
+    let (name, alert) = phones.next().await;
+    assert_eq!(name, "ada");
+    assert_eq!(alert["title"], "Harbour is ready to read");
+    let ask = async || app.send("POST", REQUESTS, &friend.who(), Some(json!({"workId":work,"number":3}))).await;
+    assert_eq!(ask().await.status, StatusCode::CONFLICT);
+    progress(&app, &other, edition, 0.8).await;
+    assert_eq!(ask().await.status, StatusCode::CONFLICT);
+    progress(&app, &friend, edition, 0.59).await;
+    assert_eq!(app.json(REQUESTS, &friend.who()).await["requests"].as_array().unwrap().len(), 1);
+    let third = ask().await;
+    assert_eq!(third.status, StatusCode::CREATED);
+    let third = format!("{REQUESTS}/{}", third.json()["id"].as_str().unwrap());
+    assert_eq!(app.send("DELETE", &third, &friend.who(), None).await.status, StatusCode::OK);
+    progress(&app, &friend, edition, 0.6).await;
+    let second = wait_for(&app, &friend.who(), "Requested").await;
+    assert_eq!(second["span"]["start"], 2.);
+    let details = app.json(WORK, &friend.who()).await;
+    assert_eq!(details["alreadyOwned"], true);
+    assert_eq!(details["onTheWay"], true);
+    safe(&details);
+    assert_eq!(app.send("DELETE", &url, &friend.who(), None).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(app.json(FOLLOWS, &friend.who()).await["follows"], json!([]));
+    for task in tasks {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn trusted_friends_prefetch_only_while_following() {
+    let base = source().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({
+            "mangaupdates_url":base, "source_providers":[{"id":"source","url":base,"key_file":"key"}],
+        }),
+    );
+    let app = Instance::new(dir, &["--mode", "friends", "--auto-approve-friends", "--acquire-config", &path]).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Ada").await;
+    let tasks = app.server.start_background();
+    let target = json!({"provider":"mangaupdates", "externalId":"7"});
+    let follow = app.send("POST", FOLLOWS, &friend.who(), Some(target)).await.json();
+    let ready = wait_for(&app, &friend.who(), "Ready to read").await;
+    let url = format!("{FOLLOWS}/{}", follow["id"].as_str().unwrap());
+    let pause = async |paused| app.send("PATCH", &url, &friend.who(), Some(json!({"paused":paused}))).await;
+    assert_eq!(pause(true).await.status, StatusCode::OK);
+    progress(&app, &friend, &ready["editionId"], 0.6).await;
+    assert_eq!(app.json(REQUESTS, &friend.who()).await["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(pause(false).await.status, StatusCode::OK);
+    progress(&app, &friend, &ready["editionId"], 0.65).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while app.json("/api/library", &friend.who()).await["total"] != 2 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for task in tasks {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn restart_resumes_the_existing_transfer_and_recovers_interrupted_search_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("completed");
+    fs::create_dir(&spool).unwrap();
+    let file = spool.join("Island.epub");
+    fs::write(&file, fixtures::epub("Island", "en", "ltr")).unwrap();
+    let submitted = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(AtomicBool::new(false));
+    let (adds, done) = (submitted.clone(), completed.clone());
+    let sab = move |Query(params): Query<HashMap<String, String>>| {
+        let (adds, done, file) = (adds.clone(), done.clone(), file.clone());
+        async move {
+            assert_eq!(params["apikey"], KEY);
+            Json(match params["mode"].as_str() {
+                "queue" if !params.contains_key("nzo_ids") => json!({"queue":{"diskspace1":"5"}}),
+                "addurl" => {
+                    assert!(params["name"].contains(OPAQUE));
+                    adds.fetch_add(1, Ordering::SeqCst);
+                    json!({"status":true,"nzo_ids":["job1"]})
+                }
+                "queue" if !done.load(Ordering::SeqCst) => {
+                    json!({"queue":{"slots":[{"nzo_id":"job1","status":"Downloading"}]}})
+                }
+                "queue" => json!({"queue":{"slots":[]}}),
+                "history" => json!({"history":{"slots":[{"nzo_id":"job1","status":"Completed","storage":file}]}}),
+                _ => unreachable!(),
+            })
+        }
+    };
+    let feed = |Query(params): Query<HashMap<String, String>>| async move {
+        assert_eq!(params["apikey"], KEY);
+        format!(
+            "<rss><channel><item><guid>one</guid><title>Island.epub</title><link>https://indexer.example/file?id={OPAQUE}</link></item></channel></rss>"
+        )
+    };
+    let base = listen(Router::new().route("/feed", get(feed)).route("/api", get(sab))).await;
+    let path = write_settings(
+        dir.path(),
+        json!({
+            "indexers":[{"id":"local","url":format!("{base}/feed"),"key_file":"key"}],
+            "sabnzbd":{"url":format!("{base}/api"),"key_file":"key","spool":"completed"},
+        }),
+    );
+    let library = dir.path().join("books");
+    let args = ["--acquire-config", &path, "--min-free-gib", "1", "--library-dir", library.to_str().unwrap()];
+    let app = Instance::new(dir, &args).await;
+    let db = store(app.dir.path()).await;
+    let work = db.add_work(&NewWork::new(FormatFamily::Book, "Island")).await.unwrap();
+    let requested = app.send("POST", REQUESTS, &[], Some(json!({"workId":work.id}))).await;
+    assert_eq!(requested.status, StatusCode::CREATED);
+    let tasks = app.server.start_background();
+    let active = wait_for(&app, &[], "Downloading").await;
+    assert_eq!(active["id"], requested.json()["id"]);
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    assert_eq!(submitted.load(Ordering::SeqCst), 1);
+    completed.store(true, Ordering::SeqCst);
+    let interrupted = db.add_work(&NewWork::new(FormatFamily::Book, "North")).await.unwrap();
+    let Admission::Created(i) = db
+        .request(&NewIntent {
+            work_id: &interrupted.id,
+            account_id: "reader",
+            follow_id: None,
+            span: Span::BOOK,
+            approved: true,
+            cap: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let searching = db.transition(&i.id, i.generation, &Move::to(State::Searching)).await.unwrap();
+    let Instance { server, web, dir, .. } = app;
+    drop((server, web));
+    let app = Instance::new(dir, &args).await;
+    let recovered = db.intent(&i.id).await.unwrap();
+    assert_eq!((recovered.state, recovered.interruptions), (State::Approved, 1));
+    assert_eq!(searching.generation + 1, recovered.generation);
+    db.transition(&i.id, recovered.generation, &Move::to(State::Cancelled)).await.unwrap();
+    let tasks = app.server.start_background();
+    let ready = wait_for(&app, &[], "Ready to read").await;
+    assert_eq!(ready["id"], active["id"]);
+    assert_eq!(submitted.load(Ordering::SeqCst), 1);
+    assert_eq!(app.json("/api/library", &[]).await["items"][0]["editionId"], ready["editionId"]);
+    assert_eq!(fs::read_dir(library).unwrap().count(), 1);
+    for task in tasks {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn comic_issue_details_keep_secondary_credits_and_containment() {
+    let series = |headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], format!("Bearer {KEY}"));
+        Json(json!({"id":8, "name":"Crossing", "language":"en",
+            "attribution":[{"source":"Original catalogue", "url":"https://example.org/credits"},
+                {"source":"Private link","url":format!("https://example.org/link?token={KEY}")}]}))
+    };
+    let issues = || async {
+        Json(json!({"results":[{"id":5,"number":"1","issue":"Crossing 1",
+        "image":format!("https://example.org/image?api_key={KEY}")},
+        {"id":6,"number":"2","issue":"Crossing 2"}]}))
+    };
+    let base = listen(Router::new().route("/series/8/", get(series)).route("/series/8/issue_list/", get(issues))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"metron":{"url":base,"password_file":"key"}}));
+    let app = Instance::new(dir, &["--acquire-config", &path, "--metron-user", "reader"]).await;
+    let url = "/api/discover/work/metron/8";
+    let detail = app.json(url, &[]).await;
+    safe(&detail);
+    assert_eq!(detail["credits"].as_array().unwrap().len(), 1);
+    assert!(detail["coverUrl"].is_null());
+    assert_eq!(detail["credits"][0]["url"], "https://example.org/credits");
+    assert_eq!(detail["editions"][0]["attributionUrl"], "https://metron.cloud/issue/5/");
+    let db = store(app.dir.path()).await;
+    let trade = readwan_acquire::db::NewEdition::new(
+        readwan_acquire::types::EditionKind::Tpb,
+        Span::one(readwan_acquire::types::UnitKind::Volume, 1.).unwrap(),
+    )
+    .holding(vec![Span::new(readwan_acquire::types::UnitKind::Issue, 1., 2.).unwrap()])
+    .owned_as("trade");
+    db.add_edition(detail["workId"].as_str().unwrap(), &trade).await.unwrap();
+    let detail = app.json(url, &[]).await;
+    safe(&detail);
+    assert!(detail["editions"].as_array().unwrap().iter().all(|e| e["alreadyOwned"] == true));
+    let ask = json!({"workId":detail["workId"], "kind":"issue", "number":2});
+    assert_eq!(app.send("POST", REQUESTS, &[], Some(ask)).await.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn cancelling_during_transfer_prevents_import_and_releases_the_slot() {
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let (started, resume) = (waiting.clone(), finish.clone());
+    let fetch = move || async move {
+        started.notify_one();
+        resume.notified().await;
+        fixtures::comic(1, 9, None)
+    };
+    let search = || async { Json(json!([{"id":"one","name":"Harbour v01.cbz","token":OPAQUE,"format_hint":"cbz"}])) };
+    let base = listen(Router::new().route("/v1/search", post(search)).route("/v1/fetch", post(fetch))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({
+            "source_providers":[{"id":"source", "url":base, "key_file":"key"}],
+        }),
+    );
+    let app = Instance::new(
+        dir,
+        &["--mode", "friends", "--auto-approve-friends", "--acquire-config", &path, "--friend-active-cap", "1"],
+    )
+    .await;
+    let owner = app.owner().await;
+    let reader = app.friend(&owner, "Lee").await;
+    let db = store(app.dir.path()).await;
+    let book = db.add_work(&NewWork::new(FormatFamily::Manga, "Harbour")).await.unwrap();
+    let ask = async |number| {
+        app.send(
+            "POST",
+            REQUESTS,
+            &reader.who(),
+            Some(json!({
+                "workId":book.id, "number":number
+            })),
+        )
+        .await
+    };
+    let tasks = app.server.start_background();
+    let request = ask(1).await.json();
+    tokio::time::timeout(Duration::from_secs(10), waiting.notified()).await.unwrap();
+    let id = request["id"].as_str().unwrap();
+    assert_eq!(db.intent(id).await.unwrap().state, State::Downloading);
+    assert_eq!(ask(2).await.status, StatusCode::CONFLICT);
+    assert_eq!(app.send("DELETE", &format!("{REQUESTS}/{id}"), &reader.who(), None).await.json()["stage"], "Cancelled");
+    assert_eq!(ask(2).await.status, StatusCode::CREATED);
+    finish.notify_one();
+    wait_for(&app, &reader.who(), "Needs attention").await;
+    assert_eq!(db.intent(id).await.unwrap().state, State::Cancelled);
+    assert_eq!(app.json("/api/library", &reader.who()).await["total"], 0);
+    for task in tasks {
+        task.abort();
+    }
+}

@@ -4,6 +4,7 @@
 //! Every route is behind [`readwan_auth::Auth::guard`]. A handler that an app password can reach
 //! also checks [`readwan_auth::Principal::may`], with the book's format as the library id.
 
+mod acquire;
 mod alerts;
 pub mod catalog;
 mod companion;
@@ -30,7 +31,10 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Request, State},
+    http::header::CACHE_CONTROL,
+    middleware::{Next, from_fn},
+    response::{IntoResponse, Response},
     routing::{get, patch, post, put},
 };
 use readwan_archive::{Store, zip_index::FileStamp};
@@ -44,6 +48,7 @@ use tokio::{
 use alerts::Alerts;
 use config::Settings;
 use db::Db;
+use error::ApiError;
 use incoming::{ImportReport, Incoming};
 use library::{Library, Place};
 use requests::Webhook;
@@ -57,6 +62,7 @@ pub struct App(Arc<Inner>);
 
 pub struct Inner {
     library: Library,
+    acquisition: Option<Arc<acquire::Acquisition>>,
     companion: Option<Arc<readwan_companion::Companion>>,
     library_dir: PathBuf,
     incoming: Incoming,
@@ -86,6 +92,8 @@ pub struct Capabilities {
     instance_name: String,
     auth_mode: AuthMode,
     companion_enabled: bool,
+    discover_enabled: bool,
+    acquire_enabled: bool,
     requests_enabled: bool,
     external_search_enabled: bool,
     send_to_kindle_enabled: bool,
@@ -143,6 +151,37 @@ async fn push_key(auth: &Auth, wanted: Option<&str>) -> Result<Option<String>, S
     Ok(Some(key))
 }
 
+// Ordinary content routes interpret an app password as an API grant and can answer
+// 401 before Person runs. Refuse any protocol credentials, even beside a browser cookie.
+async fn reject_app_passwords(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let person_only = [
+        "/api/discover/",
+        "/api/acquire/",
+        "/api/companion/",
+        "/api/account/companion/",
+        "/api/owner/companion/",
+    ]
+    .iter()
+    .any(|p| path.starts_with(p));
+    if path == "/api/discover" || person_only {
+        let headers = req.headers();
+        if ["authorization", "x-auth-user", "x-auth-key"]
+            .iter()
+            .any(|h| headers.contains_key(*h))
+            || headers
+                .get_all("cookie")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(';'))
+                .any(|s| s.trim().starts_with("readwan=rwg_") || s.trim().starts_with("__Host-readwan=rwg_"))
+        {
+            return ([(CACHE_CONTROL, "no-store")], ApiError::FORBIDDEN).into_response();
+        }
+    }
+    next.run(req).await
+}
+
 impl Server {
     pub async fn open(settings: &Settings, public_url: &str) -> Result<Self, StartError> {
         Self::open_with_push(settings, public_url, HttpPushTransport::new()?).await
@@ -171,7 +210,10 @@ impl Server {
         } else {
             None
         };
+        let acquisition = acquire::Acquisition::open(settings).await?;
         let capabilities = Capabilities {
+            discover_enabled: acquisition.is_some(),
+            acquire_enabled: acquisition.is_some(),
             companion_enabled: companion.is_some(),
             instance_name: settings.instance_name.trim().to_owned(),
             auth_mode: settings.auth_mode(),
@@ -186,6 +228,7 @@ impl Server {
         let alerts = capabilities.web_push_public_key.is_some().then(|| Alerts::new(auth.clone(), transport));
         let app = App(Arc::new(Inner {
             library,
+            acquisition,
             companion,
             // One spelling, so a scan recognises a file however the folder was named.
             library_dir: settings.library_dir().canonicalize()?,
@@ -204,13 +247,16 @@ impl Server {
 
     /// Everything, behind sign-in. Serve it with `into_make_service_with_connect_info`.
     pub fn router(&self) -> Router {
-        self.auth.guard(self.app.routes()).layer(axum::middleware::from_fn(companion::reject_app_passwords))
+        self.auth.guard(self.app.routes()).layer(from_fn(reject_app_passwords))
     }
 
     /// Watch the folders and send queued requests until the returned tasks are aborted.
     pub fn start_background(&self) -> Vec<JoinHandle<()>> {
         let app = &self.app;
         let mut tasks = vec![tokio::spawn(app.clone().watch_incoming()), tokio::spawn(app.clone().watch_library())];
+        if let Some(service) = &app.acquisition {
+            tasks.push(tokio::spawn(service.clone().run(app.clone())));
+        }
         if app.webhook.is_some() {
             let app = app.clone();
             tasks.push(tokio::spawn(async move {
@@ -251,6 +297,9 @@ impl App {
             .route("/koreader/syncs/progress", put(koreader::write))
             .route("/koreader/syncs/progress/{hash}", get(koreader::read));
         // A feature that is off has no routes, so it answers like any unknown address.
+        if self.acquisition.is_some() {
+            routes = routes.merge(acquire::routes());
+        }
         if self.capabilities.requests_enabled {
             routes = routes
                 .route("/api/requests", get(requests::list).post(requests::create))

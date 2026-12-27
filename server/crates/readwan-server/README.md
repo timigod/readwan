@@ -57,6 +57,117 @@ Write to `incoming/temporary`, then rename into `incoming/ready`. Good files mov
 kept. Bad ones move to `incoming/quarantine` with a `.error.txt` beside them. `.cbz` files are manga unless a folder
 is called `webtoons`, `manhwa` or `comics`, or the file says otherwise.
 
+The index uses embedded titles, authors, language and series when present. Missing titles
+and authors fall back to the cleaned filename. Readwan caches JPEG thumbnails in
+`<data-dir>/covers` from the declared comic cover or first page, the EPUB cover image
+(including SVG), or the PDF title page. A book with no usable artwork has `hasCover: false`.
+PDFs and comics count pages. Reflowable EPUBs use the print page list where available
+and otherwise count spine entries, since screen pages depend on the reader's layout.
+An older library refreshes its metadata on the next scan without losing reading positions.
+
+## Discover and acquire books
+
+These features are off until a provider or configuration file is supplied.
+`readwan serve --acquire-enabled` enables Open Library and MangaUpdates without keys.
+A download needs a signed source or an indexer with a transfer service. Without a
+matching copy, the request needs attention. The request webhook is independent.
+
+| Environment variable | Command line | Meaning |
+| --- | --- | --- |
+| `READWAN_ACQUIRE_ENABLED` | `--acquire-enabled[=false]` | Explicit false overrides all provider settings |
+| `READWAN_ACQUIRE_CONFIG` | `--acquire-config` | Path to JSON or TOML |
+| `READWAN_HARDCOVER_KEY_FILE` | `--hardcover-key-file` | Hardcover token file |
+| `READWAN_METRON_USER` | `--metron-user` | Optional account label, never sent to Metron |
+| `READWAN_METRON_PASSWORD_FILE` | `--metron-password-file` | Metron API token file for bearer authentication |
+| `READWAN_COMICVINE_KEY_FILE` | `--comicvine-key-file` | Comic Vine key file |
+| `READWAN_SABNZBD_URL` | `--sabnzbd-url` | SABnzbd endpoint including /api |
+| `READWAN_SABNZBD_KEY_FILE` | `--sabnzbd-key-file` | SABnzbd key file |
+| `READWAN_TORBOX_KEY_FILE` | `--torbox-key-file` | TorBox token file |
+| `READWAN_MIN_FREE_GIB` | `--min-free-gib` | Free space to keep after a SABnzbd transfer, default 100 GiB |
+| `READWAN_FRIEND_ACTIVE_CAP` | `--friend-active-cap` | Requests per friend until cancelled or first read, default 5 |
+| `READWAN_AUTO_APPROVE_FRIENDS` | `--auto-approve-friends[=false]` | Skip review for friends, default false |
+
+### Configuration file
+
+Use only the sections needed. JSON uses the same names and arrays as this TOML example.
+For each credential choose a file or the name of an environment variable. Keep secret
+files outside the library and web folders. File paths in this document are relative
+to its directory. Individual options above override the file and use the process working
+directory for relative paths. Use HTTPS or a trusted local connection. Endpoint URLs
+cannot contain credentials, query strings or fragments.
+
+```toml
+[hardcover]
+key_file = "keys/hardcover"
+
+[metron]
+password_file = "keys/metron-token"
+
+[comicvine]
+key_env = "BOOKS_COMICVINE_KEY"
+
+[[indexers]]
+id = "books"
+url = "https://feeds.example.org/api"
+key_env = "BOOKS_FEED_KEY"
+
+[sabnzbd]
+url = "http://127.0.0.1:8081/api"
+key_file = "keys/sabnzbd"
+spool = "/downloads/completed"
+
+[torbox]
+key_file = "keys/torbox"
+
+[[source_providers]]
+id = "archive"
+url = "https://books.example.org"
+secret_file = "keys/archive"
+```
+
+Give each Newznab or Torznab indexer and signed source a unique `id`. SABnzbd must
+report completed files under the shared `spool` path as seen by Readwan. Its default
+is `<data-dir>/acquisition/spool`. Keep the spool and acquisition folder separate
+from the watched library and incoming folders. Signed sources implement
+`POST /v1/search` and `POST /v1/fetch`. They can stream a file or place it in
+`<data-dir>/acquisition/incoming/ready/<job_id>/` and return its basename as `ready_path`.
+Only verified files go to the library. Back up `<data-dir>/acquire.db` with the
+data directory. Restarting resumes pending transfers and unfinished imports.
+
+### Reader API
+
+Check `discoverEnabled` and `acquireEnabled` in `GET /api/capabilities`. Disabled routes
+return 404. Sign in as a person. App passwords receive 403.
+
+* `GET /api/discover?q=...&format=...` returns `works`. Omit the format to search all
+  configured families or use `book`, `manga`, `webtoon` or `comic`. Each result has
+  `provider`, `externalId`, `formatFamily`, `title`, `creators`, `coverUrl`, `alreadyOwned`
+  and `onTheWay`. Display the `attributionUrl` and every entry in `credits` with the result.
+* `GET /api/discover/work/{provider}/{externalId}` returns the work, `workId`, `editions`
+  and the signed-in reader's `follow`. Each edition has a `span` with `kind`, `start`
+  and `end`. Ownership includes parts held in collections. Count-only catalogues
+  supply numbered choices without an edition ID.
+* `POST /api/acquire/requests` accepts `{"workId":"..."}` for a book or first unit.
+  Add `"editionId":"..."`, a returned `span`, or `"unitKind":"volume","number":2`.
+  A request selects the part the edition contains. It does not guarantee a particular
+  printing. A `provider` and `externalId` pair can replace `workId` in requests and follows.
+  A full cap or an already owned book returns 409.
+* `GET /api/acquire/requests` returns `requests` with a displayable `stage` and the shelf
+  `editionId` once ready. Friends see their own requests. Owners and delegated admins
+  see everyone's requests, failure status and available actions. Their own requests
+  are approved automatically.
+* Owners and delegated admins can `POST /api/acquire/requests/{id}/approve`,
+  `/decline` or `/retry`. They or the requester can cancel an active request with
+  `DELETE /api/acquire/requests/{id}`. A ready book triggers a Web Push notification
+  to the requester when push is enabled. Temporary failures are retried after five minutes.
+* `GET /api/acquire/follows` returns the reader's `follows`. `POST` to the same address
+  with a series target to follow it. `PATCH /api/acquire/follows/{id}` changes
+  `paused`, `policy`, `lookaheadUnits`, `prefetchThresholdFraction` or
+  `upgradeChaptersToVolumes`. `DELETE` there stops following.
+  The default `pilot_rolling` policy asks for the first unit, then the next one at
+  60% reading progress via `POST /api/sync/ops`. Friend review and caps still apply.
+  The other policies are `all_released` and `ongoing_only`.
+
 ## Request webhook
 
 `POST` with JSON: `event` (`request.created` or `request.updated`), `deliveryId`, `instanceName`, `request`. With a

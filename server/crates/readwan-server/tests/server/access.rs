@@ -10,6 +10,7 @@ async fn capabilities_show_only_what_is_set_up() {
     assert_eq!(
         plain,
         serde_json::json!({
+            "discoverEnabled": false, "acquireEnabled": false,
             "instanceName": "Home", "authMode": "local", "requestsEnabled": false, "companionEnabled": true, "externalSearchEnabled": false,
             "sendToKindleEnabled": false, "koboSyncEnabled": false, "opdsEnabled": false, "webPushPublicKey": null,
         })

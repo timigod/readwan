@@ -162,7 +162,12 @@ impl App {
 
     /// Add books that were put straight into the library folder, and hide ones taken out of it.
     pub async fn scan_library(&self) -> io::Result<()> {
+        let handoff = match &self.acquisition {
+            Some(service) => Some(service.handoff.lock().await),
+            None => None,
+        };
         let files = files_in(self.library_dir.clone()).await?;
+        drop(handoff);
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
         let added = Mutex::new(Vec::new());
         futures_util::stream::iter(files)
@@ -192,7 +197,11 @@ impl App {
             })
             .await;
         self.tell_about_books(added.into_inner().unwrap_or_else(|e| e.into_inner()));
-        self.library.mark_missing(&self.library_dir).await.map_err(io::Error::other)
+        self.library.mark_missing(&self.library_dir).await.map_err(io::Error::other)?;
+        if let Some(service) = &self.acquisition {
+            service.sync_missing(self).await.map_err(io::Error::other)?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn watch_incoming(self) {

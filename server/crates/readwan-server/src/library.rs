@@ -7,7 +7,9 @@ use std::{
 };
 
 use md5::Md5;
+use readwan_acquire::{types::FormatFamily, verifier::{self, BookDetails, inspect_book}};
 use readwan_archive::{
+    book_info,
     ArchiveError, ArchiveLimits, ImportOptions, PageReader, Store,
     comic_info::{self, ComicInfo},
     import::ImportError,
@@ -139,6 +141,12 @@ pub struct Library {
     covers: PathBuf,
 }
 
+pub(crate) struct VerifiedBook {
+    pub details: BookDetails,
+    pub family: FormatFamily,
+    pub series: Option<String>,
+}
+
 struct Facts {
     format: Format,
     direction: ReadingDirection,
@@ -148,8 +156,8 @@ struct Facts {
     language: Option<String>,
     sections: Vec<Section>,
     cover: Option<Vec<u8>>,
-    /// In the archive crate's page index: its id and number of pages.
-    archive: Option<(i64, i64)>,
+    page_count: Option<i64>,
+    archive: Option<i64>,
 }
 
 impl Library {
@@ -164,9 +172,15 @@ impl Library {
     /// Add one file. `relative` is its path inside the library or incoming folder; the folders in
     /// it help tell a webtoon from a comic.
     pub async fn add(&self, path: &Path, relative: &Path, place: Place) -> Result<Outcome, AddError> {
+        self.add_with_details(path, relative, place, None).await
+    }
+
+    pub(crate) async fn add_with_details(
+        &self, path: &Path, relative: &Path, place: Place, verified: Option<VerifiedBook>,
+    ) -> Result<Outcome, AddError> {
         let (library, path, relative) = (self.clone(), path.to_owned(), relative.to_owned());
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || library.add_blocking(&runtime, &path, &relative, &place))
+        tokio::task::spawn_blocking(move || library.add_blocking(&runtime, &path, &relative, &place, verified))
             .await
             .unwrap_or_else(|stopped| {
                 let reason = "the file could not be read".to_owned();
@@ -181,6 +195,7 @@ impl Library {
         path: &Path,
         relative: &Path,
         place: &Place,
+        verified: Option<VerifiedBook>,
     ) -> Result<Outcome, AddError> {
         let kind = Kind::of(relative).ok_or_else(|| {
             AddError::Unusable("this kind of file is not supported. Use CBZ, ZIP, EPUB or PDF".to_owned())
@@ -195,7 +210,8 @@ impl Library {
         let content_hash = sha256(&mut file)?;
         let id = content_hash[..32].to_owned();
 
-        if runtime.block_on(self.is_known(&id))? {
+        let known = runtime.block_on(self.display_version(&id))?;
+        if known == Some(1) {
             if matches!(place, Place::Into(_)) && runtime.block_on(self.has_live_file(&id))? {
                 fs::remove_file(path)?;
                 return Ok(Outcome::AlreadyKnown(id));
@@ -211,26 +227,61 @@ impl Library {
 
         let partial_md5 = partial_md5(&mut file)?;
         let facts = match kind {
-            Kind::Archive { format, sure } => self.picture_facts(runtime, path, &content_hash, format, sure),
+            Kind::Archive { format, sure } => {
+                let (format, sure) = match verified.as_ref().map(|book| book.family) {
+                    Some(FormatFamily::Comic) => (Format::Comic, true),
+                    Some(FormatFamily::Webtoon) => (Format::Webtoon, true),
+                    Some(FormatFamily::Manga) => (Format::Manga, true),
+                    _ => (format, sure),
+                };
+                self.picture_facts(runtime, path, &content_hash, format, sure)
+            }
             Kind::Epub => book_facts(path),
-            Kind::Pdf => pdf_facts(&mut file, stamp.len),
+            Kind::Pdf => pdf_facts(path, &mut file, stamp.len),
         };
-        let facts = match facts {
+        let mut facts = match facts {
             Err(AddError::Unusable(reason)) if kind != Kind::Pdf => {
                 Err(AddError::Unusable(not_a_zip(&mut file)?.map_or(reason, str::to_owned)))
             }
             facts => facts,
         }?;
+        // Ordinary imports can include books a strict download verifier would decline.
+        // Keep their existing reading support and use whatever metadata is available.
+        let details = verified.map(|book| {
+            if facts.series.is_none() {
+                facts.series = book.series.as_deref().and_then(clean);
+            }
+            book.details
+        }).or_else(|| {
+            let format = match kind {
+                Kind::Archive { .. } => return None, // Already indexed by the archive reader.
+                Kind::Pdf => verifier::Format::Pdf,
+                Kind::Epub => verifier::Format::Epub,
+            };
+            inspect_book(path, FormatFamily::Book, Some(format)).ok().map(|(_, book)| book)
+        });
+        if let Some(book) = details {
+            facts.title = Some(book.title);
+            facts.creator = book.author;
+            if let Some(cover) = book.cover_png {
+                facts.cover = Some(cover);
+            }
+        }
+        let stem = relative.file_stem().unwrap_or_default().to_string_lossy();
+        let title = facts.title.as_deref().filter(|t| *t != stem && Some(*t) != relative.file_name().and_then(|f| f.to_str()));
+        let book = book_info::resolve(&stem, title, facts.creator.as_deref());
+        facts.creator = book.author.as_deref().and_then(clean);
+        facts.cover = facts.cover.and_then(|bytes| images::jpeg_at_most(&bytes, images::COVER_WIDTH));
         if FileStamp::of(&File::open(path)?)? != stamp {
             return Err(ArchiveError::FileChanged.into());
         }
         if let Some(cover) = &facts.cover {
             write_whole(&self.cover_path(&id), cover)?;
         }
-        let title = facts.title.clone().unwrap_or_else(|| title_from(relative));
+        let title = clean(&book.title).unwrap_or_else(|| title_from(relative));
         let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
         runtime.block_on(self.insert(&id, &content_hash, &partial_md5, &title, facts, &path, stamp))?;
-        Ok(Outcome::Added(id))
+        Ok(if known.is_some() { Outcome::AlreadyKnown(id) } else { Outcome::Added(id) })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -244,7 +295,7 @@ impl Library {
         path: &Path,
         stamp: FileStamp,
     ) -> Result<(), AddError> {
-        let Facts { format, direction, creator, series, language, sections, cover, archive, .. } = facts;
+        let Facts { format, direction, creator, series, language, sections, cover, archive, page_count, .. } = facts;
         let search_text = [Some(title), creator.as_deref(), series.as_deref()]
             .into_iter()
             .flatten()
@@ -255,8 +306,13 @@ impl Library {
         sqlx::query(
             "INSERT INTO server_editions (id, work_id, content_hash, partial_md5, format, direction, title, creator,
                series, language, search_text, sort_key, byte_length, page_count, sections, has_cover,
-               archive_edition, added_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+               archive_edition, added_at, display_version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+             ON CONFLICT(id) DO UPDATE SET work_id=excluded.work_id, title=excluded.title, creator=excluded.creator,
+                series=excluded.series, language=excluded.language, page_count=excluded.page_count,
+                search_text=excluded.search_text, sort_key=excluded.sort_key, has_cover=excluded.has_cover,
+                archive_edition=excluded.archive_edition, display_version=excluded.display_version,
+                manifest_revision=server_editions.manifest_revision+1 WHERE server_editions.display_version=0",
         )
         .bind(id)
         .bind(work_id(title, creator.as_deref(), series.as_deref()))
@@ -271,10 +327,10 @@ impl Library {
         .bind(search_text)
         .bind(sort_key(title))
         .bind(stamp.len as i64)
-        .bind(archive.map(|(_, pages)| pages))
+        .bind(page_count)
         .bind(serde_json::to_string(&sections)?)
         .bind(cover.is_some())
-        .bind(archive.map(|(edition, _)| edition))
+        .bind(archive)
         .bind(now())
         .execute(&mut *write)
         .await?;
@@ -285,7 +341,8 @@ impl Library {
 
     async fn known_file(&self, path: &Path, stamp: FileStamp) -> sqlx::Result<Option<String>> {
         let known: Option<(String, bool)> = sqlx::query_as(
-            "SELECT edition_id, missing FROM server_files WHERE path = ? AND len = ? AND mtime_ns = ?",
+            "SELECT f.edition_id, f.missing FROM server_files f JOIN server_editions e ON f.edition_id=e.id
+             WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND e.display_version=1",
         )
         .bind(path.to_string_lossy())
         .bind(stamp.len as i64)
@@ -302,10 +359,10 @@ impl Library {
         Ok(Some(edition))
     }
 
-    async fn is_known(&self, id: &str) -> sqlx::Result<bool> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM server_editions WHERE id = ?)")
+    async fn display_version(&self, id: &str) -> sqlx::Result<Option<i64>> {
+        sqlx::query_scalar("SELECT display_version FROM server_editions WHERE id = ?")
             .bind(id)
-            .fetch_one(&self.db.read)
+            .fetch_optional(&self.db.read)
             .await
     }
 
@@ -370,7 +427,7 @@ impl Library {
             None => Vec::new(),
         };
         let info = comic_info::parse(&xml).unwrap_or_default();
-        let (creator, language) = credits(&xml);
+        let language = comic_language(&xml);
         let (format, direction) = classify(guess, sure, &info, is_strip(path, index.stamp, &index.pages));
 
         let options = ImportOptions { default_direction: direction, ..Default::default() };
@@ -384,17 +441,21 @@ impl Library {
                 .bind(content_hash)
                 .fetch_optional(&self.db.read))?;
         let archive = archive.ok_or(ArchiveError::FileChanged)?;
-        let first = read_start(path, index.stamp, &index.pages[0], ArchiveLimits::default().max_entry_bytes)?;
+        let (book, cover) = runtime.block_on(self.archive.book_info(archive.0))
+            .map_err(|error| AddError::Later(error.to_string()))?;
+        let page = index.pages.get(cover as usize).ok_or(ArchiveError::FileChanged)?;
+        let front = read_start(path, index.stamp, page, ArchiveLimits::default().max_entry_bytes)?;
         Ok(Facts {
             format,
             direction,
-            title: info.title.as_deref().and_then(clean),
-            creator,
+            title: Some(book.title),
+            creator: book.author,
             series: info.series.as_deref().and_then(clean),
             language,
             sections: Vec::new(),
-            cover: images::jpeg_at_most(&first, images::COVER_WIDTH),
-            archive: Some(archive),
+            cover: Some(front),
+            page_count: Some(archive.1),
+            archive: Some(archive.0),
         })
     }
 }
@@ -408,8 +469,9 @@ fn book_facts(path: &Path) -> Result<Facts, AddError> {
         creator: book.creator,
         series: book.series,
         language: book.language,
+        page_count: Some(book.page_count as i64),
         sections: book.sections,
-        cover: book.cover.and_then(|bytes| images::jpeg_at_most(&bytes, images::COVER_WIDTH)),
+        cover: book.cover,
         archive: None,
     })
 }
@@ -427,8 +489,8 @@ fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
     })
 }
 
-/// The browser does the real parsing. This only turns away other files and cut-off downloads.
-fn pdf_facts(file: &mut File, len: u64) -> Result<Facts, AddError> {
+/// Preserve range serving for older documents even if metadata cannot be read.
+fn pdf_facts(path: &Path, file: &mut File, len: u64) -> Result<Facts, AddError> {
     let mut window = |from: u64, size: u64| -> io::Result<Vec<u8>> {
         file.seek(SeekFrom::Start(from))?;
         let mut bytes = Vec::new();
@@ -443,7 +505,7 @@ fn pdf_facts(file: &mut File, len: u64) -> Result<Facts, AddError> {
     if !has(&window(len.saturating_sub(TAIL), TAIL)?, b"%%EOF") {
         return Err(AddError::Unusable("the PDF is cut short".to_owned()));
     }
-    Ok(Facts {
+    let mut facts = Facts {
         format: Format::Pdf,
         direction: ReadingDirection::Ltr,
         title: None,
@@ -452,8 +514,23 @@ fn pdf_facts(file: &mut File, len: u64) -> Result<Facts, AddError> {
         language: None,
         sections: Vec::new(),
         cover: None,
+        page_count: None,
         archive: None,
-    })
+    };
+    if len <= 512 << 20 && let Ok(doc) = lopdf::Document::load(path) {
+        let text = |dict: &lopdf::Dictionary, key: &[u8]| {
+            let value = dict.get_deref(key, &doc).ok()?;
+            clean(&lopdf::decode_text_string(value).ok()?)
+        };
+        facts.page_count = Some(doc.get_pages().len() as i64).filter(|n| *n > 0);
+        facts.language = doc.catalog().ok().and_then(|c| text(c, b"Lang"));
+        if let Ok(info) = doc.trailer.get_deref(b"Info", &doc).and_then(lopdf::Object::as_dict) {
+            facts.title = text(info, b"Title");
+            facts.creator = text(info, b"Author");
+            facts.series = text(info, b"Series");
+        }
+    }
+    Ok(facts)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -523,12 +600,10 @@ fn read_start(path: &Path, stamp: FileStamp, entry: &IndexedEntry, limit: u64) -
     Ok(bytes)
 }
 
-/// Writer and language from `ComicInfo.xml`.
-fn credits(xml: &[u8]) -> (Option<String>, Option<String>) {
-    let text = std::str::from_utf8(xml).unwrap_or_default().trim_start_matches('\u{feff}');
-    let Ok(doc) = roxmltree::Document::parse(text) else { return (None, None) };
-    let field = |tag: &str| doc.root_element().children().find(|n| n.has_tag_name(tag))?.text().and_then(clean);
-    (field("Writer"), field("LanguageISO"))
+fn comic_language(xml: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(xml).ok()?.trim_start_matches('\u{feff}');
+    let doc = roxmltree::Document::parse(text).ok()?;
+    doc.root_element().children().find(|n| n.has_tag_name("LanguageISO"))?.text().and_then(clean)
 }
 
 pub fn direction_name(direction: ReadingDirection) -> &'static str {

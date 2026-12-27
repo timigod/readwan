@@ -19,6 +19,7 @@ pub struct Epub {
     pub language: Option<String>,
     pub direction: ReadingDirection,
     pub sections: Vec<Section>,
+    pub page_count: usize,
     pub cover: Option<Vec<u8>>,
 }
 
@@ -75,7 +76,7 @@ pub fn read(path: &Path, limits: &ArchiveLimits) -> Result<Epub, EpubError> {
     let by_id: HashMap<&str, &Item> = items.iter().map(|item| (item.id.as_str(), item)).collect();
     let spine = named(root, "spine").next();
 
-    let titles = section_titles(&mut zip, &items, spine.and_then(|s| by_id.get(s.attribute("toc")?).copied()));
+    let (titles, print_pages) = navigation(&mut zip, &items, spine.and_then(|s| by_id.get(s.attribute("toc")?).copied()));
     let mut sections = Vec::new();
     for item in spine.into_iter().flat_map(|s| named(s, "itemref")) {
         let Some(item) = item.attribute("idref").and_then(|id| by_id.get(id)) else { continue };
@@ -87,6 +88,8 @@ pub fn read(path: &Path, limits: &ArchiveLimits) -> Result<Epub, EpubError> {
         return Err(EpubError::Invalid("the EPUB has no readable sections"));
     }
 
+    // Reflowable text has no device-independent page size. Prefer print page markers.
+    let page_count = if print_pages > 0 { print_pages } else { sections.len() };
     let direction = direction(
         spine.and_then(|s| s.attribute("page-progression-direction")),
         meta("primary-writing-mode").as_deref(),
@@ -94,7 +97,7 @@ pub fn read(path: &Path, limits: &ArchiveLimits) -> Result<Epub, EpubError> {
     );
     let cover = cover_item(&items, meta("cover").as_deref()).and_then(|item| bytes(&mut zip, &item.path, MAX_COVER));
     let creator = (!creators.is_empty()).then(|| creators.join(", "));
-    Ok(Epub { title: metadata("title"), creator, series, language, direction, sections, cover })
+    Ok(Epub { title: metadata("title"), creator, series, language, direction, sections, page_count, cover })
 }
 
 /// Books in Chinese or Japanese that turn right to left are set in vertical columns. Others that
@@ -147,9 +150,10 @@ fn cover_item<'a>(items: &'a [Item], named_cover: Option<&str>) -> Option<&'a It
         .or_else(|| pictures.find(|i| i.id.to_lowercase().contains("cover") || i.path.to_lowercase().contains("cover")))
 }
 
-/// Titles from the table of contents, by file.
-fn section_titles(zip: &mut Zip, items: &[Item], ncx: Option<&Item>) -> HashMap<String, String> {
+/// Section titles by file and the print page list from EPUB 3 navigation or EPUB 2 NCX.
+fn navigation(zip: &mut Zip, items: &[Item], ncx: Option<&Item>) -> (HashMap<String, String>, usize) {
     let mut titles = HashMap::new();
+    let mut pages = 0;
     let mut add = |from: &str, href: Option<&str>, label: String| {
         if let (Some(path), Some(label)) = (href.and_then(|h| resolve(from, h)), clean(&label)) {
             titles.entry(path).or_insert(label);
@@ -159,9 +163,17 @@ fn section_titles(zip: &mut Zip, items: &[Item], ncx: Option<&Item>) -> HashMap<
         && let Some(xml) = text(zip, &nav.path)
         && let Some(doc) = parse(&xml)
     {
-        let is_toc = |n: &Node| n.attributes().any(|a| a.name() == "type" && a.value() == "toc");
-        for link in named(doc.root(), "nav").filter(is_toc).flat_map(|n| named(n, "a")) {
-            add(&nav.path, link.attribute("href"), all_text(link));
+        for list in named(doc.root(), "nav") {
+            let has = |kind| list.attributes()
+                .any(|a| a.name() == "type" && a.value().split_whitespace().any(|v| v == kind));
+            if has("page-list") {
+                pages = named(list, "a").count();
+            }
+            if has("toc") {
+                for link in named(list, "a") {
+                    add(&nav.path, link.attribute("href"), all_text(link));
+                }
+            }
         }
     }
     let ncx = ncx.or_else(|| items.iter().find(|i| i.media_type == "application/x-dtbncx+xml"));
@@ -169,12 +181,15 @@ fn section_titles(zip: &mut Zip, items: &[Item], ncx: Option<&Item>) -> HashMap<
         && let Some(xml) = text(zip, &ncx.path)
         && let Some(doc) = parse(&xml)
     {
+        if pages == 0 {
+            pages = named(doc.root(), "pageTarget").count();
+        }
         for point in named(doc.root(), "navPoint") {
             let label = named(point, "navLabel").next().map(all_text).unwrap_or_default();
             add(&ncx.path, named(point, "content").next().and_then(|c| c.attribute("src")), label);
         }
     }
-    titles
+    (titles, pages)
 }
 
 /// Fonts may be scrambled in an open book. Anything else encrypted needs a key we do not have.

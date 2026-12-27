@@ -315,11 +315,11 @@ pub async fn save_progress(
     account: &str,
     edition: &str,
     op: &ProgressOp,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let current = progress(db, account, edition).await?.map(|p| p.state);
     let next = apply_progress(current.as_ref(), op);
     if current.as_ref() == Some(&next) {
-        return Ok(());
+        return Ok(false);
     }
     let revision = tick(db, account).await?;
     sqlx::query(
@@ -341,7 +341,7 @@ pub async fn save_progress(
     .bind(now())
     .execute(db)
     .await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn save_annotation(
@@ -520,6 +520,7 @@ pub async fn apply_ops(State(app): State<App>, principal: Principal, body: Bytes
     let account = principal.account_id();
     let mut formats: HashMap<String, Option<Format>> = HashMap::new();
     let mut results = Vec::with_capacity(batch.ops.len());
+    let mut changed_progress = BTreeSet::new();
     let (mut positions, mut notes) = (BTreeSet::new(), BTreeSet::new());
 
     let mut db = app.library.db.begin().await?;
@@ -554,8 +555,8 @@ pub async fn apply_ops(State(app): State<App>, principal: Principal, body: Bytes
                     if change.event_id.is_empty() {
                         change.event_id.clone_from(&op.op_id);
                     }
-                    if !seen {
-                        save_progress(&mut db, account, &op.edition_id, change).await?;
+                    if !seen && save_progress(&mut db, account, &op.edition_id, change).await? {
+                        changed_progress.insert(op.edition_id.clone());
                     }
                     positions.insert(op.edition_id);
                 }
@@ -601,6 +602,13 @@ pub async fn apply_ops(State(app): State<App>, principal: Principal, body: Bytes
         .fetch_optional(&mut *db)
         .await?;
     db.commit().await?;
+    if let Some(service) = &app.acquisition {
+        for position in progress_now.iter().filter(|p| changed_progress.contains(&p.edition_id)) {
+            if service.progress(&principal, position).await.is_err() {
+                tracing::warn!("Reading progress was saved but requests could not be updated.");
+            }
+        }
+    }
     Ok(Json(json!({
         "revision": revision.unwrap_or(0),
         "results": results,

@@ -328,7 +328,7 @@ pub async fn cover(
     if !edition.has_cover {
         return Err(ApiError::NOT_FOUND);
     }
-    let etag = edition.etag("cover");
+    let etag = edition.etag(&format!("cover-{}", edition.manifest_revision));
     if files::has_current(&headers, &etag) {
         return Ok(files::not_modified(&etag, COVER_CACHE));
     }

@@ -49,35 +49,6 @@ pub(crate) fn routes(service: Arc<Companion>) -> Router<App> {
         .with_state(service)
 }
 
-// Ordinary content routes interpret an app password as an API grant and can answer
-// 401 before Person runs. Refuse any protocol credentials, even beside a browser cookie.
-pub(crate) async fn reject_app_passwords(req: Request, next: Next) -> Response {
-    let path = req.uri().path();
-    if [
-        "/api/companion/",
-        "/api/account/companion/",
-        "/api/owner/companion/",
-    ]
-    .iter()
-    .any(|p| path.starts_with(p))
-    {
-        let headers = req.headers();
-        if ["authorization", "x-auth-user", "x-auth-key"]
-            .iter()
-            .any(|h| headers.contains_key(*h))
-            || headers
-                .get_all("cookie")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|v| v.split(';'))
-                .any(|s| s.trim().starts_with("readwan=rwg_") || s.trim().starts_with("__Host-readwan=rwg_"))
-        {
-            return ([(CACHE_CONTROL, "no-store")], ApiError::FORBIDDEN).into_response();
-        }
-    }
-    next.run(req).await
-}
-
 async fn authorize(
     State(service): Service,
     Person(person): Person,

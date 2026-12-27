@@ -4,6 +4,8 @@ import {
   buildCompanionAskRequest as build,
   createCompanionSlip,
   encodeAsk,
+  fitExcerpts,
+  pagesOf,
   type AskInput,
 } from '../src/companion/request.ts';
 const base: AskInput = {
@@ -149,4 +151,51 @@ test('defends the wire boundary if a slip or a saved request has changed', () =>
   assert.doesNotThrow(() =>
     build({ ...base, here, image: { ...image, dataUrl: 'data:image/jpeg;base64,AAAA' } }),
   );
+});
+
+test('a chapter is cut where its pages begin, and each part says where it ends', () => {
+  const text = 'Before.  One\n one. Two.   ';
+  const cut = pagesOf(
+    text,
+    [
+      { page: 4, at: 9 },
+      { page: 5, at: 19 },
+      { page: 6, at: 24 },
+      { page: 7, at: 900 },
+    ],
+    { from: 0.25, span: 0.5, length: 50 },
+  );
+  assert.deepEqual(cut, [
+    { text: 'Before.', endFraction: 0.25 + 0.5 * (9 / 50), page: undefined },
+    { text: 'Page 4. One one.', endFraction: 0.25 + 0.5 * (19 / 50), page: 4 },
+    { text: 'Page 5. Two.', endFraction: 0.25 + 0.5 * (24 / 50), page: 5 },
+  ]);
+  assert.deepEqual(pagesOf('All of it.', [], { from: 0.5, span: 0.6, length: 10 }), [
+    { text: 'All of it.', endFraction: 1, page: undefined },
+  ]);
+  assert.deepEqual(pagesOf('All of it.', [{ page: 1, at: 0 }], { from: 0, span: 0.5, length: 10 }), [
+    { text: 'Page 1. All of it.', endFraction: 0.5, page: 1 },
+  ]);
+});
+test('a long book keeps what is near the reader whole, and some of all the rest', () => {
+  const all = Array.from({ length: 20 }, (_, i) => ({
+    text: String.fromCharCode(97 + i).repeat(10),
+    endFraction: i / 20,
+  }));
+  const letters = (room: number, side: 'first' | 'last') =>
+    fitExcerpts(all, room, side)
+      .map(({ text }) => text[0])
+      .join('');
+  assert.equal(letters(200, 'last'), 'abcdefghijklmnopqrst');
+  assert.equal(letters(200, 'first'), 'abcdefghijklmnopqrst');
+  // Half of the room is five parts. The other fifteen share as much, three to a place.
+  assert.equal(letters(100, 'last'), 'adgjmpqrst');
+  assert.equal(letters(100, 'first'), 'abcdehknqt');
+  assert.equal(letters(199, 'last'), 'acegiklmnopqrst');
+  assert.equal(all[0].text[0], 'a', 'the list that was given keeps its order');
+  assert.deepEqual(fitExcerpts([], 10, 'last'), []);
+  // One long part and a short one that fit together are both sent.
+  const uneven = [90, 60].map((length) => ({ text: 'x'.repeat(length), endFraction: 1 }));
+  assert.deepEqual(fitExcerpts(uneven, 150, 'first'), uneven);
+  assert.deepEqual(fitExcerpts(uneven, 149, 'first'), [uneven[1]]);
 });

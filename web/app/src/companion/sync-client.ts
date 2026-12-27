@@ -12,6 +12,17 @@ import {
 const name = (account: string) => 'readwan-margin-' + encodeURIComponent(account);
 const empty = (): MarginCache => ({ revision: 0, threads: [], outbox: [] });
 const active = new Map<string, AbortController>();
+let queue: Promise<unknown> = Promise.resolve();
+/** One at a time. A plain http address has no locks, and there this page only waits for itself. */
+function alone<T>(account: string, fn: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request(name(account), fn);
+  const run = queue.then(fn);
+  queue = run.catch(() => {});
+  return run;
+}
+/** Not randomUUID, which a plain http address does not have either. */
+export const newId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 type Receipt = {
   revision: number;
   results: { opId: string; status: 'applied' | 'duplicate'; head?: number }[];
@@ -21,7 +32,7 @@ async function access<T>(
   account: string,
   fn: (cache: MarginCache, write: (next: MarginCache) => Promise<void>) => Promise<T>,
 ) {
-  return navigator.locks.request(name(account), async () => {
+  return alone(account, async () => {
     const db = await openDatabase(name(account), 1, (db) => db.createObjectStore('margin'));
     try {
       const cache: MarginCache =
@@ -38,7 +49,7 @@ async function access<T>(
 }
 
 export const readMargin = (account: string) => access(account, async (cache) => rebaseMargin(cache).threads);
-export const queueMargin = (account: string, change: MarginChange, opId: string = crypto.randomUUID()) =>
+export const queueMargin = (account: string, change: MarginChange, opId: string = newId()) =>
   access(account, async (cache, write) => {
     const next = enqueueMargin(cache, { ...change, opId });
     const { threads } = rebaseMargin(next);
@@ -114,5 +125,5 @@ export async function syncMargin(account: string, signal?: AbortSignal) {
 
 export function purgeMargin(account: string) {
   active.get(account)?.abort();
-  return navigator.locks.request(name(account), () => deleteDatabase(name(account)));
+  return alone(account, () => deleteDatabase(name(account)));
 }

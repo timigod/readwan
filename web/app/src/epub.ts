@@ -4,15 +4,61 @@ import { serveArchive } from '../../spikes/literary/src/archive-port.ts';
 import type { DualAnchor } from '../../../packages/foliate-fork/dual-anchor.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
 import { store, type Book } from './storage';
-import { $, action, esc, maybe, notice } from './ui';
-import { send } from './network';
+import { notice } from './ui';
 import { bytesOf } from './bytes';
 import { controller } from './runtime';
-const colors = ['straw', 'sage', 'slate', 'rose'];
+import { colors, popover, type AskAbout, type Surface } from './popover';
+import { BRACE } from './companion-ui';
+import { bookPages, type Overlayer } from './evidence';
+import type { Lexicon } from './dictionary/index.ts';
+
 const ink = (name: string) =>
   getComputedStyle(document.documentElement)
     .getPropertyValue('--hl-' + (colors.includes(name) ? name : 'straw'))
     .trim();
+
+/** Tells a brace from the highlight it belongs to, where a tap finds both. */
+const BRACED = 'brace:';
+const BLOCKS = 'p, li, dd, dt, td, h1, h2, h3, h4, h5, h6, blockquote, pre, figcaption, div';
+/** One brace for each column the words run through, in the margin of that column. */
+function besideWords(doc: Document, range: Range, color: string) {
+  const svg = 'http://www.w3.org/2000/svg';
+  const group = doc.createElementNS(svg, 'g');
+  const { commonAncestorContainer: common } = range;
+  const around = common instanceof doc.defaultView!.Element ? common : common.parentElement!;
+  const blocks = [around.closest(BLOCKS) ?? around, ...around.querySelectorAll(BLOCKS)]
+    .filter((block) => range.intersectsNode(block))
+    .flatMap((block) => [...block.getClientRects()]);
+  const columns: { left: number; top: number; bottom: number }[] = [];
+  for (const { left, right, top, bottom, width } of range.getClientRects()) {
+    if (width <= 1) continue;
+    const middle = (left + right) / 2;
+    const column = Math.min(
+      left,
+      ...blocks
+        .filter((b) => b.left <= middle && b.right >= middle && b.top < bottom && b.bottom > top)
+        .map((b) => b.left),
+    );
+    const same = columns.find((one) => Math.abs(one.left - column) < 60);
+    if (same) {
+      same.left = Math.min(same.left, column);
+      same.top = Math.min(same.top, top);
+      same.bottom = Math.max(same.bottom, bottom);
+    } else columns.push({ left: column, top, bottom });
+  }
+  for (const { left, top, bottom } of columns) {
+    const path = doc.createElementNS(svg, 'path');
+    const away = innerWidth < 700 ? 15 : 20;
+    path.setAttribute('d', BRACE);
+    path.setAttribute('transform', `translate(${left - away} ${top}) scale(1 ${(bottom - top) / 40})`);
+    path.setAttribute(
+      'style',
+      `fill:none;stroke:${color};stroke-width:1.5;stroke-linecap:round;vector-effect:non-scaling-stroke`,
+    );
+    group.append(path);
+  }
+  return group;
+}
 
 export async function epub(
   host: HTMLElement,
@@ -21,6 +67,10 @@ export async function epub(
   place: ProgressLocator | undefined,
   theme: ThemeSettings,
   onEvent: (e: RendererEvent) => void,
+  pack: () => Lexicon | undefined,
+  ask: () => AskAbout<DualAnchor> | undefined,
+  /** The slip in the margin, which is over the page like any menu. */
+  slip: { open(): boolean; away(): boolean; show(id: string): boolean },
 ) {
   const frame = new ReaderFrame(location.origin, 'Book');
   // The host refuses framing of any executable HTML. Only this trusted bundled
@@ -40,107 +90,82 @@ export async function epub(
   const failed = new Promise<never>((_, reject) => {
     timeout = window.setTimeout(() => reject(Error()), 30000);
   });
-  const popover = () => maybe('#pop');
-  const writing = () => {
-    const text = maybe<HTMLTextAreaElement>('#pop textarea');
-    return !!text && text.value !== text.defaultValue;
-  };
-  /** Returns whether there was anything to close. */
-  function dismiss() {
-    const pop = popover();
-    if (!pop || pop.hidden) return false;
-    pop.hidden = true;
-    pop.replaceChildren();
-    frame.send({ type: 'popover', open: false });
-    return true;
-  }
-  const find = async (key: string) => (await store.listHighlights(id)).find((note) => note.id === key);
-  const draw = async (key: string, anchor: DualAnchor) => {
-    const note = await find(key);
-    if (note) frame.send({ type: 'highlight', highlight: { id: key, color: ink(note.color), anchor } });
-  };
-  async function create(anchor: DualAnchor, color: string, body?: string) {
-    const serialized = JSON.stringify(anchor);
-    if (new TextEncoder().encode(serialized).length > 4096) {
-      notice('Select a shorter passage.');
-      return;
-    }
-    await draw(
-      await store.addHighlight(id, { anchor: serialized, quote: anchor.exactQuote, color, body }),
-      anchor,
-    );
-    dismiss();
-    send();
-  }
-  async function bar(anchor: DualAnchor, existing?: string) {
-    const saved = existing ? await find(existing) : undefined;
-    const pop = popover();
-    if (!pop || !host.isConnected) return;
-    pop.hidden = false;
-    frame.send({ type: 'popover', open: true });
-    const selectionBottom = Number(frame.element.contentDocument?.documentElement.dataset.selectionBottom);
-    const top = frame.element.getBoundingClientRect().top + selectionBottom + 12;
-    pop.style.bottom = !existing && Number.isFinite(top) ? Math.max(16, innerHeight - top - 58) + 'px' : '';
-    pop.innerHTML = `<div class="inks">${colors.map((color) => `<button class="ink" aria-label="${color}" value="${color}" aria-pressed="${saved?.color === color}"><i style="background:var(--hl-${color})"></i></button>`).join('')}<button class="text" id="note">${saved?.conflictBodies.length ? 'Review note' : 'Note'}</button>${saved ? '<button class="text" id="erase">Delete</button>' : ''}</div>`;
-    pop.querySelectorAll<HTMLButtonElement>('.ink').forEach(
-      (button) =>
-        (button.onclick = action(async () => {
-          if (!saved) return create(anchor, button.value);
-          // Only the color: the text may have changed on another device since this opened.
-          await store.editHighlight(saved.id, { color: button.value });
-          await draw(saved.id, anchor);
-          dismiss();
-          send();
-        })),
-    );
-    if (saved)
-      $('#erase').onclick = action(async () => {
-        await store.deleteHighlight(saved.id);
-        frame.send({ type: 'remove-highlight', id: saved.id });
-        send();
-        dismiss();
-      });
-    $('#note').onclick = action(() => edit(anchor, existing));
-  }
-  async function edit(anchor: DualAnchor, existing?: string) {
-    const saved = existing ? await find(existing) : undefined;
-    const pop = popover();
-    if (!pop || pop.hidden || !host.isConnected) return;
-    // What the reader sees from here on. A text that arrives while they write is newer than this,
-    // so it is kept beside theirs.
-    const openedBaseRevision = saved?.revision;
-    const body = saved?.body ?? '';
-    const versions = saved?.conflictBodies.length ? [body, ...saved.conflictBodies] : [];
-    const limit = versions.length ? 16000 : 8000;
-    pop.style.bottom = '';
-    pop.innerHTML = `<form>${versions.length ? '<p>This note was changed on more than one device. Choose the text to keep.</p>' : ''}<textarea aria-label="Your note" maxlength="${limit}">\n${esc(body)}</textarea>${versions.map((text, i) => `<section class="version"><p>${esc(text) || '<em>No text</em>'}</p><button type="button" class="text" data-use="${i}">Use this</button><button type="button" class="text" data-add="${i}">Add to note</button></section>`).join('')}<button class="button small">${versions.length ? 'Keep this text' : 'Save note'}</button><button type="button" class="text" data-cancel>Cancel</button></form>`;
-    const text = $<HTMLTextAreaElement>('textarea', pop);
-    text.focus();
-    $('[data-cancel]', pop).onclick = dismiss;
-    pop.querySelectorAll<HTMLButtonElement>('[data-use],[data-add]').forEach(
-      (button) =>
-        (button.onclick = () => {
-          const { use, add } = button.dataset;
-          const next = use ? versions[+use] : [text.value, versions[+add!]].filter(Boolean).join('\n\n');
-          if (next.length > limit) notice('This note is too long.');
-          else text.value = next;
-        }),
-    );
-    $('form', pop).onsubmit = action(async () => {
-      if (!saved) return create(anchor, 'straw', text.value);
-      if (versions.length || text.value !== body) {
-        await store.editHighlight(saved.id, {
-          body: text.value,
-          baseRevision: openedBaseRevision,
-          ...(versions.length ? { resolveConflicts: true } : {}),
-        });
-        if ((await find(saved.id))?.conflictBodies.length)
-          notice('This note also changed on another device. Every text is kept.');
-        send();
+  const text = bookPages(frame);
+  /** Where a passage is in the chapters that are laid out, shown or not. */
+  function laidOut(cfi: string) {
+    const { view } = text.opened() ?? {};
+    const target = view?.resolveNavigation(cfi);
+    return (view?.renderer.getContents() ?? []).flatMap(({ doc, index, overlayer }) => {
+      if (index !== target?.index) return [];
+      try {
+        const range = target.anchor?.(doc);
+        return range && typeof range === 'object' && 'startContainer' in range
+          ? [{ doc, range, overlayer }]
+          : [];
+      } catch {
+        return [];
       }
-      dismiss();
     });
   }
+  function where(cfi: string) {
+    const around = frame.element.getBoundingClientRect();
+    const rects = laidOut(cfi).flatMap(({ doc, range }) => {
+      const inside = doc.defaultView!.frameElement!.getBoundingClientRect();
+      return [...range.getClientRects()].map(
+        (r) => new DOMRect(r.x + inside.x + around.x, r.y + inside.y + around.y, r.width, r.height),
+      );
+    });
+    const seen = rects.filter((r) => r.width > 1 && r.right > 0 && r.left < innerWidth);
+    if (!seen.length) return;
+    const left = Math.min(...seen.map((r) => r.left)),
+      top = Math.min(...seen.map((r) => r.top));
+    return new DOMRect(
+      left,
+      top,
+      Math.max(...seen.map((r) => r.right)) - left,
+      Math.max(...seen.map((r) => r.bottom)) - top,
+    );
+  }
+  /** A brace beside each passage something is written about, drawn with the words so it moves with them. */
+  const braced = new WeakMap<Overlayer, string[]>();
+  function braces(kept: { id: string; cfi: string }[]) {
+    const { view } = text.opened() ?? {};
+    for (const { overlayer } of view?.renderer.getContents() ?? []) {
+      if (!overlayer) continue;
+      for (const key of braced.get(overlayer) ?? []) overlayer.remove(key);
+      braced.set(overlayer, []);
+    }
+    const color = getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim();
+    for (const { id, cfi } of kept)
+      for (const { doc, range, overlayer } of laidOut(cfi)) {
+        const { writingMode } = doc.defaultView!.getComputedStyle(doc.body);
+        if (!overlayer || writingMode.startsWith('vertical')) continue;
+        overlayer.add(BRACED + id, range, () => besideWords(doc, range, color));
+        braced.get(overlayer)!.push(BRACED + id);
+      }
+  }
+  const surface: Surface<DualAnchor> = {
+    draw: (key, color, anchor) =>
+      frame.send({ type: 'highlight', highlight: { id: key, color: ink(color), anchor } }),
+    erase: (key) => frame.send({ type: 'remove-highlight', id: key }),
+    hold: (open) => frame.send({ type: 'popover', open }),
+    unselect: () =>
+      text
+        .opened()
+        ?.view.renderer.getContents()
+        .forEach(({ doc }) => doc.getSelection()?.removeAllRanges()),
+    where: (anchor) => where(anchor.cfiRange),
+  };
+  /** Highlights lie under the ink, as on paper, so marked words stay as easy to read as the rest. */
+  function tint() {
+    const { style } = frame.element.contentDocument!.documentElement;
+    style.setProperty('--overlayer-highlight-opacity', '1');
+    style.setProperty(
+      '--overlayer-highlight-blend-mode',
+      document.documentElement.dataset.theme === 'oled-dark' ? 'screen' : 'multiply',
+    );
+  }
+  const pop = popover(book, surface, pack, ask);
   const close = async () => {
     const closed = frame.waitFor((e): e is Extract<RendererEvent, { type: 'closed' }> => e.type === 'closed');
     frame.send({ type: 'close' });
@@ -154,6 +179,7 @@ export async function epub(
       failed,
     ]);
     if (!opened.ok) throw Error();
+    tint();
     const highlights = notes.flatMap((note) => {
       try {
         const anchor = JSON.parse(note.anchor);
@@ -167,19 +193,21 @@ export async function epub(
       // An unsaved note only closes on Cancel, Escape or a page turn, never on a stray tap.
       if (e.type === 'selected') {
         if (e.anchor) {
-          if (!writing()) void bar(e.anchor);
-        } else if (!$('#pop form')) dismiss();
+          if (!pop.writing() && !slip.open()) pop.choose(e.anchor);
+        } else if (!pop.writingForm()) pop.dismiss();
       } else if (e.type === 'highlight-tapped') {
-        if (!writing())
-          void find(e.id).then((note) => {
-            if (note) void bar(JSON.parse(note.anchor), e.id);
-          });
+        const key = e.id.replace(BRACED, '');
+        if (!pop.writing() && !slip.show(key))
+          void store
+            .listHighlights(id)
+            .then((notes) => notes.find((note) => note.id === key))
+            .then((note) => note && pop.open(JSON.parse(note.anchor), key));
       } else if (e.type === 'dismiss') {
-        if (!writing()) dismiss();
+        if (!slip.away() && !pop.writing()) pop.dismiss();
       } else if (e.type === 'problem') notice('This page could not be opened.');
       // Escape inside the book asks for the controls. An open menu closes first.
-      else if (e.type !== 'toggle-chrome' || !dismiss()) {
-        if (e.type === 'illustration' || (e.type === 'moved' && e.turned)) dismiss();
+      else if (e.type !== 'toggle-chrome' || !(slip.away() || pop.dismiss())) {
+        if (e.type === 'illustration' || (e.type === 'moved' && e.turned)) pop.dismiss();
         onEvent(e);
       }
     });
@@ -204,7 +232,7 @@ export async function epub(
     if (event.type === 'open-failed') throw Error();
     if (fallback) frame.send({ type: 'go-to', target: { fraction: place!.fraction } });
     frame.send({ type: 'show' });
-    return { frame, close, dismiss };
+    return { frame, close, pop, text, surface, where, braces, tint };
   } catch (e) {
     await close();
     throw e;

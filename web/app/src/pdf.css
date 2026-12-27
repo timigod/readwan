@@ -66,5 +66,7 @@
   display: contents;
 }
 .textLayer ::selection {
+  /* The page is a picture with the same words in it. Seen twice, they would not quite match. */
+  color: transparent;
   background: rgb(40 110 200 / 0.3);
 }

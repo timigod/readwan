@@ -1,0 +1,755 @@
+// The margin of a book: the slip of paper a conversation is written on, and the list of all of them.
+import {
+  resolveTurnScope,
+  type CompanionAnchor,
+  type CompanionThreadRecord as Thread,
+  type CompanionTurnRecord as Turn,
+  type SpoilerScope,
+} from '../../../packages/core/companion-contract.ts';
+import type { ReadingDirection } from '../../../packages/core/interaction-contract.ts';
+import { streamCompanionAsk } from './companion/api.ts';
+import { createCompanionSlip } from './companion/request.ts';
+import { newId } from './companion/sync-client.ts';
+import type { Evidence } from './evidence';
+import { asks, connected, known, notesIn, offered, refreshAsking, writeNote } from './asking';
+import { store, type Book } from './storage';
+import { check, locked, send } from './network';
+import { inkButtons } from './popover';
+import { comparePlaces, isNote, linkPages, openers, SO_FAR, subjectOf, taskOf, writingLine } from './rules';
+import { $, busy, edge, esc, icon, notice } from './ui';
+
+type Highlight = Awaited<ReturnType<typeof store.listHighlights>>[number];
+export type Reading = {
+  page?: number;
+  /** The pages in view there, counted from nought. */
+  near: number[];
+  fraction: number;
+  label: string;
+  done: boolean;
+};
+/** The book the slip lies in. */
+export interface Pages {
+  /** Where reading is, which is where an answer stops. */
+  reading(): Reading;
+  direction(): ReadingDirection;
+  evidence(about: { anchor: CompanionAnchor; question: string; scope: SpoilerScope }): Promise<Evidence>;
+  /** Where something is on the screen, if it is there. */
+  where(anchor: CompanionAnchor): DOMRect | undefined;
+  /** Brings it there, and says when it has. */
+  go(anchor: CompanionAnchor): Promise<void>;
+  /** Follows a link to a page. The way back reopens the slip. */
+  cite(page: number): void;
+  /** What a panel or a page looks like. */
+  picture(anchor: CompanionAnchor): Promise<string>;
+  inverted(anchor: CompanionAnchor): boolean;
+  /** Highlights the words for good, and names the highlight. */
+  mark(anchor: CompanionAnchor, color: string): Promise<string | undefined>;
+  draw(anchor: CompanionAnchor, id: string, color: string): void;
+  erase(id: string): void;
+  /** Frames the panel it is about, or nothing. */
+  frame(anchor?: CompanionAnchor): void;
+  /** What a highlight was made with. */
+  anchorOf(highlight: Highlight): CompanionAnchor;
+  edit(highlight: Highlight): void;
+  /** Something about the slip changed: whether it is open, or what is written in the book. */
+  changed(): void;
+  connect(): Promise<void>;
+}
+type Live = { question: string; text: string; stop: AbortController; again: boolean };
+type Open = {
+  thread: Thread;
+  /** Whether it is kept already, or is only here until the slip is closed. */
+  kept: boolean;
+  highlight?: Highlight;
+  live?: Live;
+  failed?: { question: string; allow: boolean; words: string };
+  offers: string[];
+  /** The answer that the book so far does not settle. */
+  unsettled?: string;
+};
+
+export const BRACE =
+  'M7.500 .5C3.500 .5 4.500 6 4.500 11S4.500 19 .8 20C4.500 21 4.500 24 4.500 29S3.500 39.500 7.500 39.500';
+export const brace = (look = '') =>
+  `<svg class="brace ${look}" viewBox="0 0 8 40" preserveAspectRatio="none" aria-hidden="true"><path d="${BRACE}"/></svg>`;
+/** What is kept free at the edge of the screen, and between the slip and what it is about. */
+const EDGE = 24,
+  BESIDE = 18;
+const paragraphs = (text: string) =>
+  text
+    .split(/\n+/)
+    .map((words) => words.trim())
+    .filter(Boolean);
+const plain = ({ normRect, quote, locator, pageIndex }: CompanionAnchor) =>
+  JSON.stringify([normRect, quote, locator, pageIndex]);
+
+export async function margin(book: Book, host: HTMLElement, pages: Pages, signal: AbortSignal) {
+  const slip = document.createElement('section');
+  slip.className = 'sheet slip';
+  slip.role = 'dialog';
+  slip.tabIndex = -1;
+  slip.hidden = true;
+  slip.innerHTML = `<header></header><div class="talk"></div><form class="write"><div class="over"></div><textarea rows="1"></textarea><div class="send" hidden><button type="button" class="button line small" data-do="jot">Note</button><button class="button small">Ask</button></div></form>`;
+  document.body.append(slip);
+  const head = $('header', slip),
+    talk = $('.talk', slip),
+    over = $('.over', slip),
+    line = $<HTMLTextAreaElement>('textarea', slip),
+    sending = $('.send', slip);
+  const pictures = !['epub', 'pdf'].includes(book.format);
+  const limits = createCompanionSlip();
+  let threads: Thread[] = [],
+    highlights: Highlight[] = [];
+  let now: Open | undefined;
+  let allowed = false;
+  /** Put aside while a link to a page is followed. */
+  let aside: { open: Open; allowed: boolean } | undefined;
+  let lift = 0;
+  const drafts = new Map<string, string>();
+
+  const highlightOf = (id: string) => highlights.find((one) => one.id === id);
+  const written = ({ thread, highlight }: Open) => thread.turns.length > 0 || !!highlight?.body;
+  const canAsk = () => asks(book) && connected();
+  const scope = (): SpoilerScope => (allowed || pages.reading().done ? 'spoilers_allowed' : 'through_here');
+  async function read() {
+    [threads, highlights] = await Promise.all([notesIn(book), store.listHighlights(book.editionId)]);
+  }
+
+  /* ---------- drawing ---------- */
+
+  const night = (anchor: CompanionAnchor) => (pages.inverted(anchor) ? 'night-ink' : '');
+  const thumb = (anchor: CompanionAnchor) =>
+    `<span class="crop ${night(anchor)}" role="img" aria-label="${anchor.normRect ? 'The part you chose' : 'The page'}"></span>`;
+  /** A picture that cannot be shown leaves no hole. */
+  async function fill(box: HTMLElement | null, anchor: CompanionAnchor) {
+    if (!box) return;
+    const image = new Image();
+    try {
+      image.src = await pages.picture(anchor);
+      await image.decode();
+    } catch {
+      if (box.parentElement === head) head.className = 'about-page';
+      return box.remove();
+    }
+    box.style.setProperty('--ar', String(image.naturalWidth / image.naturalHeight));
+    box.style.backgroundImage = `url(${image.src})`;
+  }
+  const pageName = ({ pageIndex, placeLabel }: CompanionAnchor) =>
+    book.format === 'webtoon' ? `Part ${pageIndex! + 1}` : (placeLabel?.replace(/^p\. /, 'Page ') ?? '');
+  /** The line that states the limit also lifts it, for this slip and only until it is closed. */
+  function cue() {
+    const { anchor } = now!.thread;
+    const { page, near, done } = pages.reading();
+    const place = anchor.quote ? pageName(anchor) : '';
+    if (done || !asks(book)) return esc(place);
+    const here = page === undefined || near.includes(anchor.pageIndex!);
+    const words = allowed
+      ? 'Spoilers allowed until you close this'
+      : `No spoilers past ${here ? 'here' : 'page ' + page}`;
+    const limit = connected()
+      ? `<button type="button" class="limit" data-do="limit" aria-label="${words}. ${allowed ? 'Stop at your place' : 'Allow spoilers'}">${words}</button>`
+      : words;
+    return (place && !allowed ? esc(place) + ' · ' : '') + limit;
+  }
+  function drawHead() {
+    const { thread, highlight } = now!;
+    const { anchor } = thread,
+      subject = subjectOf(anchor);
+    const shut = `<button type="button" class="icon-button" data-do="close" aria-label="Close">${icon('close')}</button>`;
+    const under = `<p class="quiet num">${cue()}</p>`;
+    slip.ariaLabel = anchor.quote ?? (subject === 'book' ? book.title : pageName(anchor));
+    if (subject === 'book') {
+      head.className = 'about-book';
+      const { fraction, label } = pages.reading();
+      head.innerHTML = `<div><h2 class="heading">${esc(book.title)}</h2>${under}</div>${shut}${edge(fraction, pages.direction() === 'rtl').replace('<span', `<span role="img" aria-label="${esc(label)}"`)}`;
+    } else if (anchor.quote) {
+      head.className = '';
+      const color = highlight?.color ?? thread.color ?? 'straw';
+      head.innerHTML = `${brace()}<div><h2 class="quote ${subject}"><mark data-hl="${esc(color)}">${esc(anchor.quote)}</mark></h2>${under}</div>${shut}`;
+    } else {
+      const shown = pictures || anchor.normRect;
+      head.className = shown ? 'about-panel' : 'about-page';
+      head.innerHTML = `${shown ? thumb(anchor) : ''}<div><h2 class="heading num">${esc(pageName(anchor))}</h2>${under}</div>${shut}`;
+      if (shown) void fill(head.querySelector('.crop'), anchor);
+    }
+  }
+  const answer = ({ answer, pastLimit, limitLabel, citedPages }: Turn) => {
+    const cite = (page: number, words: string) =>
+      `<button type="button" class="cite" data-cite="${page}" aria-label="Go to page ${page}">${words}</button>`;
+    const body = linkPages(paragraphs(answer).map(esc), citedPages, cite);
+    return `<div class="a">${pastLimit && limitLabel ? `<p class="past num">Past ${esc(limitLabel)}</p>` : ''}${body.map((words) => `<p>${words}</p>`).join('')}</div>`;
+  };
+  function drawTalk(scroll = false) {
+    const open = now!;
+    const { thread, highlight, live, failed } = open;
+    const { turns } = thread;
+    const { page } = pages.reading();
+    const past = page === undefined ? 'here' : 'page ' + page;
+    const own = highlight?.body
+      ? `<article class="turn own">${icon('note')}<p>${esc(highlight.body)}</p><button type="button" class="text-button" data-do="edit">${highlight.conflictBodies.length ? 'Review' : 'Edit'}</button></article>`
+      : '';
+    const said = turns.map((turn, i) => {
+      if (isNote(turn))
+        return `<article class="turn own">${icon('note')}<p>${esc(turn.question)}</p></article>`;
+      const more =
+        turn.pastLimit && i > 0 && !isNote(turns[i - 1]) && turns[i - 1].question === turn.question;
+      const offer = turn.turnId === open.unsettled && !live && !failed && canAsk();
+      return `<article class="turn ${more ? 'more' : ''}">${more ? '' : `<p class="q">${esc(turn.question)}</p>`}${answer(turn)}${offer ? `<button type="button" class="text-button num" data-do="past">Look past ${past}</button>` : ''}</article>`;
+    });
+    const question = (words: string, again: boolean) => (again ? '' : `<p class="q">${esc(words)}</p>`);
+    const doing = live
+      ? `<article class="turn ${live.again ? 'more' : ''}">${question(live.question, live.again)}<div class="live"></div><button type="button" class="text-button" data-do="stop">Stop</button></article>`
+      : failed
+        ? `<article class="turn"><p class="q">${esc(failed.question)}</p><div class="a"><p>${esc(failed.words)}</p></div><button type="button" class="text-button" data-do="again">Try again</button></article>`
+        : '';
+    const asked = new Set(turns.map((turn) => turn.question));
+    const offers =
+      live || failed || !canAsk() ? [] : open.offers.filter((words) => !asked.has(words)).slice(0, 3);
+    const top = talk.scrollTop;
+    talk.ariaBusy = String(!!live);
+    talk.innerHTML =
+      own +
+      said.join('') +
+      doing +
+      (offers.length
+        ? `<div class="suggests">${offers.map((words) => `<button type="button" class="suggest" data-ask>${esc(words)}${icon('forward')}</button>`).join('')}</div>`
+        : '');
+    if (live) drawLive();
+    const last = [...talk.querySelectorAll<HTMLElement>('.turn')].at(-1);
+    talk.scrollTop = scroll && last ? last.offsetTop - talk.offsetTop - 8 : top;
+  }
+  function drawLive() {
+    const box = talk.querySelector('.live'),
+      live = now?.live;
+    if (!box || !live) return;
+    const looking = pictures ? 'Looking' : allowed ? 'Reading ahead' : 'Reading back';
+    box.innerHTML = live.text
+      ? `<div class="a">${paragraphs(live.text)
+          .map((words) => `<p>${esc(words)}</p>`)
+          .join('')}</div>`
+      : `<p class="looking" role="status">${looking}<i></i></p>`;
+  }
+  function drawForm() {
+    const { thread, highlight, live } = now!;
+    const able = canAsk();
+    const inks = thread.anchor.quote ? inkButtons(highlight?.color ?? thread.color) : '';
+    const keep =
+      written(now!) && !live
+        ? `<div class="keep">${inks}<button type="button" class="text-button" data-do="remove">Remove</button></div>`
+        : '';
+    const away =
+      offered(book) && known.status
+        ? !connected()
+          ? `<p class="away-line">${icon('offline')}You can ask again when you are back online.</p>`
+          : known.status.canAsk
+            ? ''
+            : '<p class="away-line">Asking needs a connection. <button type="button" class="text-button" data-do="connect">Connect</button></p>'
+        : '';
+    over.innerHTML = keep + away;
+    const subject = subjectOf(thread.anchor);
+    line.placeholder = writingLine(subject === 'panel' && book.format === 'pdf' ? 'part' : subject, able);
+    line.ariaLabel = line.placeholder;
+    line.enterKeyHint = able ? 'send' : 'done';
+    const [note, ask] = sending.querySelectorAll('button');
+    note.disabled = !!live;
+    ask.disabled = !!live;
+    ask.hidden = !able;
+    grow();
+  }
+  function grow() {
+    line.style.height = 'auto';
+    line.style.height = Math.min(132, line.scrollHeight + 2) + 'px';
+    sending.hidden = !line.value.trim();
+  }
+  function draw(scroll = false) {
+    if (!now) return;
+    drawHead();
+    drawTalk(scroll);
+    drawForm();
+    layout();
+  }
+  /**
+   * Over the facing page when there is one, or in the room beside what was chosen. Otherwise along
+   * the bottom, or under it, and then the page moves up so that what was chosen stays in sight.
+   */
+  function layout() {
+    slip.style.cssText = '';
+    const beside = innerWidth >= 1000;
+    slip.classList.toggle('beside', beside);
+    const found = now && pages.where(now.thread.anchor);
+    const rect = found && found.right > 0 && found.left < innerWidth ? found : undefined;
+    // The page may still be on its way up.
+    const lifted = new DOMMatrix(getComputedStyle(host).transform).m42;
+    const top = rect && rect.top - lifted,
+      bottom = rect && rect.bottom - lifted;
+    let next = 0,
+      over = !!rect && !beside;
+    if (now && beside) {
+      const at = Math.max(56, Math.min((top ?? 84) - 20, innerHeight * 0.24));
+      slip.classList.toggle('on-left', !!rect && (rect.left + rect.right) / 2 > innerWidth / 2);
+      Object.assign(slip.style, { top: at + 'px', maxHeight: innerHeight - at - 40 + 'px' });
+      if (rect && rect.left < slip.offsetLeft + slip.offsetWidth && rect.right > slip.offsetLeft) {
+        const before = rect.left - EDGE - BESIDE,
+          after = innerWidth - rect.right - EDGE - BESIDE,
+          room = Math.max(before, after);
+        if (room >= 300)
+          Object.assign(slip.style, {
+            width: Math.min(440, room) + 'px',
+            left: before > after ? EDGE + 'px' : 'auto',
+            right: before > after ? 'auto' : EDGE + 'px',
+          });
+        else if (rect.height < innerHeight / 2) {
+          over = true;
+          slip.style.maxHeight = innerHeight * 0.6 + 'px';
+          slip.style.top = Math.min(bottom! + BESIDE, innerHeight - EDGE - slip.offsetHeight) + 'px';
+        } else {
+          // It fills the screen, and what is said in it is mostly at the top.
+          slip.classList.remove('on-left');
+          Object.assign(slip.style, { top: 'auto', bottom: EDGE + 'px', maxHeight: '60%' });
+        }
+      }
+    }
+    if (over) next = Math.max(0, Math.min(bottom! + BESIDE - slip.offsetTop, top! - EDGE));
+    if (next === lift) return;
+    lift = next;
+    host.style.transform = lift ? `translateY(${-lift}px)` : '';
+  }
+
+  /* ---------- opening and closing ---------- */
+
+  function fresh(anchor: CompanionAnchor): Thread {
+    const { editionId } = book;
+    const color = anchor.quote ? 'straw' : null;
+    return {
+      id: newId(),
+      editionId,
+      color,
+      anchor,
+      generation: 0,
+      head: 0,
+      deleted: false,
+      updatedAt: Date.now(),
+      turns: [],
+    };
+  }
+  function show(open: Open, spoilers = false) {
+    close();
+    aside = undefined;
+    now = open;
+    allowed = spoilers;
+    if (spoilers) limits.setScope('spoilers_allowed');
+    const { thread } = open;
+    line.value = drafts.get(plain(thread.anchor)) ?? '';
+    if (thread.anchor.quote && !open.kept && !open.highlight)
+      pages.draw(thread.anchor, thread.id, thread.color ?? 'straw');
+    pages.frame(thread.anchor);
+    slip.hidden = false;
+    document.body.classList.add('has-slip');
+    document.body.classList.remove('controls');
+    talk.scrollTop = 0;
+    draw();
+    // Out of the page, so its keys no longer turn it.
+    slip.focus({ preventScroll: true });
+    pages.changed();
+  }
+  /** Opens what is kept about something, or an empty slip. */
+  function about(anchor: CompanionAnchor, id?: string) {
+    const highlight = id ? highlightOf(id) : undefined;
+    const kept = threads.find((thread) => (id ? thread.id === id : plain(thread.anchor) === plain(anchor)));
+    const thread = kept ?? fresh(anchor);
+    if (!kept && highlight) Object.assign(thread, { id: highlight.id, color: highlight.color });
+    show({ thread, kept: !!kept, highlight, offers: openers(subjectOf(thread.anchor), pictures) });
+  }
+  function close() {
+    const open = now;
+    if (!open) return false;
+    const { thread, live } = open;
+    const words = line.value.trim();
+    if (words && written(open)) drafts.set(plain(thread.anchor), line.value);
+    else drafts.delete(plain(thread.anchor));
+    live?.stop.abort();
+    now = undefined;
+    allowed = false;
+    limits.close();
+    slip.hidden = true;
+    document.body.classList.remove('has-slip');
+    if (live?.text) void finish(open, live).catch(() => notice());
+    else if (!open.kept && !open.highlight) pages.erase(thread.id);
+    pages.frame();
+    layout();
+    pages.changed();
+    return true;
+  }
+
+  /* ---------- writing ---------- */
+
+  async function keep(open: Open, turn: Omit<Turn, 'turnId' | 'seq' | 'createdAt'>) {
+    const { thread } = open;
+    if (thread.anchor.quote && !open.kept && !open.highlight) {
+      const id = await pages.mark(thread.anchor, thread.color ?? 'straw');
+      if (!id) throw Error();
+      pages.erase(thread.id);
+      thread.id = id;
+    }
+    const seq = (thread.turns.at(-1)?.seq ?? -1) + 1;
+    const added: Turn = { ...turn, turnId: newId(), seq, createdAt: Date.now() };
+    open.thread = { ...thread, turns: [...thread.turns, added] };
+    threads = await writeNote(
+      book,
+      open.kept
+        ? { kind: 'append', threadId: thread.id, turn: added }
+        : { kind: 'upsert', thread: open.thread },
+    );
+    open.kept = true;
+    highlights = await store.listHighlights(book.editionId);
+    open.highlight = highlightOf(thread.id);
+    pages.changed();
+    return added;
+  }
+  const note = { answer: '', pastLimit: false, citedPages: [] };
+  async function jot() {
+    const words = line.value.trim();
+    if (!words || !now || now.live) return;
+    const open = now;
+    await keep(open, { ...note, question: words, evidenceFraction: pages.reading().fraction });
+    line.value = '';
+    if (now === open) draw(true);
+  }
+  type Limits = { pastLimit: boolean; limitLabel?: string; evidenceFraction: number };
+  const limitOf = new WeakMap<Live, Limits>();
+  /** Keeps an answer, or as much of one as came. */
+  const finish = (open: Open, live: Live, answer = live.text, citedPages: number[] = []) =>
+    keep(open, { question: live.question, answer: answer.trim(), citedPages, ...limitOf.get(live)! });
+
+  async function ask(question: string, { again = false, allow = false } = {}) {
+    const open = now;
+    if (!open || open.live) return;
+    if (!canAsk()) return void draw();
+    const { thread } = open;
+    const live: Live = { question, text: '', stop: new AbortController(), again };
+    open.failed = undefined;
+    open.unsettled = undefined;
+    open.live = live;
+    if (allow) allowed = true;
+    draw(true);
+    const fail = (code: string) => {
+      if (now !== open || open.live !== live) return;
+      open.live = undefined;
+      open.failed = {
+        question,
+        allow: allowed,
+        words: code === 'vision_unavailable' ? 'This connection cannot see pictures.' : 'That did not work.',
+      };
+      // It may have been taken away since.
+      if (Number(code)) void check(Number(code)).catch(() => {});
+      void refreshAsking()
+        .catch(() => {})
+        .then(() => now === open && draw(true));
+      draw(true);
+    };
+    try {
+      const reading = pages.reading();
+      const wanted = resolveTurnScope(scope(), question).scope;
+      const evidence = await pages.evidence({ anchor: thread.anchor, question, scope: wanted });
+      if (live.stop.signal.aborted) return;
+      limits.setScope(scope());
+      const request = limits.ask({
+        ...evidence,
+        threadId: thread.id,
+        editionId: book.editionId,
+        editionHash: book.contentHash,
+        format: book.format,
+        direction: pages.direction(),
+        task: taskOf(subjectOf(thread.anchor), question),
+        question,
+        bookTitle: book.title,
+        history: thread.turns.filter((turn) => !isNote(turn)),
+      });
+      const free = request.scope === 'spoilers_allowed';
+      allowed = free && !reading.done;
+      limitOf.set(live, {
+        pastLimit: allowed,
+        limitLabel: allowed ? evidence.here.label : undefined,
+        evidenceFraction: free ? 1 : request.horizonFraction,
+      });
+      drawHead();
+      drawLive();
+      await streamCompanionAsk(request, {
+        signal: live.stop.signal,
+        onScope(event) {
+          allowed = event.scope === 'spoilers_allowed' && !reading.done;
+          drawHead();
+        },
+        onDelta(text) {
+          live.text += text;
+          drawLive();
+        },
+        onDone(event) {
+          open.live = undefined;
+          finish(open, live, event.answer, event.citedPages).then(
+            ({ turnId }) => {
+              open.offers = event.suggestions.length
+                ? event.suggestions
+                : openers(subjectOf(thread.anchor), pictures);
+              if (event.notSettledSoFar && !free) open.unsettled = turnId;
+              if (now === open) draw(true);
+            },
+            () => {
+              notice();
+              if (now === open) draw(true);
+            },
+          );
+        },
+        onError: ({ code }) => fail(code),
+      });
+    } catch {
+      if (!live.stop.signal.aborted) fail('');
+    }
+  }
+  async function stop() {
+    const open = now,
+      live = open?.live;
+    if (!open || !live) return;
+    live.stop.abort();
+    open.live = undefined;
+    if (live.text) await finish(open, live);
+    else line.value ||= live.question;
+    draw(true);
+  }
+  async function remove() {
+    const open = now;
+    if (!open) return;
+    const { thread, highlight } = open;
+    if (highlight) {
+      await store.deleteHighlight(highlight.id);
+      send();
+    }
+    if (open.kept) threads = await writeNote(book, { kind: 'delete', threadId: thread.id });
+    highlights = highlights.filter((one) => one !== highlight);
+    line.value = '';
+    pages.erase(thread.id);
+    close();
+  }
+  async function ink(color: string) {
+    const open = now;
+    if (!open) return;
+    const { thread, highlight } = open;
+    open.thread = { ...thread, color };
+    if (highlight) {
+      await store.editHighlight(highlight.id, { color });
+      open.highlight = { ...highlight, color };
+      send();
+    }
+    if (open.kept) threads = await writeNote(book, { kind: 'upsert', thread: { ...open.thread, turns: [] } });
+    pages.draw(thread.anchor, thread.id, color);
+    draw();
+  }
+
+  /* ---------- the list ---------- */
+
+  type Kept = { anchor: CompanionAnchor; id: string; color: string | null; first: string };
+  /** In the order of the book, and what is about all of it last. */
+  function list(): Kept[] {
+    const own = highlights.filter((one) => one.body && !threads.some((thread) => thread.id === one.id));
+    const rows: Kept[] = [
+      ...threads
+        .filter((thread) => thread.turns.length)
+        .map(({ anchor, id, color, turns }) => {
+          const highlight = highlightOf(id);
+          return {
+            anchor,
+            id,
+            color: highlight?.color ?? color,
+            first: highlight?.body || turns[0].question,
+          };
+        }),
+      ...own.map((one) => ({ anchor: pages.anchorOf(one), id: one.id, color: one.color, first: one.body })),
+    ];
+    const rank = ({ anchor }: Kept) => (subjectOf(anchor) === 'book' ? Infinity : (anchor.pageIndex ?? 0));
+    return rows.sort((a, b) => {
+      const [x, y] = [a, b].map(
+        ({ anchor }) =>
+          (anchor.locator?.startsWith('{') ? JSON.parse(anchor.locator).cfiRange : anchor.locator) ?? '',
+      );
+      if (book.format === 'epub' && x && y) return comparePlaces(x, y);
+      const [p, q] = [rank(a), rank(b)];
+      return p === q ? (a.anchor.normRect?.y ?? 0) - (b.anchor.normRect?.y ?? 0) : p < q ? -1 : 1;
+    });
+  }
+  /** Everything in the margin, inside the sheet it shares with the contents. */
+  function fillList(root: HTMLElement) {
+    const kept = list();
+    root.insertAdjacentHTML(
+      'beforeend',
+      kept.length
+        ? `<ul class="kept-list">${kept
+            .map(({ anchor, color, first }, i) => {
+              const place = subjectOf(anchor) === 'book' ? '' : (anchor.placeLabel ?? '');
+              return `<li><button type="button" value="${i}">${anchor.normRect || (pictures && !anchor.quote) ? thumb(anchor) : ''}<span class="said">${anchor.quote ? `<span class="quote"><mark data-hl="${esc(color ?? 'straw')}">${esc(anchor.quote)}</mark></span>` : ''}<span class="first">${esc(first)}</span></span><span class="quiet num">${esc(place)}</span></button></li>`;
+            })
+            .join('')}</ul>`
+        : '<p class="nothing">Nothing here yet.</p>',
+    );
+    root.querySelectorAll<HTMLButtonElement>('.kept-list button').forEach((button) => {
+      const { anchor, id } = kept[Number(button.value)];
+      void fill(button.querySelector('.crop'), anchor);
+      button.onclick = () =>
+        busy(button, async () => {
+          if (subjectOf(anchor) !== 'book') await pages.go(anchor);
+          about(anchor, id);
+        });
+    });
+  }
+
+  /* ---------- input ---------- */
+
+  const run: Record<string, () => unknown> = {
+    close,
+    jot,
+    stop,
+    remove,
+    limit() {
+      allowed = !allowed;
+      drawHead();
+      $('.limit', head).focus({ preventScroll: true });
+    },
+    past() {
+      const turn = now?.thread.turns.find(({ turnId }) => turnId === now?.unsettled);
+      if (turn) void ask(turn.question, { again: true, allow: true });
+    },
+    again() {
+      const failed = now?.failed;
+      if (failed) void ask(failed.question, { allow: failed.allow });
+    },
+    edit() {
+      const highlight = now?.highlight;
+      close();
+      if (highlight) pages.edit(highlight);
+    },
+    connect: () => pages.connect(),
+  };
+  slip.addEventListener('click', (e) => {
+    const el = (e.target as Element).closest<HTMLButtonElement>('button');
+    if (!el || el.type === 'submit') return;
+    e.preventDefault();
+    if ('ask' in el.dataset) void ask(el.textContent);
+    else if (el.dataset.cite) {
+      aside = { open: now!, allowed };
+      const kept = aside;
+      close();
+      aside = kept;
+      pages.cite(Number(el.dataset.cite));
+    } else if (el.classList.contains('ink')) void busy(el, () => ink(el.value));
+    else if (el.dataset.do) void busy(el, run[el.dataset.do]);
+  });
+  $('form', slip).onsubmit = (e) => {
+    e.preventDefault();
+    const words = line.value.trim();
+    if (!words || now?.live) return;
+    if (!canAsk()) return void busy(line, jot);
+    line.value = '';
+    void ask(words);
+  };
+  line.oninput = grow;
+  line.onkeydown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    $<HTMLFormElement>('form', slip).requestSubmit();
+  };
+  // Placing the slip can change its size again, so that waits for the next frame. Less than a
+  // pixel is not a change.
+  let tall = 0;
+  const shape = new ResizeObserver(([{ contentRect }]) => {
+    if (Math.abs(contentRect.height - tall) < 1) return;
+    tall = contentRect.height;
+    requestAnimationFrame(() => now && layout());
+  });
+  shape.observe(slip);
+  signal.addEventListener('abort', () => shape.disconnect());
+  // Above the keyboard of a phone.
+  visualViewport?.addEventListener(
+    'resize',
+    () => {
+      const { height, offsetTop } = visualViewport!;
+      document.body.style.setProperty('--keys', Math.max(0, innerHeight - height - offsetTop) + 'px');
+      document.body.style.setProperty('--seen', height + 'px');
+      if (now) layout();
+    },
+    { signal },
+  );
+  const on = (name: string, fn: () => unknown) => addEventListener(name, fn, { signal });
+  /** Something was written on another device, or in another window. */
+  const renew = async () => {
+    await read();
+    if (now && !now.live) {
+      const { thread, kept } = now;
+      const latest = threads.find((one) => one.id === thread.id);
+      if (kept && !latest) return void close();
+      if (latest) now.thread = latest;
+      now.highlight = highlightOf(thread.id);
+      if (latest && latest.turns.length !== thread.turns.length) drawTalk();
+    }
+    pages.changed();
+  };
+  const quietly = () => void renew().catch(() => {});
+  on('noted', quietly);
+  on('synced', quietly);
+  for (const name of ['asking', 'online', 'offline']) on(name, () => now && draw());
+  on('locked', () => now?.live?.stop.abort());
+  await read();
+
+  return {
+    about,
+    /** Asks at once. */
+    ask(anchor: CompanionAnchor, id: string | undefined, question: string) {
+      about(anchor, id);
+      void ask(question);
+    },
+    /** What happened up to here. What was already told up to this page is not asked again. */
+    soFar(anchor: CompanionAnchor) {
+      about(anchor);
+      const { fraction } = pages.reading();
+      if (!now!.thread.turns.some((turn) => turn.question === SO_FAR && turn.evidenceFraction >= fraction))
+        void ask(SO_FAR);
+    },
+    write: () => line.focus(),
+    close,
+    /** A tap beside the slip. It never throws away something half written. */
+    away: () => (line.value.trim() ? false : close()),
+    get open() {
+      return !!now;
+    },
+    get anchor() {
+      return now?.thread.anchor;
+    },
+    get threads() {
+      return threads;
+    },
+    get highlights() {
+      return highlights;
+    },
+    has: (id: string) => threads.some((thread) => thread.id === id && thread.turns.length > 0),
+    /** Back from a page that an answer named. */
+    resume() {
+      const kept = aside;
+      if (!kept) return;
+      const { open } = kept;
+      const thread = threads.find((one) => one.id === open.thread.id) ?? open.thread;
+      show({ ...open, thread }, kept.allowed);
+    },
+    /** Reading went on from there instead. */
+    forget: () => void (aside = undefined),
+    fillList,
+    layout,
+    /** Whether a key belongs to the slip. */
+    key(e: KeyboardEvent) {
+      if (!now) return false;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        return close();
+      }
+      return !(e.target instanceof Element && e.target.closest('input, textarea, button, a'));
+    },
+  };
+}
+export type Margin = Awaited<ReturnType<typeof margin>>;

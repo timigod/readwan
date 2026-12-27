@@ -1,0 +1,806 @@
+/*
+ * The margin: a word's meaning, a held panel, the slip of paper a conversation is written on, and the
+ * brace it leaves behind. Drawn first in web/design-system/companion.html.
+ */
+
+/* The brace: the printer's mark beside lines someone has written about. Ink, never red. */
+.brace {
+  display: block;
+  width: 8px;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.brace path {
+  vector-effect: non-scaling-stroke;
+}
+.brace.kept {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+.brace.flip {
+  transform: scaleX(-1);
+}
+.brace.on-art {
+  stroke: #1b1d1b;
+}
+.brace.night-ink {
+  stroke: #dcd9d0;
+}
+#stage {
+  transition: transform var(--settle) var(--ease);
+}
+
+/* A word: the dictionary first, then the same bar as any highlight. */
+.pop.card {
+  overflow: hidden auto;
+  width: min(340px, calc(100% - 24px));
+  max-height: min(60vh, 420px);
+  border: 0;
+}
+.headword {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 14px 16px 0;
+  overflow-wrap: anywhere;
+}
+.headword h2 {
+  font: 500 var(--text-xl)/1.15 var(--font-display);
+  letter-spacing: -0.01em;
+}
+.headword i {
+  color: var(--ink-2);
+  font: italic 400 var(--text-md)/1.45 var(--font-display);
+}
+.senses {
+  padding: 6px 16px 12px;
+  font: 400 var(--text-md)/1.45 var(--read-font);
+}
+ol.senses {
+  padding-left: 36px;
+  list-style: decimal;
+}
+ol.senses.one {
+  padding-left: 16px;
+  list-style: none;
+}
+.senses li + li {
+  margin-top: 2px;
+}
+.senses li::marker {
+  font: 400 var(--text-sm) var(--font-ui);
+}
+.senses .quiet {
+  display: block;
+  margin-top: 4px;
+}
+.pop .suggest {
+  padding: 0 16px;
+}
+.pop.card .inks {
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  border-top: 1px solid var(--rule);
+}
+.pop.card .ink {
+  display: grid;
+  place-items: center;
+  width: 45px;
+  height: 48px;
+}
+.pop.card .ink i,
+.keep .ink i {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 50%;
+}
+.pop.card .text {
+  flex: 1;
+  min-height: 48px;
+  padding: 0 8px;
+  border-left: 1px solid var(--rule);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.bar .inks .text:first-child {
+  border-left: 0;
+}
+.bar .inks .text {
+  min-width: 64px;
+}
+.inks .with-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.inks .with-mark .icon {
+  width: 20px;
+  height: 20px;
+}
+/* Four inks and three words have to fit across a small phone. */
+@media (max-width: 420px) {
+  .bar .inks:has(#erase) .ink {
+    width: 42px;
+  }
+  .bar .inks:has(#erase) .text {
+    min-width: 48px;
+    padding: 0 9px;
+  }
+}
+
+/* A question in the reader's hand. */
+.has-slip .float,
+.has-pick .float {
+  visibility: hidden;
+}
+.suggest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 48px;
+  border-top: 1px solid var(--rule);
+  text-align: left;
+  font: italic 400 1.125rem/1.3 var(--font-display);
+}
+.suggest .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+}
+.talk > .suggests:first-child .suggest:first-child {
+  border-top: 0;
+}
+@media (hover: hover) {
+  .suggest:hover {
+    background: var(--well);
+  }
+  .talk .suggest:hover {
+    box-shadow:
+      -8px 0 var(--well),
+      8px 0 var(--well);
+  }
+}
+
+/* A held panel: everything else falls back, with printer's corners to adjust it. */
+#stage:has(.paged, .strip) {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.pick {
+  position: absolute;
+  z-index: 2;
+  box-shadow: 0 0 0 200vmax color-mix(in srgb, var(--page) 84%, transparent);
+}
+.corner {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  touch-action: none;
+}
+.corner::after {
+  content: '';
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border: 0 solid var(--ink);
+}
+.corner.nw {
+  left: -22px;
+  top: -22px;
+  cursor: nwse-resize;
+}
+.corner.nw::after {
+  left: 16px;
+  top: 16px;
+  border-width: 3px 0 0 3px;
+}
+.corner.ne {
+  right: -22px;
+  top: -22px;
+  cursor: nesw-resize;
+}
+.corner.ne::after {
+  right: 16px;
+  top: 16px;
+  border-width: 3px 3px 0 0;
+}
+.corner.sw {
+  left: -22px;
+  bottom: -22px;
+  cursor: nesw-resize;
+}
+.corner.sw::after {
+  left: 16px;
+  bottom: 16px;
+  border-width: 0 0 3px 3px;
+}
+.corner.se {
+  right: -22px;
+  bottom: -22px;
+  cursor: nwse-resize;
+}
+.corner.se::after {
+  right: 16px;
+  bottom: 16px;
+  border-width: 0 3px 3px 0;
+}
+.has-slip .corner {
+  display: none;
+}
+.crop {
+  display: block;
+  flex: none;
+  --w: 128px;
+  --h: 76px;
+  /* Both sides are given: left to the ratio, one browser settles on a new height at every layout. */
+  width: min(var(--w), calc(var(--h) * var(--ar, 1)));
+  height: min(var(--h), calc(var(--w) / var(--ar, 1)));
+  border-radius: var(--radius-cover);
+  background: var(--well) center / cover no-repeat;
+  /* A pale picture still has an edge on a pale slip. */
+  box-shadow: 0 0 0 1px var(--rule);
+}
+/* As dim as the page it was cut from. */
+[data-theme='oled-dark'] .crop {
+  filter: brightness(0.82);
+}
+/* Sent as it was printed, shown as it is read. */
+[data-theme] .crop.night-ink {
+  box-shadow: none;
+  filter: invert(1);
+}
+
+/* A mark on a PDF. Its page stays white in every theme, so the ink on it does too. */
+.pdf-mark {
+  position: absolute;
+  z-index: 1;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+
+/* The slip: a loose sheet laid in the book. */
+.slip {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  bottom: var(--keys, 0px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: min(66%, 580px, calc(var(--seen, 100vh) - 24px));
+  overflow: hidden;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  outline: 0;
+}
+.slip > header {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) var(--touch);
+  gap: 0 12px;
+  align-items: start;
+  padding: 16px 10px 14px 20px;
+  border-bottom: 1px solid var(--rule);
+}
+.slip > header .icon-button {
+  margin: -8px 0;
+}
+.slip > header .quiet {
+  margin-top: 5px;
+}
+.slip > header .quiet:empty {
+  display: none;
+}
+.slip .quote {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  font: 400 1.125rem/1.4 var(--read-font);
+}
+.slip .quote.word {
+  font: 500 var(--text-xl)/1.25 var(--font-display);
+}
+.slip mark,
+.kept-list mark {
+  cursor: inherit;
+}
+.slip > header.about-panel {
+  grid-template-columns: auto minmax(0, 1fr) var(--touch);
+  gap: 0 16px;
+}
+.slip > header.about-panel > div {
+  align-self: center;
+}
+.slip > header.about-book,
+.slip > header.about-page {
+  grid-template-columns: minmax(0, 1fr) var(--touch);
+}
+.slip > header.about-book .edge {
+  grid-column: 1 / -1;
+  margin: 14px 10px 14px 0;
+}
+.slip > header .heading {
+  overflow-wrap: anywhere;
+}
+.talk {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 2px 20px 0;
+}
+.talk:empty {
+  display: none;
+}
+.turn {
+  padding: 14px 0;
+}
+.turn + .turn {
+  border-top: 1px solid var(--rule);
+}
+.turn + .turn.more {
+  margin-top: -14px;
+  border-top: 0;
+}
+.turn .q,
+.turn.own p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: italic 400 1.1875rem/1.35 var(--font-display);
+}
+.turn .a {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  font: 400 calc(1rem * var(--read-scale)) / 1.58 var(--read-font);
+}
+.turn .a p + p {
+  margin-top: 0.6em;
+}
+.turn .text-button {
+  font: 600 var(--text-sm)/1 var(--font-ui);
+}
+.turn.own {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 10px;
+}
+.turn.own .icon {
+  width: 20px;
+  height: 20px;
+  margin-top: 3px;
+}
+.turn.own .text-button {
+  margin: -9px 0;
+}
+.limit {
+  position: relative;
+  color: inherit;
+  text-align: left;
+  text-decoration: underline var(--rule-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.limit::after,
+.cite::after {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 44px;
+  transform: translateY(-50%);
+}
+.turn .a .past {
+  padding-bottom: 6px;
+  color: var(--ink-2);
+  font: 400 var(--text-sm)/1.4 var(--font-ui);
+}
+.turn .a .past + p {
+  margin-top: 0;
+}
+.cite {
+  position: relative;
+  margin: 0 -5px;
+  padding: 0 5px;
+  font: 600 0.875rem/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.looking {
+  position: relative;
+  margin-top: 8px;
+  padding-bottom: 8px;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+.looking i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 96px;
+  height: 1.5px;
+  background: var(--ink-2);
+  transform-origin: left;
+  animation: draw 1.4s var(--ease) infinite;
+}
+@keyframes draw {
+  0% {
+    transform: scaleX(0);
+  }
+  70% {
+    transform: none;
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .looking i {
+    animation: none;
+  }
+  #stage {
+    transition: none;
+  }
+}
+/* Outside the part that scrolls, so it is never cut in half. Note and Ask take its place while something is written. */
+.keep {
+  display: flex;
+  align-items: center;
+  margin: -6px 0 4px;
+}
+.slip:has(.send:not([hidden])) .keep {
+  display: none;
+}
+.keep .ink:first-child {
+  margin-left: -8px;
+}
+.keep .ink {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 48px;
+}
+.keep .ink[aria-pressed='true'] i {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.keep .text-button {
+  min-width: 44px;
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+.keep .text-button:only-child {
+  margin-left: 0;
+}
+.write {
+  padding: 10px 20px calc(var(--safe-b) + 14px);
+  border-top: 1px solid var(--rule);
+}
+.talk:empty + .write {
+  border-top: 0;
+}
+.write textarea::placeholder {
+  white-space: nowrap;
+}
+.write textarea {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: 11px 14px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: var(--page);
+  font: 400 var(--text-md)/1.5 var(--font-ui);
+  resize: none;
+}
+.write textarea::placeholder {
+  color: var(--ink-2);
+  opacity: 1;
+}
+.write .send {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+.away-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-height: 32px;
+  margin-bottom: 8px;
+  font-size: var(--text-sm);
+}
+.away-line .icon {
+  width: 18px;
+  height: 18px;
+}
+.away-line .text-button {
+  font-size: inherit;
+}
+@media (min-width: 700px) {
+  .slip {
+    left: 50%;
+    right: auto;
+    bottom: 24px;
+    width: min(620px, calc(100% - 48px));
+    max-height: 60%;
+    border-radius: var(--radius-sheet);
+    transform: translateX(-50%);
+  }
+  .slip .talk,
+  .slip .write {
+    padding-inline: 24px;
+  }
+  .slip > header {
+    padding-left: 24px;
+  }
+  .slip .quote {
+    -webkit-line-clamp: 2;
+    text-wrap: balance;
+  }
+}
+/* With room beside the passage, the slip covers the facing page and the passage stays put. */
+.slip.beside {
+  left: auto;
+  right: max(24px, calc(25% - 220px));
+  bottom: auto;
+  width: min(440px, calc(50% - 60px));
+  transform: none;
+}
+/* Beside a page there may be little room, and no keyboard rises here to need larger letters. */
+.slip.beside .write textarea {
+  font-size: var(--text-sm);
+}
+.slip.beside.on-left {
+  left: max(24px, calc(25% - 220px));
+  right: auto;
+}
+
+/* Contents and Margin share one sheet. */
+.panel > .seg {
+  margin: 2px 0 10px;
+}
+.panel > .seg button {
+  min-height: 44px;
+}
+.kept-list li + li {
+  border-top: 1px solid var(--rule);
+}
+.kept-list button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 0;
+  text-align: left;
+}
+.kept-list .said {
+  display: grid;
+  flex: 1;
+  gap: 5px;
+  min-width: 0;
+}
+.kept-list .quote {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font: 400 var(--text-md)/1.45 var(--read-font);
+}
+.kept-list .first {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font: italic 400 1.0625rem/1.3 var(--font-display);
+}
+.kept-list .crop {
+  --w: 104px;
+  --h: 64px;
+}
+.nothing {
+  padding: var(--s5) 0;
+}
+
+/* Ask, beside the bookmark. The title moves to the left on a phone to give it room. */
+.hud.top:has(.ask-page) {
+  grid-template-columns: var(--touch) minmax(0, 1fr) auto;
+}
+.hud.top:has(.ask-page) .title {
+  justify-items: start;
+  padding-left: 4px;
+  text-align: left;
+}
+.ask-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--touch);
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+@media (hover: hover) {
+  .ask-page:hover {
+    background: var(--well);
+  }
+}
+@media (min-width: 700px) {
+  .hud.top:has(.ask-page) {
+    grid-template-columns: 168px minmax(0, 1fr) 168px;
+  }
+  .hud.top:has(.ask-page) .title {
+    justify-items: center;
+    padding-left: 8px;
+    text-align: center;
+  }
+  .hud.top:has(.ask-page) .tools {
+    justify-content: flex-end;
+  }
+}
+
+/* Account, Asking. */
+.hint {
+  margin: var(--s2) 0 0;
+}
+.asking .heading + .hint {
+  margin: calc(var(--s2) * -1) 0 var(--s3);
+}
+.asking .warning {
+  padding: var(--s4);
+  border-bottom: 1px solid var(--rule);
+  font-weight: 500;
+  line-height: 1.45;
+}
+.asking #finish {
+  display: grid;
+  gap: var(--s3);
+  justify-items: start;
+}
+.asking #finish .field {
+  width: 100%;
+}
+#askers {
+  margin-bottom: var(--s5);
+}
+.asking {
+  display: grid;
+  gap: var(--s5);
+}
+.asking > .lead {
+  font: 400 var(--text-xl)/1.3 var(--font-display);
+  text-wrap: balance;
+}
+.asking > section > .heading {
+  margin-bottom: var(--s3);
+}
+.asking .notes > li {
+  padding: 14px var(--s4);
+  line-height: 1.45;
+}
+.asking .cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+.asking .code {
+  overflow-wrap: anywhere;
+}
+/* All of a long address is in the link and in what is copied. */
+.asking .copy b {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.fields {
+  display: grid;
+  gap: var(--s4);
+  padding: var(--s4);
+}
+.fields > * {
+  min-width: 0;
+}
+.fields .button {
+  justify-self: start;
+}
+.field {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.field input {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: var(--page);
+  font: 400 var(--text-md)/1 var(--font-ui);
+}
+.field .quiet {
+  font-weight: 400;
+}
+.fields .choose {
+  width: 100%;
+  max-width: none;
+}
+.fields .seg {
+  margin-top: 6px;
+}
+.fields legend {
+  padding: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  min-height: 64px;
+  padding: var(--s3) var(--s4);
+  border-top: 1px solid var(--rule);
+  cursor: pointer;
+}
+.choice input {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--rule-strong);
+  border-radius: 50%;
+}
+.choice input:checked {
+  border: 7px solid var(--ink);
+}
+.choice b {
+  display: block;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.choice:first-of-type {
+  border-top: 0;
+}
+.card > form > .fields {
+  border-top: 1px solid var(--rule);
+}
+.asking details {
+  padding: 0 var(--s4) var(--s3);
+}
+.asking summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  list-style: none;
+}
+.asking summary::-webkit-details-marker {
+  display: none;
+}

@@ -1,21 +1,20 @@
 // Everything that needs PDF.js, in one file of the built app.
-import { getDocument, PDFDataRangeTransport, PDFWorker } from 'pdfjs-dist';
+import {
+  getDocument,
+  PDFDataRangeTransport,
+  PDFWorker,
+  type PageViewport,
+  type PDFDocumentProxy,
+} from 'pdfjs-dist';
 import type { PdfSource } from '../../spikes/literary/pdf-viewer.ts';
 export { PdfViewer } from '../../spikes/literary/pdf-viewer.ts';
 
 const FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
 
-/** The title, writer and first page of a PDF, read from only the parts of it that hold them. */
-export async function pdfDetails(
-  { size, read }: PdfSource,
-  port: Worker,
-  asset: (path: string) => Promise<Uint8Array>,
-  width: number,
-) {
+/** Opens a file to read from, apart from the one on the screen. Only the parts that are asked for are read. */
+function openFile({ size, read }: PdfSource, port: Worker, asset: (path: string) => Promise<Uint8Array>) {
   const failed = Promise.withResolvers<never>();
   failed.promise.catch(() => {});
-  // A file that never ends would keep every later one waiting.
-  const late = setTimeout(failed.reject, 30_000);
   const range = new (class extends PDFDataRangeTransport {
     override requestDataRange(start: number, end: number) {
       read(start, end).then((bytes) => this.onDataRange(start, new Uint8Array(bytes!)), failed.reject);
@@ -42,27 +41,39 @@ export async function pdfDetails(
     maxImageSize: 64 * 1024 * 1024,
     verbosity: 0,
   });
+  return { task, failed };
+}
+async function draw(file: PDFDocumentProxy, number: number, scaleFor: (size: PageViewport) => number) {
+  const page = await file.getPage(number);
+  const viewport = page.getViewport({ scale: scaleFor(page.getViewport({ scale: 1 })) });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  await page.render({ canvas, viewport }).promise;
+  page.cleanup();
+  return canvas;
+}
+
+/** The title, writer and first page of a PDF, read from only the parts of it that hold them. */
+export async function pdfDetails(
+  source: PdfSource,
+  port: Worker,
+  asset: (path: string) => Promise<Uint8Array>,
+  width: number,
+) {
+  const { task, failed } = openFile(source, port, asset);
+  // A file that never ends would keep every later one waiting.
+  const late = setTimeout(failed.reject, 30_000);
   const reading = (async () => {
     const file = await task.promise;
     const { info, metadata } = await file.getMetadata();
     const { Title, Author } = info as { Title?: string; Author?: string };
-    const canvas = document.createElement('canvas');
-    let drawn = true;
-    try {
-      const page = await file.getPage(1);
-      const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
-      canvas.width = width;
-      canvas.height = Math.round(viewport.height);
-      await page.render({ canvas, viewport }).promise;
-    } catch {
-      // The title is still worth having.
-      drawn = false;
-    }
     return {
       title: Title || metadata?.get('dc:title') || undefined,
       creator: Author || [metadata?.get('dc:creator') ?? []].flat().join(', '),
       pageCount: file.numPages,
-      page: drawn ? canvas : undefined,
+      // The title is still worth having without it.
+      page: await draw(file, 1, (size) => width / size.width).catch(() => undefined),
     };
   })();
   try {
@@ -72,4 +83,40 @@ export async function pdfDetails(
     reading.catch(() => {});
     void task.destroy().catch(() => {});
   }
+}
+
+const PICTURE = 2048;
+/** The words and the look of single pages, to go along with a question. */
+export async function openPages(
+  source: PdfSource,
+  port: Worker,
+  asset: (path: string) => Promise<Uint8Array>,
+) {
+  const { task, failed } = openFile(source, port, asset);
+  const file = await Promise.race([task.promise, failed.promise]);
+  const within = <T>(work: Promise<T>) => Promise.race([work, failed.promise]);
+  return {
+    text: (number: number) =>
+      within(
+        (async () => {
+          const page = await file.getPage(number);
+          const { items } = await page.getTextContent();
+          page.cleanup();
+          return items.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : '')).join('');
+        })(),
+      ),
+    picture: (number: number) =>
+      within(
+        (async () => {
+          const canvas = await draw(file, number, ({ width, height }) => PICTURE / Math.max(width, height));
+          const picture = await createImageBitmap(canvas);
+          canvas.width = 0;
+          return picture;
+        })(),
+      ),
+    async close() {
+      await task.destroy().catch(() => {});
+      port.terminate();
+    },
+  };
 }

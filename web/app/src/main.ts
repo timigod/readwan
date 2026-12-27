@@ -3,6 +3,7 @@ import { paint, notice } from './ui';
 import { gate, capabilities } from './gate';
 import { init, get, put, openStore, purge, type Account, type Snapshot, type Book } from './storage';
 import { api, identify, lock, locked, sync } from './network';
+import { refreshAsking, syncNotes } from './asking';
 import { memberRole } from './rules';
 import type { ServerCapabilities } from '../../../packages/core/source-adapter.ts';
 const params = new URLSearchParams(location.search);
@@ -91,7 +92,7 @@ async function start() {
           location.reload();
           return;
         }
-        await sync(true);
+        await Promise.all([sync(true), syncNotes(), refreshAsking()]);
       } catch {}
     };
     addEventListener('online', refresh);

@@ -3,6 +3,8 @@ import { deleteDatabase, openDatabase, done, result } from '../../spikes/literar
 import FilesWorker from './files.worker.ts?worker&inline';
 import type { Reading } from './files.worker.ts';
 import { backed } from './bytes.ts';
+import { purgeMargin } from './companion/sync-client.ts';
+import { purgePacks } from './dictionary/pack.ts';
 import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 import type { ServerCapabilities, PublicationManifest } from '../../../packages/core/source-adapter.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
@@ -200,8 +202,16 @@ export async function purge() {
   await registration?.unregister().catch(() => false);
   await Promise.all([
     deleteDatabase(name),
-    user && deleteDatabase(databaseName(user)),
-    ...['demo', 'local'].map((id) => deleteDatabase(databaseName(id))),
+    ...[user, 'demo', 'local'].flatMap((id) =>
+      id
+        ? [
+            deleteDatabase(databaseName(id)),
+            purgeMargin(id),
+            // Without locks, on a plain http address, no words were ever kept.
+            ...(navigator.locks ? [purgePacks(id)] : []),
+          ]
+        : [],
+    ),
     (async () => {
       if (!navigator.storage?.getDirectory) return;
       try {

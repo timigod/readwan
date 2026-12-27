@@ -8,6 +8,9 @@ import {
 import type { TextSlice } from './slice.ts';
 import type { CroppedImage } from './crop.ts';
 
+/** A stretch of the book, and where it ends. */
+export type Excerpt = { text: string; endFraction: number; page?: number };
+
 export type AskInput = Pick<
   CompanionAskRequest,
   'threadId' | 'editionId' | 'editionHash' | 'format' | 'direction' | 'task' | 'question' | 'bookTitle'
@@ -16,7 +19,7 @@ export type AskInput = Pick<
   kind: CompanionAskRequest['focus']['kind'];
   selection?: TextSlice;
   image?: CroppedImage;
-  earlier?: { text: string; endFraction: number; page?: number }[];
+  earlier?: Excerpt[];
   later?: string[];
   history?: CompanionHistoryPair[];
   scope?: SpoilerScope;
@@ -125,4 +128,42 @@ export function createCompanionSlip() {
       scope = 'through_here';
     },
   };
+}
+
+/**
+ * Cuts the text of a chapter where its pages begin, so that an answer can name the page it is about.
+ * `from` and `span` are where the chapter lies in the book. Text before the first page has no number.
+ */
+export function pagesOf(
+  text: string,
+  pages: readonly { page: number; at: number }[],
+  { from, span, length }: { from: number; span: number; length: number },
+): Excerpt[] {
+  const cuts = [0, ...pages.map(({ at }) => at), text.length];
+  return cuts.slice(1).flatMap((next, i) => {
+    const page = pages[i - 1]?.page;
+    const end = Math.min(text.length, next);
+    const words = text.slice(cuts[i], end).replace(/\s+/g, ' ').trim();
+    if (!words) return [];
+    const endFraction = Math.min(1, from + (span * end) / length);
+    return [{ text: page ? `Page ${page}. ${words}` : words, endFraction, page }];
+  });
+}
+
+/**
+ * What there is room to send of a long book. Half goes to what lies next to the reader, whole. The
+ * other half is spread evenly over the rest, and always has its far end: the opening or the ending.
+ */
+export function fitExcerpts(all: readonly Excerpt[], room: number, near: 'first' | 'last'): Excerpt[] {
+  const list = near === 'last' ? [...all].reverse() : [...all];
+  const size = (excerpts: Excerpt[]) => excerpts.reduce((sum, { text }) => sum + text.length, 0);
+  let kept = list;
+  if (size(list) > room) {
+    let used = 0;
+    const next = list.findIndex(({ text }) => (used += text.length) > room / 2);
+    const far = list.slice(next).reverse();
+    const every = Math.ceil(size(far) / (room / 2));
+    kept = [...list.slice(0, next), ...far.filter((_, i) => i % every === 0).reverse()];
+  }
+  return near === 'last' ? kept.reverse() : kept;
 }

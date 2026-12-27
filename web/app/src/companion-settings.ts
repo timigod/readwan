@@ -1,0 +1,428 @@
+// Account, Asking: who answers, with which model, and who else may ask through it.
+import type {
+  CompanionAudience,
+  CompanionModelInfo,
+  CompanionProviderKind,
+  DeviceAuthPollResponse,
+  DeviceAuthStartResponse,
+  ThinkingDepth,
+} from '../../../packages/core/companion-contract.ts';
+import {
+  CompanionHttpError,
+  completeDeviceSignIn,
+  connectCompanion,
+  disconnectCompanion,
+  pollDeviceSignIn,
+  startDeviceSignIn,
+  updateCompanionModel,
+  type Connection,
+} from './companion/api.ts';
+import { known, learn, refreshAsking, refused } from './asking';
+import { locked } from './network';
+import {
+  $,
+  action,
+  bind,
+  button,
+  chooser,
+  confirmed,
+  copied,
+  copy,
+  esc,
+  icon,
+  link,
+  list,
+  maybe,
+  notice,
+  row,
+  unsay,
+} from './ui';
+
+export const SERVICES: Record<CompanionProviderKind, string> = {
+  device_openai: 'ChatGPT',
+  device_anthropic: 'Claude',
+  device_google: 'Google',
+  responses_api: 'OpenAI',
+  messages_api: 'Claude',
+  gemini_api: 'Gemini',
+  local: 'Local model',
+};
+type Device = DeviceAuthStartResponse['provider'];
+const ACCOUNTS: [Device, string][] = [
+  ['device_openai', 'Open a page and enter a code'],
+  ['device_anthropic', 'Open a page and paste a code back here'],
+  ['device_google', 'Open a page and paste a code back here'],
+];
+const KEYS: [string, string][] = [
+  ['responses_api', 'OpenAI'],
+  ['messages_api', 'Claude'],
+  ['gemini_api', 'Gemini'],
+  ['custom', 'Custom server'],
+];
+const DEPTHS: [ThinkingDepth, string][] = [
+  ['short', 'Short'],
+  ['medium', 'Medium'],
+  ['long', 'Long'],
+];
+/** What the service calls it, while that is known. */
+const modelName = (id: string) => known.models?.find((one) => one.id === id)?.label || id;
+const depthName = (depth?: ThinkingDepth) => DEPTHS.find(([key]) => key === depth)?.[1] ?? '';
+const LOCAL = 'http://127.0.0.1:11434';
+export const personal = (provider?: string) => !!provider?.startsWith('device_');
+/** What the account screen says beside Asking. */
+export function askingNow() {
+  const { status } = known;
+  if (status?.personal.connected) return SERVICES[status.personal.provider!] ?? 'Connected';
+  return status?.source === 'shared' ? 'Included with this library' : 'Not connected';
+}
+/** Why a connection was not made, in words for the person making it. */
+async function explained(work: Promise<unknown>) {
+  unsay();
+  try {
+    await work;
+    return true;
+  } catch (e) {
+    if (!(e instanceof CompanionHttpError)) throw e;
+    if (e.status === 401 || e.status === 403) await refused(e);
+    notice(
+      e.status === 502
+        ? 'The service did not answer. Check the address, key and model.'
+        : 'That was not accepted. Check the details and try again.',
+    );
+    return false;
+  }
+}
+const field = (name: string, words: string, attributes: string, hint = '') =>
+  `<label class="field">${words}<input name="${name}" autocomplete="off" autocapitalize="off" spellcheck="false" ${attributes}>${hint && `<span class="quiet">${hint}</span>`}</label>`;
+const block = (title: string, hint: string, body: string) =>
+  `<section><h2 class="heading">${title}</h2>${hint && `<p class="quiet hint">${hint}</p>`}<div class="card">${body}</div></section>`;
+
+type Screen = (title: string, body: string, from: string, back: () => unknown) => void;
+export async function askingScreens(
+  root: HTMLElement,
+  open: Screen,
+  home: () => unknown,
+  owner: boolean,
+  friends?: () => unknown,
+) {
+  const status = () => known.status!;
+  await refreshAsking().catch((e) => {
+    if (!known.status) throw e;
+  });
+  if (locked || !root.isConnected) return;
+  const page = (title: string, body: string, from: string, back: () => unknown) =>
+    open(title, `<div class="asking">${body}</div>`, from, back);
+
+  function first() {
+    const { source, personal: mine } = status();
+    if (mine.connected) connected();
+    else if (source === 'shared') covered();
+    else setup('Account', home);
+  }
+
+  /* ---------- connected, or covered by the owner ---------- */
+
+  const sharing = () => {
+    const shared = status().ownerSharing;
+    if (!owner || !shared) return '';
+    const count = shared.sharedFriendCount;
+    const model = known.models?.find((one) => one.id === shared.friendsModelId);
+    const time =
+      shared.friendsModelId && model?.supportsThinkingDepth !== false
+        ? depthName(shared.friendsThinkingDepth)
+        : '';
+    return block(
+      'Friends',
+      personal(status().personal.provider) ? OWN_ONLY : '',
+      list(
+        link(
+          'friends-model',
+          'ask',
+          'Model for friends',
+          esc(
+            [shared.friendsModelId ? modelName(shared.friendsModelId) : 'Not chosen', time]
+              .filter(Boolean)
+              .join(' · '),
+          ),
+        ) +
+          (friends
+            ? link(
+                'friends',
+                'friends',
+                'Friends & invites',
+                `Shared with ${count === 1 ? '1 friend' : count + ' friends'}`,
+              )
+            : ''),
+      ),
+    );
+  };
+  function bindSharing() {
+    bind(root, 'friends-model', () => model('friends', 'Asking', first));
+    if (friends) bind(root, 'friends', friends);
+  }
+  function connected() {
+    const { provider, modelId, thinkingDepth, supportsThinkingDepth, supportsVision } = status().personal;
+    const way = personal(provider)
+      ? 'Signed in'
+      : provider === 'local'
+        ? 'On this computer'
+        : 'With a secret key';
+    const time = supportsThinkingDepth ? depthName(thinkingDepth) : '';
+    page(
+      'Asking',
+      `<section><div class="card">${list(
+        row(
+          provider === 'local' ? 'computer' : personal(provider) ? 'account' : 'key',
+          SERVICES[provider!] ?? 'Connected',
+          way,
+          button('disconnect', 'Disconnect'),
+        ) +
+          link(
+            'model',
+            'ask',
+            'Your model',
+            esc([modelName(modelId ?? ''), time].filter(Boolean).join(' · ')),
+          ),
+      )}</div>${supportsVision ? '' : `<p class="quiet hint">${WORDS_ONLY}</p>`}</section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
+      'Account',
+      home,
+    );
+    bind(root, 'model', () => model('personal', 'Asking', first));
+    bind(root, 'change', () => setup('Asking', first));
+    bindSharing();
+    bind(root, 'disconnect', async () => {
+      const sure = await confirmed(
+        `Disconnect ${SERVICES[provider!] ?? ''}?`,
+        'Your saved notes and answers stay on your account.',
+        'Disconnect',
+      );
+      if (!sure) return;
+      await learn({ status: await disconnectCompanion().catch(refused), models: undefined });
+      first();
+    });
+  }
+  function covered() {
+    const { retainsHistoryNote } = status().sharedByOwner;
+    page(
+      'Asking',
+      `<p class="lead">Included with this library.</p><div class="card"><ul class="rows notes"><li>When you ask, Readwan sends your question, what you chose, and the book up to your place. If you allow spoilers, it sends the whole book.</li><li>Your questions stay private to you. The owner sees how many you ask, not what they say.</li>${retainsHistoryNote ? `<li>${esc(retainsHistoryNote)}</li>` : ''}</ul></div><div class="cluster">${button('own', 'Use your own account or key', 'button line')}</div>`,
+      'Account',
+      home,
+    );
+    bind(root, 'own', () => setup('Asking', first));
+  }
+
+  /* ---------- three ways to connect ---------- */
+
+  function setup(from: string, back: () => unknown) {
+    page(
+      from === 'Account' ? 'Asking' : 'Your own connection',
+      block(
+        'Sign in with an account',
+        'Uses a subscription you already have.',
+        list(ACCOUNTS.map(([key, how]) => link(key, 'account', SERVICES[key], how)).join('')),
+      ) +
+        block(
+          'Use a secret key',
+          'Paid by the question.',
+          `<form id="with-key"><div class="fields"><label class="field">Service${chooser(KEYS, 'responses_api', 'Service', 'service')}</label><div id="address" hidden>${field('baseUrl', 'Server address', 'type="url" inputmode="url" placeholder="https://"', 'A server that answers like OpenAI’s.')}</div>${field('key', 'Secret key', 'type="password" required', 'Stays on your Readwan server. It is never shown again.')}<button class="button">Connect</button></div></form>`,
+        ) +
+        block(
+          'On this computer',
+          'Nothing leaves the computer that runs Readwan.',
+          `<form id="nearby"><div class="fields">${field('baseUrl', 'Server address', `type="url" inputmode="url" required value="${LOCAL}"`, 'For Ollama. LM Studio uses http://127.0.0.1:1234/v1.')}<button class="button">Connect</button></div></form>`,
+        ) +
+        (status().personal.connected ? '' : sharing()),
+      from,
+      back,
+    );
+    const again = () => setup(from, back);
+    for (const [key] of ACCOUNTS) bind(root, key, () => signIn(key, again));
+    bindSharing();
+    const service = $<HTMLSelectElement>('#service', root),
+      address = $('#address', root);
+    service.onchange = () => {
+      address.hidden = service.value !== 'custom';
+      $('input', address).toggleAttribute('required', !address.hidden);
+    };
+    const connecting = (form: HTMLFormElement, read: (data: FormData) => Connection) =>
+      (form.onsubmit = action(async () => {
+        const press = $<HTMLButtonElement>('button.button', form);
+        const text = press.textContent;
+        press.textContent = 'Connecting';
+        press.disabled = true;
+        try {
+          const work = connectCompanion(read(new FormData(form)));
+          if (!(await explained(work))) return;
+          const { models, ...now } = await work;
+          await learn({ status: now, models });
+          if (form.isConnected) await model('personal', 'Asking', first);
+        } finally {
+          press.textContent = text;
+          press.disabled = false;
+        }
+      }));
+    const text = (data: FormData, name: string) => String(data.get(name) ?? '').trim();
+    connecting($<HTMLFormElement>('#with-key', root), (data) => {
+      const custom = service.value === 'custom';
+      return {
+        provider: custom ? 'responses_api' : (service.value as Connection['provider']),
+        key: text(data, 'key'),
+        ...(custom ? { baseUrl: text(data, 'baseUrl') } : {}),
+      };
+    });
+    connecting($<HTMLFormElement>('#nearby', root), (data) => ({
+      provider: 'local',
+      baseUrl: text(data, 'baseUrl'),
+    }));
+  }
+
+  async function signIn(provider: Device, back: () => unknown) {
+    let session!: DeviceAuthStartResponse;
+    const started = startDeviceSignIn(provider).then((value) => (session = value));
+    if (!(await explained(started))) return;
+    const { sessionId, verificationUrl, userCode, prerequisiteNote } = session;
+    const code = provider === 'device_openai';
+    const url = new URL(verificationUrl);
+    if (!['https:', 'http:'].includes(url.protocol)) throw Error();
+    const minutes = Math.max(1, Math.round(session.expiresInSeconds / 60));
+    const risky = provider === 'device_google';
+    page(
+      SERVICES[provider],
+      `<div class="card">${risky ? `<p class="warning">${esc(prerequisiteNote)}</p>` : ''}<ol class="steps">${risky ? '' : `<li><div>${esc(prerequisiteNote)}</div></li>`}<li><div>${code ? 'Open this page, here or on any other device.' : 'Open this page and allow access.'}<div id="address"></div><a class="button small" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">Open page</a></div></li>${
+        code
+          ? `<li><div>Enter this code.<p class="code">${esc(userCode)}</p>${button('copy', 'Copy<span class="sr"> code</span>', 'button line small')}</div></li><li><div>Come back here when it is done.<p class="quiet" role="status">Waiting. The code works for ${minutes} minutes.</p></div></li>`
+          : `<li><div><form id="finish">${field('code', 'Paste the code it gives you', 'required', 'Copy all of it.')}<button class="button small">Complete sign-in</button></form><p class="quiet" role="status"></p></div></li>`
+      }</ol></div>`,
+      'Asking',
+      back,
+    );
+    copy($('#address', root), 'Page', url.href);
+    const say = $('[role=status]', root);
+    const here = () => say.isConnected && !locked;
+    async function settle({ status: result, message, models }: DeviceAuthPollResponse) {
+      if (result === 'pending') return false;
+      if (result === 'approved') {
+        await learn({ models: models as CompanionModelInfo[] | undefined });
+        await refreshAsking();
+        if (here()) await model('personal', 'Asking', first);
+        return true;
+      }
+      say.textContent =
+        result === 'expired'
+          ? 'This code has run out.'
+          : result === 'denied'
+            ? 'Access was not allowed.'
+            : (message ?? 'Sign-in failed. Try again.');
+      if (!maybe('[data-key=fresh]')) {
+        say.insertAdjacentHTML('afterend', button('fresh', 'Start again', 'button line small'));
+        bind(root, 'fresh', () => signIn(provider, back));
+      }
+      return true;
+    }
+    if (!code) {
+      const form = $<HTMLFormElement>('#finish', root);
+      form.onsubmit = action(async () => {
+        say.textContent = 'Signing in';
+        const value = String(new FormData(form).get('code')).trim();
+        const reply = await completeDeviceSignIn(sessionId, value).catch(refused);
+        if (here() && !(await settle(reply)))
+          say.textContent = 'Not finished yet. Check the code and try again.';
+      });
+      return;
+    }
+    const press = $('[data-key=copy]', root);
+    press.onclick = action(() => copied(press, userCode));
+    // Asks for as long as this screen is open, and never holds the button that led here.
+    void (async () => {
+      const until = Date.now() + session.expiresInSeconds * 1000;
+      while (here()) {
+        await new Promise((resolve) => setTimeout(resolve, Math.max(1, session.intervalSeconds) * 1000));
+        if (!here()) return;
+        const reply = await pollDeviceSignIn(sessionId).catch(async (e): Promise<DeviceAuthPollResponse> => {
+          if (e instanceof CompanionHttpError && e.status === 401) await refused(e);
+          // A moment without a connection is not an answer.
+          return { status: Date.now() < until ? 'pending' : 'expired' };
+        });
+        if (!here() || (await settle(reply))) return;
+      }
+    })().catch(() => {});
+  }
+
+  /* ---------- models ---------- */
+
+  async function model(audience: CompanionAudience, from: string, back: () => unknown) {
+    const { personal: mine, ownerSharing: shared } = status();
+    const theirs = audience === 'friends';
+    const now = theirs ? (shared?.friendsModelId ?? '') : (mine.modelId ?? '');
+    const depth =
+      (theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth) ?? (theirs ? 'short' : 'medium');
+    const listed = known.models ?? [];
+    // The list only comes with a new connection. After that, the model in use is still known.
+    const models: CompanionModelInfo[] =
+      now && !listed.some((one) => one.id === now)
+        ? [
+            {
+              id: now,
+              label: now,
+              supportsVision: theirs || !!mine.supportsVision,
+              supportsThinkingDepth: theirs || !!mine.supportsThinkingDepth,
+            },
+            ...listed,
+          ]
+        : listed;
+    const choice = (id: string, name: string, words: string, on: boolean) =>
+      `<label class="choice"><input type="radio" name="model" value="${esc(id)}" ${on ? 'checked' : ''} required><span><b>${esc(name)}</b>${words && `<span class="quiet">${esc(words)}</span>`}</span></label>`;
+    const typed = !models.length;
+    page(
+      theirs ? 'Model for friends' : 'Your model',
+      `${theirs && personal(mine.provider) ? `<p class="quiet">${OWN_ONLY}</p>` : ''}<form class="card" id="choose"><fieldset><legend class="sr">Model</legend>${models
+        .map((one) =>
+          choice(
+            one.id,
+            one.label || one.id,
+            [one.tierNote, one.supportsVision ? 'Words and pictures.' : WORDS_ONLY].filter(Boolean).join(' '),
+            one.id === now,
+          ),
+        )
+        .join(
+          '',
+        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', typed ? 'required' : '')}</div><fieldset id="time"><legend>Time to think</legend><div class="seg">${DEPTHS.map(([key, name]) => `<button type="button" value="${key}" aria-pressed="${key === depth}">${name}</button>`).join('')}</div></fieldset><button class="button">Save</button></div></form>`,
+      from,
+      back,
+    );
+    const form = $<HTMLFormElement>('#choose', root),
+      named = $('#named', form),
+      time = $('#time', form);
+    const chosen = () => String(new FormData(form).get('model') ?? '');
+    const look = () => {
+      const other = !!form.querySelector('[name=model][value=""]:checked');
+      named.hidden = !other;
+      $('input', named).toggleAttribute('required', other);
+      time.hidden = !models.find((one) => one.id === chosen())?.supportsThinkingDepth;
+    };
+    look();
+    form.onchange = look;
+    form
+      .querySelectorAll<HTMLButtonElement>('.seg button')
+      .forEach(
+        (el) =>
+          (el.onclick = () =>
+            form.querySelectorAll('.seg button').forEach((one) => (one.ariaPressed = String(one === el)))),
+      );
+    form.onsubmit = action(async () => {
+      const work = updateCompanionModel({
+        audience,
+        modelId: chosen() || $<HTMLInputElement>('input', named).value.trim(),
+        thinkingDepth: $<HTMLButtonElement>('.seg [aria-pressed=true]', form).value as ThinkingDepth,
+      });
+      if (!(await explained(work))) return;
+      await learn({ status: await work });
+      await back();
+    });
+  }
+  return { first, model };
+}
+const WORDS_ONLY = 'Words only. Panels keep notes, not answers.';
+export const OWN_ONLY =
+  'Your own sign-in is never shared. Friends can ask when this library is connected with a key or a server that can be shared.';

@@ -14,8 +14,10 @@ export function esc(value: unknown) {
 export const label = (value: unknown) => esc(value);
 export const UNSAVED =
   'This browser could not keep the file. It stays open until you close or reload this page.';
+/** What was said last no longer holds. */
+export const unsay = () => document.querySelector('.notice')?.remove();
 export function notice(message = 'That did not work.') {
-  document.querySelector('.notice')?.remove();
+  unsay();
   const box = document.createElement('p');
   box.className = 'notice sheet';
   box.role = 'status';
@@ -101,3 +103,18 @@ export const action = (fn: () => unknown) => (event: Event) => {
   event.preventDefault();
   return busy(event.currentTarget as HTMLElement, fn);
 };
+/** One line of a card: what it is, and what can be done about it. */
+export const row = (mark: string, name: string, detail = '', control = '') =>
+  `<li class="setting">${mark && icon(mark)}<span><strong>${label(name)}</strong>${detail && `<small>${label(detail)}</small>`}</span>${control}</li>`;
+export async function copied(control: HTMLElement, value: string) {
+  await navigator.clipboard.writeText(value);
+  control.textContent = 'Copied';
+}
+export function copy(root: HTMLElement, name: string, value: string) {
+  const box = document.createElement('div');
+  box.className = 'copy';
+  box.innerHTML = `<span><small>${name}</small><b>${label(value)}</b></span><button type="button" class="button line small">Copy<span class="sr"> ${name.toLowerCase()}</span></button>`;
+  const control = $('button', box);
+  control.onclick = action(() => copied(control, value));
+  root.append(box);
+}

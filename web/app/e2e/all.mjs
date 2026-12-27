@@ -10,6 +10,7 @@ const parts = [
     ...[390, 768, 1280].flatMap((width) => [
       ['app.e2e.mjs', `${browser}-${width}`],
       ['acquire.mjs', `${browser}-${width}`],
+      ['companion.mjs', `${browser}-${width}`],
     ]),
     ['acquire.mjs', `${browser}-without`],
   ]),

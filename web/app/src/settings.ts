@@ -5,6 +5,13 @@ import { Unavailable, api, lock, locked } from './network';
 import { alertState, memberRole } from './rules';
 import type { Host } from './arrivals';
 import { canPromptInstall, openInstallPrompt } from './install';
+import { known, learn, refused } from './asking';
+import {
+  listOwnerCompanionFriends,
+  setOwnerFriendGrant,
+  setOwnerShareNewFriends,
+  type FriendGrants,
+} from './companion/api.ts';
 import {
   $,
   action,
@@ -12,12 +19,16 @@ import {
   button,
   chooser,
   confirmed,
+  copied,
+  copy,
+  esc,
   icon,
   label,
   link,
   list,
   notice,
   paint,
+  row,
   sheetDialog,
   theme,
 } from './ui';
@@ -29,9 +40,6 @@ type Person = Pick<Account, 'role' | 'display_name'> & {
 };
 type Link = { url: string; qr_svg: string };
 type RequestRow = { id: string; title: string; status: string; requestedBy: string };
-/** One line of a card: what it is, and what can be done about it. */
-const row = (mark: string, name: string, detail = '', control = '') =>
-  `<li class="setting">${mark && icon(mark)}<span><strong>${label(name)}</strong>${detail && `<small>${label(detail)}</small>`}</span>${control}</li>`;
 const section = (title: string, body: string, extra = '') =>
   `<section class="part" ${extra}><h2 class="heading">${title}</h2><div class="card">${body}</div></section>`;
 const READERS = 'E-readers &amp; apps';
@@ -58,18 +66,6 @@ function machine(name: string, seen?: number) {
     detail: [system && app, used(seen)].filter(Boolean).join(', '),
     mark: /iPhone|iPad|Android/.test(name) ? 'phone' : 'computer',
   };
-}
-async function copied(control: HTMLElement, value: string) {
-  await navigator.clipboard.writeText(value);
-  control.textContent = 'Copied';
-}
-function copy(root: HTMLElement, name: string, value: string) {
-  const box = document.createElement('div');
-  box.className = 'copy';
-  box.innerHTML = `<span><small>${name}</small><b>${label(value)}</b></span><button type="button" class="button line small">Copy<span class="sr"> ${name.toLowerCase()}</span></button>`;
-  const control = $('button', box);
-  control.onclick = action(() => copied(control, value));
-  root.append(box);
 }
 /** A link that opens Readwan for one person, once. */
 function linkDialog(title: string, words: string, result: Link, closed = () => {}) {
@@ -199,7 +195,7 @@ export async function settings(
   state: Snapshot | undefined,
   ui: UiSurfaceCapabilities,
   host?: Host,
-  screen?: 'arrivals',
+  screen?: 'arrivals' | 'asking',
 ) {
   const account = state?.account,
     owner = account?.role === 'owner',
@@ -221,6 +217,7 @@ export async function settings(
   const installable = canPromptInstall();
   const readers = [ui.showSendToKindle && 'Kindle', 'Apple Books', 'KOReader'].filter(Boolean).join(', ');
   const shelves =
+    (ui.showCompanion ? link('asking', 'ask', 'Asking') : '') +
     (canManage ? link('friends', 'friends', 'Friends & invites') : '') +
     // Asking for a title in words is for a server that cannot look for it.
     (ui.showAcquire
@@ -333,6 +330,7 @@ export async function settings(
   bind(root, 'connect', () => connect());
   bind(root, 'requests', requests);
   bind(root, 'arrivals', coming);
+  bind(root, 'asking', () => asking());
   bind(
     root,
     'friends',
@@ -362,6 +360,9 @@ export async function settings(
     notice('This was out of date. Here is the latest.');
   }
   if (screen === 'arrivals' && ui.showAcquire) return coming();
+  if (screen === 'asking' && ui.showCompanion) return asking();
+  const answers = $('[data-key=asking] span', root);
+  if (answers) void answering(answers);
   const waiting = $('[data-key=arrivals] span', root);
   if (waiting) void count(waiting);
   const devices = $('#devices', root),
@@ -486,6 +487,23 @@ export async function settings(
     addEventListener('arrivals', say);
     say();
   }
+  /** Asking, with its own screens. They are only needed by someone who opens them. */
+  async function asking(at?: 'friends-model') {
+    const { askingScreens } = await import('./companion-settings');
+    const screens = await askingScreens(root, open, refresh, owner, canManage ? () => people() : undefined);
+    if (at) await screens?.model('friends', 'Friends & invites', () => people());
+    else screens?.first();
+  }
+  async function answering(line: HTMLElement) {
+    const { askingNow } = await import('./companion-settings');
+    const say = () => {
+      if (!line.isConnected) return removeEventListener('asking', say);
+      $('small', line)?.remove();
+      if (known.status) line.insertAdjacentHTML('beforeend', `<small>${esc(askingNow())}</small>`);
+    };
+    addEventListener('asking', say);
+    say();
+  }
   async function coming() {
     const { requestsScreen } = await import('./arrivals');
     await requestsScreen(root, host!, (body) => open('Requests &amp; following', body), current);
@@ -527,6 +545,23 @@ export async function settings(
         )),
     );
   }
+  /** What everyone who asks through this library has in common. */
+  function askers() {
+    const shared = known.status?.ownerSharing;
+    return `<section id="askers"><div class="card"><header><h2 class="heading">Asking</h2></header>${list(
+      link('friends-model', 'ask', 'Model for friends', esc(shared?.friendsModelId ?? 'Not chosen')) +
+        row(
+          'friends',
+          'Share with new friends',
+          '',
+          `<button type="button" class="switch" role="switch" aria-label="Share with new friends" aria-checked="${!!shared?.shareWithNewFriends}" data-key="new-friends"></button>`,
+        ),
+    )}</div><p class="quiet hint">You see how many questions a friend asks, not what they say.</p></section>`;
+  }
+  const questions = (n: number) => (n === 1 ? '1 question' : `${n} questions`);
+  type Grant = FriendGrants['friends'][number];
+  const asker = ({ enabled, questionCount }: Grant) =>
+    `<li class="setting">${icon('ask')}<span><strong>Asking</strong><small class="num">${questions(questionCount)}</small></span><button type="button" class="switch" role="switch" aria-label="Asking" aria-checked="${enabled}" data-key="asks"></button></li>`;
   // `seen` is the list being refreshed on its own. It is left alone once the owner has moved on.
   async function people(seen?: HTMLElement): Promise<void> {
     const [members, invites] = await Promise.all([
@@ -536,14 +571,26 @@ export async function settings(
     const theirs = members.filter(
       (m) => m.role !== 'owner' && (owner || (m.role === 'friend' && m.invited_by === account?.account_id)),
     );
-    const held = await Promise.all(theirs.map((m) => api<Device[]>('owner/accounts/' + m.id + '/devices')));
+    const [held, grants] = await Promise.all([
+      Promise.all(theirs.map((m) => api<Device[]>('owner/accounts/' + m.id + '/devices'))),
+      // Who may ask is for the owner alone.
+      owner && ui.showCompanion ? listOwnerCompanionFriends().catch(() => undefined) : undefined,
+    ]);
     if (seen && !settled(seen)) return;
     // A change to one friend leaves the list where it was.
     const top = $('#friends', root) ? scroller?.scrollTop : 0;
     open(
       'Friends & invites',
-      `<form class="ask" novalidate><label>Friend’s name<input required maxlength="50" autocomplete="off"></label><button class="button">Create invite</button></form><div id="invites"></div><div id="friends"></div>`,
+      `<form class="ask" novalidate><label>Friend’s name<input required maxlength="50" autocomplete="off"></label><button class="button">Create invite</button></form><div id="invites"></div>${grants ? askers() : ''}<div id="friends"></div>`,
     );
+    if (grants) {
+      bind(root, 'friends-model', () => asking('friends-model'));
+      bind(root, 'new-friends', async () => {
+        const on = !known.status?.ownerSharing?.shareWithNewFriends;
+        await learn({ status: await setOwnerShareNewFriends(on).catch(refused) });
+        $('[data-key=new-friends]', root).ariaChecked = String(on);
+      });
+    }
     $('form', root).onsubmit = action(
       current(async () => {
         const input = $<HTMLInputElement>('form input', root),
@@ -612,11 +659,12 @@ export async function settings(
       const limits = ['1', '2', '3', '4', '5'].map((v) => [v, v === '1' ? '1 device' : v + ' devices']);
       if (owner) limits.push(['unlimited', 'No limit']);
       const admin = m.role === 'admin';
+      const grant = grants?.friends.find((one) => one.accountId === m.id);
       item.innerHTML = `<header><h2 class="heading">${label(m.display_name)}</h2></header>${list('')}<ul class="rows"><li class="setting">${icon('devices')}<span><strong>Device limit</strong></span>${
         !owner && m.device_limit === null
           ? 'No limit'
           : chooser(limits, String(m.device_limit ?? 'unlimited'), 'Device limit')
-      }</li>${owner ? `<li class="setting">${icon('friends')}<span><strong>Admin</strong><small>Can invite friends and answer requests</small></span><button type="button" class="switch" role="switch" aria-label="Admin" aria-checked="${admin}" data-key="role"></button></li>` : ''}</ul><footer>${owner ? button('recovery', 'Recovery link') : ''}${button('revoke', 'Revoke access')}</footer>`;
+      }</li>${owner ? `<li class="setting">${icon('friends')}<span><strong>Admin</strong><small>Can invite friends and answer requests</small></span><button type="button" class="switch" role="switch" aria-label="Admin" aria-checked="${admin}" data-key="role"></button></li>` : ''}${grant ? asker(grant) : ''}</ul><footer>${owner ? button('recovery', 'Recovery link') : ''}${button('revoke', 'Revoke access')}</footer>`;
       const select = $<HTMLSelectElement>('select', item);
       if (select)
         select.onchange = action(
@@ -633,6 +681,17 @@ export async function settings(
           await people();
         }),
       );
+      bind(item, 'asks', async () => {
+        const next = await setOwnerFriendGrant(m.id, !grant!.enabled).catch(refused);
+        Object.assign(
+          grant!,
+          next.friends.find((one) => one.accountId === m.id),
+        );
+        $('[data-key=asks]', item).ariaChecked = String(grant!.enabled);
+        $('[data-key=asks]', item).parentElement!.querySelector('small')!.textContent = questions(
+          grant!.questionCount,
+        );
+      });
       bind(
         item,
         'recovery',

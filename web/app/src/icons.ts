@@ -30,6 +30,8 @@ export const ICONS: Record<string, string> = {
   forward: '<path d="M9.500 5 16 12l-6.500 7"/>',
   bookmark: '<path d="M7 3.500h10v17l-5-4-5 4z"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  // Lines of a page with the margin's brace beside them. It always comes with a word.
+  ask: '<path d="M8.500 3.500C5.700 3.500 6.300 6.500 6.300 8.700S5.900 11.800 3.500 12c2.400.2 2.800 1.100 2.800 3.300S5.700 20.500 8.500 20.500M12 6.800h8.500M12 12h8.500M12 17.200h5"/>',
   note: '<path d="M4 20l1-4.500L16 4.500 19.500 8 8.500 19z"/>',
   file: '<path d="M12 16V5M8 8.500l4-4 4 4M4.500 14v5h15v-5"/>',
   phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',

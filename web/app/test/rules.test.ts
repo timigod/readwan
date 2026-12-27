@@ -7,6 +7,7 @@ import {
   comicTitle,
   POLICIES,
   comparePages,
+  comparePlaces,
   creditsOf,
   expected,
   followWords,
@@ -15,28 +16,43 @@ import {
   furtherAhead,
   INSTALL_COOLDOWN_MS,
   installGuide,
+  isName,
+  isNote,
   isStrip,
+  linkPages,
+  MEANT,
   memberRole,
+  moveCorner,
   namedFile,
+  oneWord,
   onShelf,
+  openers,
   openingView,
   ownTitle,
   pageIndex,
   pagesLeft,
+  panelAt,
   paragraphs,
   partsOf,
   pictureFormat,
   ranked,
+  regionAround,
   response,
+  sameBox,
   shouldPromptInstall,
+  SO_FAR,
   statedFormat,
   stretches,
+  subjectOf,
+  taskOf,
   unitName,
   visualPage,
   workFacts,
+  writingLine,
   type Arrival,
   type Reply,
   type Span,
+  type Subject,
   type Unit,
   type Work,
 } from '../src/rules.ts';
@@ -814,4 +830,164 @@ test('requests are sorted by what they still need, and old ones leave', () => {
     'mine',
     'checking',
   ]);
+});
+
+test('one chosen word is told from a passage, whatever surrounds it', () => {
+  for (const [text, word] of [
+    ['whale', 'whale'],
+    [' \u201cwhale,\u201d ', 'whale'],
+    ['(\u2026whale!?)', 'whale'],
+    ["o'er", "o'er"],
+    ['fo\u2019c\u2019sle', 'fo\u2019c\u2019sle'],
+    ['whale-line', 'whale-line'],
+    ['cafe\u0301', 'cafe\u0301'],
+    ['the whale', undefined],
+    ['whale-', 'whale'],
+    ['a--b', undefined],
+    ['1851', undefined],
+    ['w4', undefined],
+    ['4w', undefined],
+    ['\u732b', undefined],
+    ['...', undefined],
+    ['', undefined],
+  ] as const)
+    assert.equal(oneWord(text), word, text);
+  assert.deepEqual(['Queequeg', '\u00c9mile', 'whale', 'mcDuff'].map(isName), [true, true, false, false]);
+});
+test('a note knows what it is about', () => {
+  const anchor = { format: 'epub', editionHash: 'h' } as const;
+  const normRect = { x: 0, y: 0, w: 1, h: 1 };
+  for (const [extra, subject] of [
+    [{ quote: 'whale' }, 'word'],
+    [{ quote: 'the whale', normRect }, 'passage'],
+    [{ normRect, pageIndex: 0 }, 'panel'],
+    [{ pageIndex: 0 }, 'page'],
+    [{ locator: 'epubcfi(/6/4)' }, 'page'],
+    [{}, 'book'],
+  ] as const)
+    assert.equal(subjectOf({ ...anchor, ...extra }), subject);
+});
+test('each kind of place has its own openers, task and line to write on', () => {
+  const subjects: Subject[] = ['word', 'passage', 'panel', 'page', 'book'];
+  assert.deepEqual([SO_FAR, MEANT], ['The story so far', 'What does it mean here?']);
+  assert.deepEqual(
+    subjects.map((subject) => openers(subject, false)),
+    [
+      ['What does it mean here?'],
+      ['What does this mean?', 'Why does it matter here?'],
+      ['What does this mean?', 'Why does it matter here?'],
+      ['What is happening here?'],
+      ['The story so far', 'Who is who so far?'],
+    ],
+  );
+  const pictures = ['What does this say?', 'What is happening here?'];
+  assert.deepEqual(
+    subjects.map((subject) => openers(subject, true)),
+    [pictures, pictures, pictures, pictures, ['The story so far', 'Who is who so far?']],
+  );
+  assert.deepEqual(
+    subjects.map((subject) => taskOf(subject, 'Why?')),
+    ['define_here', 'explain', 'discuss', 'discuss', 'discuss'],
+  );
+  assert.equal(taskOf('book', SO_FAR), 'story_so_far');
+  assert.equal(taskOf('panel', 'What does this say?'), 'read_text');
+  assert.deepEqual(
+    subjects.map((subject) => writingLine(subject, true)),
+    ['this word', 'this passage', 'this panel', 'this page', 'the book'].map(
+      (about) => `Ask about ${about}, or write a note`,
+    ),
+  );
+  assert.equal(writingLine('book', false), 'Write a note');
+  assert.equal(writingLine('part', true), 'Ask about this part, or write a note');
+  assert.deepEqual([isNote({ answer: '' }), isNote({ answer: 'Yes.' })], [true, false]);
+});
+test('a held finger finds the smallest panel under it, only when the panels are sure', () => {
+  const page = { x: 0, y: 0, w: 1, h: 1 },
+    wide = { x: 0.1, y: 0.2, w: 0.6, h: 0.2 },
+    tall = { x: 0.2, y: 0.1, w: 0.1, h: 0.8 };
+  const sure = { boxes: [page, wide, tall], confidence: 0.75 };
+  assert.equal(panelAt(null, 0.25, 0.3), undefined);
+  assert.equal(panelAt({ ...sure, confidence: 0.74 }, 0.25, 0.3), undefined);
+  assert.equal(panelAt(sure, 0.25, 0.3), tall);
+  assert.equal(panelAt({ boxes: [tall, wide, page], confidence: 1 }, 0.5, 0.3), wide);
+  assert.equal(panelAt(sure, 0.9, 0.9), page);
+  const alone = { boxes: [{ x: 0.25, y: 0.25, w: 0.25, h: 0.5 }], confidence: 1 };
+  for (const [x, y] of [
+    [0.25, 0.25],
+    [0.5, 0.75],
+  ])
+    assert.equal(panelAt(alone, x, y), alone.boxes[0]);
+  for (const [x, y] of [
+    [0.24, 0.5],
+    [0.51, 0.5],
+    [0.3, 0.24],
+    [0.3, 0.76],
+  ])
+    assert.equal(panelAt(alone, x, y), undefined);
+});
+const near = (actual: object, wanted: object) => {
+  const round = (box: object) => Object.entries(box).map(([side, value]) => [side, +value.toFixed(6)]);
+  assert.deepEqual(round(actual), round(wanted));
+};
+test('a frame without panels surrounds the finger and stays on the page', () => {
+  near(regionAround(0.5, 0.5), { x: 0.2, y: 0.35, w: 0.6, h: 0.3 });
+  near(regionAround(0, 0), { x: 0, y: 0, w: 0.6, h: 0.3 });
+  near(regionAround(1, 1), { x: 0.4, y: 0.7, w: 0.6, h: 0.3 });
+  near(regionAround(0.5, 0.5, 0.2, 0.1), { x: 0.4, y: 0.45, w: 0.2, h: 0.1 });
+});
+test('one corner moves, the one across from it stays, and the frame never closes', () => {
+  const box = { x: 0.2, y: 0.3, w: 0.4, h: 0.4 };
+  const least = [0.1, 0.05];
+  near(moveCorner(box, 'nw', 0.3, 0.4, least), { x: 0.3, y: 0.4, w: 0.3, h: 0.3 });
+  near(moveCorner(box, 'ne', 0.7, 0.2, least), { x: 0.2, y: 0.2, w: 0.5, h: 0.5 });
+  near(moveCorner(box, 'sw', 0.1, 0.8, least), { x: 0.1, y: 0.3, w: 0.5, h: 0.5 });
+  near(moveCorner(box, 'se', 0.5, 0.6, least), { x: 0.2, y: 0.3, w: 0.3, h: 0.3 });
+  near(moveCorner(box, 'nw', 1, 1, least), { x: 0.5, y: 0.65, w: 0.1, h: 0.05 });
+  near(moveCorner(box, 'se', 0, 0, least), { x: 0.2, y: 0.3, w: 0.1, h: 0.05 });
+  near(moveCorner(box, 'nw', -1, -1, least), { x: 0, y: 0, w: 0.6, h: 0.7 });
+  near(moveCorner(box, 'se', 2, 2, least), { x: 0.2, y: 0.3, w: 0.8, h: 0.7 });
+});
+test('two frames around the same thing are one', () => {
+  const box = { x: 0.2, y: 0.3, w: 0.4, h: 0.4 };
+  assert.equal(sameBox(box, { x: 0.21, y: 0.29, w: 0.41, h: 0.39 }), true);
+  for (const side of ['x', 'y', 'w', 'h'] as const) {
+    assert.equal(sameBox({ ...box, [side]: 0 }, { ...box, [side]: 0.02 }), false);
+    assert.equal(sameBox({ ...box, [side]: 0.02 }, { ...box, [side]: 0 }), false);
+  }
+});
+test('the pages an answer may name become links, and the rest of them follow', () => {
+  const link = (page: number, words: string) => `[${words}|${page}]`;
+  assert.deepEqual(linkPages(['He boards on p. 11.', 'See page 12, P.13 and page 99.'], [11, 12, 13], link), [
+    'He boards on [p. 11|11].',
+    'See [page 12|12], [P.13|13] and page 99.',
+  ]);
+  assert.deepEqual(linkPages(['First.', 'He boards.'], [11, 12, 11], link), [
+    'First.',
+    'He boards. [p. 11|11] [p. 12|12]',
+  ]);
+  assert.deepEqual(linkPages(['On p. 11.'], [11, 12], link), ['On [p. 11|11]. [p. 12|12]']);
+  assert.deepEqual(linkPages(['No step 11, no homepage 11, no p. 111.'], [], link), [
+    'No step 11, no homepage 11, no p. 111.',
+  ]);
+  assert.deepEqual(linkPages(['The homepage 11 and p. 11b.'], [11], link), [
+    'The homepage 11 and p. 11b. [p. 11|11]',
+  ]);
+});
+test('places in a book follow each other by the steps that lead to them', () => {
+  const places = [
+    'epubcfi(/6/4)',
+    'epubcfi(/6/4!/4/2)',
+    'epubcfi(/6/4!/4/10)',
+    'epubcfi(/6/4!/4/10/1:3)',
+    'epubcfi(/6/10!/4/2)',
+  ];
+  assert.deepEqual([...places].reverse().sort(comparePlaces), places);
+  for (const [i, place] of places.entries()) {
+    assert.equal(comparePlaces(place, place), 0);
+    if (i) assert(comparePlaces(places[i - 1], place) < 0 && comparePlaces(place, places[i - 1]) > 0);
+  }
+  assert(comparePlaces('', 'epubcfi(/6)') < 0);
+  // The first step decides, however long the rest is.
+  assert(comparePlaces('epubcfi(/2/4/6)', 'epubcfi(/4)') < 0);
+  assert(comparePlaces('epubcfi(/0)', '') > 0);
 });

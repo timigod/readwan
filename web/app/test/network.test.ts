@@ -107,6 +107,9 @@ for (const refusal of [403, 404]) {
         assert.deepEqual(posted, ['lock']);
         assert.deepEqual(deleted.sort(), [
           'cache readwan-shell',
+          'readwan-margin-demo',
+          'readwan-margin-local',
+          'readwan-margin-me',
           'readwan-shelf',
           'readwan:demo',
           'readwan:local',

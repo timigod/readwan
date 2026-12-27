@@ -25,6 +25,7 @@ import { settings } from './settings';
 import { reader } from './reader';
 import { prepare } from './runtime';
 import { maybePromptInstall } from './install';
+import { startAsking } from './asking';
 import type { Host } from './arrivals';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
@@ -47,6 +48,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       // The address of a cover ends with this visit. The cover itself is kept beside the book.
       local.filter((b) => b.storage !== 'memory').map((b) => ({ ...b, cover: undefined })),
     );
+  void startAsking(state, ui.showCompanion).catch(() => {});
   await Promise.all(
     originals.map(async (book) => Object.assign(book, await get<Book>('saved:' + book.editionId))),
   );
@@ -266,7 +268,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     dispose = undefined;
     if (previous) await previous();
   }
-  async function show(next: Tab = tab, screen?: 'arrivals') {
+  async function show(next: Tab = tab, screen?: 'arrivals' | 'asking') {
     const token = ++generation;
     await leave();
     tab = next;
@@ -408,7 +410,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     await leave();
     if (locked || token !== generation) return;
     try {
-      const active = await reader(b, ui, back, demo ? originals : [], open, keep, remove);
+      const active = await reader(b, ui, back, demo ? originals : [], open, keep, remove, async () => {
+        await back();
+        await show('account', 'asking');
+      });
       if (locked || token !== generation) await active();
       else dispose = active;
     } catch (e) {

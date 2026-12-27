@@ -8,6 +8,7 @@
 @import './visual.css';
 @import './pdf.css';
 @import './discover.css';
+@import './companion.css';
 .strip > .column {
   margin: 0;
   background: transparent;

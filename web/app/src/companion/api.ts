@@ -40,7 +40,8 @@ async function send(url: string, method: string, body?: string, signal?: AbortSi
     body,
     signal,
     credentials: 'same-origin',
-    mode: 'same-origin',
+    // Not mode: 'same-origin'. This server sends no referrers, and then WebKit withholds the origin
+    // of such a request too, so the server refuses it. The addresses here are all its own.
     redirect: 'error',
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },

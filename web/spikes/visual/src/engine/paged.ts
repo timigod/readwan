@@ -11,7 +11,17 @@ import {
 import type { FixtureManifest, FixturePage, Rect, Rgb } from '../fixtures/spec.ts';
 import { openBackend } from '../gpu/backend.ts';
 import type { Backend, BackendKind, Draw } from '../gpu/types.ts';
-import { DOUBLE_TAP_ZOOM, FITTED, clampPose, framePanel, zoomAbout, type CameraPose } from '../rules/camera.ts';
+import {
+  DOUBLE_TAP_ZOOM,
+  FITTED,
+  clampPose,
+  detailScale,
+  detailTier,
+  framePanel,
+  zoomAbout,
+  type CameraPose,
+  type DetailTier,
+} from '../rules/camera.ts';
 import { DOUBLE_TAP_MS, GestureRecogniser, commitsSwipe, type PointerSample } from '../rules/gestures.ts';
 import { budgetFor } from '../rules/residency.ts';
 import { isAtRest, restingSpring, stepSpring, type Spring } from '../rules/spring.ts';
@@ -32,7 +42,6 @@ export interface PagedOptions {
 }
 
 const VIEW_GAP = 24;
-const FULL_DETAIL_ZOOM = 1.05;
 const PAPER: Record<ReaderTheme, Rgb> = {
   paper: [255, 255, 255],
   warm: [250, 244, 232],
@@ -41,7 +50,6 @@ const PAPER: Record<ReaderTheme, Rgb> = {
 };
 
 interface Detail {
-  tier: 'fit' | 'full';
   w: number;
   h: number;
 }
@@ -251,20 +259,20 @@ export class PagedReader {
     return this.#panel === null && this.#camera.z.target > 1.01;
   }
 
-  #detail(placed: Placed, tier: 'fit' | 'full'): Detail {
+  #detail(placed: Placed, tier: DetailTier): Detail {
     const page = this.#manifest.pages[placed.page] as FixturePage;
     const fit = (placed.rect.w * this.#dpr) / (placed.source.w * page.w);
     const cap = this.#backend.maxTextureSize / Math.max(page.w, page.h);
-    const scale = Math.min(1, cap, tier === 'fit' ? fit : 1);
-    return { tier, w: Math.max(1, Math.round(page.w * scale)), h: Math.max(1, Math.round(page.h * scale)) };
+    const scale = detailScale(tier, fit, cap);
+    return { w: Math.max(1, Math.round(page.w * scale)), h: Math.max(1, Math.round(page.h * scale)) };
   }
 
   #key = (page: number, d: Detail) => `${page}@${d.w}x${d.h}`;
 
-  /** Asks for images: this view, full detail if zoomed in, then the next view, the previous, and one more ahead. */
+  /** Asks for images: this view, a sharper copy if zoomed in, then the next view, the previous, and one more ahead. */
   #request(): void {
     const wants: Want[] = [];
-    const add = (view: number, tier: 'fit' | 'full', visible: boolean) => {
+    const add = (view: number, tier: DetailTier, visible: boolean) => {
       if (view < 0 || view >= this.#views.length) return;
       for (const placed of this.#place(view)) {
         const page = this.#manifest.pages[placed.page] as FixturePage;
@@ -276,7 +284,7 @@ export class PagedReader {
       }
     };
     add(this.#view, 'fit', true);
-    if (this.#camera.z.target > FULL_DETAIL_ZOOM) add(this.#view, 'full', false);
+    add(this.#view, detailTier(this.#camera.z.target), false);
     add(this.#view + 1, 'fit', false);
     add(this.#view - 1, 'fit', false);
     add(this.#view + 2, 'fit', false);
@@ -338,10 +346,11 @@ export class PagedReader {
   }
 
   #image(placed: Placed, zoom: number): unknown {
-    const fit = this.#images.get(this.#key(placed.page, this.#detail(placed, 'fit')));
-    const full =
-      zoom > FULL_DETAIL_ZOOM && this.#images.get(this.#key(placed.page, this.#detail(placed, 'full')));
-    return (full || fit)?.handle;
+    const held = (tier: DetailTier) => this.#images.get(this.#key(placed.page, this.#detail(placed, tier)));
+    const sharpest = held(detailTier(zoom));
+    // While a pinch changes the size wanted, the other sharp copy beats the fitted one.
+    const other = detailTier(zoom) === 'fit' ? undefined : (held('source') ?? held('zoom'));
+    return (sharpest ?? other ?? held('fit'))?.handle;
   }
 
   #project(placed: Placed, camera: CameraPose, offset: number, image: unknown, moving: boolean): Draw<unknown> {

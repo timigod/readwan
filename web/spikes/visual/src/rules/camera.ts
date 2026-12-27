@@ -51,3 +51,39 @@ export function framePanel(
     z: Math.min(MAX_ZOOM, Math.max(1, Math.min(viewportW / w, viewportH / h) * PANEL_FILL)),
   };
 }
+
+/** Sizes a page is decoded at: as fitted, as shown after a double tap, or as published. */
+export type DetailTier = 'fit' | 'zoom' | 'source';
+
+/** The size that shows a page sharply at this zoom. */
+export function detailTier(zoom: number): DetailTier {
+  if (zoom <= 1.05) return 'fit';
+  return zoom <= DOUBLE_TAP_ZOOM ? 'zoom' : 'source';
+}
+
+/** How far past its published size a page may be decoded to avoid resampling it. Costs up to 21% more memory. */
+const MAX_ENLARGE = 1.1;
+
+/**
+ * Decode scale for a tier, never above `cap`. A double-tapped page is decoded at exactly the pixels it covers, because
+ * resampling two large pages every frame is too slow without a GPU. Where that would enlarge it much, it is not.
+ */
+export function detailScale(tier: DetailTier, fit: number, cap: number): number {
+  const doubleTapped = fit * DOUBLE_TAP_ZOOM;
+  if (tier === 'zoom' && doubleTapped <= MAX_ENLARGE) return Math.min(cap, doubleTapped);
+  return Math.min(1, cap, tier === 'fit' ? fit : 1);
+}
+
+/**
+ * The part of an image to draw, in its own pixels. An image decoded for this size is taken pixel for pixel: sharper than
+ * resampling it, and several times faster without a GPU.
+ */
+export function pixelSource(source: Rect, imageW: number, imageH: number, destW: number, destH: number): Rect {
+  const x = source.x * imageW;
+  const y = source.y * imageH;
+  const w = source.w * imageW;
+  const h = source.h * imageH;
+  const sameSize = Math.abs(w - destW) < 1.5 && Math.abs(h - destH) < 1.5;
+  if (!sameSize || destW > imageW || destH > imageH) return { x, y, w, h };
+  return { x: Math.min(Math.round(x), imageW - destW), y: Math.min(Math.round(y), imageH - destH), w: destW, h: destH };
+}

@@ -1,4 +1,5 @@
 import type { Rgb } from '../fixtures/spec.ts';
+import { pixelSource } from '../rules/camera.ts';
 import { DIM, ENHANCE_STRENGTH, inkCode, type Backend, type Draw } from './types.ts';
 
 const VERTEX = `#version 300 es
@@ -131,7 +132,8 @@ export class WebGl2Backend implements Backend<GlImage> {
     for (const { image, dest, source, ink } of draws) {
       gl.bindTexture(gl.TEXTURE_2D, image.texture);
       gl.uniform4f(at.dest, dest.x / width, dest.y / height, dest.w / width, dest.h / height);
-      gl.uniform4f(at.source, source.x, source.y, source.w, source.h);
+      const from = pixelSource(source, image.w, image.h, dest.w, dest.h);
+      gl.uniform4f(at.source, from.x / image.w, from.y / image.h, from.w / image.w, from.h / image.h);
       gl.uniform1i(at.ink, inkCode[ink]);
       gl.uniform2f(at.texel, 1 / image.w, 1 / image.h);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

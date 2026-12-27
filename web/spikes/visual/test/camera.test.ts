@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DOUBLE_TAP_ZOOM, FITTED, MAX_ZOOM, clampPose, framePanel, zoomAbout } from '../src/rules/camera.ts';
+import {
+  DOUBLE_TAP_ZOOM,
+  FITTED,
+  MAX_ZOOM,
+  clampPose,
+  detailScale,
+  detailTier,
+  framePanel,
+  pixelSource,
+  zoomAbout,
+} from '../src/rules/camera.ts';
 
 const page = { x: -200, y: -300, w: 400, h: 600 };
 
@@ -51,4 +61,52 @@ test('a panel never zooms out past fitted or in past the maximum', () => {
   const placed = { rect: { x: -100, y: -100, w: 200, h: 200 }, source: { x: 0, y: 0, w: 1, h: 1 } };
   assert.equal(framePanel({ x: 0, y: 0, w: 1, h: 1 }, placed, 200, 200).z, 1);
   assert.equal(framePanel({ x: 0, y: 0, w: 0.01, h: 0.01 }, placed, 200, 200).z, 6);
+});
+
+test('the sharpness asked for follows the zoom', () => {
+  assert.deepEqual([1, 1.05, 1.06, 2.5, 2.51, 6].map(detailTier), ['fit', 'fit', 'zoom', 'zoom', 'source', 'source']);
+});
+
+test('a fitted page is decoded at screen size, never enlarged', () => {
+  assert.equal(detailScale('fit', 0.4, 9), 0.4);
+  assert.equal(detailScale('fit', 1.05, 9), 1);
+  assert.equal(detailScale('fit', 0.4, 0.3), 0.3);
+});
+
+test('a double-tapped page is decoded at the pixels it covers, if that barely enlarges it', () => {
+  assert.equal(detailScale('zoom', 0.25, 9), 0.625);
+  assert.equal(detailScale('zoom', 0.44, 9), 1.1);
+  assert.equal(detailScale('zoom', 0.441, 9), 1);
+  assert.equal(detailScale('zoom', 0.36, 0.5), 0.5);
+  assert.equal(detailScale('zoom', 0.45, 0.5), 0.5);
+});
+
+test('deeper zoom uses the published size', () => {
+  assert.equal(detailScale('source', 0.2, 9), 1);
+  assert.equal(detailScale('source', 0.2, 0.5), 0.5);
+});
+
+test('an image decoded for its size is taken pixel for pixel', () => {
+  const crop = { x: 0.1046, y: 0.0523, w: 0.8, h: 0.9 };
+  assert.deepEqual(pixelSource(crop, 1000, 2000, 801, 1799), { x: 105, y: 105, w: 801, h: 1799 });
+});
+
+test('a pixel-for-pixel copy never reads past the image', () => {
+  const corner = { x: 0.5, y: 0.5, w: 0.5, h: 0.5 };
+  assert.deepEqual(pixelSource(corner, 100, 200, 51, 101), { x: 49, y: 99, w: 51, h: 101 });
+  const nearlyWhole = { x: 0.0078125, y: 0.00390625, w: 0.9921875, h: 0.99609375 };
+  assert.deepEqual(pixelSource(nearlyWhole, 100, 200, 100, 200), { x: 0, y: 0, w: 100, h: 200 });
+  const whole = { x: 0, y: 0, w: 1, h: 1 };
+  assert.deepEqual(pixelSource(whole, 100, 200, 100, 200), { x: 0, y: 0, w: 100, h: 200 });
+  assert.deepEqual(pixelSource(whole, 100, 200, 101, 200), { x: 0, y: 0, w: 100, h: 200 });
+  assert.deepEqual(pixelSource(whole, 100, 200, 100, 201), { x: 0, y: 0, w: 100, h: 200 });
+});
+
+test('an image of another size is resampled whole', () => {
+  const half = { x: 0.125, y: 0.0625, w: 0.5, h: 0.5 };
+  const asIs = { x: 12.5, y: 12.5, w: 50, h: 100 };
+  assert.deepEqual(pixelSource(half, 100, 200, 51.5, 100), asIs);
+  assert.deepEqual(pixelSource(half, 100, 200, 48.5, 100), asIs);
+  assert.deepEqual(pixelSource(half, 100, 200, 50, 101.5), asIs);
+  assert.deepEqual(pixelSource(half, 100, 200, 50, 98.5), asIs);
 });

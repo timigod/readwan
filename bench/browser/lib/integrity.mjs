@@ -56,6 +56,13 @@ async function backends(ctx, viewport) {
     await page.evaluate(() => window.__spike.reader.goTo(120));
     ctx.leaks(await closeAndCountLeaks(page));
   }
+  if (ctx.browserName === 'webkit') {
+    // iPhones have WebGL2 but may have no WebGPU: the reader must find its way there without being told.
+    await open(page, { fixture: 'manga', page: 4, backend: 'auto' });
+    const expected = (await page.evaluate(() => Boolean(navigator.gpu))) ? 'webgpu' : 'webgl2';
+    ctx.check(`the reader picks ${expected} by itself`, (await probe(page)).backend === expected);
+    ctx.leaks(await closeAndCountLeaks(page));
+  }
   for (const [i, print] of prints.entries()) {
     const off = print.filter((v, k) => Math.abs(v - prints[0][k]) > 24).length / print.length;
     ctx.check(`${kinds[i]} draws the same picture as 2d (${(off * 100).toFixed(1)}% of samples differ)`, off < 0.03);

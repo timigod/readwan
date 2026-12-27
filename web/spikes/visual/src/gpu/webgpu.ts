@@ -1,4 +1,5 @@
 import type { Rgb } from '../fixtures/spec.ts';
+import { pixelSource } from '../rules/camera.ts';
 import { DIM, ENHANCE_STRENGTH, inkCode, type Backend, type Draw } from './types.ts';
 
 const MAX_DRAWS = 16;
@@ -168,20 +169,22 @@ export class WebGpuBackend implements Backend<GpuImage> {
     const { width, height } = this.#canvas;
     const list = draws.slice(0, MAX_DRAWS);
     list.forEach(({ image, dest, source, ink }, i) => {
+      const { width: imageW, height: imageH } = image.texture;
+      const from = pixelSource(source, imageW, imageH, dest.w, dest.h);
       this.#scratch.set(
         [
           dest.x / width,
           dest.y / height,
           dest.w / width,
           dest.h / height,
-          source.x,
-          source.y,
-          source.w,
-          source.h,
+          from.x / imageW,
+          from.y / imageH,
+          from.w / imageW,
+          from.h / imageH,
           inkCode[ink],
           enhance ? ENHANCE_STRENGTH : 0,
-          1 / image.texture.width,
-          1 / image.texture.height,
+          1 / imageW,
+          1 / imageH,
         ],
         (i * UNIFORM_STRIDE) / 4,
       );

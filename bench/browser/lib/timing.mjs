@@ -243,6 +243,23 @@ async function stripTrial(page, engine, refreshMs, backend) {
   };
 }
 
+/**
+ * Turns and pans the same manga pages on one drawing backend, next to a plain page drawn the same way. For comparison
+ * only, never for the gate: without a GPU, WebGL2 and WebGPU are emulated in software here.
+ */
+export async function timeBackend(browser, browserName, url, viewport, backend) {
+  const { page, problems } = await openApp(browser, url, viewport, { dpr: 1, hasTouch: false });
+  await page.bringToFront();
+  const refreshMs = percentile(await frames(page, () => sleep(700)), 0.5);
+  const plain = await control(page, backend, page.viewportSize(), refreshMs);
+  const reader = await mangaTrial(page, page.viewportSize(), refreshMs, backend);
+  const used = await page.evaluate(() => window.__readwanProbe.backend);
+  await page.context().close();
+  if (used !== backend) problems.push(`asked for ${backend}, got ${used}`);
+  if (problems.length) throw new Error(`${browserName} ${viewport} ${backend}: ${problems.join('; ')}`);
+  return { cell: `${browserName} ${viewport}`, backend, plain, reader };
+}
+
 /** Times one browser at one viewport. Runs at 1x pixel density: without a GPU, more only times the emulator. */
 export async function timeCell(browser, browserName, url, viewport, limits) {
   const started = performance.now();

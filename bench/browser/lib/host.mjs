@@ -45,7 +45,7 @@ export const BROWSERS = ['chromium', 'webkit'];
 
 /**
  * `emulateGpu` runs WebGPU and WebGL in software, to check those code paths on machines without a GPU.
- * Never time a browser started that way: it measures the emulator.
+ * Never count a timing from a browser started that way: it measures the emulator.
  */
 export async function launch(name, { emulateGpu = false } = {}) {
   // Browsers preinstalled for this box; a machine without them uses Playwright's own default folder.

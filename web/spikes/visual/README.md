@@ -15,7 +15,7 @@ node bench/browser/spike1-visual.mjs       # the benchmark, then bench/gate.mjs 
 ```
 
 The first run draws 1,013 pages into `.fixture-cache/` (about 10 seconds, 72 MB). The benchmark can be split with
-`--only timing|integrity`, `--browser chromium|webkit` and `--viewport phone|ipad|desktop`. Reports go to
+`--only timing|backends|integrity`, `--browser chromium|webkit` and `--viewport phone|ipad|desktop`. Reports go to
 `bench/reports/`.
 
 Any option can be set in the address, for example `/?fixture=manga&backend=webgl2&page=10&theme=paper`.
@@ -35,8 +35,13 @@ Any option can be set in the address, for example `/?fixture=manga&backend=webgl
 ## What the spike settled
 
 - **Decode at screen size.** Pages are resized once, in the worker, to the exact pixels they will cover, and drawn 1:1.
-  A phone page costs 8 to 10 MiB instead of 15, and there is nothing left for a per-frame Lanczos pass to improve. The
-  full-size page is loaded only while zoomed in.
+  A phone page costs 8 to 10 MiB instead of 15, and there is nothing left for a per-frame Lanczos pass to improve. A
+  sharper copy is loaded only while zoomed in.
+- **The same rule holds for double-tap zoom.** Resampling two zoomed pages every frame took 6 ms, and up to a whole
+  frame on a busy machine, which dropped frames in 2D. Decoding them at the zoomed size lets 2D copy them pixel for
+  pixel. Pinching further still resamples, as does double-tap where it would enlarge a page by more than 10%.
+- **WebGL2 is a main path, not a backup.** On an M1 iMac, Playwright WebKit 26.4 and the iOS 18.1 Simulator both had
+  WebGL2 and neither had WebGPU (reported by another lane, not run here). The reader picks WebGL2 there by itself.
 - **Whole-pixel slice boundaries are not enough.** At fractional pixel densities, Chromium and WebKit both place
   canvas edges up to a device pixel off and blend them, which showed as hairlines. Each slice now runs 4 rows under
   the next one.
@@ -52,19 +57,22 @@ single canvas.
 
 | | Phone | iPad | Desktop |
 | --- | --- | --- | --- |
-| Missed frames | 0.0% / 0.0% | 0.0% / 0.0% | 0.2% / 0.0% |
-| Input to screen, p95 | 35.8 / 41.0 ms | 37.6 / 48.5 ms | 40.6 / 48.8 ms |
-| Chapter boundary, p95 | 16.8 / 16.7 ms | 16.8 / 16.8 ms | 16.8 / 16.8 ms |
-| Script per frame | 0.11 / 0.13 ms | 0.20 / 0.17 ms | 0.18 / 0.14 ms |
-| Peak image memory | 56.1 / 76.0 MiB | 78.6 / 78.6 MiB | 140.5 / 140.5 MiB |
+| Missed frames | 0.0% / 0.2% | 0.0% / 0.0% | 0.0% / 0.0% |
+| Input to screen, p95 | 26.1 / 47.2 ms | 34.0 / 40.8 ms | 39.2 / 41.9 ms |
+| Chapter boundary, p95 | 16.8 / 16.8 ms | 16.8 / 16.8 ms | 16.8 / 16.8 ms |
+| Script per frame | 0.09 / 0.12 ms | 0.18 / 0.11 ms | 0.21 / 0.13 ms |
+| Peak image memory | 41.4 / 75.7 MiB | 78.6 / 78.6 MiB | 144.0 / 153.4 MiB |
 
-Both are smooth. Browser scrolling answered input sooner on every screen in this run, and the browser supplies momentum,
+Both are smooth. Browser scrolling answered input sooner on every screen, and the browser supplies momentum,
 pinch and accessibility scrolling, so it is the one to keep. Peak memory depends on what was decoded at the time: in an
 earlier run both phone engines peaked at 75.2 MiB.
 
-**WebKit timing is not proven.** On that box a plain WebKit page also missed the limits, on every screen, so no WebKit
-timing counts towards the gate. In those uncounted runs browser scrolling was slower than the canvas, so this choice
-still needs an iPhone to confirm it.
+**WebKit timing is not proven, and the last full run failed because of it.** On that box a plain WebKit page usually
+misses the limits too, so those timings are listed but not counted. In the last run one case, iPad manga, had clean
+controls and counted: its p95 frame took 1.25 refreshes, over the 1.1 limit. In eight back-to-back pairs afterwards the
+reader missed fewer frames than a plain page in seven, which points to the machine, but only a run on a calm machine or
+a real device can settle it. In most uncounted WebKit runs browser scrolling was slower than the canvas, so the
+choice above needs an iPhone to confirm it.
 
 ## How the benchmark stays honest
 
@@ -74,6 +82,7 @@ still needs an iPhone to confirm it.
 - Every timing sits between two runs of a control: the same input on a page with no reader. If either control breaks
   the limit, the machine could not have shown a pass, so that value is listed but not counted. The reader's own
   result never affects that choice. If a metric has no countable value at all, the run exits 3.
+- Drawing backends are also timed side by side, but those numbers never count: here WebGL2 and WebGPU are emulated.
 - Scroll latency comes from Chromium's own trace, input to screen. Everything else uses the page's clock, which counts
   to the frame after the one that drew the result, so it reads up to one frame too high.
 - Reader gestures last 5 seconds, about 250 inputs, so p95 does not rest on two or three unlucky ones. With 2 second

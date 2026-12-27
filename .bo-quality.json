@@ -3,7 +3,8 @@
   "testScripts": [
     "test",
     "test:bench",
-    "test:literary"
+    "test:literary",
+    "test:cli"
   ],
   "discoverNodeTests": false
 }

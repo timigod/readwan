@@ -9,6 +9,7 @@
     "test": "node --import tsx --test packages/core/test/*.test.ts",
     "test:bench": "node --import tsx --test bench/test/*.test.ts bench/fixtures/*.test.ts bench/competitors/*.test.ts",
     "test:literary": "node --import tsx --test web/spikes/literary/test/*.test.ts",
+    "test:cli": "node --import tsx --test packages/cli/test/*.test.ts",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit",
     "bench:gate": "node --import tsx bench/gate.mjs",
     "check:attribution": "node scripts/quality/check-no-attribution.mjs",

@@ -1,0 +1,15 @@
+{
+  "name": "@readwan/bench-offline",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "description": "Spike 2 Chromium + WebKit benchmark, security proof and 1,000-seed offline fault runner.",
+  "scripts": {
+    "bench": "node spike2-offline.mjs"
+  },
+  "devDependencies": {
+    "@zip.js/zip.js": "2.29.0",
+    "playwright": "1.63.0"
+  }
+}

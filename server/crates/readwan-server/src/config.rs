@@ -148,6 +148,13 @@ pub(crate) fn absolute(path: &Path) -> std::io::Result<PathBuf> {
     path.canonicalize().or_else(|_| std::path::absolute(path))
 }
 
+// PathBuf's default parser refuses empty environment variables before presets can
+// treat them as an omitted key file. Preserve non-UTF-8 paths as well.
+fn companion_key_path() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::{OsStringValueParser, TypedValueParser};
+    OsStringValueParser::new().map(PathBuf::from)
+}
+
 #[derive(Clone, Args)]
 pub struct CompanionSettings {
     #[arg(long = "companion-enabled", env = "READWAN_COMPANION_ENABLED", num_args = 0..=1, require_equals = true, action = ArgAction::Set,
@@ -155,7 +162,7 @@ pub struct CompanionSettings {
     pub enabled: bool,
     #[arg(long, env = "READWAN_ASK_URL")]
     pub ask_url: Option<String>,
-    #[arg(long, env = "READWAN_ASK_KEY_FILE")]
+    #[arg(long, env = "READWAN_ASK_KEY_FILE", value_parser = companion_key_path())]
     pub ask_key_file: Option<PathBuf>,
     #[arg(long, env = "READWAN_ASK_PROVIDER")]
     pub ask_provider: Option<String>,
@@ -165,7 +172,7 @@ pub struct CompanionSettings {
     pub ask_depth: Option<String>,
     #[arg(long, env = "READWAN_ASK_FRIENDS_URL")]
     pub ask_friends_url: Option<String>,
-    #[arg(long, env = "READWAN_ASK_FRIENDS_KEY_FILE")]
+    #[arg(long, env = "READWAN_ASK_FRIENDS_KEY_FILE", value_parser = companion_key_path())]
     pub ask_friends_key_file: Option<PathBuf>,
     #[arg(long, env = "READWAN_ASK_FRIENDS_PROVIDER")]
     pub ask_friends_provider: Option<String>,
@@ -190,10 +197,11 @@ impl CompanionSettings {
             model: &Option<String>,
             depth: &Option<String>,
         ) -> Result<Option<readwan_companion::Connect>, StartError> {
+            let key_file = key_file.as_ref().filter(|path| !path.as_os_str().is_empty());
             if url.is_none() && key_file.is_none() && provider.is_none() && model.is_none() && depth.is_none() {
                 return Ok(None);
             }
-            let key = key_file.as_ref().map(std::fs::read_to_string).transpose()?.unwrap_or_default();
+            let key = key_file.map(std::fs::read_to_string).transpose()?.unwrap_or_default();
             let kind = provider.as_deref().unwrap_or("responses_api");
             Ok(Some(readwan_companion::Connect {
                 base_url: url.clone(),

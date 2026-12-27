@@ -181,28 +181,53 @@ They require a signed-in reader. App passwords cannot use them.
 
 ### Connections
 
-`GET /api/account/companion/status` reports the active source. A reader's personal connection
-takes priority. `POST /api/account/companion/connect` accepts `provider` (`local`, `responses_api`
-or `messages_api`), `baseUrl`, `key`, `modelId` and `thinkingDepth`. The last two are optional.
-A local service runs on the server's loopback interface. The default is `http://127.0.0.1:11434`.
-A hosted service uses an HTTPS base such as `https://example.org/v1`.
+`GET /api/account/companion/status` reports the active source. A personal connection takes
+priority over a shared one. A failed request never switches accounts or uses a different key.
 
-For device sign-in, send `provider` to `POST /api/account/companion/device/start`. Show the
-prerequisite and verification URL. Poll `GET /api/account/companion/device/poll/{sessionId}`
-at the returned interval. For a browser code, send `sessionId` and `code` to
-`POST /api/account/companion/device/complete`. The browser flow needs an eligible public
-client registration (`READWAN_ASK_PKCE_CLIENT_ID`) or a compatible loopback runtime
-(`READWAN_ASK_PKCE_RUNTIME_URL`) that handles authorization, code exchange, models and messages.
-Signing in for identity alone does not give permission to ask questions.
+Send `provider` and `key` to `POST /api/account/companion/connect` for a hosted service.
+Choose `responses_api` for OpenAI, `messages_api` for Anthropic or `gemini_api` for Gemini.
+The server uses the provider's endpoint by default. An optional `baseUrl` must use public
+HTTPS. Use a base ending in `/v1` for Responses or Messages, or `/v1beta` for Gemini.
+The server also accepts full Responses and Messages URLs. `modelId` and `thinkingDepth`
+are optional. A model with vision can read an image attached to a question.
+
+For `local`, the service must run on the Readwan server's loopback interface. The default
+is Ollama at `http://127.0.0.1:11434`. For LM Studio, use its local Responses base, such
+as `http://localhost:1234/v1`. A key is optional.
+
+For a subscription, send `provider` to `POST /api/account/companion/device/start`.
+Show `prerequisiteNote` and open `verificationUrl` on the reader's phone or computer.
+No client registration or local callback listener is required.
+
+- `device_openai` uses a ChatGPT subscription. Enable Device code authentication under
+  Settings, then Security. Enter `userCode` on the verification page. Poll
+  `GET /api/account/companion/device/poll/{sessionId}` every `intervalSeconds` until the
+  status changes from `pending`.
+- `device_anthropic` uses a Claude subscription. Approve access and copy the entire
+  one-time code, including the part after `#`.
+- `device_google` uses Google Antigravity. Google [prohibits third-party access](https://antigravity.google/terms)
+  through this sign-in and may suspend the account. After approval, copy the code from
+  the Google callback page or use the full callback URL.
+
+For either browser code, send `sessionId` and `code` to
+`POST /api/account/companion/device/complete`. Only the reader who started sign-in can
+finish it. Readwan stores keys and rotating subscription credentials encrypted per account
+in `auth.db` using `companion.key`. It does not use a shared login directory.
 
 `PUT /api/account/companion/model` takes `audience`, `modelId` and `thinkingDepth`.
 Only owners can set `audience` to `friends`. Device subscriptions stay personal.
 `DELETE /api/account/companion/connection` disconnects the reader and keeps their notes.
 
-To provision the first owner at startup, set `READWAN_ASK_PROVIDER`, `READWAN_ASK_MODEL`,
-`READWAN_ASK_DEPTH`, `READWAN_ASK_URL` and `READWAN_ASK_KEY_FILE`. Use the corresponding
-`READWAN_ASK_FRIENDS_*` variables for a separate shared connection. Operator settings are
-applied again on restart. Keep key files outside the library and web folders.
+To provision the first owner at startup, set `READWAN_ASK_PROVIDER` and `READWAN_ASK_MODEL`.
+Use `READWAN_ASK_DEPTH` and `READWAN_ASK_URL` to override the defaults. Set
+`READWAN_ASK_KEY_FILE` to a file outside the library and web folders. For a separate
+shared connection use the corresponding `READWAN_ASK_FRIENDS_*` variables. Both sets
+accept the three key providers and `local`. Settings are applied again on restart.
+
+Only operators can configure private hosted endpoints, including HTTP on a private network
+or tailnet. For a private Responses endpoint that handles authentication itself, set the
+URL explicitly and omit the key file or leave it empty. Readwan sends no authorization
+header in that case. Local services still require loopback.
 
 Owners can list friends and shared question counts with `GET /api/owner/companion/friends`.
 Send `enabled` to `PUT /api/owner/companion/friends/{accountId}` to change one grant.

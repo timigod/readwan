@@ -607,6 +607,15 @@ async fn browser_sign_in_is_scoped_to_the_local_runtime_and_account() {
         false
     );
     let none = Instance::local(&[]).await;
+    for provider in ["device_openai", "device_anthropic", "device_google"] {
+        let shared = json!({"provider":provider,"audience":"friends"});
+        assert_eq!(
+            none.send("POST", "/api/account/companion/device/start", &[], Some(shared))
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+    }
     let fallback = none
         .send(
             "POST",
@@ -615,8 +624,55 @@ async fn browser_sign_in_is_scoped_to_the_local_runtime_and_account() {
             Some(json!({"provider":"device_anthropic"})),
         )
         .await;
-    assert_eq!(fallback.status, 400);
-    assert!(fallback.text().contains("secret key"));
+    assert_eq!(fallback.status, 200);
+    let start = fallback.json();
+    let url = url::Url::parse(start["verificationUrl"].as_str().unwrap()).unwrap();
+    assert_eq!(url.host_str(), Some("claude.com"));
+    assert_eq!(start["userCode"], "");
+    assert!(url.query_pairs().any(|(k, v)| k == "client_id" && !v.is_empty()));
+    assert!(
+        url.query_pairs()
+            .any(|(k, v)| k == "code_challenge_method" && v == "S256")
+    );
+    assert!(
+        start["prerequisiteNote"]
+            .as_str()
+            .unwrap()
+            .contains("subscription terms")
+    );
+    let google = none
+        .send(
+            "POST",
+            "/api/account/companion/device/start",
+            &[],
+            Some(json!({"provider":"device_google"})),
+        )
+        .await;
+    assert_eq!(google.status, 200);
+    let google = google.json();
+    assert!(
+        google["verificationUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://accounts.google.com/")
+    );
+    assert!(
+        google["prerequisiteNote"]
+            .as_str()
+            .unwrap()
+            .contains("callback URL")
+    );
+    assert_eq!(
+        none.json(
+            &format!(
+                "/api/account/companion/device/poll/{}",
+                start["sessionId"].as_str().unwrap()
+            ),
+            &[]
+        )
+        .await["status"],
+        "expired"
+    );
 }
 
 #[tokio::test]
@@ -632,6 +688,17 @@ async fn boot_refuses_metadata_and_remote_local_runtimes() {
             "local",
         ],
         vec!["--ask-pkce-runtime-url", "https://example.com/"],
+        vec!["--ask-url", "http://8.8.8.8/v1", "--ask-model", "test"],
+        vec!["--ask-url", "https://8.8.8.8/v1", "--ask-model", "test"],
+        vec!["--ask-model", "test"],
+        vec![
+            "--ask-friends-provider",
+            "device_google",
+            "--ask-friends-model",
+            "test",
+        ],
+        vec!["--ask-provider", "gemini_api", "--ask-model", "test"],
+        vec!["--ask-provider", "messages_api", "--ask-model", "test"],
     ] {
         assert!(
             readwan_server::Server::open(&settings(dir.path(), &args), LOCAL)
@@ -651,4 +718,145 @@ async fn a_custom_model_does_not_replace_the_catalog_default_for_friends() {
     assert_eq!(response.json()["personal"]["modelId"], "custom-typed");
     assert_eq!(response.json()["ownerSharing"]["friendsModelId"], "flagship");
     assert_eq!(requests.lock().unwrap()[0]["model"], "custom-typed");
+}
+
+#[tokio::test]
+async fn only_operator_presets_can_use_a_private_keyless_router() {
+    let app = Router::new().route(
+        "/private/v1/responses",
+        post(
+            |headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                assert!(!headers.contains_key("authorization"));
+                assert!(body["model"] == "personal" || body["model"] == "shared");
+                format!(
+                    "data: {}\n\ndata: {}\n\n",
+                    json!({"type":"response.output_text.delta","delta":body["model"]}),
+                    json!({"type":"response.completed"})
+                )
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/private/v1/responses", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let empty = temp.path().join("empty");
+    std::fs::write(&empty, "\n").unwrap();
+    let app = Instance::friends(&[
+        "--ask-url",
+        &url,
+        "--ask-model",
+        "personal",
+        "--ask-key-file",
+        "",
+        "--ask-friends-url",
+        &url,
+        "--ask-friends-model",
+        "shared",
+        "--ask-friends-key-file",
+        empty.to_str().unwrap(),
+    ])
+    .await;
+    let owner = app.owner().await;
+    let reader = app.friend(&owner, "Test reader").await;
+    assert_eq!(
+        app.send(
+            "PUT",
+            &format!("{FRIENDS}/{}", reader.id),
+            &owner.who(),
+            Some(json!({"enabled":true}))
+        )
+        .await
+        .status,
+        200
+    );
+    for (person, model) in [(&owner, "personal"), (&reader, "shared")] {
+        assert_eq!(
+            events(&app.send("POST", ASK, &person.who(), Some(ask())).await)
+                .last()
+                .unwrap()["answer"],
+            model
+        );
+    }
+    for key in ["", "fixture"] {
+        let input = json!({"provider":"responses_api","baseUrl":url,"key":key,"modelId":"shared"});
+        assert_eq!(
+            app.send("POST", CONNECT, &reader.who(), Some(input)).await.status,
+            400
+        );
+    }
+}
+
+#[tokio::test]
+async fn operator_messages_and_gemini_keys_stay_on_their_own_routes() {
+    let router=Router::new()
+        .route("/v1/messages",post(|headers:axum::http::HeaderMap,Json(body):Json<Value>|async move{
+            assert!(headers["x-api-key"]=="test-messages" && !headers.contains_key("authorization"));
+            assert_eq!(body["output_config"]["effort"],"high");
+            assert_eq!(body["messages"][0]["content"][1]["source"]["media_type"],"image/png");
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"owner\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+        }))
+        .route("/v1beta/models/gemini-2.5-flash:streamGenerateContent",post(|headers:axum::http::HeaderMap,Json(body):Json<Value>|async move{
+            assert!(headers["x-goog-api-key"]=="test-gemini" && !headers.contains_key("authorization"));
+            assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingBudget"],1024);
+            assert_eq!(body["contents"][0]["parts"][1]["inlineData"]["mimeType"],"image/png");
+            assert!(!body.to_string().contains("future-plot"));
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"friend\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let keys = ["test-messages", "test-gemini"].map(|key| {
+        let p = temp.path().join(key);
+        std::fs::write(&p, key).unwrap();
+        p
+    });
+    let app = Instance::friends(&[
+        "--ask-provider",
+        "messages_api",
+        "--ask-url",
+        &format!("{url}/v1/messages"),
+        "--ask-model",
+        "claude-sonnet-4-6",
+        "--ask-key-file",
+        keys[0].to_str().unwrap(),
+        "--ask-depth",
+        "long",
+        "--ask-friends-provider",
+        "gemini_api",
+        "--ask-friends-url",
+        &url,
+        "--ask-friends-model",
+        "gemini-2.5-flash",
+        "--ask-friends-key-file",
+        keys[1].to_str().unwrap(),
+    ])
+    .await;
+    let owner = app.owner().await;
+    let reader = app.friend(&owner, "Test reader").await;
+    assert_eq!(
+        app.send(
+            "PUT",
+            &format!("{FRIENDS}/{}", reader.id),
+            &owner.who(),
+            Some(json!({"enabled":true}))
+        )
+        .await
+        .status,
+        200
+    );
+    let mut input = ask();
+    input["focus"]["imageDataUrl"] = json!(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(fixtures::page(8, 8, 5))
+    ));
+    for (person, answer) in [(&owner, "owner"), (&reader, "friend")] {
+        assert_eq!(
+            events(&app.send("POST", ASK, &person.who(), Some(input.clone())).await)
+                .last()
+                .unwrap()["answer"],
+            answer
+        );
+    }
 }

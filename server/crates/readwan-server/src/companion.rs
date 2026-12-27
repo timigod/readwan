@@ -15,7 +15,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use readwan_auth::{Identity, Person, Role};
-use readwan_companion::{Companion, Error, ModelChoice, ProviderKind, Reader};
+use readwan_companion::{Audience, Companion, Error, ModelChoice, ProviderKind, Reader};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -117,11 +117,14 @@ async fn choose(State(s): Service, Person(p): Person, body: Bytes) -> Reply {
 #[derive(Deserialize)]
 struct Start {
     provider: ProviderKind,
+    audience: Option<Audience>,
 }
 async fn start(State(s): Service, Person(p): Person, body: Bytes) -> Reply {
-    Ok(Json(
-        s.start(&reader(p), from_json::<Start>(&body)?.provider).await?,
-    ))
+    let input = from_json::<Start>(&body)?;
+    if input.audience == Some(Audience::Friends) {
+        return Err(ApiError::FORBIDDEN);
+    }
+    Ok(Json(s.start(&reader(p), input.provider).await?))
 }
 fn poll_result(result: readwan_companion::Result<Value>) -> Reply {
     match result {

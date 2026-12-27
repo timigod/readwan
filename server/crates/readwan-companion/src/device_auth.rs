@@ -2,11 +2,22 @@
 //! initiating account and sign-in epoch. Only encrypted credentials survive a restart.
 use crate::{
     Audience, Companion, Depth, Error, ProviderKind as Kind, Reader, Result,
+    client_host::{self, GoogleHttp, Poll, SessionHost},
     connections::{Connection, Selection},
-    providers::{HttpProvider, client, read_json},
+    providers::{HttpProvider, read_json},
     store::now,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use nanocode_backend_antigravity_client as google;
+use nanocode_backend_claude_client::{
+    ClaudeAuthProvider,
+    subscription::{
+        ClaudeLoginMode, ClaudeSubscription, ClaudeSubscriptionConfig, ClaudeSubscriptionStatus,
+    },
+};
+use nanocode_backend_codex_client::auth::{
+    ChatGptLoginStatus, ChatGptSubscription, OpenAiAuthMode,
+};
 use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,7 +31,26 @@ use uuid::Uuid;
 
 const CLIENT: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
+const ENVELOPE: &str = "subscription-v1:";
+const NOTE: &str = "This server uses your own account under the provider's subscription terms, and you can also use a secret key or local model.";
+
+pub(crate) enum Access {
+    Key(String),
+    Chat {
+        key: String,
+        account: String,
+        fedramp: bool,
+    },
+    Claude {
+        key: String,
+        account: String,
+    },
+    Google(google::SubscriptionCredentials),
+}
+
 pub struct Endpoints {
+    pub google_base: String,
+    pub profile_url: String,
     pub device_origin: String,
     pub responses_base: String,
     pub authorize_url: String,
@@ -32,12 +62,15 @@ pub struct Endpoints {
 
 impl Default for Endpoints {
     fn default() -> Self {
+        let config = ClaudeSubscriptionConfig::default();
         Self {
+            google_base: google::SUBSCRIPTION_BASE_URL.into(),
+            profile_url: config.profile_url,
             device_origin: "https://auth.openai.com".into(),
-            responses_base: "https://chatgpt.com/backend-api/codex".into(),
-            authorize_url: "https://claude.ai/oauth/authorize".into(),
-            token_url: "https://platform.claude.com/v1/oauth/token".into(),
-            redirect_uri: "https://platform.claude.com/oauth/code/callback".into(),
+            responses_base: OpenAiAuthMode::ChatGpt.default_api_base_url().into(),
+            authorize_url: config.authorize_url,
+            token_url: config.token_url,
+            redirect_uri: config.manual_redirect_uri,
             messages_base: "https://api.anthropic.com/v1".into(),
             pkce_client_id: None,
         }
@@ -86,14 +119,10 @@ struct Session {
     flow: Flow,
 }
 enum Flow {
-    Device {
-        device_id: String,
-        user_code: String,
-    },
-    Browser {
-        state: String,
-        verifier: String,
-    },
+    Chat(SessionHost, ChatGptSubscription),
+    Claude(SessionHost, ClaudeSubscription),
+    Google(google::SubscriptionLogin),
+    Browser { state: String, verifier: String },
 }
 
 pub(crate) struct Devices {
@@ -107,7 +136,7 @@ impl Devices {
     pub fn new(endpoints: Endpoints) -> Result<Self> {
         Ok(Self {
             endpoints,
-            http: client().build()?,
+            http: client_host::initialize()?,
             sessions: Mutex::default(),
             locks: Mutex::default(),
         })
@@ -130,6 +159,115 @@ impl Devices {
         self.sessions.lock().await.remove(account);
     }
 
+    fn base(&self, kind: Kind) -> Result<&str> {
+        Ok(match kind {
+            Kind::DeviceOpenai => &self.endpoints.responses_base,
+            Kind::DeviceAnthropic => &self.endpoints.messages_base,
+            Kind::DeviceGoogle => &self.endpoints.google_base,
+            _ => return Err(Error::Invalid),
+        })
+    }
+
+    async fn chat(&self, host: SessionHost) -> Result<ChatGptSubscription> {
+        ChatGptSubscription::open_with_issuer(
+            host,
+            "personal",
+            None,
+            self.endpoints.device_origin.clone(),
+        )
+        .await
+        .map_err(|_| Error::SignIn)
+    }
+
+    fn claude(&self, host: SessionHost) -> Result<ClaudeSubscription> {
+        let e = &self.endpoints;
+        let mut config = ClaudeSubscriptionConfig {
+            authorize_url: e.authorize_url.clone(),
+            token_url: e.token_url.clone(),
+            manual_redirect_uri: e.redirect_uri.clone(),
+            profile_url: e.profile_url.clone(),
+            allow_loopback_http: true,
+            ..Default::default()
+        };
+        if let Some(id) = &e.pkce_client_id {
+            config.client_id = id.clone();
+        }
+        ClaudeSubscription::new(Arc::new(host), "personal", config).map_err(|_| Error::SignIn)
+    }
+
+    fn google(&self) -> Arc<dyn google::Sender> {
+        Arc::new(GoogleHttp::Grant {
+            client: self.http.clone(),
+            base: self.endpoints.google_base.clone(),
+        })
+    }
+
+    async fn resolve(&self, kind: Kind, host: &SessionHost) -> Result<(Access, Option<i64>)> {
+        match kind {
+            Kind::DeviceOpenai => {
+                let auth = self.chat(host.clone()).await?;
+                let credential = auth.credential().await.map_err(|_| Error::SignIn)?;
+                let Ok(ChatGptLoginStatus::Authenticated { expires_at, .. }) = auth.status().await
+                else {
+                    return Err(Error::SignIn);
+                };
+                if expires_at.is_some_and(|expiry| expiry <= now()) {
+                    return Err(Error::SignIn);
+                }
+                Ok((
+                    Access::Chat {
+                        key: credential.access_token().into(),
+                        account: credential.account_id().into(),
+                        fedramp: credential.is_fedramp(),
+                    },
+                    expires_at,
+                ))
+            }
+            Kind::DeviceAnthropic => {
+                let auth = self.claude(host.clone())?;
+                let headers = auth.headers().await.map_err(|_| Error::SignIn)?;
+                let key = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .ok_or(Error::SignIn)?
+                    .to_owned();
+                let Ok(ClaudeSubscriptionStatus::Authenticated {
+                    account_id,
+                    expires_at,
+                    ..
+                }) = auth.status().await
+                else {
+                    return Err(Error::SignIn);
+                };
+                Ok((
+                    Access::Claude {
+                        key,
+                        account: account_id,
+                    },
+                    Some(expires_at as i64),
+                ))
+            }
+            Kind::DeviceGoogle => {
+                let store = google::SubscriptionStore::new(Default::default())
+                    .with_storage(Arc::new(host.clone()));
+                let auth = store
+                    .load_auth(self.google())
+                    .await
+                    .map_err(|_| Error::SignIn)?;
+                auth.token().await.map_err(|_| Error::SignIn)?;
+                let credentials = store.load().await.map_err(|_| Error::SignIn)?;
+                let expires = i64::try_from(credentials.expires_at)
+                    .ok()
+                    .and_then(|v| v.checked_mul(1000))
+                    .ok_or(Error::SignIn)?;
+                Ok((Access::Google(credentials), Some(expires)))
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    // Existing connections and explicitly configured loopback runtimes use split tokens.
     async fn exchange(&self, kind: Kind, mut data: Value) -> Result<Tokens> {
         let req = match kind {
             Kind::DeviceOpenai => {
@@ -163,12 +301,6 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
         .filter(|s| !s.is_empty())
         .ok_or(Error::SignIn)
 }
-fn seconds(value: &Value, default: i64) -> i64 {
-    value
-        .as_i64()
-        .or_else(|| value.as_str()?.parse().ok())
-        .unwrap_or(default)
-}
 fn expired() -> Value {
     json!({"status":"expired"})
 }
@@ -179,36 +311,61 @@ fn pending() -> Value {
 impl Companion {
     pub async fn start(&self, reader: &Reader, provider: Kind) -> Result<Value> {
         let _guard = self.devices.lock(&reader.id).await;
+        self.store.begin(reader, false).await?.commit().await?;
         let endpoints = &self.devices.endpoints;
         let id = Uuid::new_v4().to_string();
         let (url, code, ttl, interval, note, flow) = match provider {
             Kind::DeviceOpenai => {
-                let response = self
-                    .devices
-                    .http
-                    .post(format!(
-                        "{}/api/accounts/deviceauth/usercode",
-                        endpoints.device_origin
-                    ))
-                    .json(&json!({"client_id":CLIENT}))
-                    .send()
-                    .await?
-                    .error_for_status()?;
-                let body = read_json(response).await?;
-                let user_code = field(&body, "user_code")
-                    .or_else(|_| field(&body, "usercode"))?
-                    .to_owned();
-                let device_id = field(&body, "device_auth_id")?.to_owned();
+                let host = SessionHost::new(&self.devices.http, None);
+                let auth = self.devices.chat(host.clone()).await?;
+                let ChatGptLoginStatus::Pending {
+                    verification_url,
+                    user_code,
+                    poll_after_ms,
+                    ..
+                } = auth.start_login().await.map_err(|_| Error::SignIn)?
+                else {
+                    return Err(Error::SignIn);
+                };
                 (
-                    format!("{}/codex/device", endpoints.device_origin),
-                    user_code.clone(),
-                    seconds(&body["expires_in"], 900).clamp(1, 900),
-                    seconds(&body["interval"], 5).clamp(1, 60),
-                    "In ChatGPT, open Settings, then Security. Turn on Device code authentication before entering this code.",
-                    Flow::Device {
-                        device_id,
-                        user_code,
-                    },
+                    verification_url,
+                    user_code,
+                    host.ttl().await,
+                    (poll_after_ms + 999) / 1000,
+                    "In ChatGPT, open Settings, then Security. Turn on Device code authentication, open the verification page and enter the code. Readwan checks for approval automatically.",
+                    Flow::Chat(host, auth),
+                )
+            }
+            Kind::DeviceGoogle => {
+                let login =
+                    google::SubscriptionLogin::new(google::SUBSCRIPTION_REDIRECT_URI.into())
+                        .map_err(|_| Error::SignIn)?;
+                (
+                    login.authorization_url().map_err(|_| Error::SignIn)?,
+                    String::new(),
+                    600,
+                    5,
+                    "Google prohibits third-party Antigravity sign-ins and may suspend your account. To continue, sign in with Google, approve access and paste the one-time code or full callback URL here.",
+                    Flow::Google(login),
+                )
+            }
+            Kind::DeviceAnthropic
+                if endpoints.pkce_client_id.is_none()
+                    || endpoints.messages_base == Endpoints::default().messages_base =>
+            {
+                let host = SessionHost::new(&self.devices.http, None);
+                let auth = self.devices.claude(host.clone())?;
+                let login = auth
+                    .begin_login(ClaudeLoginMode::Manual)
+                    .await
+                    .map_err(|_| Error::SignIn)?;
+                (
+                    login.authorization_url,
+                    String::new(),
+                    600,
+                    5,
+                    "Sign in with Claude, approve access and paste the entire one-time code here, including the part after #.",
+                    Flow::Claude(host, auth),
                 )
             }
             Kind::DeviceAnthropic => {
@@ -235,7 +392,7 @@ impl Companion {
                     String::new(),
                     600,
                     5,
-                    "Open the sign-in page, approve access, then paste the one-time code here. You can also connect with a secret key.",
+                    "Open the sign-in page, approve access, then paste the one-time code here.",
                     Flow::Browser { state, verifier },
                 )
             }
@@ -256,7 +413,7 @@ impl Companion {
         );
         Ok(
             json!({"sessionId":id,"provider":provider,"verificationUrl":url,"userCode":code,"expiresInSeconds":ttl,
-            "intervalSeconds":interval,"prerequisiteNote":note}),
+            "intervalSeconds":interval,"prerequisiteNote":format!("{note} {NOTE}")}),
         )
     }
 
@@ -274,40 +431,31 @@ impl Companion {
                 sessions.remove(&reader.id);
                 return Ok(expired());
             }
-            if s.next > now() || (matches!(s.flow, Flow::Browser { .. }) && code.is_none()) {
+            if s.next > now() || (!matches!(s.flow, Flow::Chat(..)) && code.is_none()) {
                 return Ok(pending());
             }
             sessions.remove(&reader.id).ok_or(Error::SignIn)?
         };
+        // A revoked reader must not exchange a code left over from a previous session.
+        self.store.begin(reader, false).await?.commit().await?;
         let endpoints = &self.devices.endpoints;
-        let (provider, base, tokens) = match &session.flow {
-            Flow::Device {
-                device_id,
-                user_code,
-            } => {
-                let response = self
-                    .devices
-                    .http
-                    .post(format!(
-                        "{}/api/accounts/deviceauth/token",
-                        endpoints.device_origin
-                    ))
-                    .json(&json!({"device_auth_id":device_id,"user_code":user_code}))
-                    .send()
-                    .await?;
-                let status = response.status();
-                let body = read_json(response).await.unwrap_or_default();
-                let error = body["error"].as_str().or(body["error"]["code"].as_str());
-                match error {
-                    Some("expired_token") => return Ok(expired()),
-                    Some("access_denied") => return Ok(json!({"status":"denied"})),
-                    Some("authorization_pending" | "slow_down") | None
-                        if error.is_some() || matches!(status.as_u16(), 403 | 404 | 429) =>
-                    {
-                        if error == Some("slow_down") || status.as_u16() == 429 {
-                            session.interval += 5
-                        }
-                        session.next = now() + session.interval * 1000;
+        let (provider, host) = match &session.flow {
+            Flow::Chat(host, auth) => {
+                let result = auth.status().await;
+                match host.poll().await {
+                    Some(Poll::Expired) => return Ok(expired()),
+                    Some(Poll::Denied) => return Ok(json!({"status":"denied"})),
+                    Some(Poll::Slow) => session.interval += 5,
+                    None => (),
+                }
+                match result.map_err(|_| Error::SignIn)? {
+                    ChatGptLoginStatus::Pending { poll_after_ms, .. } => {
+                        session.next = now()
+                            + if session.interval > 5 {
+                                session.interval * 1000
+                            } else {
+                                poll_after_ms
+                            };
                         self.devices
                             .sessions
                             .lock()
@@ -315,13 +463,27 @@ impl Companion {
                             .insert(reader.id.clone(), session);
                         return Ok(pending());
                     }
-                    None if status.is_success() => (),
-                    _ => return Err(Error::SignIn),
+                    ChatGptLoginStatus::Authenticated { .. } => (Kind::DeviceOpenai, host.clone()),
+                    _ => return Ok(expired()),
                 }
-                let tokens=self.devices.exchange(Kind::DeviceOpenai,json!({"grant_type":"authorization_code",
-                    "code":field(&body,"authorization_code")?,"code_verifier":field(&body,"code_verifier")?,
-                    "redirect_uri":format!("{}/deviceauth/callback",endpoints.device_origin)})).await?;
-                (Kind::DeviceOpenai, &endpoints.responses_base, tokens)
+            }
+            Flow::Claude(host, auth) => {
+                auth.complete_login(code.ok_or(Error::SignIn)?.trim())
+                    .await
+                    .map_err(|_| Error::SignIn)?;
+                (Kind::DeviceAnthropic, host.clone())
+            }
+            Flow::Google(login) => {
+                let code = code.filter(|s| s.len() <= 16384).ok_or(Error::SignIn)?;
+                let credentials = login
+                    .exchange(code, self.devices.google())
+                    .await
+                    .map_err(|_| Error::SignIn)?;
+                let data = serde_json::to_string(&credentials).map_err(|_| Error::SignIn)?;
+                (
+                    Kind::DeviceGoogle,
+                    SessionHost::new(&self.devices.http, Some(data)),
+                )
             }
             Flow::Browser { state, verifier } => {
                 let raw = code.ok_or(Error::SignIn)?.trim();
@@ -341,10 +503,34 @@ impl Companion {
                     "state":state,"code_verifier":verifier,"redirect_uri":endpoints.redirect_uri}),
                     )
                     .await?;
-                (Kind::DeviceAnthropic, &endpoints.messages_base, tokens)
+                return self
+                    .approve(
+                        reader,
+                        Kind::DeviceAnthropic,
+                        Access::Key(tokens.access.clone()),
+                        tokens,
+                    )
+                    .await;
             }
         };
-        let mut http = HttpProvider::new(provider, base, tokens.access.clone(), true).await?;
+        let (access, expires) = self.devices.resolve(provider, &host).await?;
+        let tokens = Tokens {
+            access: format!("{ENVELOPE}{}", host.payload().await?),
+            refresh: None,
+            expires,
+        };
+        self.approve(reader, provider, access, tokens).await
+    }
+
+    async fn approve(
+        &self,
+        reader: &Reader,
+        provider: Kind,
+        access: Access,
+        tokens: Tokens,
+    ) -> Result<Value> {
+        let base = self.devices.base(provider)?;
+        let mut http = HttpProvider::with_access(provider, base, access, true).await?;
         let models = http.discover().await?;
         let chosen = models.first().ok_or(Error::SignIn)?;
         let mut tx = self.store.begin(reader, true).await?;
@@ -368,35 +554,72 @@ impl Companion {
     }
 
     pub(crate) async fn access_token(
-        &self,
+        self: &Arc<Self>,
         reader: &Reader,
         connection: &Connection,
-    ) -> Result<String> {
+    ) -> Result<Access> {
         if !connection.provider_kind.device() {
-            return self.store.unseal(
-                &connection.context("key"),
-                &connection.secret_ciphertext_or_blob,
-            );
+            return self
+                .store
+                .unseal(
+                    &connection.context("key"),
+                    &connection.secret_ciphertext_or_blob,
+                )
+                .map(Access::Key);
         }
-        // Changing the configured runtime must never forward an old rotating credential.
-        let base = match connection.provider_kind {
-            Kind::DeviceOpenai => &self.devices.endpoints.responses_base,
-            Kind::DeviceAnthropic => &self.devices.endpoints.messages_base,
-            _ => return Err(Error::Invalid),
-        };
-        if connection.base_url != base.trim_end_matches('/') {
+        if connection.base_url
+            != self
+                .devices
+                .base(connection.provider_kind)?
+                .trim_end_matches('/')
+        {
             return Err(Error::SignIn);
         }
-        let _guard = self.devices.lock(&reader.id).await;
+        let guard = self.devices.lock(&reader.id).await;
+        let service = self.clone();
+        let reader = reader.clone();
+        let id = connection.id.clone();
+        // Finish rotating the pair even if the reader closes the stream mid-refresh.
+        tokio::spawn(async move {
+            let _guard = guard;
+            service.resolve_locked(&reader, &id).await
+        })
+        .await
+        .map_err(|_| Error::SignIn)?
+    }
+
+    async fn resolve_locked(&self, reader: &Reader, id: &str) -> Result<Access> {
         // The previous waiter may already have replaced the rotating pair.
         let mut tx = self.store.begin(reader, false).await?;
         let current:Connection=sqlx::query_as("SELECT * FROM companion_connections WHERE id=? AND account_id=? AND audience='personal'")
-            .bind(&connection.id).bind(&reader.id).fetch_optional(&mut *tx).await?.ok_or(Error::Disconnected)?;
+            .bind(id).bind(&reader.id).fetch_optional(&mut *tx).await?.ok_or(Error::Disconnected)?;
         tx.commit().await?;
+        let saved = self
+            .store
+            .unseal(&current.context("key"), &current.secret_ciphertext_or_blob)?;
+        if let Some(payload) = saved.strip_prefix(ENVELOPE) {
+            let host = SessionHost::new(&self.devices.http, Some(payload.into()));
+            let result = self.devices.resolve(current.provider_kind, &host).await;
+            let updated = host.payload().await?;
+            // Profile validation can fail after a successful rotation. Preserve the
+            // client's resumable state, including the new refresh token, in that case.
+            if updated != payload {
+                let sealed = self
+                    .store
+                    .seal(&current.context("key"), &format!("{ENVELOPE}{updated}"))?;
+                let expires = result.as_ref().ok().and_then(|(_, expiry)| *expiry);
+                let mut tx = self.store.begin(reader, true).await?;
+                let changed=sqlx::query("UPDATE companion_connections SET secret_ciphertext_or_blob=?,token_expires_at=?,updated_at=? WHERE id=? AND account_id=? AND audience='personal' AND secret_ciphertext_or_blob=?")
+                    .bind(sealed).bind(expires).bind(now()).bind(id).bind(&reader.id).bind(&current.secret_ciphertext_or_blob).execute(&mut *tx).await?;
+                if changed.rows_affected() != 1 {
+                    return Err(Error::Disconnected);
+                }
+                tx.commit().await?;
+            }
+            return result.map(|(access, _)| access);
+        }
         if current.token_expires_at.is_some_and(|t| t > now() + 30_000) {
-            return self
-                .store
-                .unseal(&current.context("key"), &current.secret_ciphertext_or_blob);
+            return Ok(Access::Key(saved));
         }
         let blob = current.refresh_token_blob.as_ref().ok_or(Error::SignIn)?;
         let refresh = self.store.unseal(&current.context("refresh"), blob)?;
@@ -419,6 +642,6 @@ impl Companion {
             return Err(Error::SignIn);
         }
         tx.commit().await?;
-        Ok(rotated.access)
+        Ok(Access::Key(rotated.access))
     }
 }

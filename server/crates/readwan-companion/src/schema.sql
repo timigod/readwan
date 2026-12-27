@@ -16,6 +16,14 @@ CREATE TABLE IF NOT EXISTS companion_connections (
   updated_at INTEGER NOT NULL,
   UNIQUE(account_id, audience)
 ) STRICT;
+-- Triggers cover existing databases as well as new ones.
+CREATE TRIGGER IF NOT EXISTS companion_personal_insert BEFORE INSERT ON companion_connections
+WHEN NEW.audience='friends' AND NEW.provider_kind NOT IN ('local','responses_api','messages_api','gemini_api')
+BEGIN SELECT RAISE(ABORT, 'Personal subscription'); END;
+CREATE TRIGGER IF NOT EXISTS companion_personal_update BEFORE UPDATE OF audience,provider_kind ON companion_connections
+WHEN NEW.audience='friends' AND NEW.provider_kind NOT IN ('local','responses_api','messages_api','gemini_api')
+BEGIN SELECT RAISE(ABORT, 'Personal subscription'); END;
+
 CREATE TABLE IF NOT EXISTS companion_owner_settings (
   owner_account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
   share_with_new_friends INTEGER NOT NULL DEFAULT 0,

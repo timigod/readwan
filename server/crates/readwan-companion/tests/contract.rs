@@ -119,3 +119,20 @@ fn reader_policy_matches_typescript() {
     ]);
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn every_provider_in_the_reader_contract_round_trips() {
+    use readwan_companion::ProviderKind;
+    let contract = include_str!("../../../../packages/core/companion-contract.ts");
+    let (_, kinds) = contract.split_once("type CompanionProviderKind =").unwrap();
+    let (kinds, _) = kinds.split_once(';').unwrap();
+    let mut names = Vec::new();
+    for name in kinds.split('|').map(str::trim).filter(|s| !s.is_empty()) {
+        let name = name.trim_matches('\'');
+        let kind: ProviderKind = serde_json::from_value(json!(name)).unwrap();
+        assert_eq!(json!(kind), name);
+        assert_eq!(kind.device(), name.starts_with("device_"));
+        names.push(name);
+    }
+    assert_eq!(names.len(), 7);
+}

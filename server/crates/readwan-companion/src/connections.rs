@@ -75,14 +75,21 @@ impl Connection {
     }
 }
 
-fn base(config: &Connect) -> Result<&str> {
+fn base(config: &Connect, managed: bool) -> Result<&str> {
     let default = match config.provider {
         Kind::Local => "http://127.0.0.1:11434",
         Kind::ResponsesApi => "https://api.openai.com/v1",
         Kind::MessagesApi => "https://api.anthropic.com/v1",
+        Kind::GeminiApi => "https://generativelanguage.googleapis.com/v1beta",
         _ => return Err(Error::Invalid),
     };
-    if config.provider != Kind::Local && config.key.trim().is_empty() {
+    let hub = managed
+        && config.provider == Kind::ResponsesApi
+        && config
+            .base_url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty());
+    if config.provider != Kind::Local && !hub && config.key.trim().is_empty() {
         return Err(Error::Invalid);
     }
     Ok(config
@@ -113,7 +120,12 @@ pub(crate) struct Selection<'a> {
 impl Companion {
     pub async fn open(dir: &Path, mut presets: Presets) -> Result<Arc<Self>> {
         for config in [&presets.personal, &presets.friends].into_iter().flatten() {
-            configured_url(base(config)?, config.provider)?;
+            let url = base(config, true)?;
+            configured_url(url, config.provider)?;
+            if config.provider == Kind::ResponsesApi && config.key.trim().is_empty() {
+                // Reject public keyless hubs at startup and check DNS again for every question.
+                HttpProvider::new(config.provider, url, String::new(), true).await?;
+            }
             model_id(config.model_id.as_deref().ok_or(Error::Invalid)?)?;
         }
         let store = Store::open(dir).await?;
@@ -145,7 +157,7 @@ impl Companion {
             (Audience::Friends, &presets.friends),
         ] {
             if let Some(config) = config {
-                let url = configured_url(base(config)?, config.provider)?;
+                let url = configured_url(base(config, true)?, config.provider)?;
                 let name = model_id(config.model_id.as_deref().ok_or(Error::Invalid)?)?;
                 let chosen = model_info(name, config.provider, &Value::Null);
                 let depth = config
@@ -200,6 +212,9 @@ impl Companion {
             audience,
             managed,
         } = selection;
+        if kind.device() && (audience != Audience::Personal || managed) {
+            return Err(Error::Forbidden);
+        }
         let id = Uuid::new_v4().to_string();
         let key = self
             .store
@@ -234,8 +249,13 @@ impl Companion {
     }
 
     pub async fn connect(&self, reader: &Reader, config: Connect) -> Result<Value> {
-        let mut provider =
-            HttpProvider::new(config.provider, base(&config)?, config.key.clone(), false).await?;
+        let mut provider = HttpProvider::new(
+            config.provider,
+            base(&config, false)?,
+            config.key.clone(),
+            false,
+        )
+        .await?;
         let mut models = match provider.discover().await {
             Ok(models) => models,
             Err(_) if config.model_id.is_some() => Vec::new(),
@@ -393,7 +413,7 @@ impl Companion {
     }
 
     async fn start_answer(
-        &self,
+        self: &Arc<Self>,
         reader: &Reader,
         prompt: &crate::prompt::Prompt,
     ) -> Result<crate::providers::Deltas> {
@@ -413,7 +433,7 @@ impl Companion {
             return Err(Error::Vision);
         }
         let key = self.access_token(reader, &c).await?;
-        let provider = HttpProvider::new(
+        let provider = HttpProvider::with_access(
             c.provider_kind,
             &c.base_url,
             key,
@@ -491,7 +511,8 @@ async fn shared(db: &mut SqliteConnection, account: &str) -> Result<Option<Conne
         JOIN companion_owner_settings s ON s.owner_account_id=owner.id
         JOIN companion_connections c ON c.account_id=owner.id
         WHERE friend.id=? AND friend.role='friend' AND g.enabled=1 AND owner.role='owner' AND owner.revoked_at IS NULL
-        AND s.friends_model_id IS NOT NULL AND (c.audience='friends' OR (c.managed=0 AND c.provider_kind IN ('local','messages_api','responses_api')))
+        AND s.friends_model_id IS NOT NULL AND c.provider_kind IN ('local','messages_api','responses_api','gemini_api')
+        AND (c.audience='friends' OR c.managed=0)
         ORDER BY c.audience='friends' DESC,owner.created_at,owner.id LIMIT 1")
         .bind(account).fetch_optional(&mut *db).await?;
     let Some((id, model, depth)) = row else {

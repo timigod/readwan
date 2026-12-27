@@ -1,5 +1,6 @@
 //! Server-side reading conversations. The caller supplies an authenticated account, never one
 //! from a request body. Provider errors and credentials stay inside this crate.
+mod client_host;
 mod connections;
 pub mod device_auth;
 pub mod prompt;
@@ -7,6 +8,7 @@ pub mod providers;
 pub mod rules;
 mod store;
 pub mod sync;
+mod wire;
 
 pub use connections::{Companion, Connect, ModelChoice, Presets};
 use serde::{Deserialize, Serialize};
@@ -56,8 +58,10 @@ macro_rules! choice {
 choice!(ProviderKind {
     DeviceOpenai,
     DeviceAnthropic,
+    DeviceGoogle,
     ResponsesApi,
     MessagesApi,
+    GeminiApi,
     Local
 });
 choice!(Depth {
@@ -69,7 +73,10 @@ choice!(Audience { Personal, Friends });
 
 impl ProviderKind {
     pub fn device(self) -> bool {
-        matches!(self, Self::DeviceOpenai | Self::DeviceAnthropic)
+        matches!(
+            self,
+            Self::DeviceOpenai | Self::DeviceAnthropic | Self::DeviceGoogle
+        )
     }
     fn messages(self) -> bool {
         matches!(self, Self::MessagesApi | Self::DeviceAnthropic)

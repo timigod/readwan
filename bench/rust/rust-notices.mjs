@@ -102,7 +102,9 @@ export function crates(target) {
         name: p.name,
         version: p.version,
         license: p.license ?? 'see text',
-        source: p.repository ?? `https://crates.io/crates/${p.name}/${p.version}`,
+        source: p.source.startsWith('git+')
+          ? p.source.slice(4).replace(/\?rev=[^#]+#/, '/tree/')
+          : p.repository ?? `https://crates.io/crates/${p.name}/${p.version}`,
         texts: texts.filter(({ text }) => text),
       };
     })
@@ -121,7 +123,7 @@ export function notices(list) {
   });
   const rule = '='.repeat(80);
   return [
-    `The Readwan server contains these ${list.length} Rust crates, unmodified from crates.io.`,
+    `The Readwan server contains these ${list.length} third-party Rust crates.`,
     'Each one names the licence texts that apply to it. The texts follow the list.\n',
     ...index,
     ...[...numbers].map(([text, number]) => `${rule}\nText ${number}\n${rule}\n\n${text}\n`),

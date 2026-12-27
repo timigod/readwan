@@ -4,7 +4,10 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use futures_util::StreamExt;
 use readwan_companion::{Companion, Presets, ProviderKind, Reader, device_auth::Endpoints};
 use serde_json::{Value, json};
@@ -21,6 +24,16 @@ struct Server {
     polls: AtomicUsize,
     rotations: AtomicUsize,
     browser_challenge: Mutex<String>,
+    origin: std::sync::OnceLock<String>,
+    refreshing: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+fn jwt(payload: Value) -> String {
+    format!(
+        "test.{}.fixture",
+        URL_SAFE_NO_PAD.encode(payload.to_string())
+    )
 }
 
 async fn mock() -> (Endpoints, Arc<Server>) {
@@ -38,52 +51,110 @@ async fn mock() -> (Endpoints, Arc<Server>) {
                 else {json!({"error":reply.as_str()})})
         }))
         .route("/oauth/token",post(|State(s):State<Arc<Server>>,body:String|async move{
-            let form:std::collections::HashMap<_,_>=url::form_urlencoded::parse(body.as_bytes()).collect();
-            if form["grant_type"]=="refresh_token" {
-                assert!(form["refresh_token"]=="fixture-rotation");
+            if let Ok(refresh)=serde_json::from_str::<Value>(&body) {
+                assert!(refresh["grant_type"]=="refresh_token" && refresh["refresh_token"]=="fixture-rotation");
                 s.rotations.fetch_add(1,Ordering::SeqCst);
                 Json(json!({"access_token":"fixture-new","refresh_token":"fixture-next","expires_in":3600}))
             }else{
+                let form:std::collections::HashMap<_,_>=url::form_urlencoded::parse(body.as_bytes()).collect();
                 assert!(form["code"]=="test-authorized" && form["code_verifier"]=="test-verifier");
-                Json(json!({"access_token":"fixture-old","refresh_token":"fixture-rotation","expires_in":1}))
+                let expires=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()+302;
+                Json(json!({"access_token":jwt(json!({"exp":expires})),"refresh_token":"fixture-rotation",
+                    "id_token":jwt(json!({"https://api.openai.com/auth":{"chatgpt_account_id":"test-account"}}))}))
             }
         }))
         .route("/pkce/token",post(|State(s):State<Arc<Server>>,Json(body):Json<Value>|async move{
+            if body["grant_type"]=="refresh_token" {
+                assert!(body["refresh_token"]=="fixture-refresh");
+                assert!(body["scope"].as_str().unwrap().contains("user:inference"));
+                s.rotations.fetch_add(1, Ordering::SeqCst);
+                s.refreshing.notify_one();
+                s.resume.notified().await;
+                return Json(json!({"access_token":"fixture-updated","refresh_token":"fixture-rotated","expires_in":3600,"scope":"user:inference user:profile"}));
+            }
             let code=body["code_verifier"].as_str().unwrap();
             assert!(URL_SAFE_NO_PAD.encode(Sha256::digest(code.as_bytes()))==*s.browser_challenge.lock().unwrap());
-            assert!(body["code"]=="test-return" && body["client_id"]=="test-client");
-            Json(json!({"access_token":"fixture-browser","refresh_token":"fixture-refresh","expires_in":3600}))
+            assert!(body["code"]=="test-return" && body["client_id"].is_string());
+            Json(json!({"access_token":"fixture-browser","refresh_token":"fixture-refresh","expires_in":301,"scope":"user:inference user:profile"}))
+        }))
+        .route("/profile",get(|headers:HeaderMap|async move {
+            assert!(headers["authorization"]=="Bearer fixture-browser" || headers["authorization"]=="Bearer fixture-updated");
+            Json(json!({"account":{"uuid":"test-account"},"organization":{"uuid":"test-org"}}))
+        }))
+        .route("/token",post(|State(s):State<Arc<Server>>,body:String|async move {
+            let form:std::collections::HashMap<_,_>=url::form_urlencoded::parse(body.as_bytes()).collect();
+            if form["grant_type"]=="refresh_token" {
+                assert!(form["refresh_token"]=="fixture-google-refresh");
+                s.rotations.fetch_add(1,Ordering::SeqCst);
+                Json(json!({"access_token":"fixture-google-new","refresh_token":"fixture-google-next","expires_in":3600}))
+            } else {
+                assert!(form["code"]=="test-google" && form["redirect_uri"]=="https://antigravity.google/oauth-callback");
+                assert!(URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes()))==*s.browser_challenge.lock().unwrap());
+                Json(json!({"access_token":"fixture-google","refresh_token":"fixture-google-refresh","expires_in":30}))
+            }
+        }))
+        .route("/v1internal:loadCodeAssist",post(|headers:HeaderMap|async move {
+            assert!(headers["authorization"]=="Bearer fixture-google");
+            Json(json!({"currentTier":{"id":"test"},"cloudaicompanionProject":"test-project"}))
+        }))
+        .route("/v1internal:fetchAvailableModels",post(|headers:HeaderMap,Json(input):Json<Value>|async move {
+            assert!(headers["authorization"]=="Bearer fixture-google-new" && input["project"]=="test-project");
+            Json(json!({"models":{"unrelated":{},"gemini-hidden":{"hidden":true},"gemini-3-flash":{"displayName":"Test model"}}}))
+        }))
+        .route("/v1internal:streamGenerateContent",post(|headers:HeaderMap,Json(body):Json<Value>|async move {
+            assert!(headers["authorization"]=="Bearer fixture-google-new" && !headers.contains_key("x-goog-api-key"));
+            assert_eq!(body["project"],"test-project");
+            assert_eq!(body["model"],"gemini-3-flash");
+            let request=&body["request"];
+            assert!(request["systemInstruction"].to_string().contains("Use only evidence"));
+            assert!(!request.to_string().contains("future-plot"));
+            assert_eq!(request["generationConfig"]["thinkingConfig"]["thinkingLevel"],"MEDIUM");
+            assert_eq!(request["contents"][0]["parts"][1]["inlineData"]["mimeType"],"image/png");
+            concat!("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"private\"},{\"text\":\"A clue\"}]}}]}}\n\n",
+                "data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}]}}\n\n")
         }))
         .route("/v1/models",get(|headers:HeaderMap|async move {
             assert!(headers.contains_key("authorization"));
             Json(json!({"models":[{"slug":"test-model","input_modalities":["image","text"],"supported_reasoning_levels":["short"]}]}))
         }))
         .route("/v1/responses",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
-            assert!(headers["authorization"]=="Bearer fixture-new");
+            assert!(headers["authorization"]=="Bearer fixture-new" && headers["chatgpt-account-id"]=="test-account");
+            assert_eq!(body["input"][0]["content"][1]["type"],"input_image");
+            assert!(!body.to_string().contains("future-plot"));
             assert_eq!(body["reasoning"]["effort"],"medium");
             assert_eq!(body["store"],false);
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"A clue\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"
         }))
         .route("/v1/messages",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
-            assert!(headers["authorization"]=="Bearer fixture-browser" && !headers.contains_key("x-api-key"));
+            assert!(headers["authorization"]=="Bearer fixture-updated" && !headers.contains_key("x-api-key"));
             assert_eq!(body["stream"],true);
+            assert!(headers["anthropic-beta"].to_str().unwrap().contains("oauth-"));
+            assert_eq!(body["messages"][0]["content"][1]["source"]["media_type"],"image/png");
+            assert!(body["metadata"]["user_id"].is_string());
+            assert!(body["system"].to_string().contains("Use only evidence"));
+            assert!(!body.to_string().contains("future-plot"));
+            assert_eq!(body["output_config"]["effort"],"medium");
             "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"A clue\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
         })).with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (
-        Endpoints {
-            device_origin: root.clone(),
-            responses_base: format!("{root}/v1"),
-            authorize_url: format!("{root}/authorize"),
-            token_url: format!("{root}/pkce/token"),
-            redirect_uri: format!("{root}/callback"),
-            messages_base: format!("{root}/v1"),
-            pkce_client_id: Some("test-client".into()),
-        },
-        state,
-    )
+    state.origin.set(root.clone()).unwrap();
+    (endpoints(root), state)
+}
+
+fn endpoints(root: String) -> Endpoints {
+    Endpoints {
+        device_origin: root.clone(),
+        responses_base: format!("{root}/v1"),
+        authorize_url: format!("{root}/authorize"),
+        token_url: format!("{root}/pkce/token"),
+        redirect_uri: format!("{root}/callback"),
+        messages_base: format!("{root}/v1"),
+        pkce_client_id: None,
+        profile_url: format!("{root}/profile"),
+        google_base: root,
+    }
 }
 
 async fn setup() -> (tempfile::TempDir, Arc<Companion>, Reader, Arc<Server>) {
@@ -125,9 +196,17 @@ async fn setup() -> (tempfile::TempDir, Arc<Companion>, Reader, Arc<Server>) {
 }
 
 async fn ask(service: &Arc<Companion>, reader: &Reader) -> Vec<Value> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let image = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(png.into_inner())
+    );
     let input = json!({"threadId":"id","editionId":"edition","editionHash":"hash","format":"epub","direction":"ltr",
-        "task":"explain","horizonFraction":0.2,"horizonLabel":"Chapter 1","focus":{"kind":"word","text":"riddle"},
-        "before":[],"history":[],"question":"What does it mean?"});
+        "task":"explain","horizonFraction":0.2,"horizonLabel":"Chapter 1","focus":{"kind":"word","text":"riddle","imageDataUrl":image},
+        "before":[],"later":["future-plot"],"history":[],"question":"What does it mean?"});
     service
         .clone()
         .ask(reader.clone(), serde_json::from_value(input).unwrap())
@@ -161,6 +240,11 @@ async fn account_bound_session_serialized_rotation_and_disconnect() {
         service.poll(&other, id, None).await.unwrap()["status"],
         "expired"
     );
+    assert_eq!(
+        service.poll(&reader, id, None).await.unwrap()["status"],
+        "pending"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let approved = service.poll(&reader, id, None).await.unwrap();
     assert_eq!(approved["status"], "approved");
     assert_eq!(approved["models"][0]["supportsVision"], true);
@@ -171,6 +255,7 @@ async fn account_bound_session_serialized_rotation_and_disconnect() {
     );
     service.sharing(&reader, Some("other"), true).await.unwrap();
     assert_eq!(service.status(&other).await.unwrap()["canAsk"], false);
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
     let (a, b) = tokio::join!(ask(&service, &reader), ask(&service, &reader));
     for stream in [a, b] {
         assert_eq!(stream.last().unwrap()["answer"], "A clue")
@@ -217,6 +302,7 @@ async fn pending_slow_down_expiry_and_denial_do_not_connect() {
             .await
             .unwrap();
         let id = start["sessionId"].as_str().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         assert_eq!(
             service.poll(&reader, id, None).await.unwrap()["status"],
             *expected
@@ -266,10 +352,153 @@ async fn browser_code_checks_state_and_proves_possession_before_messages() {
         .await
         .unwrap();
     assert_eq!(result["status"], "approved");
-    assert_eq!(
-        ask(&service, &reader).await.last().unwrap()["answer"],
-        "A clue"
-    );
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    // Closing the original answer must not lose a single-use refresh token.
+    let abandoned = {
+        let service = service.clone();
+        let reader = reader.clone();
+        tokio::spawn(async move { ask(&service, &reader).await })
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        mock.refreshing.notified(),
+    )
+    .await
+    .unwrap();
+    abandoned.abort();
+    assert!(abandoned.await.unwrap_err().is_cancelled());
+    mock.resume.notify_one();
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(ask(&service, &reader), ask(&service, &reader))
+    })
+    .await
+    .unwrap();
+    for events in [first, second] {
+        assert_eq!(events.last().unwrap()["answer"], "A clue");
+    }
+    assert_eq!(mock.rotations.load(Ordering::SeqCst), 1);
     service.disconnect(&reader).await.unwrap();
     assert_eq!(service.status(&reader).await.unwrap()["canAsk"], false);
+}
+
+#[tokio::test]
+async fn google_consent_is_bound_to_one_reader_and_revoked_with_the_account() {
+    let (dir, service, owner, mock) = setup().await;
+    let reader = Reader {
+        id: "other".into(),
+        owner: false,
+        epoch: 1,
+    };
+    let start = service
+        .start(&reader, ProviderKind::DeviceGoogle)
+        .await
+        .unwrap();
+    let id = start["sessionId"].as_str().unwrap();
+    let bad = "https://antigravity.google/oauth-callback?code=test-google&state=wrong";
+    assert!(service.poll(&reader, id, Some(bad)).await.is_err());
+    assert_eq!(
+        service.poll(&reader, id, None).await.unwrap()["status"],
+        "expired"
+    );
+    let start = service
+        .start(&reader, ProviderKind::DeviceGoogle)
+        .await
+        .unwrap();
+    let url = url::Url::parse(start["verificationUrl"].as_str().unwrap()).unwrap();
+    assert_eq!(url.host_str(), Some("accounts.google.com"));
+    let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(params["code_challenge_method"], "S256");
+    assert_eq!(params["access_type"], "offline");
+    *mock.browser_challenge.lock().unwrap() = params["code_challenge"].to_string();
+    let id = start["sessionId"].as_str().unwrap();
+    let code = format!(
+        "{}?code=test-google&state={}",
+        params["redirect_uri"], params["state"]
+    );
+    assert_eq!(
+        service.poll(&owner, id, Some(&code)).await.unwrap()["status"],
+        "expired"
+    );
+    assert_eq!(
+        service.poll(&reader, id, None).await.unwrap()["status"],
+        "pending"
+    );
+    let approved = service.poll(&reader, id, Some(&code)).await.unwrap();
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["models"].as_array().unwrap().len(), 1);
+    assert_eq!(approved["models"][0]["supportsVision"], true);
+    assert!(!approved.to_string().contains("fixture"));
+    assert_eq!(
+        service.poll(&reader, id, Some(&code)).await.unwrap()["status"],
+        "expired"
+    );
+    drop(service);
+    let service = Companion::open(
+        dir.path(),
+        Presets {
+            endpoints: endpoints(mock.origin.get().unwrap().clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let events = ask(&service, &reader).await;
+    assert_eq!(events.last().unwrap()["answer"], "A clue");
+    assert!(!json!(events).to_string().contains("private"));
+    assert_eq!(mock.rotations.load(Ordering::SeqCst), 1);
+    let db = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(dir.path().join("auth.db")))
+        .await
+        .unwrap();
+    let bytes: Vec<u8> = sqlx::query_scalar(
+        "SELECT secret_ciphertext_or_blob FROM companion_connections WHERE account_id='other'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("fixture"));
+    for kind in ["device_openai", "device_anthropic", "device_google"] {
+        assert!(
+            sqlx::query("UPDATE companion_connections SET provider_kind=?,audience='friends'")
+                .bind(kind)
+                .execute(&db)
+                .await
+                .is_err()
+        );
+        assert!(sqlx::query("INSERT INTO companion_connections SELECT 'invalid',account_id,'friends',?,base_url,secret_ciphertext_or_blob,NULL,NULL,model_id,thinking_depth,supports_vision,supports_thinking_depth,catalog_json,managed,updated_at FROM companion_connections").bind(kind).execute(&db).await.is_err());
+    }
+    let pending = service
+        .start(&reader, ProviderKind::DeviceGoogle)
+        .await
+        .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE accounts SET revoked_at=2 WHERE id='other'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM companion_connections")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+        0
+    );
+    tx.commit().await.unwrap();
+    assert!(service.status(&reader).await.is_err());
+    assert!(matches!(
+        service
+            .poll(
+                &reader,
+                pending["sessionId"].as_str().unwrap(),
+                Some("test-google")
+            )
+            .await,
+        Err(readwan_companion::Error::Forbidden)
+    ));
+    assert!(
+        service
+            .start(&reader, ProviderKind::DeviceGoogle)
+            .await
+            .is_err()
+    );
 }

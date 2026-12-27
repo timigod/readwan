@@ -11,6 +11,12 @@ async-stream = "0.3"
 base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+nanocode-backend-antigravity-client = { git = "https://github.com/nanocodexyz/nanocode", rev = "21614d633122c4df83903576c053e4290228d819" }
+nanocode-backend-claude-client = { git = "https://github.com/nanocodexyz/nanocode", rev = "21614d633122c4df83903576c053e4290228d819" }
+nanocode-backend-codex-client = { git = "https://github.com/nanocodexyz/nanocode", rev = "21614d633122c4df83903576c053e4290228d819" }
+nanocode-http = { git = "https://github.com/nanocodexyz/nanocode", rev = "21614d633122c4df83903576c053e4290228d819" }
+nanocode-platform = { git = "https://github.com/nanocodexyz/nanocode", rev = "21614d633122c4df83903576c053e4290228d819" }
+nanocode-sync = { git = "https://github.com/nanocodexyz/nanocode", rev = "21614d633122c4df83903576c053e4290228d819" }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "form"] }
 serde.workspace = true
@@ -18,7 +24,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive"] }
 thiserror.workspace = true
-tokio = { version = "1", features = ["net", "sync", "time"] }
+tokio = { version = "1", features = ["net", "sync", "time", "rt", "macros"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 

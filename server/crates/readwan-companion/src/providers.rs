@@ -1,6 +1,10 @@
 //! HTTP adapters share discovery, request limits and a cancellation-safe streaming decoder.
 use crate::{Depth, Error, ProviderKind as Kind, Result, prompt::Prompt, rules::ModelInfo};
+use crate::{device_auth::Access, wire::Turn};
 use futures_util::{StreamExt, stream::BoxStream};
+use nanocode_backend_antigravity_client as google;
+use nanocode_backend_claude_client as claude;
+use nanocode_backend_codex_client::responses::ServerEvent;
 use reqwest::{Client, RequestBuilder, Response, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +28,7 @@ pub(crate) struct HttpProvider {
     client: Client,
     kind: Kind,
     pub base: String,
+    access: Access,
     authorization: Option<reqwest::header::HeaderValue>,
 }
 
@@ -76,6 +81,17 @@ fn address_ok(ip: IpAddr, local: bool, operator: bool) -> bool {
     }
 }
 
+fn private(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    }
+}
+
 fn check_origin(url: &Url, local: bool, operator: bool) -> Result<()> {
     if !url.username().is_empty()
         || url.password().is_some()
@@ -85,9 +101,10 @@ fn check_origin(url: &Url, local: bool, operator: bool) -> Result<()> {
     {
         return Err(Error::Invalid);
     }
+    let allowed = |ip| address_ok(ip, local, operator) && (url.scheme() == "https" || private(ip));
     let permitted = match url.host().ok_or(Error::Invalid)? {
-        Host::Ipv4(ip) => address_ok(ip.into(), local, operator),
-        Host::Ipv6(ip) => address_ok(ip.into(), local, operator),
+        Host::Ipv4(ip) => allowed(ip.into()),
+        Host::Ipv6(ip) => allowed(ip.into()),
         Host::Domain(host) => !local || host == "localhost",
     };
     if !permitted {
@@ -103,7 +120,7 @@ pub(crate) fn configured_url(base: &str, kind: Kind) -> Result<Url> {
 }
 
 // Pin every permitted answer into this request's client. No second lookup, redirect or proxy.
-async fn guarded(url: &Url, local: bool, operator: bool) -> Result<Client> {
+async fn guarded(url: &Url, local: bool, operator: bool, private_only: bool) -> Result<Client> {
     check_origin(url, local, operator)?;
     let port = url.port_or_known_default().ok_or(Error::Invalid)?;
     let mut builder = client();
@@ -128,9 +145,9 @@ async fn guarded(url: &Url, local: bool, operator: bool) -> Result<Client> {
         }
     };
     if addresses.is_empty()
-        || !addresses
-            .iter()
-            .all(|addr| address_ok(addr.ip(), local, operator))
+        || !addresses.iter().all(|addr| {
+            address_ok(addr.ip(), local, operator) && (!private_only || private(addr.ip()))
+        })
     {
         return Err(Error::Invalid);
     }
@@ -168,7 +185,7 @@ pub(crate) fn model_info(id: &str, kind: Kind, info: &Value) -> ModelInfo {
         .unwrap_or_else(|| {
             has(&[
                 "vision", "llava", "-vl", "gemma3", "gpt-4o", "gpt-4.1", "gpt-5", "gpt-6",
-                "claude-",
+                "claude-", "gemini-",
             ])
         });
     let thinking = info["supportsThinkingDepth"]
@@ -179,10 +196,27 @@ pub(crate) fn model_info(id: &str, kind: Kind, info: &Value) -> ModelInfo {
                 .as_array()
                 .map(|v| !v.is_empty())
         })
-        .unwrap_or_else(|| !kind.messages() && has(&["gpt-5", "gpt-6", "o3", "o4"]));
+        .or_else(|| info["capabilities"]["thinking"]["supported"].as_bool())
+        .or_else(|| info["thinking"].as_bool())
+        .unwrap_or_else(|| match kind {
+            Kind::DeviceGoogle | Kind::GeminiApi => has(&["gemini-2.5", "gemini-3", "gemini-4"]),
+            Kind::DeviceAnthropic | Kind::MessagesApi => has(&[
+                "opus-4-6",
+                "opus-4-7",
+                "sonnet-4-6",
+                "opus-5",
+                "sonnet-5",
+                "fable-5",
+            ]),
+            _ => has(&["gpt-5", "gpt-6", "o3", "o4"]),
+        });
     ModelInfo {
         id: id.into(),
-        label: info["display_name"].as_str().unwrap_or(id).into(),
+        label: info["display_name"]
+            .as_str()
+            .or_else(|| info["displayName"].as_str())
+            .unwrap_or(id)
+            .into(),
         supports_vision: vision,
         supports_thinking_depth: thinking,
         tier_note: None,
@@ -191,13 +225,27 @@ pub(crate) fn model_info(id: &str, kind: Kind, info: &Value) -> ModelInfo {
 
 impl HttpProvider {
     pub async fn new(kind: Kind, base: &str, key: String, operator: bool) -> Result<Self> {
+        Self::with_access(kind, base, Access::Key(key), operator).await
+    }
+
+    pub async fn with_access(
+        kind: Kind,
+        base: &str,
+        access: Access,
+        operator: bool,
+    ) -> Result<Self> {
         let url = Url::parse(base).map_err(|_| Error::Invalid)?;
-        let client = guarded(&url, kind == Kind::Local, operator).await?;
+        let key = match &access {
+            Access::Chat { key, .. } | Access::Claude { key, .. } | Access::Key(key) => key,
+            Access::Google(credentials) => &credentials.access_token,
+        };
+        let private_only = url.scheme() == "http" || (kind == Kind::ResponsesApi && key.is_empty());
+        let client = guarded(&url, kind == Kind::Local, operator, private_only).await?;
         let authorization = if key.is_empty() {
             None
         } else {
-            let value = if kind == Kind::MessagesApi {
-                key
+            let value = if matches!(kind, Kind::MessagesApi | Kind::GeminiApi) {
+                key.clone()
             } else {
                 format!("Bearer {key}")
             };
@@ -206,23 +254,47 @@ impl HttpProvider {
             header.set_sensitive(true);
             Some(header)
         };
+        let mut base = url.as_str().trim_end_matches('/').to_owned();
+        let suffix = match kind {
+            Kind::ResponsesApi => Some("/responses"),
+            Kind::MessagesApi => Some("/messages"),
+            _ => None,
+        };
+        if let Some(suffix) = suffix
+            && url.path().trim_end_matches('/').ends_with(suffix)
+        {
+            base.truncate(base.len() - suffix.len());
+        }
+        if kind == Kind::GeminiApi && !url.path().trim_end_matches('/').ends_with("/v1beta") {
+            base.push_str("/v1beta");
+        }
         Ok(Self {
             client,
             kind,
-            base: url.as_str().trim_end_matches('/').to_owned(),
+            base,
             authorization,
+            access,
         })
     }
 
     fn authorized(&self, mut req: RequestBuilder) -> RequestBuilder {
         if self.kind.messages() {
-            req = req.header("anthropic-version", "2023-06-01")
+            req = req.header("anthropic-version", claude::ANTHROPIC_VERSION)
+        }
+        if let Access::Chat {
+            account, fedramp, ..
+        } = &self.access
+        {
+            req = req.header("chatgpt-account-id", account);
+            if *fedramp {
+                req = req.header("x-openai-fedramp", "true");
+            }
         }
         if let Some(value) = &self.authorization {
-            let header = if self.kind == Kind::MessagesApi {
-                "x-api-key"
-            } else {
-                "authorization"
+            let header = match self.kind {
+                Kind::MessagesApi => "x-api-key",
+                Kind::GeminiApi => "x-goog-api-key",
+                _ => "authorization",
             };
             req = req.header(header, value);
         }
@@ -230,10 +302,11 @@ impl HttpProvider {
     }
 
     async fn get(&self, path: &str) -> Result<Value> {
-        let response = self
-            .authorized(self.client.get(format!("{}{path}", self.base)))
-            .send()
-            .await?;
+        let mut req = self.authorized(self.client.get(format!("{}{path}", self.base)));
+        if matches!(self.access, Access::Claude { .. }) {
+            req = req.header("anthropic-beta", claude::subscription::CLAUDE_OAUTH_BETA);
+        }
+        let response = req.send().await?;
         read_json(response.error_for_status()?).await
     }
 
@@ -274,7 +347,35 @@ impl CompanionProvider for HttpProvider {
             _ if self.ollama() => "/tags",
             _ => "/models",
         };
-        let body = self.get(path).await?;
+        let body = if let Access::Google(credentials) = &self.access {
+            let mut data = json!({});
+            if !credentials.project.is_empty() {
+                data["project"] = json!(credentials.project);
+            }
+            let req = self
+                .client
+                .post(format!("{}/v1internal:fetchAvailableModels", self.base))
+                .header("user-agent", google::USER_AGENT_SUBSCRIPTION)
+                .json(&data);
+            read_json(self.authorized(req).send().await?.error_for_status()?).await?
+        } else {
+            self.get(path).await?
+        };
+        if self.kind == Kind::DeviceGoogle
+            && let Some(models) = body["models"].as_object()
+        {
+            return Ok(models
+                .iter()
+                .filter(|(id, m)| {
+                    id.starts_with("gemini-")
+                        && id.len() <= 256
+                        && m["hidden"] != true
+                        && m["disabled"] != true
+                })
+                .take(512)
+                .map(|(id, row)| model_info(id, self.kind, row))
+                .collect());
+        }
         let rows = body["data"]
             .as_array()
             .or_else(|| body["models"].as_array())
@@ -288,6 +389,21 @@ impl CompanionProvider for HttpProvider {
                 .or(row.as_str())
             else {
                 continue;
+            };
+            let id = if matches!(self.kind, Kind::GeminiApi | Kind::DeviceGoogle) {
+                if row["supportedGenerationMethods"]
+                    .as_array()
+                    .is_some_and(|methods| {
+                        !methods
+                            .iter()
+                            .any(|m| m == "generateContent" || m == "streamGenerateContent")
+                    })
+                {
+                    continue;
+                }
+                id.strip_prefix("models/").unwrap_or(id)
+            } else {
+                id
             };
             if id.is_empty()
                 || id.len() > 256
@@ -322,62 +438,59 @@ impl CompanionProvider for HttpProvider {
         depth: Depth,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas> {
-        let system = prompt.map_or("Reply with OK.", |p| p.system.as_str());
-        let text = prompt.map_or("Ready?", |p| p.text.as_str());
-        let image = prompt.and_then(|p| p.image.as_deref());
-        if image.is_some() && !model.supports_vision {
-            return Err(Error::Vision);
-        }
-        let effort = match depth {
-            Depth::Short => "low",
-            Depth::Medium => "medium",
-            Depth::Long => "high",
+        let turn = Turn::new(model, depth, prompt)?;
+        let post = |path: &str| self.authorized(self.client.post(format!("{}{path}", self.base)));
+        let request = match self.kind {
+            Kind::DeviceGoogle | Kind::GeminiApi => {
+                return turn.gemini(self.client.clone(), &self.base, &self.access);
+            }
+            Kind::Local if self.ollama() => post("/chat")
+                .header("accept", "application/x-ndjson")
+                .json(&turn.ollama()?),
+            Kind::MessagesApi | Kind::DeviceAnthropic => {
+                let path = if matches!(self.access, Access::Claude { .. }) {
+                    "/messages?beta=true"
+                } else {
+                    "/messages"
+                };
+                turn.messages(post(path), &self.access)?
+            }
+            _ => turn.responses(&self.client, &self.base, self.kind, &self.access)?,
         };
-        let (path, body) = if self.ollama() {
-            let mut user = json!({"role":"user","content":text});
-            if let Some(url) = image {
-                user["images"] = json!([url.split_once(',').ok_or(Error::Invalid)?.1])
-            }
-            (
-                "/chat",
-                json!({"model":model.id,"stream":true,"messages":[{"role":"system","content":system},user],
-                "options":{"num_predict":if prompt.is_some(){1024}else{5}}}),
-            )
-        } else if self.kind.messages() {
-            let mut content = vec![json!({"type":"text","text":text})];
-            if let Some(url) = image {
-                let (mime, data) = url.split_once(";base64,").ok_or(Error::Invalid)?;
-                content.push(json!({"type":"image","source":{"type":"base64","media_type":mime.trim_start_matches("data:"),"data":data}}));
-            }
-            let mut body = json!({"model":model.id,"stream":true,"system":system,"messages":[{"role":"user","content":content}],
-                "max_tokens":if prompt.is_some(){1024}else{5}});
-            if model.supports_thinking_depth && prompt.is_some() {
-                body["output_config"] = json!({"effort":effort})
-            }
-            ("/messages", body)
-        } else {
-            let mut content = vec![json!({"type":"input_text","text":text})];
-            if let Some(url) = image {
-                content.push(json!({"type":"input_image","image_url":url}))
-            }
-            let mut body = json!({"model":model.id,"stream":true,"store":false,"instructions":system,
-                "input":[{"role":"user","content":content}]});
-            if prompt.is_none() {
-                body["max_output_tokens"] = json!(5)
-            }
-            if model.supports_thinking_depth {
-                body["reasoning"] = json!({"effort":effort})
-            }
-            ("/responses", body)
-        };
-        let response = self
-            .authorized(self.client.post(format!("{}{path}", self.base)))
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?;
+        let response = request.send().await?.error_for_status()?;
         Ok(decode(response, self.ollama(), prompt.is_none()))
     }
+}
+
+fn decode_event(event: Value, ollama: bool, probe: bool) -> Result<(Option<String>, bool)> {
+    if ollama {
+        return Ok((
+            event["message"]["content"].as_str().map(str::to_owned),
+            event["done"] == true,
+        ));
+    }
+    let text = match event["type"].as_str() {
+        Some("response.output_text.delta") => {
+            match serde_json::from_value(event).map_err(|_| Error::Provider)? {
+                ServerEvent::OutputTextDelta { delta, .. } => Some(delta),
+                _ => return Err(Error::Provider),
+            }
+        }
+        Some("content_block_delta") if event["delta"]["type"].is_null() => {
+            event["delta"]["text"].as_str().map(str::to_owned)
+        }
+        Some("content_block_delta") => {
+            match serde_json::from_value(event["delta"].clone()).map_err(|_| Error::Provider)? {
+                claude::ContentDelta::TextDelta { text } => Some(text),
+                _ => None,
+            }
+        }
+        Some("response.completed" | "message_stop") => return Ok((None, true)),
+        Some("response.incomplete") if probe => return Ok((None, true)),
+        Some("error" | "response.failed" | "response.incomplete") => return Err(Error::Provider),
+        _ => None,
+    };
+    Ok((text, false))
 }
 
 // Chunk boundaries can split UTF-8, lines or an entire event. Require the provider's
@@ -401,20 +514,9 @@ fn decode(mut response: Response, ollama: bool, probe: bool) -> Deltas {
                 if data=="[DONE]" {done=true;break}
                 let event:Value=serde_json::from_str(data).map_err(|_|Error::Provider)?;
                 if !event["error"].is_null() || !event["response"]["error"].is_null() {Err(Error::Provider)?}
-                let delta=if ollama {
-                    done=event["done"]==true;
-                    event["message"]["content"].as_str()
-                } else {
-                    match event["type"].as_str() {
-                        Some("response.output_text.delta")=>event["delta"].as_str(),
-                        Some("content_block_delta") if event["delta"]["type"]=="text_delta" || event["delta"]["type"].is_null()=>event["delta"]["text"].as_str(),
-                        Some("response.completed"|"message_stop")=>{done=true;None}
-                        Some("response.incomplete") if probe=>{done=true;None}
-                        Some("error"|"response.failed"|"response.incomplete")=>Err(Error::Provider)?,
-                        _=>None
-                    }
-                };
-                if let Some(text)=delta && !text.is_empty() { yield text.to_owned() }
+                let (text,terminal) = decode_event(event,ollama,probe)?;
+                if let Some(text)=text.filter(|s|!s.is_empty()) {yield text;}
+                done=terminal;
                 if done {break}
             }
             if done {break}
@@ -502,7 +604,7 @@ mod tests {
                 assert!(headers["authorization"]=="Bearer fixture");
                 assert_eq!(body["store"],false);
                 assert_eq!(body["stream"],true);
-                if body["max_output_tokens"]!=5 {
+                if body["max_output_tokens"].is_null() {
                     assert_eq!(body["input"][0]["content"][1]["image_url"],"data:image/png;base64,AA==");
                     assert_eq!(body["reasoning"]["effort"],"high");
                 }
@@ -591,6 +693,73 @@ mod cancellation {
     impl Drop for Closed {
         fn drop(&mut self) {
             self.0.notify_one()
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_discovery_cancellation_and_interrupted_answers() {
+        use axum::{Json, http::HeaderMap, routing::get};
+        crate::client_host::initialize().unwrap();
+        let closed = Arc::new(Notify::new());
+        let signal = closed.clone();
+        const FIRST: &str =
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\"}]}}]}\n\n";
+        let router = Router::new()
+            .route("/v1beta/models",get(|headers:HeaderMap|async move {
+                assert!(headers["x-goog-api-key"]=="fixture" && !headers.contains_key("authorization"));
+                Json(json!({"models":[
+                    {"name":"models/embedding","supportedGenerationMethods":["embedContent"]},
+                    {"name":"models/gemini-3-flash","displayName":"Flash","supportedGenerationMethods":["generateContent"]}
+                ]}))
+            }))
+            .route("/v1beta/models/gemini-3-flash:streamGenerateContent",post(move |headers:HeaderMap|async move {
+                assert!(headers["x-goog-api-key"]=="fixture" && !headers.contains_key("authorization"));
+                let guard=Closed(signal);
+                Body::from_stream(async_stream::stream!{
+                    let _guard=guard;
+                    yield Ok::<_, Infallible>(Bytes::from_static(FIRST.as_bytes()));
+                    std::future::pending::<()>().await;
+                })
+            }))
+            .route("/v1beta/models/truncated:streamGenerateContent",post(||async { FIRST }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut http = HttpProvider::new(Kind::GeminiApi, &origin, "fixture".into(), true)
+            .await
+            .unwrap();
+        let models = http.discover().await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gemini-3-flash");
+        assert_eq!(models[0].label, "Flash");
+        assert!(models[0].supports_vision && models[0].supports_thinking_depth);
+        let mut response = http.stream(&models[0], Depth::Medium, None).await.unwrap();
+        let timeout = Duration::from_secs(5);
+        assert_eq!(
+            tokio::time::timeout(timeout, response.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            "first"
+        );
+        drop(response);
+        tokio::time::timeout(timeout, closed.notified())
+            .await
+            .unwrap();
+        let truncated = model_info("truncated", Kind::GeminiApi, &Value::Null);
+        assert!(http.check(&truncated, Depth::Short).await.is_err());
+        for id in [
+            "../token",
+            "bad?key=redirect",
+            "model:otherMethod",
+            "%2e%2e",
+        ] {
+            let invalid = model_info(id, Kind::GeminiApi, &Value::Null);
+            assert!(matches!(
+                http.stream(&invalid, Depth::Short, None).await,
+                Err(Error::Invalid)
+            ));
         }
     }
 

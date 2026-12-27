@@ -5,10 +5,6 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Accounts, passkeys, device limits, revocation and Web Push for Readwan."
 
-# Standalone until the root workspace lists this crate. Delete this table (and this crate's
-# Cargo.lock) at that point.
-[workspace]
-
 [dependencies]
 argon2 = "0.6"
 axum = "0.8"

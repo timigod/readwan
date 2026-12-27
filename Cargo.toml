@@ -4,6 +4,7 @@ members = [
   "server/crates/readwan-core",
   "server/crates/readwan-archive",
   "server/crates/readwan-panel-cv",
+  "server/crates/readwan-auth",
   "server/crates/readwan-bench",
 ]
 

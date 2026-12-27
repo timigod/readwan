@@ -66,7 +66,7 @@ For the app: ask for short answers, and send the passage and the book with every
 
 **Notes.** One line takes both. Ask sends it, Note keeps it. A note works offline and with nothing connected.
 
-**Keeping.** Closing the slip without writing anything leaves the page as it was. Otherwise the highlight, the notes and the conversation are one thing: one colour, one brace, one Remove.
+**Keeping.** Closing the slip without writing anything leaves the page as it was. Otherwise the highlight, the notes and the conversation are one thing: one colour, one brace, one Remove. The colours and Remove sit above the writing line, outside the part that scrolls, so they are always whole. While you write, Note and Ask take their place.
 
 ## Spoilers
 

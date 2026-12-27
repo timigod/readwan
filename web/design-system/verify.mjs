@@ -414,6 +414,19 @@ async function companion(browser, engine) {
       expect(await page.locator('mark').count() === 0 && await page.locator('.brace.kept').count() === 0, 'Remove left something behind')
       await page.close()
     },
+    async () => { // The colours and Remove are whole at every size, however long the conversation is.
+      for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768], [1280, 820]]) for (const id of ['thread', 'reopen', 'offline', 'aside', 'panel-ask', 'so-far', 'spoilers']) {
+        const page = await open(id)
+        await page.setViewportSize({ width, height })
+        await page.waitForTimeout(50)
+        const whole = await page.evaluate(() => [...document.querySelectorAll('.keep button')].every(button => {
+          const r = button.getBoundingClientRect(), x = r.left + r.width / 2
+          return [r.top + 2, r.bottom - 2].every(y => button.contains(document.elementFromPoint(x, y)))
+        }) && document.querySelectorAll('.keep button').length > 0)
+        expect(whole, `the colours and Remove are cut off or missing: ${id} at ${width}x${height}`)
+        await page.close()
+      }
+    },
     async () => { // Changing your mind leaves the page clean.
       const page = await open('passage')
       await page.click('[data-do="ask"]')

@@ -198,9 +198,8 @@ function drawSlip(scroll = false) {
   const line = offlineNow || !connected ? 'Write a note' : `Ask about ${entry.kind === 'book' ? 'the book' : `this ${entry.kind}`}, or write a note`
   slip.setAttribute('aria-label', entry.quote ?? (entry.kind === 'book' ? file.title : `Panel on page ${entry.page}`))
   const keep = written(entry) && !entry.turns.some(turn => turn.waiting)
-  slip.innerHTML = `${slipHead(entry)}<div class="talk">${entry.turns.map(turnHtml).join('')}${suggestions(entry)}
-      ${keep ? `<div class="keep">${!entry.quote ? '' : INKS.map(ink => `<button class="ink" data-entry-ink="${ink}" aria-label="Highlight in ${ink}" aria-pressed="${entry.hl === ink}"><i style="background:var(--hl-${ink})"></i></button>`).join('')}<button class="text-button" data-do="discard">Remove</button></div>` : ''}</div>
-    <form class="write">${offlineNow ? `<p class="away-line">${icon('offline')}You can ask again when you are back online.</p>` : connected ? '' : `<p class="away-line">Asking needs a connection. <a href="${address('connect')}">Connect</a></p>`}
+  slip.innerHTML = `${slipHead(entry)}<div class="talk">${entry.turns.map(turnHtml).join('')}${suggestions(entry)}</div>
+    <form class="write">${keep ? `<div class="keep">${!entry.quote ? '' : INKS.map(ink => `<button type="button" class="ink" data-entry-ink="${ink}" aria-label="Highlight in ${ink}" aria-pressed="${entry.hl === ink}"><i style="background:var(--hl-${ink})"></i></button>`).join('')}<button type="button" class="text-button" data-do="discard">Remove</button></div>` : ''}${offlineNow ? `<p class="away-line">${icon('offline')}You can ask again when you are back online.</p>` : connected ? '' : `<p class="away-line">Asking needs a connection. <a href="${address('connect')}">Connect</a></p>`}
       <label class="sr" for="line">${line}</label><textarea id="line" rows="1" placeholder="${line}" enterkeyhint="${offlineNow || !connected ? 'done' : 'send'}">${escape_(draft)}</textarea>
       <div class="send" ${draft ? '' : 'hidden'}><button type="button" class="button line small" data-do="jot">Note</button>${offlineNow || !connected ? '' : '<button class="button small">Ask</button>'}</div></form>`
   const talk = $('.talk', slip)

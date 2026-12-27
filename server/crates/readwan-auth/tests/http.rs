@@ -253,6 +253,8 @@ async fn a_friend_goes_from_invite_to_library_over_http() {
         assert!(full.contains(part), "{full}");
     }
     let ada = joined.cookie();
+    let account = fetch(&web, "GET", "/api/account", &[("cookie", &ada)]).await;
+    assert_eq!(account.json()["auth_epoch"], 1);
     let library = fetch(&web, "GET", "/api/library", &[("cookie", &ada)]).await;
     assert_eq!(library.status, StatusCode::OK);
     assert_eq!(

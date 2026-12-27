@@ -8,6 +8,7 @@ import { EPUB } from '../../../../packages/foliate-fork/epub.js';
 import { FootnoteHandler } from '../../../../packages/foliate-fork/footnotes.js';
 import { PUBLICATION_CSP } from '../../../../packages/foliate-fork/sanitize.js';
 import {
+  EDGE_GUTTER_PX,
   resolveGesture,
   type GestureInput,
   type InteractionContext,
@@ -18,7 +19,6 @@ import type { OpenEpub, RendererCommand, Target, ThemeSettings, TocEntry } from 
 import { connectToApp, painted } from './renderer-port.ts';
 import { getBookStyles, PALETTES } from './theme.ts';
 
-const EDGE_GUTTER = 20;
 const TAP_SLOP = 10;
 const TAP_MS = 500;
 
@@ -36,6 +36,8 @@ interface OpenBook {
 let current: OpenBook | null = null;
 let theme: ThemeSettings;
 let noteView: any = null;
+/** The app shows something beside the text, such as the menu of a highlight. */
+let popoverOpen = false;
 
 const send = connectToApp((command, ports) => {
   handle(command, ports).catch((error) => {
@@ -59,6 +61,12 @@ async function handle(command: RendererCommand, ports: readonly MessagePort[]): 
       return;
     case 'remove-highlight':
       current?.highlights.delete(command.id);
+      return;
+    case 'popover':
+      popoverOpen = command.open;
+      return;
+    case 'close-illustration':
+      document.querySelector<HTMLDialogElement>('dialog[open]')?.close();
       return;
     case 'show':
       await painted();
@@ -95,7 +103,7 @@ async function open(command: OpenEpub, port: MessagePort): Promise<void> {
     stage.append(view);
     await view.open(book);
     view.renderer.setAttribute('margin', '40px');
-    view.renderer.setAttribute('edge-gutter', String(EDGE_GUTTER));
+    view.renderer.setAttribute('edge-gutter', String(EDGE_GUTTER_PX));
     applyTheme(command.theme);
     listen(current);
 
@@ -124,6 +132,7 @@ function close(): void {
   if (!current) return;
   const { view, book, archive } = current;
   current = null;
+  popoverOpen = false;
   view.close();
   view.remove();
   book.destroy();
@@ -167,8 +176,15 @@ function listen(opened: OpenBook): void {
     highlights.drawSection(book.sections[detail.index].id);
   });
   view.addEventListener('relocate', ({ detail }: CustomEvent) => {
-    const fraction = Number.isFinite(detail.fraction) ? Math.min(1, Math.max(0, detail.fraction)) : 0;
-    send({ type: 'moved', position: detail.cfi, fraction, atEnd: fraction >= 1 });
+    // The place is where the page starts, so a book opens at 0. Only its last page is the end.
+    // The sums behind these can fall just short of 1.
+    const atEnd = detail.fraction > 1 - 1e-9;
+    const fraction = atEnd ? 1 : Number.isFinite(detail.start) ? Math.min(1, Math.max(0, detail.start)) : 0;
+    send({
+      type: 'moved', position: detail.cfi, fraction, atEnd,
+      ...pageOf(opened, detail),
+      ...(detail.reason && detail.reason !== 'anchor' ? { turned: true as const } : {}),
+    });
   });
   view.addEventListener('show-annotation', ({ detail }: CustomEvent) => {
     send({ type: 'highlight-tapped', id: detail.value });
@@ -199,6 +215,17 @@ function listen(opened: OpenBook): void {
     showNote((event as CustomEvent).detail.view);
   });
 
+}
+
+/**
+ * A number that only grows from the first page to the last. Pages inside a chapter start again
+ * with each chapter, and the chapters ahead have not been laid out, so those cannot be added up.
+ */
+function pageOf({ book, view }: OpenBook, detail: any): { page?: number } {
+  const page = book.pageList?.length
+    ? Number(detail.pageItem?.label)
+    : (view.isFixedLayout ? detail.section?.current : detail.location?.current) + 1;
+  return page > 0 ? { page } : {};
 }
 
 async function followLink(href: string): Promise<void> {
@@ -271,17 +298,19 @@ function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
   doc.addEventListener('pointerup', (event) => {
     const start = down;
     down = null;
-    if (!start || start.selecting || event.timeStamp - start.t > TAP_MS) return;
+    if (!start || event.timeStamp - start.t > TAP_MS) return;
     if (Math.hypot(event.screenX - start.x, event.screenY - start.y) > TAP_SLOP) return;
     const overlayer = findContents(opened.view.renderer.getContents(), index)?.overlayer;
     // links and highlights are handled by the `click` that follows
     if (overlayer?.hitTest({ x: event.clientX, y: event.clientY }).length) return;
+    if (popoverOpen) return send({ type: 'dismiss' });
+    if (start.selecting) return;
     const x = toScreenX(event);
     const zone: TapZone = x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center';
     perform(doc, {
       kind: 'tap',
       zone,
-      inInertEdgeGutter: x < EDGE_GUTTER || x > innerWidth - EDGE_GUTTER,
+      inInertEdgeGutter: x < EDGE_GUTTER_PX || x > innerWidth - EDGE_GUTTER_PX,
       hitLink: (event.target as Element).closest?.('a[href]') != null,
     });
   });
@@ -342,6 +371,10 @@ scrim.addEventListener('pointerup', (event) => {
   if (event.target !== scrim || !current) return;
   const [contents] = current.view.renderer.getContents();
   perform(contents.doc, { kind: 'tap', zone: 'center' });
+});
+// The margins around the text are outside the chapter's own document. A tap there closes a menu too.
+document.addEventListener('pointerup', (event) => {
+  if (popoverOpen && event.isPrimary && event.button === 0) send({ type: 'dismiss' });
 });
 addEventListener('keydown', (event) => {
   const doc = current?.view.renderer?.getContents()[0]?.doc;

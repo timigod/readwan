@@ -1,7 +1,7 @@
 import { resolveUiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
 import { inferFormatFromPath } from '../../../packages/core/bake-contract.ts';
 import { get, put, saveFile, store, type Snapshot, type Book } from './storage';
-import { locked, request } from './network';
+import { GONE, Unavailable, locked, request } from './network';
 import { $, action, notice, edge, icon, label } from './ui';
 import { geometry } from './visual';
 import { pageIndex, isStrip } from './rules';
@@ -40,7 +40,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       ? `Page ${pageIndex(b.progress?.resumeLocator, b.pageCount) + 1} of ${b.pageCount}`
       : `${Math.round(at(b) * 100)}% read`;
   const cover = (b: Book) =>
-    `<span class="cover">${b.cover ? `<img src="${b.cover}" alt="">` : `<span class="cloth"><span>${label(b.title)}</span></span>`}</span>`;
+    `<span class="cover" data-format="${b.format}">${b.cover ? `<img src="${b.cover}" alt="">` : `<span class="cloth"><span>${label(b.title)}</span></span>`}</span>`;
   const link = (b: Book) =>
     away(b) ? 'aria-disabled="true"' : `href="#read" data-book="${books.indexOf(b)}"`;
   function fill() {
@@ -165,18 +165,37 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         while (queue.length && token === generation && !locked) await loadCover(queue.shift()!, token);
       })();
   }
+  // One history entry stands for the open book, so the browser's Back returns to the shelf.
+  const reading = () => history.state?.readwanView === 'reader';
+  let arrived: (() => void) | undefined;
+  async function back() {
+    if (!reading()) return show();
+    const shown = new Promise<void>((resolve) => (arrived = resolve));
+    history.back();
+    await shown;
+  }
+  addEventListener('popstate', () => {
+    const done = arrived;
+    arrived = undefined;
+    const book = reading() && books.find((b) => b.editionId === history.state.editionId);
+    if (locked || (!book && document.body.classList.contains('shell'))) done?.();
+    else void (book ? open(book) : show()).finally(done);
+  });
   async function open(b: Book) {
+    const entry = { readwanView: 'reader', editionId: b.editionId };
+    if (reading()) history.replaceState(entry, '');
+    else history.pushState(entry, '');
     const token = ++generation;
     await leave();
     if (locked || token !== generation) return;
     try {
-      const active = await reader(b, ui, () => show(), demo ? originals : [], open);
+      const active = await reader(b, ui, back, demo ? originals : [], open);
       if (locked || token !== generation) await active();
       else dispose = active;
-    } catch {
+    } catch (e) {
       if (locked || token !== generation) return;
-      await show();
-      notice('This file could not be opened.');
+      await back();
+      notice(e instanceof Unavailable ? GONE : 'This file could not be opened.');
     }
   }
   async function add(files: FileList) {
@@ -233,4 +252,6 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     void leave();
   });
   await show();
+  // Reloading a page with a book open starts on the shelf, so step off the book's entry.
+  if (reading()) history.back();
 }

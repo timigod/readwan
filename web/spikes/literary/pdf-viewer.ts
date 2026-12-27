@@ -108,7 +108,11 @@ export class PdfViewer {
   #running = 0;
   #tasks = new Map<RenderTask, { page: PageSlot; scale: number }>();
   #cancelled = 0;
-  #resizeObserver = new ResizeObserver(() => this.#layout());
+  #size = '';
+  // it always reports once at the start, when there is nothing to lay out again
+  #resizeObserver = new ResizeObserver(() => {
+    if (this.#sizeOfScroller !== this.#size) this.#layout();
+  });
   #onScroll = () => {
     this.#update();
     this.#reportPosition();
@@ -192,8 +196,13 @@ export class PdfViewer {
     return Math.min(devicePixelRatio || 1, 3);
   }
 
+  get #sizeOfScroller(): string {
+    return `${this.#scroller.clientWidth}x${this.#scroller.clientHeight}`;
+  }
+
   #layout(): void {
     if (this.#destroyed || this.#pages.length === 0) return;
+    this.#size = this.#sizeOfScroller;
     // before the first layout every page sits at 0, so there is no place to keep yet
     const anchor = this.#isLaidOut ? this.getPosition() : { page: 1, offset: 0 };
     this.#isLaidOut = true;
@@ -263,7 +272,8 @@ export class PdfViewer {
   getPosition(): { page: number; offset: number } {
     const { scrollTop } = this.#scroller;
     const page = this.#pages.findLast((p) => p.top <= scrollTop + 1) ?? this.#pages[0]!;
-    const height = page.element.offsetHeight || 1;
+    // not `offsetHeight`: rounding it would move the page a little on every layout
+    const height = parseFloat(page.element.style.height) || 1;
     return { page: page.number, offset: Math.min(1, Math.max(0, (scrollTop - page.top) / height)) };
   }
 

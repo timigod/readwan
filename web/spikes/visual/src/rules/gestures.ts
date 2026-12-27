@@ -1,6 +1,5 @@
-import type { TapZone } from '../../../../../packages/core/interaction-contract.ts';
+import { EDGE_GUTTER_PX, type TapZone } from '../../../../../packages/core/interaction-contract.ts';
 
-export const EDGE_GUTTER_PX = 20;
 export const TAP_SLOP_PX = 10;
 export const TAP_MAX_MS = 400;
 export const DOUBLE_TAP_MS = 250;

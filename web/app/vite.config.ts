@@ -3,113 +3,132 @@ import { resolve } from 'node:path';
 
 // The spike uses a fixed fixture directory. Keep its engine, decode workers and
 // memory policy intact, substituting publication URLs at the build boundary.
-function readers(): Plugin {
+// Every substitution must land: one that silently stops matching would ship a reader
+// without its chapter policy, or one that loads fixtures.
+function swap(file: string, code: string, pairs: [from: string, to: string][]) {
+  for (const [from, to] of pairs) {
+    if (!code.includes(from)) throw new Error(`${file} changed. Update vite.config.ts: ${from}`);
+    code = code.replace(from, () => to);
+  }
+  return code;
+}
+const from = (name: string, file: string) =>
+  `import {${name}} from ${JSON.stringify(resolve(import.meta.dirname, 'src', file))};\n`;
+
+const edits: Record<string, (code: string, file: string) => string> = {
+  '/visual/src/engine/strip.ts': (code, file) =>
+    swap(file, code, [
+      // Reuse the strip's pre-paint scroll sample. Measuring its column after
+      // mounting canvases would force Safari to lay out newly decoded slices.
+      [
+        'this.#options.onProgress(this.#anchor, (pages[this.#anchor.index] as FixturePage).chapter);',
+        `const travel = Math.max(1, Math.round(boundaries.at(-1) / dpr) - Math.round(this.#viewportPx / dpr));
+           this.#options.onProgress(this.#anchor, pages[this.#anchor.index].chapter, Math.min(1, Math.max(0, top / travel)));`,
+      ],
+      ['`/fixtures/${page.file}`', 'page.file'],
+    ]),
+  '/visual/src/engine/paged.ts': (code, file) =>
+    swap(file, code, [
+      ['`/fixtures/${page.file}`', 'page.file'],
+      [
+        'if (e.repeat)',
+        'if (e.repeat || e.defaultPrevented || (e.target instanceof Element && e.target.closest("input,button,textarea,select")))',
+      ],
+    ]),
+  // WebKit rejects even the fork's synthetic probe event in a scriptless
+  // frame. Use its documented WebKit listener mode with the publication CSP.
+  // Chromium has the same user agent prefix, and headless has no `window.chrome`.
+  '/foliate-fork/sandbox.js': (code, file) =>
+    swap(file, code, [
+      [
+        'const probe = async () => {',
+        `const probe = async () => {
+      if (/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent)) return 'allow-same-origin allow-scripts'
+    `,
+      ],
+    ]),
+  '/visual/src/engine/resident-set.ts': (code, file) =>
+    from('archiveFor', 'visual.ts') +
+    swap(file, code, [['.postMessage(request)', '.postMessage({...request,archive:archiveFor(url)})']]),
+  '/visual/src/worker/decode.worker.ts': (code, file) =>
+    from('pageResponse', 'archive.ts') +
+    swap(file, code, [
+      ['fetch(data.url)', 'pageResponse(data)'],
+      [
+        'if (!response.ok)',
+        `if ([401,403,404].includes(response.status)) new BroadcastChannel('readwan-access').postMessage(response.status);
+      if (!response.ok)`,
+      ],
+    ]),
+  '/literary/src/archive.worker.ts': (code, file) =>
+    swap(file, code, [
+      ['const file = await getObject({ account, namespace }, publication);', 'const file = publication.file;'],
+    ]),
+  '/foliate-fork/paginator.js': (code, file) =>
+    from('chapterURL', 'chapter.ts') +
+    swap(file, code, [
+      // Do not synchronously resize a frame during its own resize delivery.
+      [
+        'new ResizeObserver(() => this.expand())',
+        'new ResizeObserver(() => requestAnimationFrame(() => this.expand()))',
+      ],
+      [
+        'new ResizeObserver(() => this.render())',
+        'new ResizeObserver(() => requestAnimationFrame(() => this.render()))',
+      ],
+      [
+        'this.#observer.observe(chapter.container)',
+        'requestAnimationFrame(() => { if (!chapter.destroyed) this.#observer.observe(chapter.container) })',
+      ],
+      [
+        'async load(src, afterLoad, beforeRender) {',
+        'async load(src, afterLoad, beforeRender) { src = await chapterURL(src);',
+      ],
+    ]),
+  '/foliate-fork/fixed-layout.js': (code, file) =>
+    from('chapterURL', 'chapter.ts') +
+    swap(file, code, [
+      [
+        'new ResizeObserver(() => this.#render())',
+        'new ResizeObserver(() => requestAnimationFrame(() => this.#render()))',
+      ],
+      [
+        'const src = srcOptionIsString ? srcOption : srcOption?.src',
+        'const src = await chapterURL(srcOptionIsString ? srcOption : srcOption?.src)',
+      ],
+    ]),
+  '/literary/src/epub-renderer.ts': (code, file) =>
+    from('observeChapter', 'illustration.ts') +
+    swap(file, code, [
+      ["from './theme.ts'", 'from ' + JSON.stringify(resolve(import.meta.dirname, 'src/book-theme.ts'))],
+      [
+        'listenToChapter(detail.doc, detail.index, opened);',
+        "listenToChapter(detail.doc, detail.index, opened); observeChapter(detail.doc, (open) => send({ type: 'illustration', open }));",
+      ],
+    ]),
+};
+
+// Shared with the workers, which are bundled while the pages that start them are.
+const missed = new Set(Object.keys(edits));
+function readers(main = false): Plugin {
   return {
     name: 'publication-sources',
     enforce: 'pre',
     transform(code, id) {
-      // Reuse the strip's pre-paint scroll sample. Measuring its column after
-      // mounting canvases would force Safari to lay out newly decoded slices.
-      if (id.endsWith('/visual/src/engine/strip.ts')) {
-        const progress =
-          'this.#options.onProgress(this.#anchor, (pages[this.#anchor.index] as FixturePage).chapter);';
-        if (!code.includes(progress)) throw new Error('Strip progress callback changed');
-        code = code.replace(
-          progress,
-          `const travel = Math.max(1, Math.round(boundaries.at(-1) / dpr) - Math.round(this.#viewportPx / dpr));
-           this.#options.onProgress(this.#anchor, pages[this.#anchor.index].chapter, Math.min(1, Math.max(0, top / travel)));`,
-        );
-      }
-      if (/visual\/src\/engine\/(paged|strip)\.ts$/.test(id))
-        return code
-          .replace('`/fixtures/${page.file}`', 'page.file')
-          .replace(
-            'if (e.repeat)',
-            'if (e.repeat || e.defaultPrevented || (e.target instanceof Element && e.target.closest("input,button,textarea,select")))',
-          );
-      // WebKit rejects even the fork's synthetic probe event in a scriptless
-      // frame. Use its documented WebKit listener mode with the publication CSP.
-      if (id.endsWith('/foliate-fork/sandbox.js'))
-        return code.replace(
-          'const probe = async () => {',
-          `const probe = async () => {
-      if ('WebKitCSSMatrix' in window && !('chrome' in window) && /AppleWebKit/.test(navigator.userAgent)) return 'allow-same-origin allow-scripts'
-    `,
-        );
-      if (id.endsWith('/visual/src/engine/resident-set.ts'))
-        return (
-          'import {archiveFor} from ' +
-          JSON.stringify(resolve('src/visual.ts')) +
-          ';\n' +
-          code.replace('.postMessage(request)', '.postMessage({...request,archive:archiveFor(url)})')
-        );
-      if (id.endsWith('/visual/src/worker/decode.worker.ts'))
-        return (
-          'import {pageResponse} from ' +
-          JSON.stringify(resolve('src/archive.ts')) +
-          ';\n' +
-          code.replace('fetch(data.url)', 'pageResponse(data)').replace(
-            'if (!response.ok)',
-            `if ([401,403,404].includes(response.status)) new BroadcastChannel('readwan-access').postMessage(response.status);
-      if (!response.ok)`,
-          )
-        );
-      if (id.endsWith('/literary/src/archive.worker.ts'))
-        return code.replace(
-          'const file = await getObject({ account, namespace }, publication);',
-          'const file = publication.file;',
-        );
-      if (id.endsWith('/foliate-fork/paginator.js') || id.endsWith('/foliate-fork/fixed-layout.js')) {
-        return (
-          'import {chapterURL} from ' +
-          JSON.stringify(resolve('src/chapter.ts')) +
-          ';\n' +
-          code
-            // Do not synchronously resize a frame during its own resize delivery.
-            .replace(
-              'new ResizeObserver(() => this.expand())',
-              'new ResizeObserver(() => requestAnimationFrame(() => this.expand()))',
-            )
-            .replace(
-              'new ResizeObserver(() => this.render())',
-              'new ResizeObserver(() => requestAnimationFrame(() => this.render()))',
-            )
-            .replace(
-              'this.#observer.observe(chapter.container)',
-              'requestAnimationFrame(() => { if (!chapter.destroyed) this.#observer.observe(chapter.container) })',
-            )
-            .replace(
-              'async load(src, afterLoad, beforeRender) {',
-              'async load(src, afterLoad, beforeRender) { src = await chapterURL(src);',
-            )
-            .replace(
-              'const src = srcOptionIsString ? srcOption : srcOption?.src',
-              'const src = await chapterURL(srcOptionIsString ? srcOption : srcOption?.src)',
-            )
-        );
-      }
-      if (id.endsWith('/literary/src/epub-renderer.ts'))
-        return code
-          .replace("from './theme.ts'", 'from ' + JSON.stringify(resolve('src/book-theme.ts')))
-          .replace(
-            'listenToChapter(detail.doc, detail.index, opened);',
-            'listenToChapter(detail.doc, detail.index, opened); observeChapter(detail.doc);',
-          )
-          .replace(
-            "send({ type: 'moved', position: detail.cfi",
-            "document.documentElement.dataset.page = String(detail.pageItem?.label ?? (view.renderer.page + 1)); send({ type: 'moved', position: detail.cfi",
-          )
-          .replace(
-            "import '../../../../packages/foliate-fork/fixed-layout.js';",
-            `import {observeChapter} from ${JSON.stringify(resolve('src/illustration.ts'))}; import '../../../../packages/foliate-fork/fixed-layout.js';`,
-          );
+      const file = Object.keys(edits).find((name) => id.endsWith(name));
+      if (!file) return;
+      missed.delete(file);
+      return edits[file](code, file);
+    },
+    generateBundle() {
+      if (main && missed.size) throw new Error(`Never built: ${[...missed].join(', ')}. Update vite.config.ts`);
     },
   };
 }
 export default defineConfig({
   base: '/',
   resolve: { dedupe: ['@zip.js/zip.js', 'pdfjs-dist', '@noble/hashes'] },
-  plugins: [readers()],
+  plugins: [readers(true)],
   worker: { format: 'es', plugins: () => [readers()] },
   build: {
     target: 'es2023',

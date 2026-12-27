@@ -1,0 +1,33 @@
+// Every browser suite. The parts share nothing but the built server, so they run side by side.
+import { execFile } from 'node:child_process';
+import { availableParallelism } from 'node:os';
+import { build, env } from './harness.mjs';
+
+build();
+const parts = [
+  ...['chromium', 'webkit'].flatMap((browser) => [
+    ['repairs.mjs', browser],
+    ...[390, 768, 1280].map((width) => ['app.e2e.mjs', `${browser}-${width}`]),
+  ]),
+  ['app.e2e.mjs', 'friends'],
+  ['local.mjs'],
+  ['image.mjs'],
+];
+const total = parts.length;
+let passed = 0;
+await Promise.all(
+  Array.from({ length: Math.max(1, Math.min(5, Math.floor(availableParallelism() / 4))) }, async () => {
+    while (parts.length) {
+      const [file, ...args] = parts.shift();
+      await new Promise((done) =>
+        execFile('node', ['e2e/' + file, ...args], { env, maxBuffer: 2 ** 26 }, (error, stdout, stderr) => {
+          console.log(`${error ? 'FAIL' : 'PASS'} ${file} ${args}\n${stdout}${error ? stderr : ''}`);
+          if (!error) passed++;
+          done();
+        }),
+      );
+    }
+  }),
+);
+console.log(`${passed} of ${total} suites passed`);
+if (passed !== total) process.exitCode = 1;

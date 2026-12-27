@@ -100,6 +100,7 @@ struct SessionRow {
     display_name: String,
     role: Role,
     device_limit: Option<i64>,
+    auth_epoch: i64,
     device_id: String,
     surface: Surface,
     last_seen_at: i64,
@@ -113,7 +114,7 @@ async fn live_session(
     now: i64,
 ) -> Result<Option<SessionRow>> {
     Ok(sqlx::query_as(
-        "SELECT a.id AS account_id, a.display_name, a.role, a.device_limit,
+        "SELECT a.id AS account_id, a.display_name, a.role, a.device_limit, a.auth_epoch,
                 s.device_id, s.surface, d.last_seen_at
          FROM sessions s
          JOIN accounts a ON a.id = s.account_id
@@ -138,6 +139,7 @@ pub(crate) async fn live_identity(
             display_name: row.display_name,
             role: row.role,
             device_limit: row.device_limit,
+            auth_epoch: row.auth_epoch,
             access: Access::Session {
                 digest: id_digest.to_owned(),
                 device_id: row.device_id,

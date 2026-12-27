@@ -213,7 +213,8 @@ export class View extends HTMLElement {
         this.lastLocation = { ...progress, tocItem, pageItem, cfi, range }
         if (reason === 'snap' || reason === 'page' || reason === 'scroll')
             this.history.replaceState(cfi)
-        this.#emit('relocate', this.lastLocation)
+        // Readwan patch: `reason` tells a page turn from the same words laid out again
+        this.#emit('relocate', { ...this.lastLocation, reason })
     }
     #onLoad({ doc, index }) {
         // set language and dir if not already set

@@ -1,29 +1,15 @@
 import { createServer } from 'node:http';
+import { bin, books, build, fill, serve, stop } from './harness.mjs';
 import { friendWalk } from './friends.mjs';
-import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, copyFileSync, rmSync, readFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import sharp from 'sharp';
-import { zipSync, unzipSync } from 'fflate';
-import { writeFileSync } from 'node:fs';
 import { chromium, webkit } from 'playwright';
 import { checkFriendCopyForBannedJargon } from '../../../packages/core/interaction-contract.ts';
-process.chdir(resolve(import.meta.dirname, '..'));
-const temp = mkdtempSync(join(tmpdir(), 'rw-m1-')),
-  dist = resolve('dist'),
-  bin = resolve('../../target/debug/readwan');
-const env = {
-  ...process.env,
-  RUSTUP_HOME: '/home/bo/.rustup',
-  CARGO_HOME: '/home/bo/.cargo',
-  PATH: '/home/bo/.cargo/bin:' + process.env.PATH,
-  CARGO_BUILD_JOBS: '4',
-};
-process.env.PLAYWRIGHT_BROWSERS_PATH = '/home/bo/.cache/ms-playwright';
+const temp = mkdtempSync(join(tmpdir(), 'rw-m1-'));
 const password = randomUUID(),
   children = [];
 const webhook = createServer((req, res) => {
@@ -32,24 +18,13 @@ const webhook = createServer((req, res) => {
 });
 webhook.listen(0, '127.0.0.1');
 await once(webhook, 'listening');
-const books = ['Harbour Cat', 'Moonlit Laundry', 'Low Orbit', 'Moby-Dick', 'Field Notes'];
-const files = ['harbour-cat.cbz', 'moonlit-laundry.cbz', 'low-orbit.cbz', 'moby-dick.epub', 'walden.pdf'];
 const library = join(temp, 'library');
-async function stop(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const command = execFileSync('ps', ['-o', 'pid,ppid,cmd', '-p', String(child.pid)], { encoding: 'utf8' });
-  assert(command.includes(bin));
-  child.kill('SIGTERM');
-  await once(child, 'exit');
-}
 async function server(friends = false, origin = 'https://books.example.org', instance = 'local', port = '0') {
   const args = [
     '--bind',
     '127.0.0.1:' + port,
     '--data-dir',
     join(temp, friends ? 'friends' : instance),
-    '--web-dir',
-    dist,
   ];
   if (friends) args.push('--mode', 'friends', '--public-url', origin);
   else {
@@ -57,18 +32,9 @@ async function server(friends = false, origin = 'https://books.example.org', ins
     if (instance.includes('1280'))
       args.push('--request-webhook-url', 'http://127.0.0.1:' + webhook.address().port + '/receive');
   }
-  const child = spawn(bin, ['serve', ...args], {
-    env: friends ? env : { ...env, READWAN_PASSWORD: password },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
+  const { child, url } = await serve(args, friends ? {} : { READWAN_PASSWORD: password });
   children.push(child);
-  const line = await Promise.race([
-    once(child.stdout, 'data').then(([buf]) => String(buf)),
-    once(child, 'exit').then(() => {
-      throw Error('Server stopped');
-    }),
-  ]);
-  return line.match(/http:\/\/127.0.0.1:\d+/)[0];
+  return url;
 }
 async function check(p) {
   const { text, width, contrast, problems } = await p.evaluate(() => {
@@ -565,24 +531,10 @@ async function run(browser, viewport, url, friends) {
   }
 }
 try {
-  execFileSync('cargo', ['build', '-p', 'readwan-server'], { cwd: '../..', env, stdio: 'inherit' });
+  build();
   if (!process.argv[2] || process.argv[2] === 'friends') await friendWalk({ temp, bin, server, check });
   if (process.argv[2] !== 'friends') {
-    for (const [i, file] of files.entries()) {
-      const dir = join(library, ['Manga', 'Webtoons', 'Comics', 'Books', 'Books'][i]);
-      mkdirSync(dir, { recursive: true });
-      const target = join(dir, books[i] + '.' + file.split('.').pop());
-      const src = dist + '/assets/demo/' + file;
-      if (i < 3) {
-        const pages = {};
-        for (const [key, bytes] of Object.entries(unzipSync(readFileSync(src))))
-          pages[key.replace('webp', 'jpg')] = await sharp(bytes).resize(520).jpeg().toBuffer();
-        writeFileSync(target, zipSync(pages, { level: 0 }));
-      } else copyFileSync(src, target);
-    }
-    execFileSync(bin, ['import', library, '--library-dir', library, '--data-dir', join(temp, 'local')], {
-      stdio: 'inherit',
-    });
+    await fill(library, join(temp, 'local'));
     const friends = await server(true);
     for (const browser of [chromium, webkit])
       for (const [width, height] of [

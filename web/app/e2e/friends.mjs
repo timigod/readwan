@@ -95,6 +95,8 @@ export async function friendWalk({ temp, bin, server, check }) {
     await owner.getByText('Create invite').click();
     let friend = await register((await (await invite).json()).url, 'Test Friend');
     await owner.locator('dialog button').first().click();
+    // The list follows what happened elsewhere, without a visit to another screen.
+    await owner.getByText('Test Friend', { exact: true }).waitFor();
     await friend.getByText('Devices', { exact: true }).click();
     assert.equal(await friend.getByText('Friends & invites').count(), 0);
     await friend.getByText('Sign out').click();
@@ -116,6 +118,14 @@ export async function friendWalk({ temp, bin, server, check }) {
     friend = await register((await (await pairing).json()).url, 'Test Friend', true);
     await old.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await old.locator('.plate').waitFor();
+    const renamed = friend.waitForResponse((r) => r.url().endsWith('/api/account/name'));
+    await friend.getByText('Devices', { exact: true }).click();
+    await friend.locator('input[name=name]').fill('Renamed Friend');
+    await friend.getByText('Save name').click();
+    await renamed;
+    await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await owner.getByText('Renamed Friend', { exact: true }).waitFor();
+    await friend.locator('nav').getByText('Reading', { exact: true }).click();
     await friend.locator('input[type=file]').first().setInputFiles('dist/assets/demo/low-orbit.cbz');
     await friend.locator('.paged').waitFor();
     await friend.evaluate(() => navigator.serviceWorker.ready.then(() => true));

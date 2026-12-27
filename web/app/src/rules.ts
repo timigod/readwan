@@ -1,7 +1,8 @@
-import type {
-  ProgressLocator,
-  ProgressState,
-  AnnotationState,
+import {
+  conflictsOf,
+  type ProgressLocator,
+  type ProgressState,
+  type AnnotationState,
 } from '../../../packages/core/sync-contract.ts';
 import type { SyncResponse } from '../../spikes/literary/src/offline/protocol.ts';
 import type { PageManifest } from '../../../packages/core/source-adapter.ts';
@@ -41,6 +42,7 @@ export function visualPage(page: PageManifest, file: string, second = false): Fi
         : null,
   };
 }
+export const pagesLeft = (count: number) => `${count} ${count === 1 ? 'page' : 'pages'} left`;
 type Revision = { editionId: string; syncRevision: number };
 export type Reply = {
   revision: number;
@@ -68,7 +70,7 @@ export function response(reply: Reply, cursor: number): SyncResponse {
         entity: 'annotation' as const,
         key: state.id,
         editionId: state.editionId,
-        state,
+        state: { ...state, conflictBodies: conflictsOf(state) },
         seq: state.syncRevision,
       })),
     ],

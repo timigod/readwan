@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePages, isStrip, pageIndex, response, visualPage, type Reply } from '../src/rules.ts';
+import { comparePages, isStrip, pageIndex, pagesLeft, response, visualPage, type Reply } from '../src/rules.ts';
 import { confidentPanels, WHOLE_PAGE } from '../../spikes/visual/src/rules/views.ts';
 import { applyProgressOp, applyAnnotationOp } from '../../../packages/core/sync-contract.ts';
 import { label } from '../src/ui.ts';
@@ -13,6 +13,9 @@ test('page indices take precedence, foreign places use fraction, both clamp', ()
   assert.equal(pageIndex({ canonical: 'p:15', fraction: 0 }, 10), 9);
   assert.equal(pageIndex({ canonical: 'koreader:opaque', fraction: 0.6 }, 10), 6);
   assert.equal(pageIndex({ canonical: 'p:-2', fraction: 1 }, 10), 9);
+});
+test('one page left is singular', () => {
+  assert.deepEqual([0, 1, 2].map(pagesLeft), ['0 pages left', '1 page left', '2 pages left']);
 });
 test('panel order, confidence and spread halves survive the server adapter', () => {
   const a = { x: 0, y: 0, w: 0.5, h: 1 },
@@ -81,6 +84,19 @@ test('partial writes cannot skip other devices, tombstones survive pulls', () =>
   );
   assert.equal(push.cursor, 3);
   assert.deepEqual(push.acked, ['a', 'b', 'c']);
+});
+test('every unsettled text of a note arrives, also from a server that keeps only one', () => {
+  const { conflictBodies, ...note } = {
+    ...applyAnnotationOp(null, { id: 'n', kind: 'upsert', baseRevision: 0, anchor: 'a', quote: 'q', body: 'x' }),
+    conflictBody: 'z' as string | null,
+    editionId: 'b',
+    syncRevision: 1,
+  };
+  const pull = (state: object) =>
+    response({ revision: 1, progress: [], annotations: [state] } as unknown as Reply, 0).changes[0].state;
+  assert.deepEqual(pull({ ...note, conflictBodies: ['y', 'z'] }), { ...note, conflictBodies: ['y', 'z'] });
+  assert.deepEqual(pull(note), { ...note, conflictBodies: ['z'] });
+  assert.deepEqual(pull({ ...note, conflictBody: null }), { ...note, conflictBody: null, conflictBodies });
 });
 test('metadata labels cannot inject markup or technical language', () => {
   assert.equal(label('Book <1>'), 'Book &#60;1&#62;');

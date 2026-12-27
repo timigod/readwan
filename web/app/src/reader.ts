@@ -7,6 +7,7 @@ import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
 import { PagedReader } from '../../spikes/visual/src/engine/paged.ts';
 import { StripReader } from '../../spikes/visual/src/engine/strip.ts';
 import { Probe } from '../../spikes/visual/src/engine/probe.ts';
+import { inEdgeGutter, tapZone } from '../../spikes/visual/src/rules/gestures.ts';
 import { confidentPanels } from '../../spikes/visual/src/rules/views.ts';
 import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
 import type { ThemeSettings, TocEntry } from '../../spikes/literary/src/bridge.ts';
@@ -15,7 +16,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { device } from './device';
 import { epub } from './epub';
 import { source, releaseArchive } from './visual';
-import { pageIndex } from './rules';
+import { pageIndex, pagesLeft } from './rules';
 import { api, locked, request, send } from './network';
 import { store, fileFor, saveFile, get, put, type Book } from './storage';
 import { $, action, edge, icon, label, notice, paint, theme } from './ui';
@@ -60,6 +61,7 @@ export async function reader(
     events = new AbortController();
   let ready = false,
     disposed = false,
+    viewing = false,
     timer = 0;
   let reconfiguring = false;
   let panelChanged = () => {};
@@ -111,7 +113,7 @@ export async function reader(
     $('.scrub-label span+span').textContent =
       strip || format === 'epub'
         ? `${100 - Math.round(here.fraction * 100)}% left`
-        : `${count - index - 1} pages left`;
+        : pagesLeft(count - index - 1);
     const on = here.canonical === marked?.canonical;
     $('.ribbon').hidden = !on;
     $('#mark').classList.toggle('on-mark', on);
@@ -124,7 +126,7 @@ export async function reader(
         const to = returning!;
         returning = undefined;
         floating.replaceChildren();
-        jump(to, false);
+        jump(to, false, true);
       };
     } else if (ready) floating.replaceChildren();
   }
@@ -158,13 +160,23 @@ export async function reader(
     jumping = true;
     draw();
   }
-  function jump(loc: ProgressLocator, rememberPlace = true) {
+  // A place someone was at, down to the line. A page picked from a list has no such offset.
+  function resumePdf(loc: ProgressLocator) {
+    pdf!.goToFraction(loc.fraction);
+    // On a screen of another shape the same fraction can fall on a neighbouring page.
+    if (!loc.canonical.startsWith('koreader:') && pdf!.getPosition().page !== pageIndex(loc, count) + 1)
+      pdf!.goTo(pageIndex(loc, count) + 1);
+  }
+  function jump(loc: ProgressLocator, rememberPlace = true, exact = false) {
     if (rememberPlace) remember(here);
     if (comic) comic.goTo(pageIndex(loc, count));
     if (scroll)
       scroll.scroller.scrollTop =
         loc.fraction * (scroll.scroller.scrollHeight - scroll.scroller.clientHeight);
-    if (pdf) pdf.goTo(pageIndex(loc, count) + 1);
+    if (pdf) {
+      if (exact) resumePdf(loc);
+      else pdf.goTo(pageIndex(loc, count) + 1);
+    }
     if (book)
       book.frame.send({
         type: 'go-to',
@@ -317,7 +329,7 @@ export async function reader(
     if (remote) $('#save').onclick = action(save);
     if ($('#apple')) $('#apple').onclick = action(() => share(false));
     if ($('#kindle')) $('#kindle').onclick = action(() => share(true));
-    if (marked) $('#bookmark').onclick = () => jump(marked!);
+    if (marked) $('#bookmark').onclick = () => jump(marked!, true, true);
     $('#restart').onclick = action(async () => {
       jump({ canonical: '', fraction: 0 }, false);
       here = page(0);
@@ -331,6 +343,11 @@ export async function reader(
           if (book) {
             remember(here);
             book.frame.send({ type: 'go-to', target: { href: toc[i].href } });
+            panel.hidden = true;
+          } else if (scroll) {
+            // Parts differ in height, so only the measured layout knows where one begins.
+            remember(here);
+            scroll.scroller.scrollTop = scroll.layout.boundaries[i] / scroll.layout.dpr;
             panel.hidden = true;
           } else jump(page(i));
         }),
@@ -429,9 +446,21 @@ export async function reader(
   addEventListener(
     'keydown',
     (e) => {
+      if (viewing && ['Escape', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+        // The picture has its own keys. These arrive when the focus stayed out here.
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code === 'Escape') book?.frame.send({ type: 'close-illustration' });
+        return;
+      }
       if (e.key === 'Escape' && !panel.hidden) {
         e.preventDefault();
         panel.hidden = true;
+        return;
+      }
+      if (e.key === 'Escape' && book?.dismiss()) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
       if (e.target instanceof Element && e.target.closest('button,input,textarea,select')) return;
@@ -489,32 +518,33 @@ export async function reader(
         await pdf.open({ size: file.size, read: (a, z) => file.slice(a, z).arrayBuffer() })
       ).pages;
       if (resume) {
-        if (resume.canonical.startsWith('koreader:')) pdf.goToFraction(resume.fraction);
-        else pdf.goTo(pageIndex(resume, count) + 1);
+        resumePdf(resume);
         here = resume;
         index = pageIndex(resume, count);
       }
       let single = 0;
       host.onclick = (e) => {
         clearTimeout(single);
-        const zone =
-          e.clientX < innerWidth / 3 ? 'left' : e.clientX > (innerWidth * 2) / 3 ? 'right' : 'center';
+        const zone = tapZone(e.clientX, innerWidth),
+          inInertEdgeGutter = inEdgeGutter(e.clientX, innerWidth);
         if (e.detail === 2) pdfAction({ kind: 'double_tap', zone });
-        else single = window.setTimeout(() => pdfAction({ kind: 'tap', zone }), 220);
+        else single = window.setTimeout(() => pdfAction({ kind: 'tap', zone, inInertEdgeGutter }), 220);
       };
     } else {
       book = await epub(host, b, await documentFile(), resume, style(), (event) => {
         if (disposed || locked) return;
         if (event.type === 'opened') toc = event.toc;
         if (event.type === 'moved') {
-          const displayPage = Number(
-            host.querySelector('iframe')?.contentDocument?.documentElement.dataset.page,
-          );
-          if (displayPage > 0) pageLabels.set(event.position, displayPage);
+          if (event.page) pageLabels.set(event.position, event.page);
           move({ canonical: event.position, fraction: event.fraction });
         }
         if (event.type === 'jumped') remember({ ...previous, canonical: event.from });
         if (event.type === 'toggle-chrome') toggle();
+        if (event.type === 'illustration') {
+          viewing = event.open;
+          document.body.classList.toggle('viewing', viewing);
+          if (viewing) panel.hidden = true;
+        }
       });
     }
     if (!book)

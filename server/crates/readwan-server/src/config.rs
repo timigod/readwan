@@ -80,7 +80,7 @@ pub struct Settings {
     /// machine can read command lines.
     #[arg(long, env = "READWAN_REQUEST_WEBHOOK_SECRET", hide_env_values = true)]
     pub request_webhook_secret: Option<String>,
-    /// Report Kobo sync as available. This version has no Kobo routes yet.
+    /// Reserved for Kobo sync. It does nothing yet: this version has no Kobo routes.
     #[arg(long, env = "READWAN_KOBO_ENABLED", num_args = 0..=1, require_equals = true, action = ArgAction::Set,
           default_value = "false", default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub kobo_enabled: bool,

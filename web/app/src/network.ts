@@ -7,13 +7,19 @@ export let locked = false;
 export function identify(value: LocalSessionSnapshot) {
   session = value;
 }
+/** The server no longer has this book, page or cover. The reader is still welcome. */
+export class Unavailable extends Error {}
+export const GONE = 'This book is no longer available.';
 const channel = new BroadcastChannel('readwan-access');
 channel.onmessage = ({ data }) => {
   if (data === 'lock') {
     locked = true;
     close();
     window.dispatchEvent(new Event('locked'));
-  } else if (typeof data === 'number') void check(data).catch(() => {});
+  } else if (typeof data === 'number')
+    void check(data).catch((e) => {
+      if (e instanceof Unavailable && document.body.classList.contains('reader')) notice(GONE);
+    });
 };
 export async function lock() {
   if (locked) return;
@@ -23,15 +29,35 @@ export async function lock() {
   window.dispatchEvent(new Event('locked'));
   await purge();
 }
-export async function check(serverStatus: number, serverAuthEpoch?: number) {
+async function settle(serverStatus: number, serverAuthEpoch?: number) {
   if (session && evaluateSessionEpoch({ session, serverStatus, serverAuthEpoch }).action === 'purge-and-lock')
     await lock();
   if (locked) throw Error();
 }
+async function settleAccount(status: number, account?: Account) {
+  const other = session && account && account.account_id !== session.userId;
+  // Servers count from 1. A session saved before they reported the number has 0, which says
+  // nothing about whether access changed.
+  await settle(other ? 401 : status, session?.authEpoch ? account?.auth_epoch : undefined);
+}
+let asking: Promise<void> | undefined;
+/** A missing book and a person who was shut out both read as 404. The account tells them apart. */
+function askAccount() {
+  return (asking ??= (async () => {
+    const r = await fetch('/api/account', { cache: 'no-store' });
+    await settleAccount(r.status, r.ok ? await r.json() : undefined);
+  })().finally(() => (asking = undefined)));
+}
+export async function check(serverStatus: number) {
+  if (serverStatus !== 404) return settle(serverStatus);
+  if (session && !locked) await askAccount();
+  if (locked) throw Error();
+  throw new Unavailable();
+}
 export async function request(path: string, init?: RequestInit) {
   if (locked) throw Error();
   const r = await fetch('/api/' + path, { ...init, cache: 'no-store' });
-  await check(r.status);
+  await (path === 'account' ? settle(r.status) : check(r.status));
   if (!r.ok) throw Error();
   return r;
 }
@@ -49,7 +75,7 @@ export async function api<T = void>(
   const value = await r.json();
   if (path === 'account') {
     const account = value as Account;
-    await check(session && account.account_id !== session.userId ? 401 : r.status, account.auth_epoch);
+    await settleAccount(r.status, account);
     if (document.body.dataset.offline) {
       delete document.body.dataset.offline;
       window.dispatchEvent(new Event('connected'));

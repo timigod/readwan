@@ -74,11 +74,12 @@ CREATE TABLE IF NOT EXISTS server_annotations (
   quote TEXT NOT NULL,
   color TEXT NOT NULL,
   body TEXT NOT NULL,
-  conflict_body TEXT,
+  conflict_body TEXT,                 -- the last of conflict_bodies, for clients that know only one
   revision INTEGER NOT NULL,
   deleted_at INTEGER,                 -- a tombstone, kept for good
   sync_revision INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  conflict_bodies TEXT NOT NULL DEFAULT '[]', -- JSON; every text the reader has not settled yet
   PRIMARY KEY (account_id, id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS server_annotations_by_revision ON server_annotations(account_id, sync_revision);
@@ -136,6 +137,7 @@ impl Db {
             .busy_timeout(Duration::from_secs(10));
         let write = SqlitePoolOptions::new().max_connections(1).connect_with(options.clone()).await?;
         write.execute(SCHEMA).await?;
+        upgrade(&write).await?;
         let read = SqlitePoolOptions::new()
             .max_connections(8)
             .connect_with(options.create_if_missing(false).read_only(true))
@@ -147,6 +149,26 @@ impl Db {
     pub async fn begin(&self) -> sqlx::Result<Transaction<'static, Sqlite>> {
         self.write.begin_with("BEGIN IMMEDIATE").await
     }
+}
+
+/// Bring a database made by an earlier version up to [`SCHEMA`].
+async fn upgrade(write: &SqlitePool) -> sqlx::Result<()> {
+    let mut db = write.begin_with("BEGIN IMMEDIATE").await?;
+    let current: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('server_annotations') WHERE name = 'conflict_bodies')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if !current {
+        // Notes used to keep one conflicting text. Carry it over.
+        db.execute(
+            "ALTER TABLE server_annotations ADD COLUMN conflict_bodies TEXT NOT NULL DEFAULT '[]';
+             UPDATE server_annotations SET conflict_bodies = json_array(conflict_body)
+             WHERE conflict_body IS NOT NULL;",
+        )
+        .await?;
+    }
+    db.commit().await
 }
 
 /// Milliseconds since the Unix epoch.

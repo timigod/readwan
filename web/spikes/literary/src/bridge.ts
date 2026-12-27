@@ -48,6 +48,9 @@ export type RendererCommand =
   | { type: 'set-crop'; enabled: boolean }
   | { type: 'highlight'; highlight: Highlight }
   | { type: 'remove-highlight'; id: string }
+  /** The app shows something beside the text. The next tap outside a highlight only closes it. */
+  | { type: 'popover'; open: boolean }
+  | { type: 'close-illustration' }
   /** The page was laid out behind the library and is on screen from now on. */
   | { type: 'show' }
   | { type: 'close' };
@@ -57,11 +60,19 @@ export type RendererEvent =
   | { type: 'opened'; requestId: number; title: string; toc: TocEntry[] }
   | { type: 'open-failed'; requestId: number; reason: string }
   | { type: 'shown' }
-  | { type: 'moved'; position: string; fraction: number; atEnd: boolean }
+  /**
+   * `page` counts through the whole book, from 1. `turned` is set when the reader moved, and not
+   * when the same words were laid out again.
+   */
+  | { type: 'moved'; position: string; fraction: number; atEnd: boolean; page?: number; turned?: true }
   | { type: 'jumped'; from: string }
   | { type: 'selected'; anchor: DualAnchor | null }
   | { type: 'highlight-tapped'; id: string }
   | { type: 'toggle-chrome' }
+  /** A tap beside an open popover. */
+  | { type: 'dismiss' }
+  /** A picture was opened over the page, or closed again. */
+  | { type: 'illustration'; open: boolean }
   | { type: 'external-link'; href: string }
   | { type: 'problem'; reason: string }
   | { type: 'closed' };
@@ -122,6 +133,7 @@ export function parseRendererEvent(value: unknown): RendererEvent | null {
   switch (value.type) {
     case 'ready':
     case 'toggle-chrome':
+    case 'dismiss':
     case 'closed':
     case 'shown':
       return { type: value.type };
@@ -134,10 +146,16 @@ export function parseRendererEvent(value: unknown): RendererEvent | null {
       if (!isCount(value.requestId) || !isText(value.reason)) return null;
       return { type: 'open-failed', requestId: value.requestId, reason: value.reason };
     case 'moved': {
-      const { position, fraction, atEnd } = value;
+      const { position, fraction, atEnd, page, turned } = value;
       if (!isText(position) || typeof fraction !== 'number' || !(fraction >= 0 && fraction <= 1)) return null;
-      return { type: 'moved', position, fraction, atEnd: atEnd === true };
+      return {
+        type: 'moved', position, fraction, atEnd: atEnd === true,
+        ...(isCount(page) && page > 0 ? { page } : {}),
+        ...(turned === true ? { turned } : {}),
+      };
     }
+    case 'illustration':
+      return typeof value.open === 'boolean' ? { type: 'illustration', open: value.open } : null;
     case 'jumped':
       return isText(value.from) ? { type: 'jumped', from: value.from } : null;
     case 'selected': {

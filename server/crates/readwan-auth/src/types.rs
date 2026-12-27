@@ -74,6 +74,8 @@ pub struct Identity {
     pub display_name: String,
     pub role: Role,
     pub device_limit: Option<i64>,
+    /// Goes up each time everything signed in to this account is cut off.
+    pub auth_epoch: i64,
     pub(crate) access: Access,
 }
 

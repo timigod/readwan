@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyProgressOp, applyAnnotationOp } from '../sync-contract.ts';
+import {
+  applyProgressOp,
+  applyAnnotationOp,
+  conflictsOf,
+  type AnnotationState,
+} from '../sync-contract.ts';
 
 test('applyProgressOp initializes state, clamps fractions, and separates resume from furthest', () => {
   const s1 = applyProgressOp(null, {
@@ -232,6 +237,8 @@ test('applyAnnotationOp merges disjoint edits, preserves concurrent body conflic
   assert.equal(created.color, 'amber');
   assert.equal(created.body, '');
   assert.equal(created.revision, 1);
+  assert.deepEqual(created.conflictBodies, []);
+  assert.equal(created.conflictBody, null);
 
   // Concurrent edit into empty body writes directly without spawning a bogus conflict.
   const filledFromEmpty = applyAnnotationOp(created, {
@@ -297,6 +304,7 @@ test('applyAnnotationOp merges disjoint edits, preserves concurrent body conflic
   });
   assert.equal(conflicted.body, 'Revised opening line');
   assert.equal(conflicted.conflictBody, 'Offline plane note');
+  assert.deepEqual(conflicted.conflictBodies, ['Offline plane note']);
   assert.equal(conflicted.revision, 6);
 
   // Delete wins and creates a tombstone; stale upserts and duplicate deletes cannot resurrect.
@@ -307,6 +315,7 @@ test('applyAnnotationOp merges disjoint edits, preserves concurrent body conflic
   });
   assert.equal(deleted.deleted, true);
   assert.equal(deleted.revision, 7);
+  assert.deepEqual(deleted.conflictBodies, ['Offline plane note']);
   assert.strictEqual(applyAnnotationOp(deleted, { kind: 'delete', id: 'ann-1', baseRevision: 7 }), deleted);
   assert.strictEqual(
     applyAnnotationOp(deleted, {
@@ -328,4 +337,83 @@ test('applyAnnotationOp merges disjoint edits, preserves concurrent body conflic
   assert.equal(deleteFirst.quote, '');
   assert.equal(deleteFirst.color, '');
   assert.equal(deleteFirst.body, '');
+  assert.equal(deleteFirst.conflictBody, null);
+  assert.deepEqual(deleteFirst.conflictBodies, []);
+});
+
+const note = (body: string | undefined, baseRevision: number, resolveConflicts?: boolean) => ({
+  kind: 'upsert' as const,
+  id: 'ann-3',
+  baseRevision,
+  anchor: 'a',
+  quote: 'q',
+  ...(body === undefined ? {} : { body }),
+  ...(resolveConflicts === undefined ? {} : { resolveConflicts }),
+});
+const orders = <T>(items: T[]): T[][] =>
+  items.length < 2
+    ? [items]
+    : items.flatMap((item, i) =>
+        orders([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]),
+      );
+
+test('every text written at the same time survives, in any order and however often it is sent', () => {
+  const start = applyAnnotationOp(null, note('start', 0));
+  for (const texts of orders(['phone', 'tablet', 'laptop', 'e-reader'])) {
+    let state = start;
+    for (const text of [...texts, ...texts]) state = applyAnnotationOp(state, note(text, 1));
+    // The first arrives before anyone else has moved on, so it is simply the next text.
+    assert.equal(state.body, texts[0]);
+    assert.deepEqual(state.conflictBodies, texts.slice(1));
+    assert.equal(state.conflictBody, texts[3]);
+  }
+});
+
+test('saved texts stay until the reader settles them having seen them all', () => {
+  let state = applyAnnotationOp(null, note('one', 0));
+  for (const text of ['two', 'three', 'four']) state = applyAnnotationOp(state, note(text, 1));
+  assert.equal(state.body, 'two');
+  assert.deepEqual(state.conflictBodies, ['three', 'four']);
+  assert.equal(state.revision, 4);
+
+  // An ordinary edit keeps them. Choosing one of them moves it into the note.
+  const edited = applyAnnotationOp(state, note('two, longer', 4));
+  assert.equal(edited.body, 'two, longer');
+  assert.deepEqual(edited.conflictBodies, ['three', 'four']);
+  assert.equal(edited.conflictBody, 'four');
+  const chosen = applyAnnotationOp(state, note('four', 4, false));
+  assert.equal(chosen.body, 'four');
+  assert.deepEqual(chosen.conflictBodies, ['three']);
+  assert.equal(chosen.conflictBody, 'three');
+
+  // Settled with new words, with the text already showing, or without sending a text at all.
+  for (const [body, expected] of [
+    ['all of them', 'all of them'],
+    ['two', 'two'],
+    [undefined, 'two'],
+  ] as const) {
+    const settled = applyAnnotationOp(state, note(body, 4, true));
+    assert.equal(settled.body, expected);
+    assert.deepEqual(settled.conflictBodies, []);
+    assert.equal(settled.conflictBody, null);
+    assert.equal(settled.revision, 5);
+  }
+
+  // An answer that missed the latest text settles nothing, and is kept like any other text.
+  const late = applyAnnotationOp(state, note('answer', 3, true));
+  assert.equal(late.body, 'two');
+  assert.deepEqual(late.conflictBodies, ['three', 'four', 'answer']);
+  assert.deepEqual(applyAnnotationOp(state, note('two', 3, true)).conflictBodies, ['three', 'four']);
+});
+
+test('a note saved when only one conflicting text was kept still has it', () => {
+  const { conflictBodies: _, ...old } = {
+    ...applyAnnotationOp(null, note('mine', 0)),
+    conflictBody: 'theirs' as string | null,
+  };
+  assert.deepEqual(conflictsOf(old), ['theirs']);
+  assert.deepEqual(conflictsOf({ ...old, conflictBody: null }), []);
+  assert.deepEqual(conflictsOf({ conflictBody: 'b', conflictBodies: ['a', 'b'] }), ['a', 'b']);
+  const next = applyAnnotationOp(old as AnnotationState, note('third', 0));
+  assert.deepEqual(next.conflictBodies, ['theirs', 'third']);
 });

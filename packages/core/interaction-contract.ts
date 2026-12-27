@@ -5,6 +5,9 @@ export type DeviceClass = 'phone' | 'tablet' | 'desktop';
 export type ReaderTheme = 'paper' | 'warm' | 'sepia' | 'oled-dark';
 export type TapZone = 'left' | 'center' | 'right';
 
+/** Taps this close to the left or right edge do nothing: that is where phones are held. */
+export const EDGE_GUTTER_PX = 20;
+
 export type GestureInput =
   | { kind: 'tap'; zone: TapZone; inInertEdgeGutter?: boolean; hitLink?: boolean; hitFootnote?: boolean; hitIllustration?: boolean }
   | { kind: 'double_tap'; zone: TapZone }

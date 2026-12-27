@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { zipSync, strToU8 } from 'fflate';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
+import { notices } from './notices.mjs';
 const out = 'dist/assets',
   art = '../design-system/art';
 const data = (name) =>
@@ -23,6 +24,7 @@ for (const file of readdirSync('../design-system/fonts').filter((f) => f.endsWit
   cpSync('../design-system/fonts/' + file, out + '/' + file);
 cpSync('../../packages/foliate-fork/LICENSE', out + '/foliate-LICENSE.txt');
 cpSync('node_modules/pdfjs-dist/LICENSE', out + '/pdf-LICENSE.txt');
+write(out + '/THIRD-PARTY-NOTICES.txt', notices());
 mkdirSync(out + '/demo');
 const demo = out + '/demo/',
   panels = data('pages/panels');

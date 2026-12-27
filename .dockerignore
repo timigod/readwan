@@ -17,6 +17,7 @@
 !web/spikes/visual/src/
 !web/spikes/literary/
 !web/spikes/literary/src/
+!web/spikes/literary/pdf-viewer.ts
 **/target
 **/node_modules
 **/dist

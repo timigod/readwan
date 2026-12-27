@@ -337,6 +337,7 @@ async fn me(State(auth): State<Auth>, Person(me): Person) -> Result<impl IntoRes
         "display_name": me.display_name,
         "role": me.role,
         "device_limit": me.device_limit,
+        "auth_epoch": me.auth_epoch,
         "device_id": me.device_id(),
         "instance_name": auth.0.config.instance_name,
     })))

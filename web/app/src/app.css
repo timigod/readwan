@@ -50,8 +50,17 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.masthead {
+  gap: var(--s4);
+}
 .masthead .tools {
   margin-left: auto;
+}
+/* A webtoon's cover is a slice of a tall strip. Show its top as a book cover. */
+.cover[data-format='webtoon'] img {
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  object-position: top;
 }
 .stack {
   display: grid;
@@ -129,6 +138,26 @@
   left: 50%;
   transform: translateX(-50%);
 }
+/* Notes that differ between devices, one under the other. */
+.bar form {
+  max-height: min(70vh, 520px);
+  overflow: hidden auto;
+}
+.bar .version {
+  border-top: 1px solid var(--rule);
+  padding-top: var(--s2);
+}
+.bar .version p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bar .version .text,
+.bar [data-cancel] {
+  border-left: 0;
+}
+.viewing :is(.hud, .float, .ribbon) {
+  display: none;
+}
 .busy {
   position: absolute;
   inset: 0;
@@ -139,6 +168,11 @@
 #pdf {
   position: absolute;
   inset: 0;
+}
+@media (max-width: 699px) {
+  .guide {
+    margin-top: var(--s5);
+  }
 }
 @media (max-width: 420px) {
   .filters {

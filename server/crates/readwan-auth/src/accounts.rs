@@ -85,18 +85,19 @@ impl Auth {
 
     /// The earliest active owner, as the implicit person of a local instance.
     pub(crate) async fn first_owner(&self, db: &mut SqliteConnection) -> Result<Option<Identity>> {
-        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT id, display_name, device_limit FROM accounts
+        let row: Option<(String, String, Option<i64>, i64)> = sqlx::query_as(
+            "SELECT id, display_name, device_limit, auth_epoch FROM accounts
              WHERE role = 'owner' AND revoked_at IS NULL ORDER BY created_at, id LIMIT 1",
         )
         .fetch_optional(db)
         .await?;
         Ok(
-            row.map(|(account_id, display_name, device_limit)| Identity {
+            row.map(|(account_id, display_name, device_limit, auth_epoch)| Identity {
                 account_id,
                 display_name,
                 role: Role::Owner,
                 device_limit,
+                auth_epoch,
                 access: Access::LocalOwner,
             }),
         )

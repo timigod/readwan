@@ -81,6 +81,8 @@ export class SectionProgress {
         const remainingSection = (1 - fractionInSection) * sizeInSection
         return {
             fraction: nextSize / sizeTotal,
+            // Readwan patch: where the page starts; `fraction` is where it ends
+            start: size / sizeTotal,
             section: {
                 current: index,
                 total: sizes.length,

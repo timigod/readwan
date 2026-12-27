@@ -33,7 +33,7 @@ function copy(root: HTMLElement, name: string, value: string) {
   });
   root.append(box);
 }
-function linkDialog(title: string, result: Link) {
+function linkDialog(title: string, result: Link, closed = () => {}) {
   if (locked) return;
   const dialog = document.createElement('dialog');
   dialog.className = 'sheet qr';
@@ -42,7 +42,10 @@ function linkDialog(title: string, result: Link) {
   $<HTMLImageElement>('img', dialog).src =
     'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(result.qr_svg);
   copy(dialog, 'One-time link', result.url);
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = () => {
+    dialog.remove();
+    closed();
+  };
   document.body.append(dialog);
   dialog.showModal();
 }
@@ -100,11 +103,11 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
   bind(root, 'pair', async () => linkDialog('Add a device', await api('account/add-device', {})));
   bind(root, 'connect', () => connect());
   bind(root, 'requests', requests);
-  bind(root, 'friends', people);
+  bind(root, 'friends', () => people());
   const devices = $('#devices', root),
     keys = $('#keys', root),
     push = $('[data-key=push]', root);
-  async function list(el: HTMLElement, path: string, items: Device[]) {
+  async function list(el: HTMLElement, path: string, items: Device[], again: () => unknown = refresh) {
     el.innerHTML =
       items
         .map((item, i) =>
@@ -125,7 +128,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         )
           return;
         await api(path + '/' + item.id, undefined, 'DELETE');
-        await refresh();
+        await again();
       }),
     );
   }
@@ -230,11 +233,13 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         })),
     );
   }
-  async function people() {
+  // `seen` is the list being refreshed on its own. It is left alone once the owner has moved on.
+  async function people(seen?: HTMLElement) {
     const [members, invites] = await Promise.all([
       api<Person[]>('owner/accounts'),
       api<Device[]>('owner/invites'),
     ]);
+    if (seen && !settled(seen)) return;
     render(
       'Friends & invites',
       back +
@@ -247,8 +252,27 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         label: $<HTMLInputElement>('input', root).value.trim(),
       });
       await people();
-      linkDialog('Invite a friend', result);
+      linkDialog('Invite a friend', result, revisit);
     });
+    const shown = $('#friends', root);
+    // Not while the owner is in the middle of something here.
+    function settled(el: HTMLElement) {
+      const input = $<HTMLInputElement>('form input', root);
+      return (
+        el.isConnected &&
+        !document.querySelector('dialog[open]') &&
+        !input.value &&
+        document.activeElement !== input
+      );
+    }
+    function revisit() {
+      if (!shown.isConnected) {
+        document.removeEventListener('visibilitychange', revisit);
+        removeEventListener('pageshow', revisit);
+      } else if (!document.hidden && !locked && settled(shown)) void people(shown).catch(() => {});
+    }
+    document.addEventListener('visibilitychange', revisit);
+    addEventListener('pageshow', revisit);
     const pending = $('#invites', root);
     pending.innerHTML = invites.map((v, i) => row(v.label, button('cancel' + i, 'Cancel invite'))).join('');
     invites.forEach((v, i) =>
@@ -262,7 +286,7 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         continue;
       const path = 'owner/accounts/' + m.id;
       const item = document.createElement('section');
-      $('#friends', root).append(item);
+      shown.append(item);
       const limits = ['1', '2', '3', '4', '5', ...(owner ? ['unlimited'] : [])];
       item.innerHTML = `<h2 class="heading">${label(m.display_name)}</h2>${row('Device limit', !owner && m.device_limit === null ? 'Unlimited' : pick(limits, String(m.device_limit ?? 'unlimited'), 'Device limit'))}<div class="members"></div><div class="cluster">${owner ? button('recovery', 'Recovery link') + button('role', m.role === 'admin' ? 'Remove admin rights' : 'Make admin') : ''}${button('revoke', 'Revoke access')}</div>`;
       const select = $<HTMLSelectElement>('select', item);
@@ -275,14 +299,14 @@ export async function settings(root: HTMLElement, state: Snapshot | undefined, u
         await api(path + '/role', { role: m.role === 'admin' ? 'friend' : 'admin' });
         await people();
       });
-      bind(item, 'recovery', async () => linkDialog('Recover account', await api(path + '/recovery', {})));
+      bind(item, 'recovery', async () => linkDialog('Recover account', await api(path + '/recovery', {}), revisit));
       bind(item, 'revoke', async () => {
         if (confirm('Revoke access on every device?')) {
           await api(path + '/revoke', {});
           await people();
         }
       });
-      await list($('.members', item), path + '/devices', await api(path + '/devices'));
+      await list($('.members', item), path + '/devices', await api(path + '/devices'), () => people());
     }
   }
 }

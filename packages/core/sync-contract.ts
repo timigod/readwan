@@ -28,7 +28,10 @@ export interface AnnotationState {
   quote: string;
   color: string;
   body: string;
+  /** The last of `conflictBodies`, for clients that know only one. */
   conflictBody: string | null;
+  /** Texts other devices wrote at the same time, oldest first, until someone settles them. */
+  conflictBodies: string[];
   revision: number;
   deleted: boolean;
 }
@@ -42,12 +45,21 @@ export type AnnotationOp =
       quote: string;
       color?: string;
       body?: string;
+      /** The reader saw every text and this one is the answer. */
+      resolveConflicts?: boolean;
     }
   | {
       kind: 'delete';
       id: string;
       baseRevision: number;
     };
+
+/** Unsettled texts of a note, including one saved before notes could hold more than one. */
+export function conflictsOf(
+  state: Pick<AnnotationState, 'conflictBody'> & { conflictBodies?: string[] },
+): string[] {
+  return state.conflictBodies ?? (state.conflictBody === null ? [] : [state.conflictBody]);
+}
 
 function clampFraction(value: number): number {
   return Math.min(1, Math.max(0, value));
@@ -133,6 +145,7 @@ export function applyAnnotationOp(current: AnnotationState | null, op: Annotatio
         color: '',
         body: '',
         conflictBody: null,
+        conflictBodies: [],
         revision: op.baseRevision + 1,
         deleted: true,
       };
@@ -155,6 +168,7 @@ export function applyAnnotationOp(current: AnnotationState | null, op: Annotatio
       color: op.color ?? 'amber',
       body: op.body ?? '',
       conflictBody: null,
+      conflictBodies: [],
       revision: op.baseRevision + 1,
       deleted: false,
     };
@@ -169,15 +183,21 @@ export function applyAnnotationOp(current: AnnotationState | null, op: Annotatio
   const isConcurrent = op.baseRevision < current.revision;
 
   let nextBody = current.body;
-  let nextConflict = current.conflictBody;
+  let nextConflicts = conflictsOf(current);
 
   if (op.body !== undefined && op.body !== current.body) {
+    const { body } = op;
+    const others = nextConflicts.filter((kept) => kept !== body);
+    // Devices wrote at once: keep every text and let the person choose.
     if (isConcurrent && current.body !== '') {
-      nextConflict = op.body;
+      if (others.length === nextConflicts.length) nextConflicts = [...nextConflicts, body];
     } else {
-      nextBody = op.body;
+      nextBody = body;
+      nextConflicts = others;
     }
   }
+  // An answer given before the latest text arrived has not seen everything.
+  if (op.resolveConflicts === true && !isConcurrent) nextConflicts = [];
 
   return {
     id: current.id,
@@ -185,7 +205,8 @@ export function applyAnnotationOp(current: AnnotationState | null, op: Annotatio
     quote: current.quote,
     color: nextColor,
     body: nextBody,
-    conflictBody: nextConflict,
+    conflictBody: nextConflicts.at(-1) ?? null,
+    conflictBodies: nextConflicts,
     revision: Math.max(current.revision, op.baseRevision) + 1,
     deleted: false,
   };

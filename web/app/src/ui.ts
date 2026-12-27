@@ -5,6 +5,9 @@ import {
 } from '../../../packages/core/interaction-contract.ts';
 export const $ = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) =>
   root.querySelector<T>(selector)!;
+/** For an element that may not be there. */
+export const maybe = <T extends HTMLElement = HTMLElement>(selector: string) =>
+  document.querySelector<T>(selector);
 export const icon = (key: string) =>
   `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[key]}</svg>`;
 export function esc(value: unknown) {

@@ -42,7 +42,7 @@ export interface SeedResult {
   mutations: number;
   /** Made while offline and still unsent when the device was erased. */
   unsentAtWipe: number;
-  /** See `conflictBody` in packages/core/sync-contract.ts: it holds one body. */
+  /** Unsettled texts that disappeared from a note without anyone choosing. Must stay 0. */
   replacedConflictBodies: number;
   digest: string;
 }
@@ -429,7 +429,7 @@ async function runSeed(seed: number, pool: DownloadPool, sabotage: Sabotage | nu
     note(second, await second.store.editHighlight(target.id, { body: b }));
     await drain();
     const merged = (await first.store.listHighlights('book-a')).find((h) => h.id === target.id);
-    const kept = [merged?.body, merged?.conflictBody];
+    const kept = [merged?.body, ...(merged?.conflictBodies ?? [])];
     // an empty body has nothing to conflict with, so both must survive whenever one did
     if (target.body !== '' && !(kept.includes(a) && kept.includes(b))) violate('lostAckedMutations', `one of two notes vanished: ${JSON.stringify(kept)}`);
     if (target.body === '' && !(kept.includes(a) && kept.includes(b))) violate('lostAckedMutations', `one of two first notes vanished: ${JSON.stringify(kept)}`);
@@ -563,7 +563,8 @@ async function runSeed(seed: number, pool: DownloadPool, sabotage: Sabotage | nu
     if (mutation.entity !== 'annotation') continue;
     const before = bodies.get(mutation.key) ?? null;
     const after = applyMutation(before, mutation) as AnnotationState;
-    if (before?.conflictBody && after.conflictBody !== before.conflictBody && after.body !== before.conflictBody) replacedConflictBodies += 1;
+    for (const body of before?.conflictBodies ?? [])
+      if (body !== after.body && !after.conflictBodies.includes(body)) replacedConflictBodies += 1;
     bodies.set(mutation.key, after);
   }
 

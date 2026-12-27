@@ -21,9 +21,11 @@ async fn capabilities_show_only_what_is_set_up() {
     let owner = app.owner().await;
     let full = app.json("/api/capabilities", &owner.who()).await;
     assert_eq!(full["authMode"], "friends");
-    for on in ["requestsEnabled", "koboSyncEnabled", "opdsEnabled"] {
+    for on in ["requestsEnabled", "opdsEnabled"] {
         assert_eq!(full[on], true, "{on}");
     }
+    // Asked for, but there are no routes to offer yet.
+    assert_eq!(full["koboSyncEnabled"], false);
     // The key offered is the one messages are signed with.
     let own = app.server.auth.push_public_key().await.unwrap();
     assert_eq!(full["webPushPublicKey"], own.as_str());

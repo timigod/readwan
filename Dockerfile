@@ -7,6 +7,7 @@ COPY packages/foliate-fork packages/foliate-fork
 COPY web/design-system web/design-system
 COPY web/spikes/visual/src web/spikes/visual/src
 COPY web/spikes/literary/src web/spikes/literary/src
+COPY web/spikes/literary/pdf-viewer.ts web/spikes/literary/pdf-viewer.ts
 COPY web/app web/app
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --prefix web/app \
@@ -29,6 +30,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/usr /usr
 COPY --from=web /src/web/app/dist /usr/share/readwan/web
+COPY --from=web /src/web/app/dist/assets/THIRD-PARTY-NOTICES.txt /usr/share/doc/readwan/THIRD-PARTY-NOTICES.txt
 # Owned by the image's own user, so new volumes are writable without root.
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build --chown=65532:65532 /out/library /library

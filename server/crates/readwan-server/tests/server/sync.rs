@@ -94,6 +94,78 @@ async fn notes_keep_both_texts_and_stay_deleted() {
     assert_eq!(other["annotations"], json!([]));
 }
 
+fn upsert(op_id: &str, edition: &str, base: i64, body: &str, settle: bool) -> Value {
+    let mut op = json!({ "kind": "upsert", "id": NOTE, "baseRevision": base, "anchor": "a", "quote": "q", "body": body });
+    if settle {
+        op["resolveConflicts"] = json!(true);
+    }
+    note(op_id, edition, op)
+}
+
+#[tokio::test]
+async fn three_devices_writing_at_once_all_keep_their_text() {
+    const TEXTS: [&str; 3] = ["phone", "tablet", "laptop"];
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let app = Instance::local(&[]).await;
+        let id = app.add("a.epub", &fixtures::epub("A", "en", "ltr")).await;
+        push(&app, &[], json!([upsert("made", &id, 0, "start", false)])).await;
+        for i in order {
+            push(&app, &[], json!([upsert(TEXTS[i], &id, 1, TEXTS[i], false)])).await;
+        }
+        // Lost answers: every device sends its change again.
+        for i in order {
+            let again = push(&app, &[], json!([upsert(TEXTS[i], &id, 1, TEXTS[i], false)])).await;
+            assert_eq!(statuses(&again), ["duplicate"]);
+        }
+        // A device that was not there at all sees all three.
+        let fresh = &app.json("/api/sync/state", &[]).await["annotations"][0];
+        let [first, second, third] = order.map(|i| TEXTS[i]);
+        assert_eq!(fresh["body"], first, "{order:?}");
+        assert_eq!(fresh["conflictBodies"], json!([second, third]), "{order:?}");
+        assert_eq!(fresh["conflictBody"], third, "{order:?}");
+        let revision = fresh["revision"].as_i64().unwrap();
+        assert_eq!(revision, 4);
+
+        // An answer from before the last text settles nothing. One that saw everything does.
+        push(&app, &[], json!([upsert("early", &id, revision - 1, "early", true)])).await;
+        let state = &app.json("/api/sync/state", &[]).await["annotations"][0];
+        assert_eq!(state["conflictBodies"], json!([second, third, "early"]));
+        push(&app, &[], json!([upsert("answer", &id, revision + 1, "all of it", true)])).await;
+        let state = &app.json("/api/sync/state", &[]).await["annotations"][0];
+        assert_eq!((&state["body"], &state["conflictBodies"]), (&json!("all of it"), &json!([])));
+        assert_eq!(state["conflictBody"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn a_library_from_before_notes_kept_every_text_is_upgraded() {
+    let app = Instance::local(&[]).await;
+    let id = app.add("a.epub", &fixtures::epub("A", "en", "ltr")).await;
+    push(&app, &[], json!([
+        upsert("one", &id, 0, "one", false),
+        upsert("two", &id, 0, "two", false),
+    ])).await;
+    let Instance { server, web, dir, .. } = app;
+    drop((server, web));
+    let path = dir.path().join("data/library.db");
+    let old = sqlx::SqlitePool::connect(path.to_str().unwrap()).await.unwrap();
+    sqlx::query("ALTER TABLE server_annotations DROP COLUMN conflict_bodies").execute(&old).await.unwrap();
+    old.close().await;
+
+    let mut dir = Some(dir);
+    // The second start finds nothing left to do.
+    for start in 0..2 {
+        let app = Instance::new(dir.take().unwrap(), &[]).await;
+        let state = &app.json("/api/sync/state", &[]).await["annotations"][0];
+        assert_eq!(state["conflictBodies"], json!(["two"]), "start {start}");
+        if start == 1 {
+            let more = push(&app, &[], json!([upsert("three", &id, 0, "three", false)])).await;
+            assert_eq!(more["annotations"][0]["conflictBodies"], json!(["two", "three"]));
+        }
+        dir = Some(app.dir);
+    }
+}
+
 #[tokio::test]
 async fn one_bad_operation_does_not_block_the_rest() {
     let app = Instance::local(&[]).await;
@@ -184,10 +256,22 @@ fn the_rules_match_the_web_apps() {
                 if dice.roll(3) > 0 {
                     op["body"] = json!(dice.pick(&odd));
                 }
+                if dice.roll(4) == 0 {
+                    op["resolveConflicts"] = json!(dice.roll(3) > 0);
+                }
                 op
             })
             .collect();
         runs.push(json!({ "positions": positions, "notes": notes }));
+    }
+    // Three devices that all wrote over the same text, in every order, each sending twice.
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let write = |base: i64, body: &str| {
+            json!({ "kind": "upsert", "id": "n", "baseRevision": base, "anchor": "a", "quote": "q", "body": body })
+        };
+        let mut notes = vec![write(0, "start")];
+        notes.extend(order.iter().chain(&order).map(|&i| write(1, ["phone", "tablet", "laptop"][i])));
+        runs.push(json!({ "positions": [], "notes": notes }));
     }
     let ours: Vec<Value> = runs
         .iter()
@@ -212,6 +296,9 @@ fn the_rules_match_the_web_apps() {
         const fold = (ops, apply) => { let s = null; return ops.map((op) => (s = apply(s, op))); };
         console.log(JSON.stringify(input.map((run) => ({
           positions: fold(run.positions, applyProgressOp), notes: fold(run.notes, applyAnnotationOp) }))));";
+    // The random runs must reach the case that matters: several texts waiting at once.
+    let waiting = |note: &Value| note["conflictBodies"].as_array().unwrap().len();
+    assert!(ours.iter().flat_map(|run| run["notes"].as_array().unwrap()).any(|note| waiting(note) >= 3));
     let Some(theirs) = typescript(script, &json!(runs)) else { return };
     for (i, (ours, theirs)) in ours.iter().zip(theirs.as_array().unwrap()).enumerate() {
         // Compared as numbers: JavaScript writes 1.0 as 1.

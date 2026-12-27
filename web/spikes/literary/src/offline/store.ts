@@ -1,4 +1,9 @@
-import type { AnnotationState, ProgressLocator, ProgressState } from '../../../../../packages/core/sync-contract.ts';
+import {
+  conflictsOf,
+  type AnnotationState,
+  type ProgressLocator,
+  type ProgressState,
+} from '../../../../../packages/core/sync-contract.ts';
 import { deleteDatabase, done, openDatabase, result } from './idb.ts';
 import {
   applyMutation,
@@ -216,13 +221,21 @@ export class OfflineStore {
     return id;
   }
 
-  async editHighlight(id: string, change: { color?: string; body?: string }): Promise<Mutation | null> {
+  /**
+   * Pass the `baseRevision` the reader was looking at when they began to write. A text that
+   * arrived since then is then kept beside theirs instead of being replaced unseen.
+   */
+  async editHighlight(
+    id: string,
+    change: { color?: string; body?: string; baseRevision?: number; resolveConflicts?: boolean },
+  ): Promise<Mutation | null> {
     const current = await this.#getEntity('annotation', id);
     const state = current?.view as AnnotationState | undefined;
     if (!current || !state || state.deleted) return null;
     return this.#mutate('annotation', id, current.editionId, (latest) => {
       const { revision, anchor, quote } = (latest as AnnotationState | null) ?? state;
-      return { kind: 'upsert', id, baseRevision: revision, anchor, quote, ...change };
+      const { baseRevision = revision, ...edit } = change;
+      return { kind: 'upsert', id, baseRevision, anchor, quote, ...edit };
     });
   }
 
@@ -250,7 +263,10 @@ export class OfflineStore {
     const records = (await result(
       tx.objectStore('annotations').index('editionId').getAll(editionId),
     )) as EntityRecord[];
-    return records.map((r) => r.view as AnnotationState).filter((state) => !state.deleted);
+    return records
+      .map((r) => r.view as AnnotationState)
+      .filter((state) => !state.deleted)
+      .map((state) => ({ ...state, conflictBodies: conflictsOf(state) }));
   }
 
   /** Every row, for comparing devices. Includes deletion markers. */

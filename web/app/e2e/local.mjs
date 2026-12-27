@@ -1,4 +1,5 @@
 // A plain static host with no Readwan endpoints and a completely fresh profile.
+import './harness.mjs';
 import { preview } from 'vite';
 import { webkit, chromium } from 'playwright';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -6,7 +7,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import assert from 'node:assert/strict';
-process.env.PLAYWRIGHT_BROWSERS_PATH = '/home/bo/.cache/ms-playwright';
 const dir = mkdtempSync(join(tmpdir(), 'readwan-static-'));
 const host = await preview({ preview: { host: '127.0.0.1', port: 0, open: false } });
 const origin = 'http://127.0.0.1:' + host.httpServer.address().port;

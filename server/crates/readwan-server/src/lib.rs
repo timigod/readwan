@@ -144,7 +144,7 @@ impl Server {
         let library = open_library(settings).await?;
         std::fs::create_dir_all(settings.library_dir())?;
         if settings.kobo_enabled {
-            tracing::warn!("Kobo sync is reported as available, but this version has no Kobo routes yet");
+            tracing::warn!("--kobo-enabled does nothing yet: this version has no Kobo routes, so Kobo sync stays off");
         }
         let webhook = match &settings.request_webhook_url {
             Some(url) => Some(Webhook::new(url.clone(), settings.request_webhook_secret.clone())?),
@@ -156,7 +156,8 @@ impl Server {
             requests_enabled: webhook.is_some(),
             external_search_enabled: false,
             send_to_kindle_enabled: false,
-            kobo_sync_enabled: settings.kobo_enabled,
+            // Offered once the routes exist, whatever the setting says.
+            kobo_sync_enabled: false,
             opds_enabled: settings.opds_enabled,
             web_push_public_key: push_key(&auth, settings.vapid_public_key.as_deref()).await?,
         };

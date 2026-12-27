@@ -8,10 +8,12 @@ const same = (event: object) => assert.deepEqual(parseRendererEvent({ ...event, 
 const refused = (...events: unknown[]) => events.forEach((event) => assert.equal(parseRendererEvent(event), null, JSON.stringify(event)?.slice(0, 80)));
 
 test('well-formed messages pass, without anything extra', () => {
-  for (const type of ['ready', 'toggle-chrome', 'closed', 'shown']) same({ type });
+  for (const type of ['ready', 'toggle-chrome', 'dismiss', 'closed', 'shown']) same({ type });
   same({ type: 'opened', requestId: 0, title: 'T', toc: [{ label: 'A', href: 'a', depth: 0 }] });
   same({ type: 'open-failed', requestId: 2, reason: 'r' });
   for (const fraction of [0, 0.5, 1]) same({ type: 'moved', position: 'p', fraction, atEnd: fraction === 1 });
+  same({ type: 'moved', position: 'p', fraction: 0, atEnd: false, page: 1, turned: true });
+  for (const open of [true, false]) same({ type: 'illustration', open });
   same({ type: 'jumped', from: 'x' });
   same({ type: 'selected', anchor });
   same({ type: 'selected', anchor: null });
@@ -28,6 +30,11 @@ test('nested objects are rebuilt too', () => {
   assert.deepEqual(parseRendererEvent({ type: 'moved', position: 'p', fraction: 1, atEnd: 'yes' }), { type: 'moved', position: 'p', fraction: 1, atEnd: false });
 });
 
+test('a move without a usable page number is still a move', () => {
+  const moved = { type: 'moved', position: 'p', fraction: 0, atEnd: false };
+  for (const page of [0, -1, 1.5, '2', null, NaN]) assert.deepEqual(parseRendererEvent({ ...moved, page, turned: 'yes' }), moved);
+});
+
 test('anything else is refused', () => {
   refused(null, undefined, 'ready', 5, {}, { type: 'unknown' }, { type: 'constructor' });
   const opened = { type: 'opened', requestId: 1, title: 'T', toc: [] };
@@ -38,6 +45,7 @@ test('anything else is refused', () => {
   refused({ type: 'open-failed', requestId: 'x', reason: 'r' }, { type: 'open-failed', requestId: 1 });
   const moved = { type: 'moved', position: 'p', fraction: 0.5, atEnd: false };
   refused({ ...moved, position: null }, { ...moved, fraction: '0.5' }, { ...moved, fraction: -0.1 }, { ...moved, fraction: 1.1 }, { ...moved, fraction: NaN });
+  refused({ type: 'illustration' }, { type: 'illustration', open: 1 });
   refused({ type: 'jumped' }, { type: 'selected' }, { type: 'selected', anchor: 'x' }, { type: 'highlight-tapped', id: 1 }, { type: 'problem' });
   for (const key of Object.keys(anchor)) refused({ type: 'selected', anchor: { ...anchor, [key]: null } });
   refused({ type: 'selected', anchor: { ...anchor, normalizedTextOffset: -1 } });

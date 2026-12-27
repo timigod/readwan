@@ -72,7 +72,11 @@ pub struct AnnotationState {
     pub quote: String,
     pub color: String,
     pub body: String,
+    /// The last of `conflict_bodies`, for clients that know only one.
     pub conflict_body: Option<String>,
+    /// Texts other devices wrote at the same time, oldest first, until someone settles them.
+    #[serde(default)]
+    pub conflict_bodies: Vec<String>,
     pub revision: i64,
     pub deleted: bool,
 }
@@ -87,6 +91,9 @@ pub enum AnnotationOp {
         quote: String,
         color: Option<String>,
         body: Option<String>,
+        /// The reader saw every text and this one is the answer.
+        #[serde(default)]
+        resolve_conflicts: bool,
     },
     Delete {
         id: String,
@@ -155,6 +162,7 @@ pub fn apply_annotation(current: Option<&AnnotationState>, op: &AnnotationOp) ->
             color: String::new(),
             body: String::new(),
             conflict_body: None,
+            conflict_bodies: Vec::new(),
             revision: base_revision + 1,
             deleted: true,
         },
@@ -163,29 +171,39 @@ pub fn apply_annotation(current: Option<&AnnotationState>, op: &AnnotationOp) ->
             deleted: true,
             ..current.clone()
         },
-        (AnnotationOp::Upsert { id, base_revision, anchor, quote, color, body }, None) => AnnotationState {
+        (AnnotationOp::Upsert { id, base_revision, anchor, quote, color, body, .. }, None) => AnnotationState {
             id: id.clone(),
             anchor: anchor.clone(),
             quote: quote.clone(),
             color: color.clone().unwrap_or_else(|| "amber".to_owned()),
             body: body.clone().unwrap_or_default(),
             conflict_body: None,
+            conflict_bodies: Vec::new(),
             revision: base_revision + 1,
             deleted: false,
         },
-        (AnnotationOp::Upsert { base_revision, color, body, .. }, Some(current)) => {
+        (AnnotationOp::Upsert { base_revision, color, body, resolve_conflicts, .. }, Some(current)) => {
             let mut next = current.clone();
             if let Some(color) = color {
                 next.color = color.clone();
             }
+            let concurrent = *base_revision < current.revision;
             if let Some(body) = body.as_ref().filter(|body| **body != current.body) {
-                // Two devices wrote at once: keep both texts and let the person choose.
-                if *base_revision < current.revision && !current.body.is_empty() {
-                    next.conflict_body = Some(body.clone());
+                // Devices wrote at once: keep every text and let the person choose.
+                if concurrent && !current.body.is_empty() {
+                    if !next.conflict_bodies.contains(body) {
+                        next.conflict_bodies.push(body.clone());
+                    }
                 } else {
                     next.body = body.clone();
+                    next.conflict_bodies.retain(|kept| kept != body);
                 }
             }
+            // An answer given before the latest text arrived has not seen everything.
+            if *resolve_conflicts && !concurrent {
+                next.conflict_bodies.clear();
+            }
+            next.conflict_body = next.conflict_bodies.last().cloned();
             next.revision = current.revision.max(*base_revision) + 1;
             next
         }
@@ -252,6 +270,8 @@ impl sqlx::FromRow<'_, SqliteRow> for Annotation {
                 color: row.try_get("color")?,
                 body: row.try_get("body")?,
                 conflict_body: row.try_get("conflict_body")?,
+                conflict_bodies: serde_json::from_str(row.try_get("conflict_bodies")?)
+                    .map_err(|error| sqlx::Error::Decode(error.into()))?,
                 revision: row.try_get("revision")?,
                 deleted: deleted_at.is_some(),
             },
@@ -339,8 +359,8 @@ async fn save_annotation(
     let time = now();
     sqlx::query(
         "INSERT OR REPLACE INTO server_annotations (account_id, id, edition_id, anchor, quote, color, body,
-           conflict_body, revision, deleted_at, sync_revision, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           conflict_body, conflict_bodies, revision, deleted_at, sync_revision, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(account)
     .bind(next.id)
@@ -350,6 +370,7 @@ async fn save_annotation(
     .bind(next.color)
     .bind(next.body)
     .bind(next.conflict_body)
+    .bind(json!(next.conflict_bodies).to_string())
     .bind(next.revision)
     .bind(next.deleted.then_some(time))
     .bind(revision)

@@ -7,7 +7,7 @@
     "build": "npm run typecheck && vite build && node build-assets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "e2e": "node e2e/app.e2e.mjs && node e2e/local.mjs",
+    "e2e": "node e2e/all.mjs",
     "check:attribution": "cd ../.. && npm run check:attribution"
   },
   "dependencies": {

@@ -1,0 +1,9 @@
+{
+  "modules": {
+    "reader": {
+      "source": "web/app/src/rules.ts",
+      "tests": ["web/app/test/rules.test.ts"],
+      "runner": "node"
+    }
+  }
+}

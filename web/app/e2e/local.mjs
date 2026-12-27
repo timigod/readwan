@@ -1,0 +1,119 @@
+// A plain static host with no Readwan endpoints and a completely fresh profile.
+import { preview } from 'vite';
+import { webkit, chromium } from 'playwright';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
+import assert from 'node:assert/strict';
+process.env.PLAYWRIGHT_BROWSERS_PATH = '/home/bo/.cache/ms-playwright';
+const dir = mkdtempSync(join(tmpdir(), 'readwan-static-'));
+const host = await preview({ preview: { host: '127.0.0.1', port: 0, open: false } });
+const origin = 'http://127.0.0.1:' + host.httpServer.address().port;
+function fixture(fixed) {
+  const content = unzipSync(readFileSync('dist/assets/demo/moby-dick.epub'));
+  const replace = (name, from, to) => (content[name] = strToU8(strFromU8(content[name]).replace(from, to)));
+  if (fixed) {
+    replace(
+      'book.opf',
+      '</metadata>',
+      '<meta property="rendition:layout">pre-paginated</meta><meta property="rendition:viewport">width=640,height=880</meta></metadata>',
+    );
+    replace('chapter.xhtml', /<body>.*<\/body>/s, '<body><h1>First plate</h1></body>');
+  } else {
+    replace('book.opf', '<spine>', '<spine page-progression-direction="rtl">');
+    replace('book.opf', '>en<', '>ja<');
+    replace('chapter.xhtml', '</head>', '<style>html{writing-mode:vertical-rl}</style></head>');
+    replace(
+      'chapter.xhtml',
+      /<body>.*<\/body>/s,
+      '<body>' + '<p>吾輩は猫である。名前はまだ無い。</p>'.repeat(80) + '</body>',
+    );
+  }
+  return {
+    name: fixed ? 'Plates.epub' : 'Cat.epub',
+    mimeType: 'application/epub+zip',
+    buffer: Buffer.from(zipSync(content)),
+  };
+}
+try {
+  for (const browser of [chromium, webkit]) {
+    const context = await browser.launchPersistentContext(join(dir, browser.name()), {
+      viewport: { width: 390, height: 844 },
+    });
+    try {
+      const p = context.pages()[0] ?? (await context.newPage());
+      p.setDefaultTimeout(15000);
+      const errors = [];
+      p.on('pageerror', (e) => errors.push(e.message));
+      p.on('console', (m) => {
+        if (m.type() === 'error') errors.push(m.text());
+      });
+      p.on('request', (r) => {
+        if (new URL(r.url()).pathname.startsWith('/api/')) errors.push('Unexpected server request');
+      });
+      await p.goto(origin + '/?demo=1');
+      await p.locator('.shelf').waitFor();
+      assert.equal(await p.locator('.shelf li').count(), 5);
+      await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+      // These bundled pages have known panel boxes, independent of the server's detector.
+      await p.locator('.shelf strong').getByText('Harbour Cat').click();
+      await p.locator('#stage[data-ready]').waitFor();
+      await p.mouse.click(195, 422);
+      await p.getByLabel('Appearance', { exact: true }).click();
+      await p.locator('#guided').click();
+      await p.locator('#stage[data-panel="0"]').waitFor();
+      await p.locator('.panel header button').click();
+      await p.evaluate(() => document.activeElement.blur());
+      await p.keyboard.press('ArrowLeft');
+      await p.locator('#stage[data-panel="1"][data-page="0"]').waitFor();
+      await p.locator('.aa').click();
+      await p.locator('#guided').click();
+      await p.locator('#stage[data-guided=false]').waitFor();
+      assert.equal(await p.locator('.scrub-label span').first().textContent(), 'p. 1');
+      await p.locator('.panel header button').click();
+      await p.locator('.hud .title').click();
+      await p.locator('.toc button').nth(1).click();
+      await p.locator('#stage[data-page="1"]').waitFor();
+      await p.getByText('Back to p. 1', { exact: true }).click();
+      await p.locator('#stage[data-page="0"]').waitFor();
+      await p.locator('#back').click();
+      await p.locator('.shelf').waitFor();
+      for (const fixed of [true, false]) {
+        await p.goto(origin + '/?local=1');
+        await p.locator('input[type=file]').first().setInputFiles(fixture(fixed));
+        await p.locator('#stage[data-ready]').waitFor();
+        const ctrl = p.frames().find((f) => f.url() === 'about:srcdoc');
+        const info = await ctrl.evaluate(async () => {
+          const view = window.readwanRenderer.current.view;
+          const doc = view.renderer
+            .getContents()
+            .map((c) => c.doc)
+            .find((d) => d?.body.innerText.trim());
+          const initial = view.lastLocation?.cfi;
+          const mode = doc.defaultView.getComputedStyle(doc.body).writingMode;
+          const text = doc.body.innerText;
+          await view.next();
+          return { fixed: view.isFixedLayout, mode, text, turned: initial !== view.lastLocation?.cfi };
+        });
+        assert.equal(info.fixed, fixed);
+        if (fixed) assert.match(info.text, /First plate/);
+        else {
+          assert.equal(info.mode, 'vertical-rl');
+          assert.match(info.text, /猫/);
+        }
+        assert(info.turned);
+      }
+      assert.deepEqual(errors, []);
+      console.log(
+        browser.name(),
+        'PASS static demo, guided panel turn, jump return, local picker, fixed-layout and vertical Japanese EPUB',
+      );
+    } finally {
+      await context.close();
+    }
+  }
+} finally {
+  await host.close();
+  rmSync(dir, { recursive: true, force: true });
+}

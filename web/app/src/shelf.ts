@@ -1,0 +1,236 @@
+import { resolveUiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
+import { inferFormatFromPath } from '../../../packages/core/bake-contract.ts';
+import { get, put, saveFile, store, type Snapshot, type Book } from './storage';
+import { locked, request } from './network';
+import { $, action, notice, edge, icon, label } from './ui';
+import { geometry } from './visual';
+import { pageIndex, isStrip } from './rules';
+import { settings } from './settings';
+import { reader } from './reader';
+
+export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
+export const picker = `<label class="button line small">${icon('file')}Add files<input type="file" class="sr" multiple accept=".zip,.cbz,.epub,.pdf"></label>`;
+export async function shelf(state: Snapshot | undefined, demo: boolean, offline: boolean) {
+  const ui = resolveUiSurfaceCapabilities(state?.caps ?? null);
+  const originals: Book[] = demo
+    ? await (await fetch('/assets/demo/books.json')).json()
+    : (state?.items ?? []);
+  const local = (await get<Book[]>('local')) ?? [];
+  const books = [...local, ...originals];
+  await Promise.all(
+    originals.map(async (book) => Object.assign(book, await get<Book>('saved:' + book.editionId))),
+  );
+  if (locked) return;
+  const tabNames = { reading: 'Reading', library: 'Library', devices: state ? 'Devices' : 'Settings' };
+  type Tab = keyof typeof tabNames;
+  let tab: Tab = 'reading',
+    filter = 'all',
+    query = '',
+    dispose: (() => Promise<void>) | undefined;
+  let generation = 0;
+  const urls = new Set<string>();
+  const release = () => {
+    for (const url of urls) URL.revokeObjectURL(url);
+    urls.clear();
+  };
+  const away = (b: Book) => offline && !b.storage && !b.file;
+  const at = (b: Book) => b.progress?.resumeLocator.fraction ?? 0;
+  const place = (b: Book) =>
+    b.pageCount && b.format !== 'webtoon'
+      ? `Page ${pageIndex(b.progress?.resumeLocator, b.pageCount) + 1} of ${b.pageCount}`
+      : `${Math.round(at(b) * 100)}% read`;
+  const cover = (b: Book) =>
+    `<span class="cover">${b.cover ? `<img src="${b.cover}" alt="">` : `<span class="cloth"><span>${label(b.title)}</span></span>`}</span>`;
+  const link = (b: Book) =>
+    away(b) ? 'aria-disabled="true"' : `href="#read" data-book="${books.indexOf(b)}"`;
+  function fill() {
+    const found = books.filter(
+      (b) =>
+        (filter === 'all' ||
+          filter === b.format ||
+          (filter === 'book' && ['epub', 'pdf'].includes(b.format))) &&
+        (b.title + ' ' + (b.creator ?? '')).toLowerCase().includes(query),
+    );
+    $('#shelf').innerHTML = found.length
+      ? `<ul class="shelf">${found.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span class="cap"><strong>${label(b.title)}</strong><span>${away(b) ? 'Needs a connection' : names[b.format] + (b.storage ? icon('saved') : '')}</span></span></a></li>`).join('')}</ul>`
+      : '<p class="empty">No matching titles.</p>';
+  }
+  function home() {
+    const sorted = [...books].sort((a, b) => (b.progress?.updatedAt ?? 0) - (a.progress?.updatedAt ?? 0));
+    const first = sorted.find((b) => !away(b));
+    const list = sorted.filter((b) => b !== first).slice(0, 3);
+    return first
+      ? `<h1 class="display">${first.progress ? 'Currently reading' : 'Start reading'}</h1><section class="now"><article class="hero"><a ${link(first)} tabindex="-1" aria-hidden="true">${cover(first)}</a><div><h2 class="title">${label(first.title)}</h2><p class="quiet by">${label(first.creator)}</p></div><div class="place">${edge(at(first), first.defaultDirection === 'rtl')}<div class="row"><p class="far num">${place(first)}<br><span class="quiet">${names[first.format]}</span></p><a ${link(first)} class="button">${first.progress ? 'Continue' : 'Read'}</a></div></div></article>
+ <ul class="also">${list.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span><strong>${label(b.title)}</strong>${edge(at(b), b.defaultDirection === 'rtl')}<span class="quiet num">${away(b) ? 'Needs a connection' : place(b) + ' · ' + names[b.format]}</span></span></a></li>`).join('')}</ul></section>`
+      : '';
+  }
+  async function loadCover(b: Book, token: number) {
+    if (!b.hasCover || b.cover) return;
+    const key = 'cover:' + b.editionId;
+    try {
+      let blob = await get<Blob>(key);
+      if (!blob && !offline) {
+        blob = await (await request('editions/' + b.editionId + '/cover')).blob();
+        await put(key, blob);
+      }
+      if (!blob || locked || token !== generation) return;
+      b.cover = URL.createObjectURL(blob);
+      urls.add(b.cover);
+      document
+        .querySelectorAll(`[data-book="${books.indexOf(b)}"] .cover`)
+        .forEach((el) => (el.outerHTML = cover(b)));
+    } catch {}
+  }
+  async function leave() {
+    const previous = dispose;
+    dispose = undefined;
+    if (previous) await previous();
+  }
+  async function show(next: Tab = tab) {
+    const token = ++generation;
+    await leave();
+    tab = next;
+    if (locked || token !== generation) return;
+    document.body.className = 'shell';
+    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead"><span class="wordmark">Readwan</span>${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${tab !== 'devices' && books.length ? picker : ''}</div></header><div id="view"></div></div></main>
+ <nav aria-label="Main"><a class="wordmark" href="#reading">Readwan</a>${(Object.keys(tabNames) as Tab[]).map((id) => `<a class="tab" href="#${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${tabNames[id]}</a>`).join('')}</nav>`;
+    $('nav').onclick = (e) => {
+      const a = (e.target as Element).closest('a');
+      if (a) {
+        e.preventDefault();
+        query = '';
+        filter = 'all';
+        void show(a.hash.slice(1) as Tab);
+      }
+    };
+    const view = $('#view');
+    if (tab === 'devices') {
+      await settings(view, offline ? undefined : state, ui).catch(() => {
+        if (!locked && view.isConnected) notice('Could not load all devices.');
+      });
+      return;
+    }
+    if (!books.length) {
+      view.innerHTML = `<section class="empty"><h1 class="display">Your shelf is empty</h1><p>Add books from this device.</p>${picker}</section>`;
+      return;
+    }
+    const snapshot = await store.snapshot();
+    if (token !== generation || locked) return;
+    for (const b of books) {
+      const progress = snapshot['progress:' + b.editionId];
+      if (progress && 'resumeLocator' in progress)
+        b.progress = {
+          resumeLocator: progress.resumeLocator,
+          updatedAt: Math.max((await get<number>('time:' + b.editionId)) ?? 0, b.progress?.updatedAt ?? 0),
+        };
+    }
+    if (locked || token !== generation) return;
+    const library = tab === 'library';
+    view.innerHTML = `${library ? '' : home()}<div class="shelf-head">${library ? `<h1 class="display">Library</h1><label class="search">${icon('search')}<input type="search" placeholder="Title or author" aria-label="Search library"></label>` : '<h2 class="heading">On your shelf</h2>'}
+ <div class="filters">${[
+   ['all', 'All'],
+   ['book', 'Books'],
+   ['manga', 'Manga'],
+   ['webtoon', 'Webtoons'],
+   ['comic', 'Comics'],
+ ]
+   .map(([value, name]) => `<button value="${value}" aria-pressed="${value === filter}">${name}</button>`)
+   .join('')}</div></div><div id="shelf"></div>`;
+    if (library) {
+      const input = $<HTMLInputElement>('input[type=search]');
+      input.value = query;
+      input.oninput = () => {
+        query = input.value.toLowerCase().trim();
+        fill();
+      };
+    }
+    view.onclick = (e) => {
+      const target = e.target as Element,
+        anchor = target.closest<HTMLElement>('[data-book]'),
+        button = target.closest<HTMLButtonElement>('.filters button');
+      if (anchor) {
+        e.preventDefault();
+        void open(books[+anchor.dataset.book!]);
+      }
+      if (button) {
+        filter = button.value;
+        view.querySelectorAll('.filters button').forEach((el) => (el.ariaPressed = String(el === button)));
+        fill();
+      }
+    };
+    fill();
+    const queue = [...originals];
+    for (let i = 0; i < 4; i++)
+      void (async () => {
+        while (queue.length && token === generation && !locked) await loadCover(queue.shift()!, token);
+      })();
+  }
+  async function open(b: Book) {
+    const token = ++generation;
+    await leave();
+    if (locked || token !== generation) return;
+    try {
+      const active = await reader(b, ui, () => show(), demo ? originals : [], open);
+      if (locked || token !== generation) await active();
+      else dispose = active;
+    } catch {
+      if (locked || token !== generation) return;
+      await show();
+      notice('This file could not be opened.');
+    }
+  }
+  async function add(files: FileList) {
+    let first: Book | undefined;
+    for (const file of files) {
+      const inferred = inferFormatFromPath(file.name);
+      if (!inferred) throw Error();
+      const kind = { ...inferred };
+      const sizes = ['manga', 'comic'].includes(kind.format) ? await geometry(file) : undefined;
+      if (sizes && isStrip(sizes)) {
+        kind.format = 'webtoon';
+        kind.direction = 'ltr';
+      }
+      const { hash, storage } = await saveFile(file);
+      const book: Book = {
+        editionId: 'local-' + hash,
+        title: file.name.replace(/\.[^.]+$/, ''),
+        format: kind.format,
+        defaultDirection: kind.direction,
+        contentHash: hash,
+        local: true,
+        geometry: sizes,
+        pageCount: sizes?.length ?? 0,
+        storage,
+      };
+      const existing = local.find((b) => b.editionId === book.editionId);
+      if (!existing) {
+        local.unshift(book);
+        books.unshift(book);
+      }
+      first ??= existing ?? book;
+    }
+    await put('local', local);
+    if (first) await open(first);
+  }
+  document.addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    if (!locked && input.files) void add(input.files).catch(() => notice('This file could not be added.'));
+  });
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (!locked && e.dataTransfer)
+      void add(e.dataTransfer.files).catch(() => notice('This file could not be added.'));
+  });
+  for (const event of ['online', 'offline', 'connected'])
+    addEventListener(event, () => {
+      offline = !navigator.onLine || !!document.body.dataset.offline;
+      if (!locked && document.body.classList.contains('shell')) void show();
+    });
+  addEventListener('locked', () => {
+    generation++;
+    release();
+    void leave();
+  });
+  await show();
+}

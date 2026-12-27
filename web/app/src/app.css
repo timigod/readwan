@@ -1,0 +1,188 @@
+@import '../../design-system/tokens.css';
+@import '../../design-system/typography.css';
+@import '../../design-system/components.css';
+@import '../../design-system/gate.css';
+@import '../../design-system/reader.css';
+@import '../../design-system/connect.css';
+@import './visual.css';
+@import './pdf.css';
+.strip > .column {
+  margin: 0;
+  background: transparent;
+}
+#stage iframe {
+  border: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+#stage {
+  touch-action: auto;
+  isolation: isolate;
+}
+#stage:has(.paged) {
+  touch-action: none;
+}
+#stage:has(.strip) {
+  background: black;
+}
+[data-theme='oled-dark'] .strip canvas {
+  filter: brightness(0.82);
+}
+[data-theme='oled-dark'] #pdf {
+  filter: brightness(0.85);
+}
+.wrap,
+.also a,
+.hero,
+.setting,
+.guide,
+.panel {
+  overflow-wrap: anywhere;
+}
+.wrap .masthead:has(.tools) {
+  display: flex;
+}
+.masthead .tools,
+.cluster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.masthead .tools {
+  margin-left: auto;
+}
+.stack {
+  display: grid;
+  gap: var(--s4);
+  margin: var(--s5) 0;
+  max-width: 680px;
+}
+.stack section {
+  border-top: 1px solid var(--rule);
+  padding: var(--s4) 0;
+}
+.stack .setting {
+  border-bottom: 1px solid var(--rule);
+  padding: 6px 0;
+  flex-wrap: wrap;
+}
+.stack .button {
+  justify-self: start;
+}
+.stack input,
+.stack select,
+.closed input,
+.stack textarea {
+  width: 100%;
+  padding: 10px;
+  min-height: 46px;
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet);
+  color: var(--ink);
+  border-radius: var(--radius-control);
+  font: inherit;
+}
+.stack select {
+  width: auto;
+  max-width: 100%;
+}
+.closed form {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+}
+.cloth {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 2/3;
+  color: var(--on-cloth);
+  background: var(--weave), var(--cloth);
+  box-shadow: var(--shadow);
+  padding: 10%;
+  font: 500 clamp(13px, 1.6vw, 22px)/1.1 var(--font-display);
+  text-align: center;
+  overflow: hidden;
+}
+.cloth span {
+  border-block: 1px solid currentColor;
+  padding: 10% 0;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.away .cloth {
+  filter: grayscale(1);
+}
+.notice {
+  position: fixed;
+  left: 50%;
+  bottom: calc(80px + var(--safe-b));
+  transform: translateX(-50%);
+  padding: 16px;
+  z-index: 20;
+  width: max-content;
+  max-width: 90%;
+}
+.bar {
+  bottom: calc(18px + var(--safe-b));
+  left: 50%;
+  transform: translateX(-50%);
+}
+.busy {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  background: var(--page) var(--grain);
+}
+#pdf {
+  position: absolute;
+  inset: 0;
+}
+@media (max-width: 420px) {
+  .filters {
+    gap: 4px;
+  }
+  .filters button {
+    font-size: var(--text-sm);
+  }
+  .masthead .tools {
+    gap: 4px;
+  }
+  .tools .small {
+    padding: 0 8px;
+  }
+}
+.tile {
+  width: 100%;
+}
+.qr {
+  max-width: min(380px, 90vw);
+  padding: 24px;
+  color: var(--ink);
+}
+.qr header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.qr img {
+  width: min(240px, 100%);
+  margin: 16px auto;
+  background: #fff;
+}
+.qr::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.qr .copy,
+.guide .copy {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.reader:has(.busy) .demo {
+  pointer-events: none;
+}

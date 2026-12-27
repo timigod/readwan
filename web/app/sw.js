@@ -1,0 +1,79 @@
+const version = 'readwan-CACHE_HASH';
+const shell = PRECACHE_LIST;
+self.addEventListener('install', (event) =>
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(version);
+      for (let i = 0; i < shell.length; i += 16) await cache.addAll(shell.slice(i, i + 16));
+      await self.skipWaiting();
+    })(),
+  ),
+);
+self.addEventListener('activate', (event) =>
+  event.waitUntil(
+    (async () => {
+      for (const key of await caches.keys())
+        if (key.startsWith('readwan-') && key !== version) await caches.delete(key);
+      await self.clients.claim();
+    })(),
+  ),
+);
+self.addEventListener('fetch', (event) => {
+  const request = event.request,
+    url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  if (shell.includes(url.pathname))
+    event.respondWith(
+      caches.match(url.pathname, { cacheName: version }).then((hit) => hit || fetch(request)),
+    );
+  else if (request.mode === 'navigate' && !url.pathname.startsWith('/render-epub/')) {
+    event.respondWith(
+      (async () => {
+        if (navigator.onLine)
+          try {
+            return await fetch(request);
+          } catch {}
+        const page = await caches.match('/assets/offline.txt', { cacheName: version });
+        if (!page) return Response.error();
+        return new Response(page.body, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+      })(),
+    );
+  }
+});
+self.addEventListener('push', (event) => {
+  const { title, body, tag } = event.data.json();
+  event.waitUntil(self.registration.showNotification(title, { body, tag, icon: '/assets/icon-192.png' }));
+});
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(self.clients.openWindow('/'));
+});
+const chapters = new Map();
+self.addEventListener('message', (event) => {
+  const { path, blob } = event.data ?? {};
+  if (path === 'lock') {
+    chapters.clear();
+    return;
+  }
+  if (!/^\/render-epub\/[0-9a-f-]{36}$/.test(path) || !(blob instanceof Blob)) return;
+  chapters.set(path, blob);
+  setTimeout(() => chapters.delete(path), 15000);
+  event.ports[0].postMessage(true);
+});
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (url.origin !== location.origin || !chapters.has(url.pathname) || event.request.destination !== 'iframe')
+    return;
+  const blob = chapters.get(url.pathname);
+  chapters.delete(url.pathname);
+  event.respondWith(
+    new Response(blob, {
+      headers: {
+        'Content-Type': blob.type === 'text/html' ? 'text/html; charset=utf-8' : 'application/xhtml+xml',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy':
+          "default-src 'none'; script-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; font-src blob: data:; style-src 'unsafe-inline' blob:; frame-ancestors 'self'",
+      },
+    }),
+  );
+});

@@ -1,0 +1,115 @@
+import './app.css';
+import { paint, notice } from './ui';
+import { gate, capabilities } from './gate';
+import { init, get, put, openStore, purge, type Account, type Snapshot, type Book } from './storage';
+import { api, identify, lock, locked, sync } from './network';
+import type { ServerCapabilities } from '../../../packages/core/source-adapter.ts';
+const params = new URLSearchParams(location.search);
+const demo = params.get('demo') === '1',
+  local = params.get('local') === '1';
+const entry = document.body.dataset.entry;
+const invite = location.pathname === '/invite' || entry === 'invite';
+const device = matchMedia('(prefers-color-scheme:dark)');
+function startTheme() {
+  paint(localStorage.getItem('readwan-theme') ?? (device.matches ? 'oled-dark' : 'paper'));
+}
+startTheme();
+device.onchange = startTheme;
+let auth: Awaited<ReturnType<typeof capabilities>> = null;
+window.addEventListener('locked', () => {
+  gate(auth);
+  if (!auth)
+    void capabilities()
+      .then((value) => gate(value))
+      .catch(() => {});
+});
+async function start() {
+  if (localStorage.getItem('readwan-locked')) await purge();
+  if (!demo && !local && (entry === 'signin' || invite)) {
+    if (!invite && localStorage.getItem('readwan-user')) {
+      // A direct visit to the static cover is not proof of session loss.
+      if (decodeURIComponent(location.pathname).split('/').filter(Boolean).join('/') === 'signin.html') {
+        location.replace('/');
+        return;
+      }
+      await lock();
+      return;
+    }
+    auth = await capabilities();
+    gate(auth, invite);
+    return;
+  }
+  await init();
+  let state = await get<Snapshot>('server');
+  let offline = false;
+  if (!demo && !local) {
+    if (!navigator.onLine || document.body.dataset.offline) offline = true;
+    else
+      try {
+        auth = await capabilities();
+      } catch {
+        offline = true;
+      }
+    if (!offline && auth) {
+      if (state) identify(state.session);
+      const account = await api<Account>('account');
+      const session = {
+        userId: account.account_id,
+        authEpoch: account.auth_epoch ?? 0,
+        deviceId: account.device_id ?? '',
+        role:
+          account.role === 'admin'
+            ? ('delegated-admin' as const)
+            : account.role === 'friend'
+              ? ('member' as const)
+              : ('owner' as const),
+      };
+      identify(session);
+      const [caps, library] = await Promise.all([
+        api<ServerCapabilities>('capabilities'),
+        api<{ items: Book[] }>('library'),
+      ]);
+      state = { session, caps, account, items: library.items };
+      await put('server', state);
+    } else if (!offline) state = undefined;
+  } else state = undefined;
+  if (locked) return;
+  if (offline) document.body.dataset.offline = 'true';
+  if (state) identify(state.session);
+  await openStore(state?.session.userId ?? (demo ? 'demo' : 'local'));
+  if (state && !offline) await sync(true);
+  if (locked) return;
+  if (navigator.serviceWorker && navigator.onLine && !document.body.dataset.offline)
+    void navigator.serviceWorker
+      .register('/sw.js')
+      .catch(() => notice('Offline startup is unavailable here.'));
+  const { shelf } = await import('./shelf');
+  await shelf(state, demo, offline);
+  if (state) {
+    const role = state.account.role;
+    const refresh = async () => {
+      if (locked || !navigator.onLine || document.hidden) return;
+      try {
+        const current = await api<Account>('account');
+        if (current.role !== role) {
+          location.reload();
+          return;
+        }
+        await sync(true);
+      } catch {}
+    };
+    addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    addEventListener('pageshow', refresh);
+    setInterval(refresh, 60000);
+  }
+}
+void start().catch(async () => {
+  if (locked) return;
+  if (entry === 'signin' || invite) {
+    gate(auth, invite);
+    return;
+  }
+  document.body.innerHTML =
+    '<main class="wrap"><h1 class="display">Could not open your library</h1><a class="button" href="/">Try again</a></main>';
+});

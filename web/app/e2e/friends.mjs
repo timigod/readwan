@@ -1,0 +1,198 @@
+import { createServer } from 'node:https';
+import { request } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+
+// Disposable loopback TLS and software authenticators. No accounts outside the test instance.
+export async function friendWalk({ temp, bin, server, check }) {
+  const key = join(temp, 'key.pem'),
+    cert = join(temp, 'cert.pem');
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-keyout',
+      key,
+      '-out',
+      cert,
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=DNS:localhost',
+    ],
+    { stdio: 'ignore' },
+  );
+  let upstream;
+  const proxy = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+    const proxied = request(upstream + req.url, { method: req.method, headers: req.headers }, (r) => {
+      res.writeHead(r.statusCode, r.headers);
+      r.pipe(res);
+    });
+    proxied.on('error', () => res.destroy());
+    req.pipe(proxied);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const origin = 'https://localhost:' + proxy.address().port;
+  const browser = await chromium.launch({ args: ['--ignore-certificate-errors'] });
+  try {
+    const ownerLink = execFileSync(
+      bin,
+      ['owner-link', '--data-dir', join(temp, 'friends'), '--mode', 'friends', '--public-url', origin],
+      { encoding: 'utf8' },
+    ).trim();
+    upstream = await server(true, origin);
+    const errors = [];
+    async function register(url, name, replace = false) {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true });
+      const p = await context.newPage();
+      p.setDefaultTimeout(15000);
+      p.on('pageerror', (e) => errors.push(e.message));
+      const cdp = await context.newCDPSession(p);
+      await cdp.send('WebAuthn.enable');
+      await cdp.send('WebAuthn.addVirtualAuthenticator', {
+        options: {
+          protocol: 'ctap2',
+          transport: 'internal',
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
+        },
+      });
+      await p.goto(url);
+      await p.locator('#name').fill(name);
+      assert.equal(await p.evaluate(() => location.hash), '');
+      await check(p);
+      const answer = p.waitForResponse((r) => r.url().endsWith('/api/auth/link/finish'));
+      await p.getByText('Create Passkey').click();
+      assert.equal((await answer).status(), replace ? 409 : 200);
+      if (replace) {
+        await p.getByText('Replace a device').waitFor();
+        await check(p);
+        const slot = p.waitForResponse((r) => r.url().endsWith('/api/auth/slot'));
+        await p.locator('form button').first().click();
+        assert.equal((await slot).status(), 200);
+      }
+      await p.locator('nav').waitFor();
+      return p;
+    }
+    const owner = await register(ownerLink, 'Test Owner');
+    await owner.getByText('Devices', { exact: true }).click();
+    await owner.getByText('Friends & invites').click();
+    await owner.locator('form input').fill('Test Friend');
+    const invite = owner.waitForResponse((r) => r.url().endsWith('/api/owner/invites') && r.status() === 201);
+    await owner.getByText('Create invite').click();
+    let friend = await register((await (await invite).json()).url, 'Test Friend');
+    await owner.locator('dialog button').first().click();
+    await friend.getByText('Devices', { exact: true }).click();
+    assert.equal(await friend.getByText('Friends & invites').count(), 0);
+    await friend.getByText('Sign out').click();
+    await friend.locator('.plate').waitFor();
+    await friend.waitForFunction(() => !localStorage.getItem('readwan-locked'));
+    await friend.getByText('Sign in with Passkey').click();
+    await friend.locator('nav').waitFor();
+    await owner.locator('[data-key=back]').click();
+    await owner.getByText('Friends & invites').click();
+    const limit = owner.waitForResponse((r) => r.url().endsWith('/limit'));
+    await owner.getByLabel('Device limit').selectOption('1');
+    assert.equal((await limit).status(), 204);
+    await check(owner);
+    await friend.getByText('Devices', { exact: true }).click();
+    const pairing = friend.waitForResponse((r) => r.url().endsWith('/api/account/add-device'));
+    await friend.getByText('Add a device', { exact: true }).click();
+    await friend.locator('dialog img').waitFor();
+    const old = friend;
+    friend = await register((await (await pairing).json()).url, 'Test Friend', true);
+    await old.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await old.locator('.plate').waitFor();
+    await friend.locator('input[type=file]').first().setInputFiles('dist/assets/demo/low-orbit.cbz');
+    await friend.locator('.paged').waitFor();
+    await friend.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await friend.waitForFunction(
+      async () => (await caches.keys()).length > 0 && (await indexedDB.databases()).length > 0,
+    );
+    await owner.getByText('Friends & invites').first().waitFor();
+    await owner.locator('[data-key=back]').click();
+    await owner.getByText('Friends & invites').click();
+    const recovery = owner.waitForResponse((r) => r.url().endsWith('/recovery'));
+    await owner.getByText('Recovery link').click();
+    assert.equal((await recovery).status(), 201);
+    await owner.locator('dialog img').waitFor();
+    await owner.locator('dialog button').first().click();
+    for (const label of ['Make admin', 'Remove admin rights']) {
+      const changed = owner.waitForResponse((r) => r.url().endsWith('/role'));
+      await owner.getByText(label).click();
+      assert.equal((await changed).status(), 204);
+    }
+    await owner.getByText('Make admin').waitFor();
+    owner.once('dialog', (d) => d.accept());
+    const revoked = owner.waitForResponse((r) => r.url().endsWith('/revoke'));
+    await owner.getByText('Revoke access').click();
+    assert.equal((await revoked).status(), 204);
+    await friend.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await friend.locator('.plate').waitFor();
+    await friend.waitForFunction(
+      async () =>
+        !localStorage.getItem('readwan-locked') &&
+        !(await caches.keys()).length &&
+        !(await indexedDB.databases()).length,
+    );
+    assert(
+      await friend.evaluate(async () => {
+        const root = await navigator.storage.getDirectory();
+        for await (const [key] of root.entries()) if (key === 'readwan') return false;
+        return true;
+      }),
+    );
+    // This server refuses revoked sessions with 401. Vary just the account
+    // reply to cover the other access-policy outcomes on the same real store.
+    for (const status of [403, 404, 200]) {
+      await owner.goto(origin);
+      await owner.locator('input[type=file]').first().setInputFiles('dist/assets/demo/harbour-cat.cbz');
+      await owner.locator('.paged').waitFor();
+      await owner.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+      const path = '**/api/account';
+      await owner.route(
+        path,
+        async (route) => {
+          if (status !== 200) return route.fulfill({ status, body: '' });
+          const current = await route.fetch();
+          return route.fulfill({ response: current, json: { ...(await current.json()), auth_epoch: 100 } });
+        },
+        { times: 1 },
+      );
+      await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await owner.locator('.plate').waitFor();
+      await owner.waitForFunction(async () => {
+        if (
+          localStorage.getItem('readwan-locked') ||
+          (await caches.keys()).length ||
+          (await indexedDB.databases()).length
+        )
+          return false;
+        const root = await navigator.storage.getDirectory();
+        for await (const [name] of root.entries()) if (name === 'readwan') return false;
+        return true;
+      });
+    }
+    console.log('Access policy PASS: simulated 403, stealth 404 and epoch advance on real browser storage');
+    assert.deepEqual(errors, []);
+    console.log(
+      'Friends PASS: invite, passkey sign-in, QR pairing, slot replacement, role restrictions, owner revocation, OPFS, databases and caches empty',
+    );
+  } finally {
+    await browser.close();
+    proxy.close();
+  }
+}

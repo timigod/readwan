@@ -1,0 +1,24 @@
+[package]
+name = "readwan-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+readwan-core = { path = "../readwan-core" }
+readwan-archive = { path = "../readwan-archive" }
+readwan-panel-cv = { path = "../readwan-panel-cv" }
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+rustix = { version = "1.1", features = ["process", "time"] }
+sha2 = "0.11"
+tokio = { version = "1.55", features = ["full"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }

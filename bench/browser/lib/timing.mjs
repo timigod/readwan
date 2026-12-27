@@ -86,8 +86,11 @@ async function addControl(page, kind) {
     el.id = 'control';
     el.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:9;touch-action:none';
     const log = (window.__control = { latencies: [], stop: false });
-    const presented = (e) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => log.latencies.push(performance.now() - e.timeStamp)));
+    const presented = (e) => {
+      const now = performance.now();
+      const started = Number.isFinite(e.timeStamp) && e.timeStamp >= 0 && e.timeStamp <= now && now - e.timeStamp < 5000 ? e.timeStamp : now;
+      requestAnimationFrame(() => requestAnimationFrame(() => log.latencies.push(performance.now() - started)));
+    };
     if (kind === 'scroll') {
       el.style.overflow = 'auto';
       el.style.background = '#fff';

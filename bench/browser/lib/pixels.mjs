@@ -1,8 +1,8 @@
 // Screenshot analysis. Runs inside a browser page, which already knows how to decode PNG.
 
-async function inPage(page, screenshots, fn) {
+async function inPage(page, screenshots, fn, extra = []) {
   return page.evaluate(
-    async ([shots, source]) => {
+    async ([shots, source, args]) => {
       const images = [];
       for (const base64 of shots) {
         const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
@@ -12,27 +12,34 @@ async function inPage(page, screenshots, fn) {
         images.push(ctx.getImageData(0, 0, bitmap.width, bitmap.height));
         bitmap.close();
       }
-      return new Function(`return (${source})`)()(...images);
+      return new Function(`return (${source})`)()(...images, ...args);
     },
-    [screenshots.map((s) => s.toString('base64')), fn.toString()],
+    [screenshots.map((s) => s.toString('base64')), fn.toString(), extra],
   );
 }
 
 /**
  * Rows where the background shows through the strip. Takes the same view over two different backgrounds:
  * art looks the same in both, so any pixel that differs is background, however faint.
+ * `maxRows` excludes any partially covered physical row at the bottom of a fractional-DPR viewport.
  */
-export const countSeamRows = (page, overMagenta, overGreen) =>
-  inPage(page, [overMagenta, overGreen], (a, b) => {
-    let rows = 0;
-    for (let y = 0; y < a.height; y++) {
-      const start = y * a.width * 4;
-      let differs = false;
-      for (let i = start; i < start + a.width * 4; i++) differs ||= Math.abs(a.data[i] - b.data[i]) > 1;
-      if (differs) rows++;
-    }
-    return rows;
-  });
+export const countSeamRows = (page, overMagenta, overGreen, maxRows = null) =>
+  inPage(
+    page,
+    [overMagenta, overGreen],
+    (a, b, limit) => {
+      const end = limit == null ? Math.min(a.height, b.height) : Math.min(a.height, b.height, limit);
+      let rows = 0;
+      for (let y = 0; y < end; y++) {
+        const start = y * a.width * 4;
+        let differs = false;
+        for (let i = start; i < start + a.width * 4; i++) differs ||= Math.abs(a.data[i] - b.data[i]) > 1;
+        if (differs) rows++;
+      }
+      return rows;
+    },
+    [maxRows],
+  );
 
 /** Mean colour of the middle of the screenshot. */
 export const meanColour = (page, screenshot) =>

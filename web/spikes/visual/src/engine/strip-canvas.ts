@@ -12,7 +12,7 @@ import {
   type StripAnchor,
   type StripLayout,
 } from '../rules/strip-layout.ts';
-import type { Probe } from './probe.ts';
+import { eventNow, type Probe } from './probe.ts';
 import { ResidentSet } from './resident-set.ts';
 import type { StripOptions } from './strip.ts';
 
@@ -110,7 +110,7 @@ export class StripCanvasReader {
       'wheel',
       (e) => {
         e.preventDefault();
-        this.#inputTime ??= e.timeStamp;
+        this.#inputTime ??= eventNow(e);
         this.#move(e.deltaY * this.#layout.dpr);
       },
       { signal, passive: false },
@@ -133,7 +133,7 @@ export class StripCanvasReader {
         const dt = e.timeStamp - held.timeStamp;
         if (dt > 0) this.#velocity = this.#velocity * 0.4 + ((delta / dt) * 1000 * 0.6);
         held = e;
-        this.#inputTime ??= e.timeStamp;
+        this.#inputTime ??= eventNow(e);
         this.#move(delta);
       },
       { signal },

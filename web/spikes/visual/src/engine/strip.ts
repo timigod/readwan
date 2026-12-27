@@ -15,7 +15,7 @@ import {
   type StripAnchor,
   type StripLayout,
 } from '../rules/strip-layout.ts';
-import type { Probe } from './probe.ts';
+import { eventNow, type Probe } from './probe.ts';
 import { ResidentSet } from './resident-set.ts';
 
 export interface StripOptions {
@@ -178,7 +178,7 @@ export class StripReader {
     el.addEventListener(
       'wheel',
       (e) => {
-        this.#wheelTime ??= e.timeStamp;
+        this.#wheelTime ??= eventNow(e);
       },
       { signal, passive: true },
     );

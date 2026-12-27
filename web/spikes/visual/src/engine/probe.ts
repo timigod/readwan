@@ -1,3 +1,13 @@
+/**
+ * Returns `event.timeStamp` when it shares `performance.now()`'s clock origin, falling back to `performance.now()`.
+ * Guards against macOS WebKit synthetic mouse/pointer events that carry Mach-uptime timestamps.
+ */
+export function eventNow(event: Pick<Event, 'timeStamp'>): number {
+  const now = performance.now();
+  const ts = event.timeStamp;
+  return Number.isFinite(ts) && ts >= 0 && ts <= now && now - ts < 5000 ? ts : now;
+}
+
 /** Live image-memory ledger, exposed as window.__readwanProbe. The benchmark reads it; readers write it. */
 export class Probe {
   backend = 'none';

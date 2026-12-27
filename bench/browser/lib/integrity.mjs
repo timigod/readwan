@@ -143,6 +143,8 @@ const scrollToSlice = (page, slice, offsetCss) =>
 async function seamsAt(page, slices) {
   let seams = 0;
   const { width, height } = page.viewportSize();
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  const fullPhysicalRows = Math.floor(height * dpr);
   const clip = { x: Math.round(width * 0.45), y: 0, width: 40, height };
   const over = async (colour) => {
     await page.evaluate((c) => (window.__spike.reader.scroller.style.background = c), colour);
@@ -152,7 +154,7 @@ async function seamsAt(page, slices) {
     // Vary where on the screen, and where between pixels, the join lands.
     await scrollToSlice(page, slice, height * (0.3 + 0.05 * i) + i * 0.37);
     await shown(page);
-    seams += await countSeamRows(page, await over('#f0f'), await over('#0f0'));
+    seams += await countSeamRows(page, await over('#f0f'), await over('#0f0'), fullPhysicalRows);
   }
   return seams;
 }

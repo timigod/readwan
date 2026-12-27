@@ -26,7 +26,7 @@ import { DOUBLE_TAP_MS, GestureRecogniser, commitsSwipe, type PointerSample } fr
 import { budgetFor } from '../rules/residency.ts';
 import { isAtRest, restingSpring, stepSpring, type Spring } from '../rules/spring.ts';
 import { buildViews, confidentPanels, placeView, type Placed } from '../rules/views.ts';
-import type { Probe } from './probe.ts';
+import { eventNow, type Probe } from './probe.ts';
 import { ResidentSet, type Want } from './resident-set.ts';
 
 export interface PagedOptions {
@@ -400,7 +400,7 @@ export class PagedReader {
         const key = e.code;
         if (key !== 'Space' && key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Escape') return;
         e.preventDefault();
-        this.#act({ kind: 'key', key }, e.timeStamp);
+        this.#act({ kind: 'key', key }, eventNow(e));
       },
       { signal: this.#events.signal },
     );
@@ -425,7 +425,7 @@ export class PagedReader {
     if (!g) return;
     switch (g.kind) {
       case 'tap':
-        this.#act(g, e.timeStamp);
+        this.#act(g, eventNow(e));
         return;
       case 'centre_tap_pending':
         clearTimeout(this.#centreTap);
@@ -433,7 +433,7 @@ export class PagedReader {
         return;
       case 'double_tap':
         clearTimeout(this.#centreTap);
-        this.#act(g, e.timeStamp, e);
+        this.#act(g, eventNow(e), e);
         return;
       case 'pinch': {
         const sx = g.x - this.#vw / 2;
@@ -461,7 +461,7 @@ export class PagedReader {
   /** Puts the camera exactly where the fingers are, with no spring in between. */
   #hold(pose: CameraPose, e: Event): void {
     this.#camera = { x: restingSpring(pose.x), y: restingSpring(pose.y), z: restingSpring(pose.z) };
-    this.#pendingInput ??= { time: e.timeStamp, turn: false };
+    this.#pendingInput ??= { time: eventNow(e), turn: false };
     this.#wake();
   }
 
@@ -478,7 +478,7 @@ export class PagedReader {
     }
     // Only a sideways drag of a whole page moves it; panels change on release, vertical swipes do nothing.
     if (axis !== 'horizontal' || this.#panel !== null) return;
-    this.#pendingInput ??= { time: e.timeStamp, turn: false };
+    this.#pendingInput ??= { time: eventNow(e), turn: false };
     this.#slide = restingSpring(this.#slide.value + dx * (this.#hasNeighbour(this.#slide.value + dx) ? 1 : 0.35));
     this.#wake();
   }
@@ -503,7 +503,7 @@ export class PagedReader {
       this.#enter(this.#view + step, step > 0 ? 'first' : 'last');
       this.#slide = this.#settling(from - Math.sign(from) * (this.#vw + VIEW_GAP), g.vx, 0);
     } else {
-      if (step === 0) this.#perform(action, e.timeStamp);
+      if (step === 0) this.#perform(action, eventNow(e));
       this.#slide = this.#settling(from, 0, 0);
     }
     this.#wake();

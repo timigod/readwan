@@ -111,7 +111,10 @@ async function showLibrary(): Promise<void> {
           if (!reply.ok) say(reply.reason);
           return showLibrary();
         }
-        await openBook(publication, event.timeStamp);
+        const now = performance.now();
+        const ts = event.timeStamp;
+        const startedAt = Number.isFinite(ts) && ts >= 0 && ts <= now && now - ts < 5000 ? ts : now;
+        await openBook(publication, startedAt);
       };
       item.append(button);
       return item;

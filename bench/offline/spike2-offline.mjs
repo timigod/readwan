@@ -120,11 +120,21 @@ const worst = (suite, pick) => {
   const values = Object.values(detail[suite] ?? {}).map(({ totals }) => pick(totals));
   return values.length ? Math.max(...values.map((value) => (Number.isFinite(value) ? value : NaN))) : undefined;
 };
+const darkWhiteFrames = (t) => {
+  const controlsValid =
+    typeof t.captureRate === 'number' &&
+    t.captureRate >= 0.9 &&
+    typeof t.whiteControlFrames === 'number' &&
+    t.whiteControlFrames >= 9 &&
+    typeof t.blankControlFrames === 'number' &&
+    t.blankControlFrames >= 9;
+  return controlsValid ? t.whiteFrames : NaN;
+};
 const metrics = {
   'browser.offlineResumeP95Ms': worst('timing', (t) => t.offlineResume?.p95Ms),
   'browser.cachedPageTurnP95Ms': worst('timing', (t) => t.pageTurn?.p95Ms),
   'browser.cachedChapterBoundaryP95Ms': worst('timing', (t) => t.chapterBoundary?.p95Ms),
-  'browser.epubDarkWhiteFrames': worst('dark', (t) => t.whiteFrames),
+  'browser.epubDarkWhiteFrames': worst('dark', darkWhiteFrames),
   'browser.leakedImageResources': worst('pdf', (t) => t.leaked),
   'offline.lostAckedMutations': worst('faults', (t) => t.violations.lostAckedMutations),
   'offline.duplicateCommittedMutations': worst('faults', (t) => t.violations.duplicateCommittedMutations),

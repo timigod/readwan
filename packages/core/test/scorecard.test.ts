@@ -125,4 +125,21 @@ test('evaluateScorecard fails on hard limit breach, baseline regression, unknown
   assert.equal(regressedCount.passed, false);
   assert.equal(regressedCount.failures[0]?.reason, 'baseline_regressed');
   assert.equal(regressedCount.failures[0]?.limit, 50);
+
+  // Negative durations/counts and null values are invalid, never passing a lower_is_better gate.
+  const invalid = evaluateScorecard(SAMPLE_SCORECARD, {
+    'browser.pageTurnP95Ms': -0.01,
+    'browser.whiteFrames': -1,
+    'rust.rssMiB': null as unknown as number,
+  });
+  assert.equal(invalid.passed, false);
+  assert.equal(invalid.checkedCount, 0);
+  assert.deepEqual(
+    invalid.failures.map((f) => [f.metric, f.reason]),
+    [
+      ['browser.pageTurnP95Ms', 'invalid_value'],
+      ['browser.whiteFrames', 'invalid_value'],
+      ['rust.rssMiB', 'invalid_value'],
+    ],
+  );
 });

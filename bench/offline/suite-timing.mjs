@@ -109,6 +109,7 @@ export async function runTiming(name, { library }) {
       if (JSON.stringify(found) !== JSON.stringify(left)) wrongPlaces.push({ left, found });
     }
     totals.offlineResume = summarize(resumes);
+    checks.expect('offline resume timings are valid non-negative durations', resumes.every((ms) => Number.isFinite(ms) && ms >= 0), `${resumes.slice(0, 5).join(', ')}`);
     checks.equal(`${RESUMES} offline resumes land on the page that was left`, wrongPlaces, []);
 
     // a book that was not the last one read: nothing is ready behind the library

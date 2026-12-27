@@ -72,7 +72,7 @@ export function evaluateScorecard(
       failures.push({ metric, actual, reason: 'unknown_metric', limit: null });
       continue;
     }
-    if (!Number.isFinite(actual)) {
+    if (!Number.isFinite(actual) || actual < 0) {
       failures.push({ metric, actual, reason: 'invalid_value', limit: spec.hardLimit });
       continue;
     }

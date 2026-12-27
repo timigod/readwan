@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseExternalLink, parseRendererEvent } from '../src/bridge.ts';
+import { CONNECT, parseExternalLink, parseRendererEvent, RENDERER_READY } from '../src/bridge.ts';
 
 const anchor = { editionHash: 'h', spineHref: 's', cfiRange: 'c', exactQuote: 'q', prefix: 'p', suffix: 's', normalizedTextOffset: 3 };
 const long = 'x'.repeat(20_001);
@@ -46,8 +46,12 @@ test('anything else is refused', () => {
 test('only web links leave the book', () => {
   assert.equal(parseExternalLink('https://example.org'), 'https://example.org/');
   assert.equal(parseExternalLink('http://example.org/a b'), 'http://example.org/a%20b');
-  for (const href of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc', 'mailto:a@example.org', 'blob:https://x/y', '/relative', '', long, 5, null]) {
+  for (const href of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc', 'mailto:a@example.org', 'blob:https://x/y', '/relative', '', long, `https://example.org/${long}`, 5, null]) {
     assert.equal(parseExternalLink(href), null, String(href).slice(0, 40));
     refused({ type: 'external-link', href });
   }
+});
+
+test('the two greetings cannot be mistaken for each other or for anything else', () => {
+  assert.deepEqual([RENDERER_READY, CONNECT], ['readwan:renderer-ready', 'readwan:connect']);
 });

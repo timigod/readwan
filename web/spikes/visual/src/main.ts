@@ -68,6 +68,11 @@ async function manifestOf(id: FixtureId): Promise<FixtureManifest> {
   return known;
 }
 
+/** Progress arrives every frame; the page is touched only when the words change. */
+function showPlace(text: string): void {
+  if (place.textContent !== text) place.textContent = text;
+}
+
 const spike: Spike = {
   reader: null,
   chromeToggles: 0,
@@ -87,7 +92,7 @@ const spike: Spike = {
         ...(o.background ? { background: o.background } : {}),
         onToggleChrome,
         onProgress: (_: unknown, chapter: number) => {
-          place.textContent = `Chapter ${chapter + 1}`;
+          showPlace(`Chapter ${chapter + 1}`);
         },
       };
       spike.reader =
@@ -109,7 +114,7 @@ const spike: Spike = {
         startPage: o.page,
         onToggleChrome,
         onProgress: (page, count) => {
-          place.textContent = `${page + 1} of ${count}`;
+          showPlace(`${page + 1} of ${count}`);
         },
       },
       probe,

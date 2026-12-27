@@ -179,10 +179,14 @@ async function strip(ctx, viewport) {
     await scrollToSlice(page, slice, 0);
     await shown(page);
     await page.waitForTimeout(400);
-    const { colour, anchor } = await page.evaluate(() => ({
-      colour: getComputedStyle(window.__spike.reader.scroller).backgroundColor.match(/[\d.]+/g).map(Number),
-      anchor: window.__spike.reader.anchor,
-    }));
+    const { leftPx, anchor } = await page.evaluate(() => {
+      const { layout, anchor } = window.__spike.reader;
+      return { leftPx: layout.leftPx, anchor };
+    });
+    if (leftPx === 0) continue;
+    const { height } = page.viewportSize();
+    const beside = await page.screenshot({ clip: { x: 0, y: 0, width: 40, height } });
+    const colour = (await meanColour(page, beside)).map(Math.round);
     const { chapterTop, h } = webtoon[anchor.index];
     const wanted = webtoonGround(chapter, chapterTop + h / 2);
     ctx.check(`side colour matches chapter ${chapter} (${colour} for ${wanted})`, near(colour, wanted, 6));

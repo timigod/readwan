@@ -5,6 +5,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TURNS = 20;
 const BOUNDARIES = 5;
 const GESTURE_MS = 1000;
+const PATIENCE_MS = 20000;
 const FRAME_LIMITS = { missedFrameRatio: 0.02, frameIntervalP95Ratio: 1.1 };
 const LATENCY_LIMIT = 50;
 
@@ -47,7 +48,7 @@ async function wheel(page, ms = GESTURE_MS, step = 36) {
   });
 }
 
-/** The least any reader must do: repaint a full-viewport canvas, or scroll a plain page, and answer a tap. */
+/** The least any reader must do: pan one picture across a full-viewport canvas, or scroll a plain page. */
 async function addControl(page, kind) {
   await page.evaluate((kind) => {
     const el = document.createElement(kind === 'scroll' ? 'div' : 'canvas');
@@ -66,14 +67,19 @@ async function addControl(page, kind) {
       el.height = Math.round(innerHeight * devicePixelRatio);
       const gl = kind === 'webgl2' && el.getContext('webgl2', { alpha: false, antialias: false, depth: false });
       const ctx = !gl && el.getContext('2d', { alpha: false });
+      const picture = new OffscreenCanvas(el.width * 1.2, el.height);
+      const art = picture.getContext('2d');
+      for (let i = 0; i < 400; i++) {
+        art.fillStyle = `hsl(${i * 31} 60% 60%)`;
+        art.fillRect((i * 97) % picture.width, (i * 61) % picture.height, 80, 80);
+      }
       const paint = (t) => {
         if (log.stop) return;
         if (gl) {
           gl.clearColor((t % 500) / 500, 0.4, 0.4, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
         } else {
-          ctx.fillStyle = `hsl(${t % 360} 50% 50%)`;
-          ctx.fillRect(0, 0, el.width, el.height);
+          ctx.drawImage(picture, -((t / 10) % (el.width * 0.2)), 0);
         }
         requestAnimationFrame(paint);
       };
@@ -94,20 +100,10 @@ const removeControl = (page) =>
 
 async function control(page, kind, size, refreshMs) {
   await addControl(page, kind);
-  const intervals = await frames(page, () => (kind === 'scroll' ? wheel(page, 700) : dragBriefly(page, size)));
+  const intervals = await frames(page, () => (kind === 'scroll' ? wheel(page) : drag(page, size)));
   await sleep(50);
   const latencies = checkClock(await removeControl(page), 'control input');
   return { ...frameStats(intervals, refreshMs), latencyP95: percentile(latencies, 0.95), worstFrame: Math.max(...intervals) };
-}
-
-async function dragBriefly(page, { width, height }) {
-  await page.mouse.move(width / 2, height / 2);
-  await page.mouse.down();
-  await forMs(700, async (i) => {
-    await page.mouse.move(width / 2 + (i % 40), height / 2);
-    await sleep(6);
-  });
-  await page.mouse.up();
 }
 
 const machineCoped = (c) =>
@@ -115,17 +111,24 @@ const machineCoped = (c) =>
   c.frameIntervalP95Ratio <= FRAME_LIMITS.frameIntervalP95Ratio &&
   c.latencyP95 <= LATENCY_LIMIT;
 
-/** Runs a trial between two controls. Tries again only if a control failed, whatever the trial itself gave. */
-async function controlled(runControl, trial, attempts = 2) {
-  let result;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
+/**
+ * Runs a trial between two controls. While the machine is too busy for the control to pass, waits rather than
+ * starting. Goes again only if a control failed, whatever the trial itself gave. Out of time, it runs regardless and
+ * the failed controls go on record.
+ */
+async function controlled(runControl, trial, patienceMs) {
+  const deadline = performance.now() + patienceMs;
+  for (;;) {
     const before = await runControl();
+    const outOfTime = performance.now() > deadline;
+    if (!machineCoped(before) && !outOfTime) {
+      await sleep(500);
+      continue;
+    }
     const value = await trial();
-    const after = await runControl();
-    result = { value, controls: [before, after], attempts: attempt };
-    if (result.controls.every(machineCoped)) break;
+    const controls = [before, await runControl()];
+    if (controls.every(machineCoped) || outOfTime) return { value, controls };
   }
-  return result;
 }
 
 async function mangaTrial(page, size, refreshMs, backend) {
@@ -224,15 +227,17 @@ export async function timeCell(browser, browserName, url, viewport) {
   const manga = await controlled(
     () => control(page, backend, size, refreshMs),
     () => mangaTrial(page, size, refreshMs, backend),
+    PATIENCE_MS,
   );
   const strip = await controlled(
     () => control(page, 'scroll', size, refreshMs),
     () => stripTrial(page, 'strip', refreshMs, backend),
+    PATIENCE_MS,
   );
   const canvas = await controlled(
     () => control(page, backend, size, refreshMs),
     () => stripTrial(page, 'strip-canvas', refreshMs, backend),
-    1,
+    PATIENCE_MS / 2,
   );
   await page.context().close();
   if (problems.length) throw new Error(`${cell}: ${problems.join('; ')}`);

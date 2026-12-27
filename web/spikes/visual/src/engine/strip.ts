@@ -50,6 +50,8 @@ export class StripReader {
   readonly #probe: Probe;
   readonly #scroller = document.createElement('div');
   readonly #column = document.createElement('div');
+  /** The space beside the strip: the layer showing now, then the spare. */
+  #sides: [HTMLElement, HTMLElement] = [document.createElement('div'), document.createElement('div')];
   readonly #events = new AbortController();
   readonly #resizes: ResizeObserver;
   readonly #images: ResidentSet<HTMLCanvasElement>;
@@ -63,6 +65,7 @@ export class StripReader {
   #scrolling = false;
   #lastMoveTime = -Infinity;
   #scrollEndTime = -Infinity;
+  #sideColour = '';
   #wheelTime: number | null = null;
   #blank = true;
   #frame = 0;
@@ -76,10 +79,11 @@ export class StripReader {
     probe.backend = 'native-scroll';
     this.#scroller.className = 'strip';
     this.#scroller.tabIndex = 0;
-    if (options.background) this.#scroller.style.cssText = `background:${options.background};transition:none`;
+    if (options.background) this.#scroller.style.background = options.background;
     this.#column.className = 'column';
     this.#scroller.append(this.#column);
-    host.append(this.#scroller);
+    for (const side of this.#sides) side.className = 'side';
+    host.append(...this.#sides, this.#scroller);
     this.#images = new ResidentSet(
       budgetFor(options.device),
       probe,
@@ -258,8 +262,7 @@ export class StripReader {
     this.#mount(near);
 
     this.#anchor = anchorAt(boundaries, topPx, this.#viewportPx);
-    const edge = this.#images.get(this.#key(this.#anchor.index))?.edge;
-    if (edge && !this.#options.background) this.#scroller.style.backgroundColor = `rgb(${edge.join(' ')})`;
+    this.#paintSides();
     this.#options.onProgress(this.#anchor, (pages[this.#anchor.index] as FixturePage).chapter);
 
     this.#probe.framesDrawn++;
@@ -269,6 +272,21 @@ export class StripReader {
     if (this.#blank) this.#probe.framesWithBlanks++;
     if (this.#wheelTime !== null) this.#probe.presented(this.#probe.inputLatencies, this.#wheelTime);
     this.#wheelTime = null;
+  }
+
+  /** Carries the art's edge colour out to the sides. Skipped on phones, where the strip leaves no sides to see. */
+  #paintSides(): void {
+    const edge = this.#images.get(this.#key(this.#anchor.index))?.edge;
+    if (!edge || this.#layout.leftPx <= 0 || this.#options.background) return;
+    const colour = `rgb(${edge.join(' ')})`;
+    if (colour === this.#sideColour) return;
+    this.#sideColour = colour;
+    // Two flat layers trade places, so the fade is only a change of opacity and never repaints the page.
+    const [shown, spare] = this.#sides;
+    spare.style.backgroundColor = colour;
+    spare.classList.add('shown');
+    shown.classList.remove('shown');
+    this.#sides = [spare, shown];
   }
 
   /** Includes the size, so a rotated or resized strip decodes afresh instead of stretching old pixels. */
@@ -308,5 +326,6 @@ export class StripReader {
     this.#frame = 0;
     await this.#images.dispose();
     this.#scroller.remove();
+    for (const side of this.#sides) side.remove();
   }
 }

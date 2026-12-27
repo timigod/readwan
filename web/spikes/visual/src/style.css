@@ -34,8 +34,20 @@ body {
   overscroll-behavior: contain;
   scrollbar-width: none;
   touch-action: pan-y pinch-zoom;
-  transition: background-color 0.3s;
   outline: none;
+}
+
+/* Edge colour of the art, beside a strip narrower than the screen. */
+.side {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  will-change: opacity;
+  transition: opacity 0.3s;
+}
+
+.side.shown {
+  opacity: 1;
 }
 
 .column {
@@ -81,7 +93,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .strip {
+  .side {
     transition: none;
   }
 }

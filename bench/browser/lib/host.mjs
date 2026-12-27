@@ -61,7 +61,9 @@ export async function launch(name, { emulateGpu = false } = {}) {
     '--use-angle=swiftshader',
     '--use-webgpu-adapter=swiftshader',
   ];
-  return playwright.chromium.launch({ channel: 'chromium', args: emulateGpu ? args : [] });
+  // Chromium eases mouse-wheel steps, which hides the first frame of movement. Touch and trackpads are not eased.
+  const timing = ['--disable-smooth-scrolling'];
+  return playwright.chromium.launch({ channel: 'chromium', args: emulateGpu ? args : timing });
 }
 
 /** A fresh, empty app page. `dpr` defaults to the device's real pixel density. */

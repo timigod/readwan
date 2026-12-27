@@ -35,6 +35,16 @@ for (const word of ['CFI', 'WebPub', 'API key', 'manifest', 'OPDS'])
   for (const [name, body] of Object.entries(text)) assert(!new RegExp(`\\b${word}\\b`, 'i').test(body.replace(/<[^>]*>/g, ' ')), `${name} says ${word}`);
 for (const [name, body] of Object.entries(text)) assert(!body.includes('{{'), `${name} has an address that was not filled in`);
 
+const REPO = 'https://github.com/timigod/readwan', IMAGE = 'ghcr.io/timigod/readwan';
+for (const [name, body] of Object.entries(text)) {
+  for (const [link] of body.matchAll(/https:\/\/github\.com\/[\w.-]+\/readwan/g)) assert.equal(link, REPO, name);
+  assert(body.includes(REPO), `${name} does not link to the source code`);
+}
+for (const name of ['index.html', 'install.md']) {
+  assert(text[name].includes(IMAGE), `${name} does not name the image`);
+  assert(!/docker build -t readwan|build: \./.test(text[name]), `${name} still builds a local image`);
+}
+
 const site = await serve(dist);
 const PROMPT = 'Read https://readwan.org/install.md and set up Readwan for me. Ask whether I want solo local mode or Friends & Family mode with HTTPS and passkeys, then install it, point it at my books folder, and verify it opens cleanly.';
 
@@ -156,7 +166,7 @@ async function install(browser, engine, view) {
   assert(await self.isVisible() && !(await agent.isVisible()), where);
   for (const button of await self.locator('.command button').all()) await button.click();
   const copied = await page.evaluate(() => window.copied);
-  assert.equal(copied.length, 6);
+  assert.equal(copied.length, 5);
   assert.equal(copied[0], PROMPT);
   assert.deepEqual(copied.slice(1), await self.locator('pre').allTextContents());
   await page.locator('#tab-agent').click();

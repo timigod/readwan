@@ -17,7 +17,8 @@ Set these when you build to change where the page points:
 | Name | Default |
 | --- | --- |
 | `VITE_TRY_URL` | `https://try.readwan.org` |
-| `VITE_REPO_URL` | `https://github.com/readwan/readwan` |
+| `VITE_REPO_URL` | `https://github.com/timigod/readwan` |
+| `VITE_IMAGE` | `ghcr.io/timigod/readwan` |
 | `VITE_SITE_URL` | `https://readwan.org` |
 
 The three scenes are in `src/scenes/`. They run on the kit in `src/stageshow/`, which is copied unchanged. Do not edit it here.

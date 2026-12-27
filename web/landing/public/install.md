@@ -18,16 +18,23 @@ Ask the person these questions before you change anything:
 
 Do not delete, rename or move the person's books. Do not print their password or owner link anywhere except to them.
 
-## Get the code
+## Get Readwan
 
-There is no ready-made image to download, so you build it from the source code.
+With Docker, download the ready-made image:
+
+```sh
+docker pull {{IMAGE}}
+```
+
+If that image cannot be downloaded, build it from the source code and give it the same name. The other steps stay the same.
 
 ```sh
 git clone {{REPO}}.git
 cd readwan
+docker build -t {{IMAGE}} .
 ```
 
-If the folder is already there, use it and run `git pull --ff-only`.
+If the `readwan` folder is already there, use it and run `git pull --ff-only`.
 
 ## Solo with Docker
 
@@ -36,13 +43,12 @@ Use this when Docker is installed. Set `BOOKS` to the real folder, and let the p
 ```sh
 export BOOKS="$HOME/Books"
 export READWAN_PASSWORD="a long password they chose"
-docker build -t readwan .
 docker run -d --name readwan --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -e READWAN_PASSWORD \
   -v "$BOOKS:/library:ro" \
   -v readwan-data:/data \
-  readwan
+  {{IMAGE}}
 ```
 
 Open `http://localhost:8080` and sign in with the password.
@@ -55,6 +61,8 @@ Open `http://localhost:8080` and sign in with the password.
 You need Node 22.23 or later, a current stable Rust, a C compiler and CMake.
 
 ```sh
+git clone {{REPO}}.git
+cd readwan
 npm ci --prefix web/app
 npm run build --prefix web/app
 cargo build --release --locked -p readwan-server
@@ -68,7 +76,7 @@ Readwan listens on `127.0.0.1:8080`. On the same machine it opens without a pass
 
 ## Friends & Family
 
-Create the folders, then save this as `compose.yaml` in the `readwan` folder. Replace both `books.example.com` values with the real address. Set `user` to the numbers printed by `id -u` and `id -g`, so files keep the right owner.
+Make a folder for Readwan and work inside it. Create these folders, then save the next block as `compose.yaml` beside them. Replace both `books.example.com` values with the real address. Set `user` to the numbers printed by `id -u` and `id -g`, so files keep the right owner.
 
 ```sh
 mkdir -p data books incoming
@@ -77,7 +85,7 @@ mkdir -p data books incoming
 ```yaml
 services:
   readwan:
-    build: .
+    image: {{IMAGE}}
     user: "1000:1000"
     environment:
       READWAN_MODE: friends
@@ -100,7 +108,7 @@ volumes:
 If the books live somewhere else, change `./books` to that folder.
 
 ```sh
-docker compose up -d --build
+docker compose up -d
 docker compose exec readwan /usr/local/bin/readwan owner-link
 ```
 
@@ -133,9 +141,11 @@ mv incoming/temporary/"New Book.epub" incoming/ready/
 
 This makes a web page that lists the books in a folder for people to download. It needs no server program, and it does not include the reader. Anyone with the address can download every file, so only include books the person may publish.
 
-Run it from the `readwan` folder. It needs Node 22.18 or later and nothing else.
+It needs the source code, Node 22.18 or later, and nothing else.
 
 ```sh
+git clone {{REPO}}.git
+cd readwan
 PATH="$PWD/packages/cli:$PATH" readwan bake "$HOME/Books" ./my-library --title "My library"
 ```
 

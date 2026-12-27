@@ -1,14 +1,12 @@
 import { useState } from 'react';
-import { REPO, SITE } from './config';
+import { IMAGE, REPO, SITE } from './config';
 
 export const PROMPT = `Read ${SITE}/install.md and set up Readwan for me. Ask whether I want solo local mode or Friends & Family mode with HTTPS and passkeys, then install it, point it at my books folder, and verify it opens cleanly.`;
 
-const GET = `git clone ${REPO}.git
-cd readwan`;
-const SOLO = `docker build -t readwan . && docker run -d --name readwan -p 127.0.0.1:8080:8080 -e READWAN_PASSWORD="choose-a-long-password" -v "$HOME/Books:/library:ro" -v readwan-data:/data readwan`;
+const SOLO = `docker run -d --name readwan -p 127.0.0.1:8080:8080 -e READWAN_PASSWORD="choose-a-long-password" -v "$HOME/Books:/library:ro" -v readwan-data:/data ${IMAGE}`;
 const COMPOSE = `services:
   readwan:
-    build: .
+    image: ${IMAGE}
     user: "1000:1000"
     environment:
       READWAN_MODE: friends
@@ -27,9 +25,11 @@ const COMPOSE = `services:
 volumes:
   caddy:`;
 const OWNER = `mkdir -p data books incoming
-docker compose up -d --build
+docker compose up -d
 docker compose exec readwan /usr/local/bin/readwan owner-link`;
-const BAKE = `PATH="$PWD/packages/cli:$PATH" readwan bake "$HOME/Books" ./my-library`;
+const BAKE = `git clone ${REPO}.git
+cd readwan
+PATH="$PWD/packages/cli:$PATH" readwan bake "$HOME/Books" ./my-library`;
 
 async function put(text: string) {
   try {
@@ -98,8 +98,6 @@ export function Install() {
         <p className="quiet">You can read <a href="/install.md">the same instructions</a> first.</p>
       </div>
       <div role="tabpanel" id="panel-self" aria-labelledby="tab-self" hidden={view !== 'self'}>
-        <h3>Get the code</h3>
-        <Command name="Get the code" text={GET} />
         <h3>Just for you</h3>
         <p>Choose your own password, then open <code>http://localhost:8080</code>.</p>
         <Command name="Run Readwan for yourself" text={SOLO} />

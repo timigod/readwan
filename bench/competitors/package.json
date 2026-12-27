@@ -1,0 +1,11 @@
+{
+  "name": "readwan-competitor-bench",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "description": "Browser probe that compares web readers on identical fixtures. Kept out of the root package so normal installs stay small.",
+  "dependencies": {
+    "jpeg-js": "0.4.4",
+    "playwright": "1.63.0"
+  }
+}

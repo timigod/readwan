@@ -1,0 +1,9 @@
+# Only what the server build needs.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE-APACHE
+!LICENSE-MIT
+!NOTICE.md
+!server/
+**/target

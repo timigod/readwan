@@ -1,0 +1,313 @@
+use std::{fs, time::Duration};
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use crate::{common::*, fixtures};
+
+const VALIDATE: &str = "import { validatePublicationManifest } from './packages/core/capabilities-contract.ts';
+    console.log(JSON.stringify(validatePublicationManifest(input)));";
+
+fn assert_valid(manifest: &Value) {
+    if let Some(verdict) = typescript(VALIDATE, manifest) {
+        assert_eq!(verdict, json!({ "valid": true, "errors": [] }));
+    }
+}
+
+#[tokio::test]
+async fn a_comic_goes_from_folder_to_page() {
+    let app = Instance::local(&[]).await;
+    let info = "<ComicInfo><Title>First Light</Title><Series>Harbour</Series><Writer>Ada</Writer>\
+                <LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga></ComicInfo>";
+    let bytes = fixtures::comic(3, 40, Some(info));
+    let id = app.add("Harbour/v1.cbz", &bytes).await;
+    assert_eq!(fs::read(app.library().join("Harbour/v1.cbz")).unwrap(), bytes);
+    assert!(!app.incoming("ready").join("Harbour/v1.cbz").exists());
+
+    let list = app.json("/api/library", &[]).await;
+    let item = &list["items"][0];
+    for (field, expected) in [
+        ("editionId", json!(id)),
+        ("title", json!("First Light")),
+        ("series", json!("Harbour")),
+        ("creator", json!("Ada")),
+        ("language", json!("ja")),
+        ("format", json!("manga")),
+        ("libraryId", json!("manga")),
+        ("defaultDirection", json!("rtl")),
+        ("pageCount", json!(3)),
+        ("byteLength", json!(bytes.len())),
+        ("hasCover", json!(true)),
+        ("progress", Value::Null),
+    ] {
+        assert_eq!(item[field], expected, "{field}");
+    }
+
+    let manifest = app.json(&format!("/api/editions/{id}/manifest"), &[]).await;
+    assert_valid(&manifest);
+    assert_eq!(manifest["editionId"], id.as_str());
+    assert_eq!(manifest["contentHash"].as_str().unwrap().len(), 64);
+    assert_eq!(manifest["manifestRevision"], 1);
+    let pages = manifest["chapters"][0]["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!((&pages[1]["index"], &pages[1]["width"], &pages[1]["height"]), (&json!(1), &json!(400), &json!(600)));
+    assert_eq!(pages[0]["isGreyscale"], true);
+    assert_eq!(pages[0]["isSpread"], false);
+    // Two panels, read from the right.
+    let panels = pages[0]["panels"].as_array().unwrap();
+    assert_eq!(panels.len(), 2);
+    let first = panels.iter().find(|p| p["id"] == pages[0]["readingOrder"][0]).unwrap();
+    assert!(first["rect"]["x"].as_f64().unwrap() > 0.4);
+    assert!(pages[0]["orderConfidence"].is_number());
+
+    let page = format!("/api/editions/{id}/pages/1");
+    let whole = app.get(&page, &[]).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(whole.body, fixtures::page(400, 600, 41));
+    assert_eq!(whole.header("content-type"), "image/png");
+    assert_eq!(whole.header("content-length"), whole.body.len().to_string());
+    assert!(whole.header("cache-control").starts_with("private") && whole.header("cache-control").contains("immutable"));
+    let again = app.get(&page, &[("if-none-match", whole.header("etag"))]).await;
+    assert_eq!((again.status, again.body.len()), (StatusCode::NOT_MODIFIED, 0));
+
+    let small = app.get(&format!("{page}?max_width=100"), &[]).await;
+    assert_eq!(small.header("content-type"), "image/jpeg");
+    assert_ne!(small.header("etag"), whole.header("etag"));
+    let small = image::load_from_memory(&small.body).unwrap();
+    assert_eq!((small.width(), small.height()), (100, 150));
+    let not_enlarged = app.get(&format!("{page}?max_width=4000"), &[]).await;
+    assert_eq!(not_enlarged.body, whole.body);
+
+    let cover = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
+    assert_eq!(cover.header("cache-control"), "private, max-age=3600");
+    assert!(!cover.header("etag").is_empty());
+    assert_eq!(image::load_from_memory(&cover.body).unwrap().width(), 400);
+
+    for missing in ["pages/3", "pages/x", "nothing"] {
+        let status = app.get(&format!("/api/editions/{id}/{missing}"), &[]).await.status;
+        assert!(status.is_client_error(), "{missing}: {status}");
+    }
+    assert_eq!(app.get("/api/editions/nope/manifest", &[]).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn split_spreads_and_webtoons_are_recognised() {
+    let app = Instance::local(&[]).await;
+    let strip = fixtures::page(200, 1200, 30);
+    let plain = fixtures::zip(&[("1.png", &strip), ("2.png", &strip)]);
+    app.add("tower.zip", &plain).await;
+    app.add("Webtoons/short.cbz", &fixtures::comic(1, 5, None)).await;
+    app.add("comics/saga.cbz", &fixtures::comic(1, 6, None)).await;
+    let list = app.json("/api/library", &[]).await;
+    let found: Vec<_> = list["items"].as_array().unwrap().iter().map(|i| [&i["title"], &i["format"], &i["defaultDirection"]]).collect();
+    assert_eq!(json!(found), json!([["saga", "comic", "ltr"], ["short", "webtoon", "ltr"], ["tower", "webtoon", "ltr"]]));
+
+    // One wide drawing cut down the middle, after a cover.
+    let wide = image::GrayImage::from_fn(1600, 1200, |x, y| {
+        let (x, y) = (x as f32, y as f32);
+        image::Luma([(127.0 + (y * 0.05 + x * 0.01).sin() * 60.0 + (y * 0.017 + x * 0.004).cos() * 60.0) as u8])
+    });
+    let half = |x| fixtures::png(image::imageops::crop_imm(&wide, x, 0, 800, 1200).to_image().into());
+    let (left, right) = (half(0), half(800));
+    let cover = fixtures::page(800, 1200, 10);
+    let info = b"<ComicInfo><Manga>No</Manga></ComicInfo>";
+    let id = app
+        .add("spread.cbz", &fixtures::zip(&[("1.png", &cover), ("2.png", &left), ("3.png", &right), ("ComicInfo.xml", info)]))
+        .await;
+    let manifest = app.json(&format!("/api/editions/{id}/manifest"), &[]).await;
+    assert_valid(&manifest);
+    let paired: Vec<_> = manifest["chapters"][0]["pages"].as_array().unwrap().iter().map(|p| p["pairedWithNext"] == true).collect();
+    assert_eq!(paired, [false, true, false]);
+}
+
+#[tokio::test]
+async fn an_epub_describes_itself() {
+    let app = Instance::local(&[]).await;
+    let id = app.add("whatever.epub", &fixtures::epub("Letters &amp; Lines", "en-GB", "ltr")).await;
+    let item = app.json("/api/library", &[]).await["items"][0].clone();
+    assert_eq!(item["title"], "Letters & Lines");
+    assert_eq!(item["creator"], "Ada & Olu");
+    assert_eq!(item["language"], "en-GB");
+    assert_eq!((&item["format"], &item["defaultDirection"]), (&json!("epub"), &json!("ltr")));
+    let manifest = app.json(&format!("/api/editions/{id}/manifest"), &[]).await;
+    assert_valid(&manifest);
+    let chapters: Vec<_> = manifest["chapters"].as_array().unwrap().iter().map(|c| c["title"].clone()).collect();
+    assert_eq!(chapters, ["The Start", "Section 2"]);
+    let cover = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
+    assert_eq!(cover.header("content-type"), "image/jpeg");
+
+    app.add("tate.epub", &fixtures::epub("Vertical", "ja", "rtl")).await;
+    let vertical = app.json("/api/library?q=vertical", &[]).await;
+    assert_eq!(vertical["items"][0]["defaultDirection"], "vertical-rl");
+    // Nothing was unpacked.
+    let files = fs::read_dir(app.library()).unwrap().count();
+    assert_eq!(files, 2);
+}
+
+#[tokio::test]
+async fn whole_files_answer_ranges() {
+    let app = Instance::local(&[]).await;
+    let bytes = fixtures::pdf();
+    let id = app.add("Field Guide.pdf", &bytes).await;
+    assert_valid(&app.json(&format!("/api/editions/{id}/manifest"), &[]).await);
+    assert_eq!(app.get(&format!("/api/editions/{id}/cover"), &[]).await.status, StatusCode::NOT_FOUND);
+    let path = format!("/api/editions/{id}/file");
+    let total = bytes.len();
+
+    let whole = app.get(&path, &[]).await;
+    assert_eq!((whole.status, whole.header("accept-ranges")), (StatusCode::OK, "bytes"));
+    assert_eq!(whole.header("content-type"), "application/pdf");
+    assert_eq!(whole.header("content-disposition"), "attachment; filename*=UTF-8''Field%20Guide.pdf");
+    assert!(whole.body == bytes);
+    let etag = whole.header("etag").to_owned();
+
+    for (range, from, to) in [("bytes=0-99", 0, 99), ("bytes=150000-", 150_000, total - 1), ("bytes=-7", total - 7, total - 1)] {
+        let part = app.get(&path, &[("range", range)]).await;
+        assert_eq!(part.status, StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(part.header("content-range"), format!("bytes {from}-{to}/{total}"));
+        assert_eq!(part.header("content-length"), (to - from + 1).to_string());
+        assert!(part.body == bytes[from..=to], "{range}");
+        assert_eq!(part.header("etag"), etag);
+    }
+    let outside = app.get(&path, &[("range", "bytes=9999999-")]).await;
+    assert_eq!(outside.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(outside.header("content-range"), format!("bytes */{total}"));
+    let same = [("range", "bytes=0-9"), ("if-range", etag.as_str())];
+    assert_eq!(app.get(&path, &same).await.body.len(), 10);
+    let older = [("range", "bytes=0-9"), ("if-range", "\"older\"")];
+    assert_eq!(app.get(&path, &older).await.status, StatusCode::OK);
+    assert_eq!(app.get(&path, &[("if-none-match", etag.as_str())]).await.status, StatusCode::NOT_MODIFIED);
+    let head = app.send("HEAD", &path, &[("range", "bytes=0-9")], None).await;
+    assert_eq!((head.status, head.header("content-length")), (StatusCode::OK, &*total.to_string()));
+    assert!(head.body.is_empty());
+
+    // A file replaced on disk is never served as the old book.
+    fs::write(app.library().join("Field Guide.pdf"), b"%PDF- other %%EOF").unwrap();
+    assert_eq!(app.get(&path, &[]).await.status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn the_list_searches_filters_sorts_and_pages() {
+    let app = Instance::local(&[]).await;
+    for (shade, name) in [(1, "Harbour 10"), (2, "Harbour 2"), (3, "Élan")] {
+        app.add(&format!("{name}.cbz"), &fixtures::comic(1, shade, None)).await;
+    }
+    app.add("notes.pdf", &fixtures::pdf()).await;
+    let titles = async |query: &str| -> Vec<String> {
+        let list = app.json(&format!("/api/library{query}"), &[]).await;
+        list["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(titles("").await, ["Harbour 2", "Harbour 10", "notes", "Élan"]);
+    assert_eq!(titles("?q=10%20harb").await, ["Harbour 10"]);
+    assert_eq!(titles("?q=%C3%89LAN").await, ["Élan"]);
+    assert_eq!(titles("?q=%25").await, [""; 0]);
+    assert_eq!(titles("?format=pdf").await, ["notes"]);
+    assert_eq!(titles("?sort=added&limit=1").await, ["notes"]);
+    assert_eq!(titles("?limit=2&offset=1").await, ["Harbour 10", "notes"]);
+    assert_eq!(app.json("/api/library?limit=1", &[]).await["total"], 4);
+    assert_eq!(app.get("/api/library?format=scroll", &[]).await.status, StatusCode::BAD_REQUEST);
+}
+
+/// Claims to be 2 MiB of zeros and packs into almost nothing.
+fn bomb() -> Vec<u8> {
+    fixtures::zip(&[("1.jpg", &vec![0u8; 2 << 20])])
+}
+
+#[tokio::test]
+async fn incoming_files_are_imported_or_quarantined() {
+    let app = Instance::local(&[]).await;
+    let good = fixtures::comic(1, 10, None);
+    let unfinished = app.incoming("temporary").join("half.cbz");
+    fs::write(&unfinished, &good[..100]).unwrap();
+    app.put("good.cbz", &good);
+    app.put("same.cbz", &good);
+    app.put("broken/bad.cbz", b"PK not really");
+    app.put("bomb.cbz", &bomb());
+    app.put("escape.cbz", &fixtures::zip(&[("../../evil.png", &fixtures::page(40, 60, 0))]));
+    app.put("cut.pdf", &fixtures::pdf()[..5000]);
+    app.put("empty.epub", &fixtures::zip(&[("a.txt", b"hi")]));
+    app.put("song.mp3", b"ID3");
+    std::os::unix::fs::symlink("/etc/hostname", app.incoming("ready").join("link.pdf")).unwrap();
+
+    let report = app.server.import_incoming_once().await.unwrap();
+    let names = |list: &[readwan_server::incoming::Problem]| list.iter().map(|p| p.file.clone()).collect::<Vec<_>>();
+    assert_eq!(report.imported.iter().map(|i| i.file.as_str()).collect::<Vec<_>>(), ["good.cbz"]);
+    assert_eq!(report.already_known.iter().map(|i| i.file.as_str()).collect::<Vec<_>>(), ["same.cbz"]);
+    let bad = ["bomb.cbz", "broken/bad.cbz", "cut.pdf", "empty.epub", "escape.cbz", "link.pdf", "song.mp3"];
+    assert_eq!(names(&report.quarantined), bad);
+    assert!(report.postponed.is_empty(), "{report:?}");
+
+    for file in bad {
+        let kept = app.incoming("quarantine").join(file);
+        assert!(kept.symlink_metadata().is_ok(), "{file}");
+        let note = fs::read_to_string(format!("{}.error.txt", kept.display())).unwrap();
+        assert!(note.len() > 5, "{file}: {note}");
+        assert!(!app.library().join(file).exists());
+    }
+    let note = fs::read_to_string(app.incoming("quarantine").join("bomb.cbz.error.txt")).unwrap();
+    assert!(note.contains("compressed more than 100 to 1"), "{note}");
+    assert!(unfinished.exists());
+    assert_eq!(app.json("/api/library", &[]).await["total"], 1);
+    assert_eq!(fs::read_dir(app.library()).unwrap().count(), 1);
+
+    // A different book under a taken name is kept beside it.
+    app.add("good.cbz", &fixtures::comic(1, 99, None)).await;
+    assert!(app.library().join("good (2).cbz").exists());
+    assert_eq!(fs::read(app.library().join("good.cbz")).unwrap(), good);
+}
+
+#[tokio::test]
+async fn owners_can_import_now_and_friends_cannot() {
+    let app = Instance::friends(&[]).await;
+    let owner = app.owner().await;
+    let ada = app.friend(&owner, "Ada").await;
+    app.put("a.cbz", &fixtures::comic(1, 10, None));
+    let refused = app.send("POST", "/api/owner/import-now", &ada.who(), None).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let me = app.identity(&owner).await;
+    app.server.auth.set_role(&me, &ada.id, readwan_auth::Role::Admin).await.unwrap();
+    let refused = app.send("POST", "/api/owner/import-now", &ada.who(), None).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "admins are not owners");
+    let done = app.send("POST", "/api/owner/import-now", &owner.who(), None).await;
+    assert_eq!(done.json()["imported"][0]["file"], "a.cbz");
+}
+
+#[tokio::test]
+async fn the_library_folder_is_followed_too() {
+    let app = Instance::local(&[]).await;
+    let file = app.library().join("Shelf/a.cbz");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, fixtures::comic(1, 10, None)).unwrap();
+    fs::write(app.library().join("junk.cbz"), b"junk").unwrap();
+    let total = async || app.json("/api/library", &[]).await["total"].clone();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(total().await, 1);
+    assert!(app.library().join("junk.cbz").exists(), "files already in the library are never moved");
+
+    let id = app.json("/api/library", &[]).await["items"][0]["editionId"].as_str().unwrap().to_owned();
+    let away = app.dir.path().join("a.cbz");
+    fs::rename(&file, &away).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(total().await, 0);
+    assert_eq!(app.get(&format!("/api/editions/{id}/pages/0"), &[]).await.status, StatusCode::NOT_FOUND);
+    fs::rename(&away, &file).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(total().await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watcher_imports_by_itself() {
+    let app = Instance::local(&[]).await;
+    app.put("a.cbz", &fixtures::comic(1, 10, None));
+    let tasks = app.server.start_background();
+    let mut total = Value::Null;
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        total = app.json("/api/library", &[]).await["total"].clone();
+        if total == 1 {
+            break;
+        }
+    }
+    tasks.iter().for_each(|task| task.abort());
+    assert_eq!(total, 1);
+}

@@ -1,0 +1,157 @@
+//! The server's own tables. They sit in the same file as the archive crate's page index, under a
+//! `server_` prefix, so one query can join a book to its pages.
+
+use std::{path::Path, time::Duration};
+
+use sqlx::{
+    Executor, Sqlite, SqlitePool, Transaction,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS server_editions (
+  id TEXT PRIMARY KEY,                -- the first half of content_hash
+  work_id TEXT NOT NULL,
+  content_hash TEXT NOT NULL UNIQUE,  -- SHA-256 of the file
+  partial_md5 TEXT NOT NULL,          -- how KOReader names the same file
+  format TEXT NOT NULL CHECK (format IN ('manga', 'webtoon', 'comic', 'epub', 'pdf')),
+  direction TEXT NOT NULL CHECK (direction IN ('ltr', 'rtl', 'vertical-rl')),
+  title TEXT NOT NULL,
+  creator TEXT,
+  series TEXT,
+  language TEXT,
+  search_text TEXT NOT NULL,
+  sort_key TEXT NOT NULL,
+  byte_length INTEGER NOT NULL,
+  page_count INTEGER,
+  sections TEXT NOT NULL,             -- JSON; what a manifest lists as chapters for a book
+  has_cover INTEGER NOT NULL,
+  archive_edition INTEGER,            -- editions.id for picture archives
+  manifest_revision INTEGER NOT NULL DEFAULT 1,
+  added_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS server_editions_by_md5 ON server_editions(partial_md5);
+CREATE TABLE IF NOT EXISTS server_files (
+  path TEXT PRIMARY KEY,
+  edition_id TEXT NOT NULL REFERENCES server_editions(id),
+  len INTEGER NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  missing INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS server_files_by_edition ON server_files(edition_id, missing);
+
+-- Reading state belongs to the account ids in the auth database.
+CREATE TABLE IF NOT EXISTS server_sync_clock (
+  account_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS server_sync_ops (
+  account_id TEXT NOT NULL,
+  op_id TEXT NOT NULL,
+  PRIMARY KEY (account_id, op_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS server_progress (
+  account_id TEXT NOT NULL,
+  edition_id TEXT NOT NULL REFERENCES server_editions(id),
+  epoch INTEGER NOT NULL,
+  resume_fraction REAL NOT NULL,
+  resume_canonical TEXT NOT NULL,
+  resume_event_id TEXT NOT NULL,
+  resume_explicit INTEGER NOT NULL,
+  furthest_fraction REAL NOT NULL,
+  furthest_canonical TEXT NOT NULL,
+  completed INTEGER NOT NULL,
+  sync_revision INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, edition_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS server_progress_by_revision ON server_progress(account_id, sync_revision);
+CREATE TABLE IF NOT EXISTS server_annotations (
+  account_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  edition_id TEXT NOT NULL REFERENCES server_editions(id),
+  anchor TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  color TEXT NOT NULL,
+  body TEXT NOT NULL,
+  conflict_body TEXT,
+  revision INTEGER NOT NULL,
+  deleted_at INTEGER,                 -- a tombstone, kept for good
+  sync_revision INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS server_annotations_by_revision ON server_annotations(account_id, sync_revision);
+CREATE TABLE IF NOT EXISTS server_koreader (
+  account_id TEXT NOT NULL,
+  edition_id TEXT NOT NULL REFERENCES server_editions(id),
+  event_id TEXT NOT NULL,
+  device TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  PRIMARY KEY (account_id, edition_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS server_requests (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  title TEXT NOT NULL,
+  creator TEXT,
+  format TEXT,
+  note TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'declined', 'fulfilled')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS server_requests_by_account ON server_requests(account_id, status);
+CREATE TABLE IF NOT EXISTS server_deliveries (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL REFERENCES server_requests(id),
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER,            -- NULL once delivered or given up
+  delivered_at INTEGER,
+  last_error TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS server_deliveries_due ON server_deliveries(next_attempt_at)
+  WHERE next_attempt_at IS NOT NULL;
+";
+
+#[derive(Clone)]
+pub struct Db {
+    pub read: SqlitePool,
+    write: SqlitePool,
+}
+
+impl Db {
+    pub async fn open(path: &Path) -> sqlx::Result<Self> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            // An acknowledged write has reached the disk.
+            .synchronous(SqliteSynchronous::Full)
+            .busy_timeout(Duration::from_secs(10));
+        let write = SqlitePoolOptions::new().max_connections(1).connect_with(options.clone()).await?;
+        write.execute(SCHEMA).await?;
+        let read = SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(options.create_if_missing(false).read_only(true))
+            .await?;
+        Ok(Self { read, write })
+    }
+
+    /// Takes SQLite's write lock at once, so what the transaction reads cannot change under it.
+    pub async fn begin(&self) -> sqlx::Result<Transaction<'static, Sqlite>> {
+        self.write.begin_with("BEGIN IMMEDIATE").await
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}

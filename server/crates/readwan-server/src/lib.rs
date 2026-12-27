@@ -1,0 +1,269 @@
+//! The Readwan server: one binary that keeps a library, serves it to signed-in readers, and keeps
+//! their place across devices and e-readers.
+//!
+//! Every route is behind [`readwan_auth::Auth::guard`]. A handler that an app password can reach
+//! also checks [`readwan_auth::Principal::may`], with the book's format as the library id.
+
+pub mod catalog;
+pub mod config;
+mod db;
+mod epub;
+mod error;
+mod files;
+mod images;
+pub mod incoming;
+mod koreader;
+pub mod library;
+mod opds;
+mod requests;
+pub mod sync;
+pub mod web;
+
+use std::{
+    collections::HashMap,
+    ops::Deref,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, State},
+    routing::{get, patch, post, put},
+};
+use readwan_archive::{Store, zip_index::FileStamp};
+use readwan_auth::{Auth, AuthConfig, AuthMode, Principal};
+use serde::Serialize;
+use tokio::{
+    sync::{Notify, Semaphore},
+    task::JoinHandle,
+};
+
+use config::Settings;
+use db::Db;
+use incoming::{ImportReport, Incoming};
+use library::{Library, Place};
+use requests::Webhook;
+use web::WebRoot;
+
+pub type StartError = Box<dyn std::error::Error + Send + Sync>;
+
+/// What every handler can reach.
+#[derive(Clone)]
+pub struct App(Arc<Inner>);
+
+pub struct Inner {
+    library: Library,
+    library_dir: PathBuf,
+    incoming: Incoming,
+    capabilities: Capabilities,
+    webhook: Option<Webhook>,
+    web: Option<WebRoot>,
+    resizing: Semaphore,
+    importing: tokio::sync::Mutex<()>,
+    rescan: Notify,
+    /// Files in the library folder that cannot be read, so each is reported once and not retried.
+    refused: Mutex<HashMap<PathBuf, FileStamp>>,
+}
+
+impl Deref for App {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+/// `ServerCapabilities` in `packages/core/source-adapter.ts`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    instance_name: String,
+    auth_mode: AuthMode,
+    requests_enabled: bool,
+    external_search_enabled: bool,
+    send_to_kindle_enabled: bool,
+    kobo_sync_enabled: bool,
+    opds_enabled: bool,
+    web_push_public_key: Option<String>,
+}
+
+pub struct Server {
+    pub auth: Auth,
+    pub app: App,
+}
+
+/// Open the accounts database. `web` supplies the signed-out page and the files it needs.
+pub async fn open_auth(settings: &Settings, public_url: &str, web: Option<&WebRoot>) -> Result<Auth, StartError> {
+    let mut config = AuthConfig::new(settings.auth_mode(), public_url, &settings.instance_name)?;
+    if let Some(web) = web {
+        config = config.with_public_paths(web.public_paths()?);
+        if let Some(page) = web.signed_out_page() {
+            config = config.with_signed_out_page(page);
+        }
+    }
+    if let Some(header) = &settings.client_ip_header {
+        config = config.with_client_ip_header(header);
+    }
+    create_private(&settings.data_dir)?;
+    Ok(Auth::open(settings.data_dir.join("auth.db"), config).await?)
+}
+
+/// Only the server's own user may read a data folder it creates: it holds everyone's sign-ins.
+fn create_private(folder: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(folder)
+}
+
+pub async fn open_library(settings: &Settings) -> Result<Library, StartError> {
+    create_private(&settings.data_dir)?;
+    let covers = settings.data_dir.join("covers");
+    std::fs::create_dir_all(&covers)?;
+    let path = settings.data_dir.join("library.db");
+    let archive = Store::open(&path).await?;
+    Ok(Library::new(Db::open(&path).await?, archive, covers))
+}
+
+async fn push_key(auth: &Auth, wanted: Option<&str>) -> Result<Option<String>, StartError> {
+    let Some(wanted) = wanted else { return Ok(None) };
+    let key = auth.push_public_key().await?;
+    // Browsers tie a subscription to one key. Messages are signed with this instance's own, so
+    // offering any other would accept subscriptions that can never be delivered to.
+    if wanted != "auto" && wanted.trim_end_matches('=') != key {
+        return Err(format!("--vapid-public-key must be `auto` or this instance's own key, {key}").into());
+    }
+    Ok(Some(key))
+}
+
+impl Server {
+    pub async fn open(settings: &Settings, public_url: &str) -> Result<Self, StartError> {
+        settings.check()?;
+        let web = settings.web_dir.as_deref().map(|root| WebRoot::open(root, public_url)).transpose()?;
+        let auth = open_auth(settings, public_url, web.as_ref()).await?;
+        let library = open_library(settings).await?;
+        std::fs::create_dir_all(settings.library_dir())?;
+        if settings.kobo_enabled {
+            tracing::warn!("Kobo sync is reported as available, but this version has no Kobo routes yet");
+        }
+        let webhook = match &settings.request_webhook_url {
+            Some(url) => Some(Webhook::new(url.clone(), settings.request_webhook_secret.clone())?),
+            None => None,
+        };
+        let capabilities = Capabilities {
+            instance_name: settings.instance_name.trim().to_owned(),
+            auth_mode: settings.auth_mode(),
+            requests_enabled: webhook.is_some(),
+            external_search_enabled: false,
+            send_to_kindle_enabled: false,
+            kobo_sync_enabled: settings.kobo_enabled,
+            opds_enabled: settings.opds_enabled,
+            web_push_public_key: push_key(&auth, settings.vapid_public_key.as_deref()).await?,
+        };
+        let app = App(Arc::new(Inner {
+            library,
+            // One spelling, so a scan recognises a file however the folder was named.
+            library_dir: settings.library_dir().canonicalize()?,
+            incoming: Incoming::open(settings.incoming_dir())?,
+            capabilities,
+            webhook,
+            web,
+            resizing: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 4)),
+            importing: Default::default(),
+            rescan: Notify::new(),
+            refused: Default::default(),
+        }));
+        Ok(Self { auth, app })
+    }
+
+    /// Everything, behind sign-in. Serve it with `into_make_service_with_connect_info`.
+    pub fn router(&self) -> Router {
+        self.auth.guard(self.app.routes())
+    }
+
+    /// Watch the folders and send queued requests until the returned tasks are aborted.
+    pub fn start_background(&self) -> Vec<JoinHandle<()>> {
+        let app = &self.app;
+        let mut tasks = vec![tokio::spawn(app.clone().watch_incoming()), tokio::spawn(app.clone().watch_library())];
+        if app.webhook.is_some() {
+            let app = app.clone();
+            tasks.push(tokio::spawn(async move {
+                if let Some(webhook) = &app.webhook {
+                    webhook.run(&app.library.db).await;
+                }
+            }));
+        }
+        tasks
+    }
+
+    pub async fn import_incoming_once(&self) -> std::io::Result<ImportReport> {
+        self.app.import_incoming_once().await
+    }
+
+    /// Send queued requests that are due now. Returns how many arrived.
+    pub async fn deliver_requests_once(&self) -> Result<usize, StartError> {
+        match &self.app.webhook {
+            Some(webhook) => Ok(webhook.deliver_due(&self.app.library.db).await?),
+            None => Ok(0),
+        }
+    }
+}
+
+impl App {
+    fn routes(&self) -> Router {
+        let mut routes = Router::new()
+            .route("/api/capabilities", get(capabilities))
+            .route("/api/library", get(catalog::list))
+            .route("/api/editions/{id}/manifest", get(catalog::manifest))
+            .route("/api/editions/{id}/cover", get(catalog::cover))
+            .route("/api/editions/{id}/pages/{index}", get(catalog::page))
+            .route("/api/editions/{id}/file", get(catalog::file))
+            .route("/api/sync/state", get(sync::state))
+            .route("/api/sync/ops", post(sync::apply_ops))
+            .route("/api/owner/import-now", post(incoming::import_now))
+            .route("/koreader/users/auth", get(koreader::authorized))
+            .route("/koreader/syncs/progress", put(koreader::write))
+            .route("/koreader/syncs/progress/{hash}", get(koreader::read));
+        // A feature that is off has no routes, so it answers like any unknown address.
+        if self.capabilities.requests_enabled {
+            routes = routes
+                .route("/api/requests", get(requests::list).post(requests::create))
+                .route("/api/requests/{id}", patch(requests::update));
+        }
+        if self.capabilities.opds_enabled {
+            routes = routes
+                .route("/opds", get(opds::root))
+                .route("/opds/new", get(opds::newest))
+                .route("/opds/shelves/{format}", get(opds::shelf))
+                .route("/opds/search", get(opds::search))
+                .route("/opds/search.xml", get(opds::search_description))
+                .route("/opds/editions/{id}", get(opds::edition))
+                .route("/opds/editions/{id}/cover", get(catalog::cover))
+                .route("/opds/editions/{id}/file", get(catalog::file));
+        }
+        routes.fallback(web::serve).layer(DefaultBodyLimit::max(4 << 20)).with_state(self.clone())
+    }
+}
+
+async fn capabilities(State(app): State<App>, _: Principal) -> Json<Capabilities> {
+    Json(app.capabilities.clone())
+}
+
+/// Add a file or folder from the command line, leaving files where they are. Returns how many
+/// books were added, and each file that was refused.
+pub async fn import_path(library: &Library, path: &Path) -> Result<(usize, Vec<(PathBuf, String)>), StartError> {
+    let path = path.canonicalize()?;
+    let files = incoming::books_at(&path)?;
+    let (mut added, mut refused) = (0, Vec::new());
+    for file in files {
+        // The folder's own name counts: `import ~/Webtoons` is a folder of webtoons.
+        let base = path.parent().filter(|_| path.is_dir()).or_else(|| path.parent()?.parent());
+        let relative = base.and_then(|base| file.strip_prefix(base).ok()).unwrap_or(&file).to_owned();
+        match library.add(&file, &relative, Place::Here).await {
+            Ok(library::Outcome::Added(_)) => added += 1,
+            Ok(_) => {}
+            Err(error) => refused.push((file, error.to_string())),
+        }
+    }
+    Ok((added, refused))
+}

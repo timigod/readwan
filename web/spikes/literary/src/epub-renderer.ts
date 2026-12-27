@@ -1,0 +1,360 @@
+// loaded now, not when a book first needs them: by then there may be no connection
+import '../../../../packages/foliate-fork/fixed-layout.js';
+import '../../../../packages/foliate-fork/paginator.js';
+import '../../../../packages/foliate-fork/view.js';
+import { findContents } from '../../../../packages/foliate-fork/contents.js';
+import { createDualAnchor, HighlightLayer } from '../../../../packages/foliate-fork/dual-anchor.ts';
+import { EPUB } from '../../../../packages/foliate-fork/epub.js';
+import { FootnoteHandler } from '../../../../packages/foliate-fork/footnotes.js';
+import { PUBLICATION_CSP } from '../../../../packages/foliate-fork/sanitize.js';
+import {
+  resolveGesture,
+  type GestureInput,
+  type InteractionContext,
+  type TapZone,
+} from '../../../../packages/core/interaction-contract.ts';
+import { ArchiveClient, makeEpubLoader, pickFirstReads } from './archive-client.ts';
+import type { OpenEpub, RendererCommand, Target, ThemeSettings, TocEntry } from './bridge.ts';
+import { connectToApp, painted } from './renderer-port.ts';
+import { getBookStyles, PALETTES } from './theme.ts';
+
+const EDGE_GUTTER = 20;
+const TAP_SLOP = 10;
+const TAP_MS = 500;
+
+const stage = document.getElementById('book')!;
+const scrim = document.getElementById('note-scrim')!;
+const note = document.getElementById('note')!;
+
+interface OpenBook {
+  book: any;
+  view: any;
+  archive: ArchiveClient;
+  highlights: HighlightLayer;
+  editionHash: string;
+}
+let current: OpenBook | null = null;
+let theme: ThemeSettings;
+let noteView: any = null;
+
+const send = connectToApp((command, ports) => {
+  handle(command, ports).catch((error) => {
+    console.error(error);
+    send({ type: 'problem', reason: 'That did not work. You are still on the same page.' });
+  });
+});
+
+async function handle(command: RendererCommand, ports: readonly MessagePort[]): Promise<void> {
+  switch (command.type) {
+    case 'open-epub':
+      return open(command, ports[0]!);
+    case 'turn':
+      return turn(command.direction);
+    case 'go-to':
+      return goTo(command.target);
+    case 'set-theme':
+      return applyTheme(command.theme);
+    case 'highlight':
+      current?.highlights.set(command.highlight);
+      return;
+    case 'remove-highlight':
+      current?.highlights.delete(command.id);
+      return;
+    case 'show':
+      await painted();
+      send({ type: 'shown' });
+      return;
+    case 'close':
+      close();
+      send({ type: 'closed' });
+      return;
+  }
+}
+
+function flattenToc(items: any[] | null | undefined, depth = 0): TocEntry[] {
+  return (items ?? []).flatMap((item) => [
+    ...(item.href ? [{ label: item.label || 'Untitled', href: item.href, depth }] : []),
+    ...flattenToc(item.subitems, depth + 1),
+  ]);
+}
+
+async function open(command: OpenEpub, port: MessagePort): Promise<void> {
+  close();
+  const archive = new ArchiveClient(port);
+  const view: any = document.createElement('foliate-view');
+  archive.readAhead(pickFirstReads(command.entries));
+  try {
+    const book: any = await new (EPUB as any)(makeEpubLoader(archive, command.entries)).init();
+    const highlights = new HighlightLayer((spineHref) => {
+      const index = book.sections.findIndex((section: any) => section.id === spineHref);
+      return (view.renderer?.getContents() ?? []).filter((contents: any) => contents.index === index);
+    });
+    current = { book, view, archive, highlights, editionHash: command.editionHash };
+    for (const highlight of command.highlights) highlights.set({ ...highlight });
+
+    stage.append(view);
+    await view.open(book);
+    view.renderer.setAttribute('margin', '40px');
+    view.renderer.setAttribute('edge-gutter', String(EDGE_GUTTER));
+    applyTheme(command.theme);
+    listen(current);
+
+    const start = command.position ? view.resolveNavigation(command.position) : null;
+    if (!start || (await view.goTo(command.position)) === undefined) await view.goToTextStart();
+    await painted();
+    const { title } = book.metadata;
+    send({
+      type: 'opened',
+      requestId: command.requestId,
+      title: typeof title === 'string' ? title : (Object.values(title ?? {})[0] as string) ?? 'Untitled',
+      toc: flattenToc(book.toc),
+    });
+  } catch (error) {
+    // closing a book that is still opening is not an error
+    if (current?.view === view) {
+      console.error(error);
+      close();
+    } else archive.close();
+    send({ type: 'open-failed', requestId: command.requestId, reason: 'This book could not be opened.' });
+  }
+}
+
+function close(): void {
+  closeNote();
+  if (!current) return;
+  const { view, book, archive } = current;
+  current = null;
+  view.close();
+  view.remove();
+  book.destroy();
+  archive.close();
+}
+
+function applyTheme(next: ThemeSettings): void {
+  theme = next;
+  const { page, ink, scheme } = PALETTES[next.name];
+  const root = document.documentElement;
+  root.style.colorScheme = scheme;
+  root.style.setProperty('--page-background', page);
+  root.style.setProperty('--ink', ink);
+  // fixed-layout books keep the design of their pages
+  current?.view.renderer?.setStyles?.(getBookStyles(next));
+  noteView?.renderer?.setStyles(getBookStyles(next));
+}
+
+async function turn(direction: 1 | -1): Promise<void> {
+  if (!current) return;
+  await (direction === 1 ? current.view.next() : current.view.prev());
+}
+
+async function goTo(target: Target): Promise<void> {
+  if (!current) return;
+  closeNote();
+  if ('fraction' in target) await current.view.goToFraction(target.fraction);
+  else await current.view.goTo('position' in target ? target.position : target.href);
+}
+
+// --- Listening to the book --------------------------------------------------
+
+function listen(opened: OpenBook): void {
+  const { view, book, highlights } = opened;
+  const footnotes = new FootnoteHandler();
+
+  view.addEventListener('load', ({ detail }: CustomEvent) => {
+    listenToChapter(detail.doc, detail.index, opened);
+  });
+  view.addEventListener('create-overlay', ({ detail }: CustomEvent) => {
+    highlights.drawSection(book.sections[detail.index].id);
+  });
+  view.addEventListener('relocate', ({ detail }: CustomEvent) => {
+    const fraction = Number.isFinite(detail.fraction) ? Math.min(1, Math.max(0, detail.fraction)) : 0;
+    send({ type: 'moved', position: detail.cfi, fraction, atEnd: fraction >= 1 });
+  });
+  view.addEventListener('show-annotation', ({ detail }: CustomEvent) => {
+    send({ type: 'highlight-tapped', id: detail.value });
+  });
+  view.addEventListener('external-link', ({ detail }: CustomEvent) => {
+    send({ type: 'external-link', href: detail.href });
+  });
+  view.addEventListener('navigation-error', ({ detail }: CustomEvent) => {
+    console.error(detail.error);
+    send({ type: 'problem', reason: 'That page could not be opened. You are still on the same page.' });
+  });
+
+  view.addEventListener('link', (event: CustomEvent) => {
+    const shown = footnotes.handle(book, event);
+    if (shown) {
+      shown.catch((error: unknown) => {
+        // not a note after all: follow it like any other link
+        console.warn(error);
+        closeNote();
+        followLink(event.detail.href);
+      });
+      return;
+    }
+    event.preventDefault();
+    followLink(event.detail.href);
+  });
+  footnotes.addEventListener('before-render', (event) => {
+    showNote((event as CustomEvent).detail.view);
+  });
+
+}
+
+async function followLink(href: string): Promise<void> {
+  if (!current) return;
+  const from = current.view.lastLocation?.cfi;
+  closeNote();
+  if ((await current.view.goTo(href)) && from) send({ type: 'jumped', from });
+}
+
+function getContext(doc: Document): InteractionContext {
+  const { book } = current!;
+  const { writingMode } = doc.defaultView!.getComputedStyle(doc.body);
+  return {
+    format: 'epub',
+    mode: 'paged',
+    direction: writingMode === 'vertical-rl' ? 'vertical-rl' : book.dir === 'rtl' ? 'rtl' : 'ltr',
+    deviceClass: innerWidth < 600 ? 'phone' : innerWidth < 1100 ? 'tablet' : 'desktop',
+    isZoomed: false,
+    isFlinging: false,
+    hasTextSelection: doc.getSelection()?.type === 'Range',
+    footnoteOpen: !scrim.hidden,
+    hasConfidentPanels: false,
+  };
+}
+
+function perform(doc: Document, gesture: GestureInput): boolean {
+  switch (resolveGesture(getContext(doc), gesture)) {
+    case 'turn_next':
+      turn(1).catch(reportTurnFailure);
+      return true;
+    case 'turn_prev':
+      turn(-1).catch(reportTurnFailure);
+      return true;
+    case 'toggle_chrome':
+      send({ type: 'toggle-chrome' });
+      return true;
+    case 'dismiss_footnote':
+      closeNote();
+      return true;
+    default:
+      return false;
+  }
+}
+
+function reportTurnFailure(error: unknown): void {
+  console.error(error);
+  send({ type: 'problem', reason: 'The next chapter could not be opened. You are still on the same page.' });
+}
+
+const KEYS = { ' ': 'Space', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', Escape: 'Escape' } as const;
+
+function onKeyDown(doc: Document, event: KeyboardEvent): void {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !current) return;
+  const key = KEYS[event.key as keyof typeof KEYS];
+  if (key && perform(doc, { kind: 'key', key })) event.preventDefault();
+}
+
+function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
+  let down: { x: number; y: number; t: number; selecting: boolean } | null = null;
+  const toScreenX = (event: PointerEvent) =>
+    event.clientX + doc.defaultView!.frameElement!.getBoundingClientRect().left;
+
+  doc.addEventListener('pointerdown', (event) => {
+    down = event.isPrimary && event.button === 0
+      ? { x: event.screenX, y: event.screenY, t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
+      : null;
+  });
+  doc.addEventListener('pointercancel', () => (down = null));
+  // on pointer-up, not click: no delay between the tap and the turn
+  doc.addEventListener('pointerup', (event) => {
+    const start = down;
+    down = null;
+    if (!start || start.selecting || event.timeStamp - start.t > TAP_MS) return;
+    if (Math.hypot(event.screenX - start.x, event.screenY - start.y) > TAP_SLOP) return;
+    const overlayer = findContents(opened.view.renderer.getContents(), index)?.overlayer;
+    // links and highlights are handled by the `click` that follows
+    if (overlayer?.hitTest({ x: event.clientX, y: event.clientY }).length) return;
+    const x = toScreenX(event);
+    const zone: TapZone = x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center';
+    perform(doc, {
+      kind: 'tap',
+      zone,
+      inInertEdgeGutter: x < EDGE_GUTTER || x > innerWidth - EDGE_GUTTER,
+      hitLink: (event.target as Element).closest?.('a[href]') != null,
+    });
+  });
+  doc.addEventListener('keydown', (event) => onKeyDown(doc, event));
+
+  let reported = false;
+  let timer = 0;
+  doc.addEventListener('selectionchange', () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      const selection = doc.getSelection();
+      if (current !== opened || !selection) return;
+      const anchor = selection.type === 'Range'
+        ? createDualAnchor(doc, selection.getRangeAt(0), {
+            editionHash: opened.editionHash,
+            spineHref: opened.book.sections[index].id,
+            toCFI: (range) => opened.view.getCFI(index, range),
+          })
+        : null;
+      if (anchor || reported) send({ type: 'selected', anchor });
+      reported = anchor !== null;
+    }, 150);
+  });
+}
+
+// --- Notes ------------------------------------------------------------------
+
+function showNote(view: any): void {
+  closeNote();
+  noteView = view;
+  view.renderer.setAttribute('flow', 'scrolled');
+  view.renderer.setAttribute('margin', '16px');
+  view.renderer.setAttribute('gap', '6%');
+  view.renderer.setStyles(getBookStyles(theme));
+  view.addEventListener('load', ({ detail }: CustomEvent) => {
+    detail.doc.addEventListener('keydown', (event: KeyboardEvent) => onKeyDown(detail.doc, event));
+  });
+  view.addEventListener('link', (event: CustomEvent) => {
+    event.preventDefault();
+    followLink(event.detail.href);
+  });
+  view.addEventListener('external-link', ({ detail }: CustomEvent) => {
+    send({ type: 'external-link', href: detail.href });
+  });
+  note.append(view);
+  scrim.hidden = false;
+}
+
+function closeNote(): void {
+  scrim.hidden = true;
+  noteView?.close();
+  noteView?.remove();
+  noteView = null;
+}
+
+// the scrim covers the page, so the tap that dismisses a note cannot also turn it
+scrim.addEventListener('pointerup', (event) => {
+  if (event.target !== scrim || !current) return;
+  const [contents] = current.view.renderer.getContents();
+  perform(contents.doc, { kind: 'tap', zone: 'center' });
+});
+addEventListener('keydown', (event) => {
+  const doc = current?.view.renderer?.getContents()[0]?.doc;
+  if (doc) onKeyDown(doc, event);
+});
+
+// Read by the browser benchmark; the page that embeds this one cannot reach it.
+Object.assign(globalThis, {
+  readwanRenderer: {
+    get current() { return current; },
+    whenPreloaded: () => current?.view.renderer.whenPreloaded(),
+    PUBLICATION_CSP,
+    /** Every highlight drawn at a point; `Overlayer.hitTest` returns only the top one. */
+    hitTestAll: (overlayer: any, point: { x: number; y: number }) => overlayer.hitTestAll(point),
+  },
+});

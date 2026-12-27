@@ -1,0 +1,28 @@
+:root { --page: #000; --ink: #d6d2ca; font: 16px/1.4 system-ui, sans-serif; }
+html, body { margin: 0; height: 100%; background: var(--page); color: var(--ink); overflow: hidden; }
+button, select { font: inherit; color: inherit; background: color-mix(in srgb, var(--ink) 12%, var(--page)); border: 0;
+  border-radius: 10px; min-height: 44px; padding: 0 16px; cursor: pointer; }
+[hidden] { display: none !important; }
+#library { box-sizing: border-box; height: 100%; overflow: auto; max-width: 640px; margin: 0 auto; padding: 24px 20px; }
+#library header { display: flex; align-items: center; gap: 12px; }
+#library h1 { flex: 1; font-size: 24px; margin: 0; }
+#books { list-style: none; margin: 16px 0; padding: 0; display: grid; gap: 8px; }
+#books button { width: 100%; min-height: 60px; display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  text-align: left; }
+#books span { opacity: 0.7; white-space: nowrap; }
+/* the reader stays laid out behind the library, so opening a book never waits for it */
+#reader { position: fixed; inset: 0; background: var(--page); }
+body[data-view='library'] #reader { z-index: -1; opacity: 0; pointer-events: none; }
+body[data-view='reader'] #library { visibility: hidden; }
+#stage, #stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--page); }
+#top-bar, #bottom-bar { position: absolute; left: 0; right: 0; display: none; align-items: center; gap: 12px; padding: 8px 12px;
+  background: var(--page); }
+#top-bar { top: 0; } #bottom-bar { bottom: 0; justify-content: center; }
+body[data-chrome] :is(#top-bar, #bottom-bar) { display: flex; }
+#title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); border-radius: 22px;
+  background: var(--ink); color: var(--page); }
+#message { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); width: max-content; max-width: 86vw; margin: 0;
+  padding: 12px 16px; border-radius: 12px; background: var(--ink); color: var(--page); z-index: 5; }
+dialog { border: 0; border-radius: 16px; padding: 20px; background: var(--page); color: var(--ink);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 25%, transparent); }

@@ -1,0 +1,24 @@
+{
+  "name": "@readwan/spike-literary",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "description": "Spike 2: isolated EPUB renderer, bounded PDF tiler and offline store.",
+  "scripts": {
+    "build": "vite build",
+    "start": "node server.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.0.1",
+    "@zip.js/zip.js": "2.29.0",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite": "8.4.6",
+    "@types/node": "^26.6.12"
+  }
+}

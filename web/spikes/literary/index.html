@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="readwan-renderer-origin" content="__RENDERER_ORIGIN__" />
+    <title>Readwan</title>
+    <link rel="stylesheet" href="/src/app.css" />
+  </head>
+  <body data-view="library">
+    <main id="library">
+      <header><h1>Library</h1><span id="account"></span><button id="sign-out">Sign out</button></header>
+      <ul id="books"></ul>
+    </main>
+    <div id="reader">
+      <div id="stage"></div>
+      <header id="top-bar">
+        <button id="back">Library</button><span id="title"></span><span id="progress"></span>
+      </header>
+      <footer id="bottom-bar">
+        <button id="smaller" aria-label="Smaller text">A-</button>
+        <button id="larger" aria-label="Larger text">A+</button>
+        <select id="theme" aria-label="Page colour">
+          <option value="oled-dark">Night</option><option value="paper">Paper</option>
+          <option value="warm">Warm</option><option value="sepia">Sepia</option>
+        </select>
+      </footer>
+      <button id="highlight" class="pill" hidden>Highlight</button>
+      <button id="return" class="pill" hidden>Back to where you were</button>
+    </div>
+    <p id="message" role="status" hidden></p>
+    <dialog id="confirm">
+      <form method="dialog"><p id="question"></p>
+        <button value="no">Cancel</button><button id="yes" value="yes"></button></form>
+    </dialog>
+    <script type="module" src="/src/app.ts"></script>
+  </body>
+</html>

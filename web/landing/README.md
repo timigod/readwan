@@ -23,6 +23,11 @@ Set these when you build to change where the page points:
 
 The three scenes are in `src/scenes/`. They run on the kit in `src/stageshow/`, which is copied unchanged. Do not edit it here.
 
+- Each scene starts when a fifth of it is on screen, plays once, and rests on its finished picture with a `Replay` button.
+- The four names above the first scene are real buttons. Pressing one opens that kind of book and plays its part.
+- With reduced motion, every scene is its finished picture and nothing moves.
+- Words a visitor needs are in the page itself. A scene is hidden from screen readers and has a written summary.
+
 ## The demo
 
 ```sh
@@ -35,5 +40,5 @@ npm run verify:try-pack   # opens all five books in the reader
 
 - `--refresh` downloads everything again.
 - `--pin` records new sizes and SHA-256 values after you change the manifest.
-- `--art` redraws the small pictures in `src/art/`.
+- `--art` redraws the small pictures in `src/art/`. The PDF's picture is the page named by `titlePage`, drawn with `pdftoppm`.
 - `--app <folder>` uses another build of the reader.

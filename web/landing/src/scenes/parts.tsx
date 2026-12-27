@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type HTMLAttributes } from 'react';
 
-// The product's own icons, from web/design-system/ui.js, and one for playing a scene again.
+// The product's own icons, from web/design-system/ui.js, and a few the scenes need.
 const PATHS = {
   reading: 'M12 6.2C9.7 4.7 6.7 4.3 3.5 4.6v13.2c3.2-.3 6.2.1 8.5 1.6 2.3-1.5 5.3-1.9 8.5-1.6V4.6c-3.2-.3-6.2.1-8.5 1.6zM12 6.2v13.2',
   offline: 'M3 3l18 18M8.5 15.5a5 5 0 0 1 6-.7M5.3 12.2a9.5 9.5 0 0 1 4-2.4M13.5 9.3a9.5 9.5 0 0 1 5.2 2.9M2.5 8.7A14 14 0 0 1 6 6.5M10.5 5.2a14 14 0 0 1 11 3.5M12 19v.01',
@@ -17,6 +17,9 @@ const PATHS = {
   devices: 'M4.500 4.500h9A1.500 1.500 0 0 1 15 6v12a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 3 18V6a1.500 1.500 0 0 1 1.500-1.500zM18 8.500h1.500A1.500 1.500 0 0 1 21 10v8a1.500 1.500 0 0 1-1.500 1.500H18M8 16.500h2',
   down: 'm7 10 5 5 5-5',
   replay: 'M5 5v5h5M5.6 10A7.5 7.5 0 1 1 4.5 13.5',
+  check: 'm5 12.6 4.4 4.4L19 7.4',
+  face: 'M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.500v1.500M15 9.500v1.500M12 9.500V13h-1M9 15.500c1.800 1.400 4.200 1.400 6 0',
+  lock: 'M7 11V8a5 5 0 0 1 10 0v3M6 11h12a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z',
 };
 export type IconName = keyof typeof PATHS;
 
@@ -32,6 +35,18 @@ export const Edge = ({ at, rtl }: { at: number; rtl?: boolean }) => (
     <i />
     <b />
   </span>
+);
+
+/** The reader's bar: the way back, the book's name, and how it looks. */
+export const Hud = ({ title, under, back, name, look }: { title: string; under: string; back?: string; name?: string; look?: string }) => (
+  <div className="m-hud">
+    <span data-target={back} data-cursor={back ? 'hand' : undefined}><Icon name="back" /></span>
+    <span className="m-hud-name" data-target={name} data-cursor={name ? 'hand' : undefined}>
+      <b>{title}</b>
+      <small>{under}</small>
+    </span>
+    <span className="m-hud-aa" data-target={look} data-cursor={look ? 'hand' : undefined}>Aa</span>
+  </div>
 );
 
 /** A control inside a scene. It looks like the product's and is only ever pressed by the script. */

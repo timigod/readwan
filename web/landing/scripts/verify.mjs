@@ -28,7 +28,7 @@ const extra = { CREDITS: readFileSync(join(root, 'CREDITS.md'), 'utf8'), README:
 // Spelled in two parts, so this list is not itself a mention.
 const BRANDS = ['Clau|de', 'Anth|ropic', 'Cod|ex', 'Open|AI', 'Chat|GPT', 'Gem|ini', 'Copi|lot', 'Gr|ok', 'Anti|gravity', 'Cur|sor AI'].map((name) => name.replace('|', ''));
 for (const [name, body] of Object.entries({ ...text, ...extra, sources })) {
-  assert(!body.includes('\u2014'), `${name} has an em dash`);
+  assert(!/[\u2013\u2014]/.test(body), `${name} has a long dash`);
   for (const brand of BRANDS) assert(!new RegExp(`\\b${brand}\\b`, 'i').test(body), `${name} names ${brand}`);
 }
 for (const word of ['CFI', 'WebPub', 'API key', 'manifest', 'OPDS'])
@@ -119,8 +119,22 @@ async function still(browser, engine, view) {
     assert.equal(await scene(page, name).locator('.ss-cursor').count(), 0, 'a still picture has no pointer');
   }
   assert.match(ends.hero, /Ancient Mariner/);
+  // The footnote opens right under its number and stays inside the reader, whenever the fonts arrive.
+  const placed = () => page.evaluate(() => {
+    const [note, number, reader] = ['.r-note', '.r-fn', '.r-reader'].map((part) => document.querySelector(`[data-scene=hero] ${part}`).getBoundingClientRect());
+    const under = note.top - number.bottom;
+    return under > 0 && under < number.height * 1.5 && note.bottom <= reader.bottom ? '' : `the footnote is ${under.toFixed(0)} px under its number and ends ${(note.bottom - reader.bottom).toFixed(0)} px past the reader`;
+  });
+  for (let tries = 0; (await placed()) && tries < 20; tries++) await page.waitForTimeout(100);
+  assert.equal(await placed(), '', where);
   assert.match(ends.friends, /Theo.*Device limit.*Revoke access/);
-  assert.match(ends.offline, /Offline.*Send to Kindle.*Apple Books.*KOReader/);
+  assert.match(ends.offline, /Page 87 of 272.*Offline\. Open at the page you left\./);
+  // The three other ways to read are words on the page, not part of the picture.
+  assert.deepEqual(await page.locator('.ways h3').allTextContents(), ['Send to Kindle', 'Apple Books', 'KOReader'], where);
+  for (const way of await page.locator('.ways li').all()) assert(await way.isVisible(), where);
+  // The picture of each kind of book is there, and has loaded.
+  assert.equal(await page.locator('.kinds img').count(), 5, where);
+  assert(await page.locator('.kinds img').evaluateAll((images) => images.every((image) => image.complete && image.naturalWidth > 0)), `${where} is missing a cover`);
   let worst = 21;
   for (const panel of ['agent', 'self']) {
     await page.locator(`#tab-${panel}`).click();
@@ -176,6 +190,36 @@ async function install(browser, engine, view) {
   await context.close();
 }
 
+/** The four kinds of book above the reader are buttons. Each opens its own book and plays its part. */
+const KINDS = [['Manga', /One Hundred Demons/], ['Comic', /Little Nemo.*Panel 3 of 12/], ['Webtoon', /The Potion of Flight/], ['Book', /Frankenstein.*Ancient Mariner/]];
+async function formats(browser, engine, view) {
+  for (const still of [true, false]) {
+    const where = `${engine} ${view[0]} ${still ? 'still' : 'moving'} formats`;
+    const { page, context, problems } = await open(browser, view, still);
+    const group = page.getByRole('group', { name: 'Open a kind of book' });
+    assert.deepEqual(await group.getByRole('button').allTextContents(), KINDS.map(([name]) => name), where);
+    // Any of them can be pressed at any time, in any order, while another is still playing.
+    for (const [name, shows] of [KINDS[2], KINDS[0], KINDS[3], KINDS[1]]) {
+      const button = group.getByRole('button', { name, exact: true });
+      const box = await button.boundingBox();
+      assert(box.height >= 44, `${where}: ${name} is too small to press`);
+      await button.click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'true', `${where}: ${name} is not marked`);
+      assert.equal(await group.locator('[aria-pressed=true]').count(), 1, where);
+      if (!still) {
+        await page.waitForFunction(() => !document.querySelector('[data-scene=hero]').hasAttribute('data-done'));
+        if (name === 'Webtoon') await page.waitForTimeout(1500); // pressed again part of the way through
+        else await page.waitForFunction(() => document.querySelector('[data-scene=hero][data-done]'), null, { timeout: 60_000 });
+      }
+      await page.waitForTimeout(600);
+      if (still || name !== 'Webtoon') assert.match(await picture(page, 'hero'), shows, `${where}: ${name} did not end on its own book`);
+      await fits(page, where);
+    }
+    assert.deepEqual(problems, [], where);
+    await context.close();
+  }
+}
+
 /** One scene, at full speed: it waits to be seen, plays, rests on its finished picture, and plays again. */
 async function play(browser, engine, view, name, end) {
   const where = `${engine} ${view[0]} ${name}`;
@@ -194,7 +238,7 @@ async function play(browser, engine, view, name, end) {
   assert.notEqual(waiting, end, `${where} had nothing to play`);
   assert.equal(await picture(page, name), end, `${where} did not end on its finished picture`);
   if (engine === 'chromium') await it.screenshot({ path: join(screens, `played-${name}-${view[0]}.png`) });
-  await it.getByRole('button', { name: 'Play again' }).click();
+  await it.getByRole('button', { name: 'Replay' }).click();
   await page.waitForFunction((n) => !document.querySelector(`[data-scene=${n}]`).hasAttribute('data-done'), name);
   assert.notEqual(await picture(page, name), end, `${where} did not start again`);
   await fits(page, where);
@@ -217,7 +261,7 @@ try {
       const browser = await type.launch();
       try {
         for (const view of VIEWS) {
-          const [{ ends, worst }] = await Promise.all([still(browser, engine, view), install(browser, engine, view)]);
+          const [{ ends, worst }] = await Promise.all([still(browser, engine, view), install(browser, engine, view), formats(browser, engine, view)]);
           const times = await Promise.all(SCENES.map((name) => play(browser, engine, view, name, ends[name])));
           console.log(`PASS ${engine} ${view[0]}: lowest contrast ${worst.toFixed(2)}, ${SCENES.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
         }

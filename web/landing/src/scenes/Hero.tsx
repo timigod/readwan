@@ -1,47 +1,69 @@
-import type { CSSProperties } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import type { Act } from '../stageshow/act';
 import { Collapse } from '../stageshow/motion/Collapse';
+import { useReducedMotion } from '../stageshow/reduced-motion';
 import demons07 from '../art/demons-07.webp';
 import demons10 from '../art/demons-10.webp';
 import nemo from '../art/nemo.webp';
 import pepper from '../art/pepper.webp';
-import { Edge, Icon, Press, useTheme } from './parts';
+import { Edge, Hud, Icon, Press, useTheme, type Theme } from './parts';
 import { Scene } from './Scene';
 
-/* One Reader, Every Format: a manga turns right to left and goes dark, a comic is read panel by
-   panel, a webtoon runs as one strip, and a book takes a note and opens its footnote. */
+/*
+ * One reader, every shelf. The scene is the reader itself, bound in cloth, and it opens four kinds
+ * of book in turn: a manga turns right to left and goes dark for the night, a comic is read panel
+ * by panel, a webtoon runs as one strip, and a novel takes a highlight and opens its footnote.
+ *
+ * The four names above it are real buttons. Pressing one opens that kind of book and plays its part.
+ */
 
-const FORMATS = { manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon', book: 'Book' };
-type Format = keyof typeof FORMATS;
+const BOOKS = {
+  manga: ['Manga', 'Pictures of One Hundred Demons', 'Kawanabe Kyōsai'],
+  comic: ['Comic', 'Little Nemo in Slumberland', 'Winsor McCay'],
+  webtoon: ['Webtoon', 'The Potion of Flight', 'David Revoy'],
+  book: ['Book', 'Frankenstein', 'Mary Shelley'],
+} as const;
+type Format = keyof typeof BOOKS;
+const ORDER = Object.keys(BOOKS) as Format[];
 
 interface Reader {
   format: Format;
+  /** The reader's own theme: the page's light one, dark for the night, or whatever the page is in. */
+  mode: 'light' | 'night' | 'page';
   turned: boolean;
-  dark: boolean;
   look: boolean;
+  night: boolean;
   guided: boolean;
   panel: number;
   sky: boolean;
   picked: number;
   bar: boolean;
-  writing: boolean;
-  note: string;
-  noted: boolean;
+  kept: boolean;
   foot: boolean;
 }
 
-const START: Reader = {
-  format: 'manga', turned: false, dark: false, look: false, guided: false, panel: 0, sky: false,
-  picked: 0, bar: false, writing: false, note: '', noted: false, foot: false,
+const BLANK: Reader = {
+  format: 'manga', mode: 'light', turned: false, look: false, night: false, guided: false, panel: 0, sky: false,
+  picked: 0, bar: false, kept: false, foot: false,
 };
 const PICK = 'My heart palpitated in the sickness of fear';
-const NOTE = 'His own footsteps scare him.';
-const END: Reader = { ...START, format: 'book', turned: true, dark: true, guided: true, panel: 2, sky: true, picked: PICK.length, note: NOTE, noted: true, foot: true };
+/** Where one kind of book starts, and the picture it ends on. */
+const first = (format: Format, dark = false): Reader => ({ ...BLANK, format, mode: format === 'book' ? 'page' : format === 'manga' && !dark ? 'light' : 'night' });
+const DONE: Record<Format, Partial<Reader>> = {
+  manga: { mode: 'night', night: true, turned: true },
+  comic: { guided: true, panel: 2 },
+  webtoon: { sky: true },
+  book: { picked: PICK.length, kept: true, foot: true },
+};
+const last = (format: Format, dark = false): Reader => ({ ...first(format, dark), ...DONE[format] });
 
-// Where the strip's last panel ends, as a share of its height.
+// Where the strip's last panel, the night sky, starts and ends, as shares of its height.
+const SKY = 0.69;
 const LAST_PANEL = 0.957;
-// The room the page has, inside the case and below the bar.
-const ROOM = { wide: { w: 1172, h: 526 }, compact: { w: 342, h: 542 } };
+const STRIP = { w: 760, h: 3826 };
+// The room the page has, inside the case, between the bar and the foot.
+const ROOM = { wide: { w: 1180, h: 568 }, compact: { w: 344, h: 522 } };
+const STRIP_WIDE = 480;
 const NEMO = { w: 1400, h: 1912 };
 // The first three panels of the page, as the demo's Guided View has them.
 const PANELS = [
@@ -49,123 +71,149 @@ const PANELS = [
   [0.005, 0.168, 0.493, 0.166],
   [0.505, 0.168, 0.492, 0.166],
 ];
+const PANEL_COUNT = 12;
 
-async function story(act: Act<Reader>, phone: boolean) {
-  const open = async (format: Format) => {
-    await act.click(`format-${format}`);
-    await act.set({ format, look: false });
-    await act.wait(520);
-  };
-  await act.wait(120);
+type Part = (act: Act<Reader>, phone: boolean, dark: boolean) => Promise<void>;
 
-  // Manga: the next page is on the left.
-  await act.click('left');
-  await act.set({ turned: true });
-  await act.wait(720);
-  await act.click('look');
-  await act.set({ look: true });
-  await act.wait(220);
-  await act.click('dark');
-  await act.set({ dark: true });
-  await act.wait(820);
+const PARTS: Record<Format, Part> = {
+  // The next page is on the left. Then the lights go down, and the ink with them. A reader that is
+  // already dark has white pages in it until Night ink is switched on.
+  async manga(act, _phone, dark) {
+    act.mark('manga');
+    await act.wait(1000);
+    await act.click('left');
+    await act.set({ turned: true });
+    act.mark('turned');
+    await act.wait(1200);
+    await act.click('look');
+    await act.set({ look: true });
+    await act.wait(700);
+    await act.click(dark ? 'night-ink' : 'theme-oled-dark');
+    await act.set({ mode: 'night', night: true });
+    act.mark('night');
+    await act.wait(1500);
+    await act.set({ look: false });
+    act.mark('night-ink');
+    await act.wait(1000);
+  },
+  // A crowded page opens on its first panel, and goes on one at a time.
+  async comic(act) {
+    act.mark('comic');
+    await act.wait(1000);
+    await act.set({ guided: true });
+    act.mark('panel-1');
+    await act.wait(1500);
+    for (const panel of [1, 2]) {
+      await act.click('right');
+      await act.set({ panel });
+      act.mark(`panel-${panel + 1}`);
+      await act.wait(1300);
+    }
+  },
+  // One strip, and the sides follow its colour.
+  async webtoon(act) {
+    act.mark('webtoon');
+    await act.wait(800);
+    act.mark('strip');
+    // The sides change when the night sky is half way up the room, however fast the strip goes by.
+    const sides = async () => {
+      for (let looks = 0; looks < 200; looks++) {
+        await act.wait(60);
+        const art = act.rect('art');
+        const view = act.rect('strip');
+        if (art.y + SKY * art.height <= view.y + view.height / 2) break;
+      }
+      await act.set({ sky: true });
+    };
+    const strip = act.rect('art');
+    await Promise.all([act.scroll('strip', LAST_PANEL * strip.height - ROOM[act.layout].h, { duration: 3400 }), sides()]);
+    act.mark('sky');
+    await act.wait(1100);
+  },
+  // Mark a line, keep it, read the footnote.
+  async book(act, phone) {
+    act.mark('book');
+    await act.wait(900);
+    const from = act.rect('pick-from');
+    const to = act.rect('pick-to');
+    await act.move({ x: from.x, y: from.y + from.height / 2 });
+    await act.drag({ x: to.x, y: to.y + to.height / 2 }, (at) => {
+      const picked = act.caret('passage', at) - BEFORE.length;
+      act.put({ picked: Math.max(0, Math.min(PICK.length, picked)) });
+    }, { duration: phone ? 900 : 1000 });
+    await act.set({ picked: PICK.length, bar: true });
+    act.mark('inks');
+    await act.wait(900);
+    await act.click('ink');
+    await act.set({ bar: false, kept: true });
+    act.mark('highlight');
+    await act.wait(900);
+    await act.click('footnote');
+    await act.set({ foot: true });
+    act.mark('footnote');
+    await act.wait(800);
+    await act.move(phone ? { x: 60, y: 580 } : { x: 420, y: 600 });
+  },
+};
 
-  // Comic: a crowded page opens on its first panel, and goes on one at a time.
-  await open('comic');
-  await act.set({ guided: true });
-  await act.wait(900);
-  for (const panel of [1, 2]) {
-    await act.click('right');
-    await act.set({ panel });
-    await act.wait(780);
-  }
-
-  // Webtoon: one strip, and the sides follow its colour.
-  await open('webtoon');
-  const sides = async () => {
-    await act.wait(1400);
-    await act.set({ sky: true });
-  };
-  await Promise.all([act.scroll('strip', LAST_PANEL * act.rect('art').height - ROOM[act.layout].h, { duration: 2600 }), sides()]);
-  await act.wait(620);
-
-  // Book: mark a line, keep a note, read the footnote.
-  await open('book');
-  const from = act.rect('pick-from');
-  const to = act.rect('pick-to');
-  await act.move({ x: from.x, y: from.y + from.height / 2 });
-  await act.drag({ x: to.x, y: to.y + to.height / 2 }, (at) => {
-    const picked = act.caret('passage', at) - BEFORE.length;
-    act.put({ picked: Math.max(0, Math.min(PICK.length, picked)) });
-  }, { duration: phone ? 760 : 860 });
-  await act.set({ picked: PICK.length, bar: true });
-  await act.wait(260);
-  await act.click('note');
-  await act.set({ writing: true });
-  await act.wait(180);
-  await act.type('note', NOTE, { interval: 30 });
-  await act.wait(260);
-  await act.click('save');
-  await act.set({ bar: false, noted: true });
-  await act.wait(420);
-  await act.click('footnote');
-  await act.set({ foot: true });
-  await act.wait(420);
-  await act.move(phone ? { x: 40, y: 560 } : { x: 330, y: 500 });
-}
-
-function Comic({ guided, panel, room }: { guided: boolean; panel: number; room: { w: number; h: number } }) {
-  const high = Math.min(room.h - 12, ((room.w - 12) * NEMO.h) / NEMO.w);
+function Comic({ guided, panel, room, phone }: { guided: boolean; panel: number; room: { w: number; h: number }; phone: boolean }) {
+  const high = Math.min(room.h - 28, ((room.w - 28) * NEMO.h) / NEMO.w);
   const wide = (high * NEMO.w) / NEMO.h;
   const [x, y, w, h] = guided ? PANELS[panel] : [0, 0, 1, 1];
-  const scale = guided ? Math.min((room.w * 0.94) / (w * wide), (room.h * 0.94) / (h * high)) : 1;
+  const fill = phone ? 0.95 : 0.9;
+  const scale = guided ? Math.min((room.w * fill) / (w * wide), (room.h * fill) / (h * high)) : 1;
   const left = room.w / 2 - (x + w / 2) * wide * scale;
-  const top = room.h / 2 - (y + h / 2) * high * scale;
+  // The panel sits in the middle, unless that would leave the room empty above the page or below it.
+  const middle = room.h / 2 - (y + h / 2) * high * scale;
+  const top = guided ? Math.max(room.h - high * scale - 14, Math.min(14, middle)) : middle;
   const pc = (n: number) => `${n * 100}%`;
   return (
-    <div className="h-comic" style={{ left, top, width: wide * scale, height: high * scale }}>
+    <div className="r-comic" style={{ left, top, width: wide * scale, height: high * scale }}>
       <img src={nemo} alt="" />
-      <span className="h-focus" data-on={guided || undefined} style={{ left: pc(x), top: pc(y), width: pc(w), height: pc(h) }} />
+      <span className="r-focus" data-on={guided || undefined} style={{ left: pc(x), top: pc(y), width: pc(w), height: pc(h) }} />
     </div>
   );
 }
 
+const EARLIER = [
+  'Oh! no mortal could support the horror of that countenance. A mummy again endued with animation could not be so hideous as that wretch. I had gazed on him while unfinished; he was ugly then; but when those muscles and joints were rendered capable of motion, it became a thing such as even Dante could not have conceived.',
+  'I passed the night wretchedly. Sometimes my pulse beat so quickly and hardly, that I felt the palpitation of every artery; at others, I nearly sank to the ground through languor and extreme weakness. Mingled with this horror, I felt the bitterness of disappointment; dreams that had been my food and pleasant rest for so long a space were now become a hell to me; and the change was so rapid, the overthrow so complete!',
+  'Morning, dismal and wet, at length dawned, and discovered to my sleepless and aching eyes the church of Ingolstadt, its white steeple and clock, which indicated the sixth hour. The porter opened the gates of the court, which had that night been my asylum, and I issued into the streets, pacing them with quick steps, as if I sought to avoid the wretch whom I feared every turning of the street would present to my view. I did not dare return to the apartment which I inhabited, but felt impelled to hurry on, although drenched by the rain which poured from a black and comfortless sky.',
+];
 const BEFORE =
   'I continued walking in this manner for some time, endeavouring, by bodily exercise, to ease the load that weighed upon my mind. I traversed the streets, without any clear conception of where I was, or what I was doing. ';
 const AFTER = '; and I hurried on with irregular steps, not daring to look about me:';
+const LATER =
+  'Continuing thus, I came at length opposite to the inn at which the various diligences and carriages usually stopped. Here I paused, I knew not why; but I remained some minutes with my eyes fixed on a coach that was coming towards me from the other end of the street. As it drew nearer, I observed that it was the Swiss diligence: it stopped just where I was standing; and, on the door being opened, I perceived Henry Clerval, who, on seeing me, instantly sprung out.';
 
-function Pages({ picked, noted, foot }: Pick<Reader, 'picked' | 'noted' | 'foot'>) {
+/** Two pages of chapter five, set as the reader sets them. A phone has the right-hand page. */
+function Pages({ picked, kept, foot }: Pick<Reader, 'picked' | 'kept' | 'foot'>) {
   return (
-    <div className="h-book">
-      <div className="h-page h-left">
-        <p>
-          I passed the night wretchedly. Sometimes my pulse beat so quickly and hardly, that I felt the palpitation of every
-          artery; at others, I nearly sank to the ground through languor and extreme weakness.
-        </p>
-        <p>
-          Morning, dismal and wet, at length dawned, and discovered to my sleepless and aching eyes the church of Ingolstadt, its
-          white steeple and clock, which indicated the sixth hour. The porter opened the gates of the court, which had that night
-          been my asylum, and I issued into the streets, pacing them with quick steps, as if I sought to avoid the wretch whom I
-          feared every turning of the street would present to my view.
-        </p>
+    <div className="r-book">
+      <div className="r-leaf r-verso">
+        <div>{EARLIER.map((text) => <p key={text.slice(0, 12)}>{text}</p>)}</div>
       </div>
-      <div className="h-page">
-        <p data-target="passage" data-cursor="ibeam">
-          {BEFORE}
-          <span className="h-at" data-target="pick-from" />
-          <mark data-target="picked" className={noted ? 'noted' : undefined}>{PICK.slice(0, picked)}</mark>
-          {PICK.slice(picked)}
-          <span className="h-at" data-target="pick-to" />
-          {AFTER}
-        </p>
-        <p className="h-verse">
-          “Like one who, on a lonely road,<br />
-          Doth walk in fear and dread,<br />
-          And, having once turned round, walks on,<br />
-          And turns no more his head;<br />
-          Because he knows a frightful fiend<br />
-          Doth close behind him tread.”
-          <Press name="footnote" className={`h-fn${foot ? ' on' : ''}`}>1</Press>
-        </p>
+      <div className="r-leaf" data-target="leaf">
+        <div data-words>
+          <p data-target="passage" data-cursor="ibeam">
+            {BEFORE}
+            <span className="r-at" data-target="pick-from" />
+            <mark data-target="picked" data-kept={kept || undefined}>{PICK.slice(0, picked)}</mark>
+            {PICK.slice(picked)}
+            <span className="r-at" data-target="pick-to" />
+            {AFTER}
+          </p>
+          <p className="r-verse">
+            “Like one who, on a lonely road,<br />
+            Doth walk in fear and dread,<br />
+            And, having once turned round, walks on,<br />
+            And turns no more his head;<br />
+            Because he knows a frightful fiend<br />
+            Doth close behind him tread.”
+            <Press name="footnote" className="r-fn" data-on={foot || undefined}>1</Press>
+          </p>
+          <p>{LATER}</p>
+        </div>
       </div>
     </div>
   );
@@ -177,117 +225,158 @@ const THEMES = [
   ['sepia', 'Sepia'],
   ['oled-dark', 'Dark'],
 ] as const;
+const INKS = ['straw', 'sage', 'slate', 'rose'];
 
 export function Hero() {
   const page = useTheme();
+  const reduced = useReducedMotion();
   // A dark page starts the reader light, so there is something to turn dark.
-  const light = page === 'oled-dark' ? 'paper' : page;
+  const light: Theme = page === 'oled-dark' ? 'paper' : page;
+  // The kind a visitor asked for, and how many times they have asked. None yet: all four, in turn.
+  const [asked, setAsked] = useState<{ format: Format | null; times: number }>({ format: null, times: 0 });
+  const [playing, setPlaying] = useState<Format>('manga');
+  const showing = reduced ? (asked.format ?? 'book') : playing;
+  // The story is told long after it is written down, so it asks for the page's theme when it gets there.
+  const theme = useRef(page);
+  theme.current = page;
+
+  const story = async (act: Act<Reader>, phone: boolean) => {
+    if (asked.format) return PARTS[asked.format](act, phone, theme.current === 'oled-dark');
+    for (const format of ORDER) {
+      setPlaying(format);
+      if (format !== 'manga') {
+        await act.set({ format, look: false });
+        await act.wait(300);
+      }
+      // The novel is read in the page's own theme. If that is a light one, the lights come back up first.
+      if (format === 'book') {
+        if (theme.current !== 'oled-dark') {
+          await act.wait(500);
+          await act.click('look');
+          await act.set({ look: true });
+          await act.wait(600);
+          await act.click(`theme-${theme.current}`);
+          await act.set({ mode: 'page' });
+          act.mark('light');
+          await act.wait(1000);
+          await act.set({ look: false });
+        } else await act.set({ mode: 'page' });
+      }
+      await PARTS[format](act, phone, theme.current === 'oled-dark');
+    }
+  };
+  const ask = (format: Format) => {
+    setPlaying(format);
+    setAsked((was) => ({ format, times: was.times + 1 }));
+  };
+
   return (
-    <Scene<Reader>
-      name="hero"
-      wide={{ w: 1200, h: 640 }}
-      phone={{ w: 358, h: 640 }}
-      from={START}
-      end={END}
-      pointer={{ wide: { x: 640, y: 420 }, compact: { x: 180, y: 420 } }}
-      speed={1.5}
-      story={story}
-      summary="The reader opens four kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one unbroken strip, with sides that match its colour. In Frankenstein, a line is highlighted with a note and a footnote opens on the page."
-    >
-      {(s, rect, layout) => {
-        const phone = layout === 'compact';
-        const room = ROOM[layout];
-        const theme = s.dark ? 'oled-dark' : light;
-        const place = { manga: s.turned ? 0.4 : 0.3, comic: s.guided ? 0.1 + s.panel * 0.03 : 0.08, webtoon: s.sky ? 0.96 : 0.04, book: 0.21 }[s.format];
-        // Paper laid over the page keeps clear of the edges.
-        const near = (name: string, width: number) => {
-          const at = rect(name);
-          const full = phone ? 358 : 1200;
-          return { width, left: Math.max(18, Math.min(full - width - 18, at.x + at.width / 2 - width / 2)) };
-        };
-        const pick = rect('picked');
-        const fn = rect('footnote');
-        return (
-          <div className="m-case h-case" data-phone={phone || undefined}>
-            <div className="m-paper h-reader" data-theme={theme}>
-              <div className="h-bar">
-                <span className="wordmark">Readwan</span>
-                <span className="h-seg">
-                  {Object.entries(FORMATS).map(([id, label]) => (
-                    <Press key={id} name={`format-${id}`} className={id === s.format ? 'on' : undefined}>{label}</Press>
+    <div className="reader-show">
+      <div className="formats" role="group" aria-label="Open a kind of book">
+        {ORDER.map((format) => (
+          <button key={format} type="button" aria-pressed={showing === format} onClick={() => ask(format)}>
+            {BOOKS[format][0]}
+          </button>
+        ))}
+      </div>
+      <Scene<Reader>
+        name="hero"
+        wide={{ w: 1190, h: 680 }}
+        phone={{ w: 352, h: 628 }}
+        from={first(asked.format ?? 'manga', page === 'oled-dark')}
+        end={last(asked.format ?? 'book', page === 'oled-dark')}
+        take={`${asked.format} ${asked.times}`}
+        pointer={{ wide: { x: 700, y: 470 }, compact: { x: 200, y: 440 } }}
+        speed={1.15}
+        story={story}
+        bare
+        summary="The reader opens four kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one unbroken strip, with sides that match its colour. In Frankenstein, a line is highlighted and a footnote opens on the page."
+      >
+        {(s, rect, layout) => {
+          const phone = layout === 'compact';
+          const room = ROOM[layout];
+          const theme: Theme = s.mode === 'night' ? 'oled-dark' : s.mode === 'page' ? page : light;
+          const [, title, by] = BOOKS[s.format];
+          const under = s.format === 'comic' && s.guided ? `Panel ${s.panel + 1} of ${PANEL_COUNT}` : by;
+          const place = { manga: s.turned ? 0.4 : 0.3, comic: s.guided ? 0.1 + s.panel * 0.03 : 0.08, webtoon: s.sky ? 0.96 : 0.04, book: 0.32 }[s.format];
+          const pick = rect('picked');
+          // On a wide page the inks sit clear of the words: beside the paragraph's short last line.
+          const para = rect('passage');
+          const fn = rect('footnote');
+          // A footnote opens across the foot of its page, over the lines that came after it.
+          const leaf = rect('leaf');
+          const noteTop = fn.y + fn.height + 10;
+          const gutter = phone ? 12 : 20;
+          // With no motion there is no scroll to watch, so the strip stands where it ends.
+          const stripWide = phone ? room.w : STRIP_WIDE;
+          const stripEnd = reduced && s.sky ? LAST_PANEL * ((stripWide * STRIP.h) / STRIP.w) - room.h : 0;
+          return (
+            <div className="m-case r-case" data-phone={phone || undefined}>
+              <div className="m-paper r-reader" data-theme={theme} data-format={s.format} data-sky={s.sky || undefined}>
+                <Hud title={title} under={under} look="look" />
+                <div className="r-room" style={{ height: room.h }}>
+                  <span className="r-side" data-target="left" />
+                  <span className="r-side r-side-right" data-target="right" />
+                  <div className="r-view" data-on={s.format === 'manga' || undefined}>
+                    <div className="r-spread" data-turned={s.turned || undefined} data-night={s.night || undefined}>
+                      <img src={demons10} alt="" />
+                      <img src={demons07} alt="" />
+                    </div>
+                  </div>
+                  <div className="r-view" data-on={s.format === 'comic' || undefined}>
+                    <Comic guided={s.guided} panel={s.panel} room={room} phone={phone} />
+                  </div>
+                  <div className="r-view r-webtoon" data-on={s.format === 'webtoon' || undefined}>
+                    <div className="r-strip ss-scroll" data-target="strip" style={{ width: stripWide }}>
+                      <img src={pepper} alt="" data-target="art" style={stripEnd ? { transform: `translateY(${-stripEnd}px)` } : undefined} />
+                    </div>
+                  </div>
+                  <div className="r-view" data-on={s.format === 'book' || undefined}>
+                    <Pages picked={s.picked} kept={s.kept} foot={s.foot} />
+                  </div>
+                </div>
+                <div className="r-foot">
+                  <Edge at={place} rtl={s.format === 'manga'} />
+                </div>
+              </div>
+
+              <div className="m-paper m-sheet r-look" data-theme={theme} data-on={s.look || undefined}>
+                <b className="m-heading">Appearance</b>
+                <div className="r-themes">
+                  {THEMES.map(([id, label]) => (
+                    <Press key={id} name={`theme-${id}`} className={id === theme ? 'on' : undefined}>
+                      <i data-theme={id}>Aa</i>
+                      {label}
+                    </Press>
                   ))}
-                </span>
-                <Press name="look" className="h-aa">Aa</Press>
-              </div>
-              <div className="h-room" style={{ height: room.h }}>
-                <span className="h-side" data-target="left" />
-                <span className="h-side h-side-right" data-target="right" />
-                <div className="h-view" data-on={s.format === 'manga' || undefined}>
-                  <div className="h-spread" data-turned={s.turned || undefined} data-night={s.dark || undefined}>
-                    <img src={demons10} alt="" />
-                    <img src={demons07} alt="" />
+                </div>
+                <Collapse open={s.mode === 'night' && s.format === 'manga'}>
+                  <div className="r-setting">
+                    Night ink
+                    <Press name="night-ink" className="r-switch" data-on={s.night || undefined} />
                   </div>
-                </div>
-                <div className="h-view" data-on={s.format === 'comic' || undefined}>
-                  <Comic guided={s.guided} panel={s.panel} room={room} />
-                </div>
-                <div className="h-view h-webtoon" data-on={s.format === 'webtoon' || undefined} data-sky={s.sky || undefined}>
-                  <div className="h-strip ss-scroll" data-target="strip">
-                    <img src={pepper} alt="" data-target="art" />
-                  </div>
-                </div>
-                <div className="h-view" data-on={s.format === 'book' || undefined}>
-                  <Pages picked={s.picked} noted={s.noted} foot={s.foot} />
-                </div>
+                </Collapse>
               </div>
-              <span className="h-chip" data-on={(s.format === 'comic' && s.guided && !s.panel) || undefined}>
-                Panel by panel · <u>Show full page</u>
-              </span>
-              <div className="h-foot">
-                <Edge at={place} rtl={s.format === 'manga'} />
-              </div>
-            </div>
-            <div className="m-paper m-sheet h-look" data-theme={theme} data-on={s.look || undefined}>
-              <b className="m-heading">Appearance</b>
-              <div className="h-themes">
-                {THEMES.map(([id, label]) => (
-                  <Press key={id} name={id === 'oled-dark' ? 'dark' : id} className={id === theme ? 'on' : undefined}>
-                    <i data-theme={id}>Aa</i>
-                    {label}
+
+              <div className="m-paper m-sheet r-pop r-inks" data-theme={theme} data-on={s.bar || undefined}
+                style={(phone ? { left: leaf.x - 8, width: leaf.width + 16, top: pick.y + pick.height + 1 } : { left: leaf.x + leaf.width - 268, width: 268, top: para.y + para.height - 26 }) as CSSProperties}>
+                {INKS.map((ink) => (
+                  <Press key={ink} name={ink === 'straw' ? 'ink' : `ink-${ink}`} className={ink === 'straw' ? 'on' : undefined}>
+                    <i style={{ background: `var(--hl-${ink})` }} />
                   </Press>
                 ))}
+                <span>Note</span>
               </div>
-              <Collapse open={s.dark}>
-                <div className="h-setting">
-                  Night ink
-                  <span className="h-switch on" />
-                </div>
-              </Collapse>
+
+              <div className="m-paper r-pop r-note" data-theme={theme} data-on={s.foot || undefined}
+                style={{ left: leaf.x - gutter, width: leaf.width + gutter * 2, top: noteTop, minHeight: Math.max(0, leaf.y + leaf.height - noteTop + 6) } as CSSProperties}>
+                <span className="r-note-head">Note 1<Icon name="close" /></span>
+                <span className="r-note-text">Coleridge’s “Ancient Mariner.”</span>
+              </div>
             </div>
-            <div className="m-paper m-sheet h-pop" data-theme={theme} data-on={s.bar || undefined}
-              style={{ ...near('picked', 300), top: pick.y + pick.height + 12 } as CSSProperties}>
-              {s.writing ? (
-                <div className="h-write">
-                  <span className="h-note">{s.note}<i className="h-caret" /></span>
-                  <Press name="save" className="m-button">Save</Press>
-                </div>
-              ) : (
-                <div className="h-inks">
-                  {['straw', 'sage', 'slate', 'rose'].map((ink) => (
-                    <i key={ink} className={ink === 'straw' ? 'on' : undefined} style={{ background: `var(--hl-${ink})` }} />
-                  ))}
-                  <Press name="note">Note</Press>
-                </div>
-              )}
-            </div>
-            <div className="m-paper m-sheet h-pop h-footnote" data-theme={theme} data-on={s.foot || undefined}
-              style={{ ...near('footnote', 280), top: fn.y + fn.height + 12 } as CSSProperties}>
-              <header>Note 1<Icon name="close" /></header>
-              <p>Coleridge’s “Ancient Mariner.”</p>
-            </div>
-          </div>
-        );
-      }}
-    </Scene>
+          );
+        }}
+      </Scene>
+    </div>
   );
 }

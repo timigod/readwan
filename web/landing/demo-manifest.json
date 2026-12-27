@@ -381,7 +381,8 @@
       },
       "build": {
         "kind": "copy",
-        "pageCount": 292
+        "pageCount": 292,
+        "titlePage": 5
       },
       "downloads": [
         {

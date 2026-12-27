@@ -4,6 +4,7 @@ import '../../design-system/components.css';
 import './landing.css';
 import './scenes/scenes.css';
 import manifest from '../demo-manifest.json';
+import calculus from './art/cover-calculus-made-easy.webp';
 import demons from './art/cover-one-hundred-demons.webp';
 import frankenstein from './art/cover-frankenstein.webp';
 import nemo from './art/cover-little-nemo.webp';
@@ -13,7 +14,7 @@ import { Install } from './Install';
 import { Friends } from './scenes/Friends';
 import { Hero } from './scenes/Hero';
 import { Offline } from './scenes/Offline';
-import { Icon, useTheme, type Theme } from './scenes/parts';
+import { Icon, useTheme, type IconName, type Theme } from './scenes/parts';
 
 const THEMES: [Theme, string][] = [
   ['paper', 'Paper'],
@@ -39,12 +40,12 @@ function Swatches() {
   );
 }
 
-const FORMATS: [string, string, string?][] = [
-  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.', demons],
-  ['Comics', 'Follow it one panel at a time, or read the whole page.', nemo],
-  ['Webtoons', 'One unbroken strip. The sides of the screen match the colour of the art.', potion],
-  ['Books', 'EPUB with footnotes that open on the page, highlights and notes.', frankenstein],
-  ['PDF', 'Sharp at any zoom, with text you can select.'],
+const FORMATS: [string, string, string, number][] = [
+  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.', demons, 472],
+  ['Comics', 'Follow it one panel at a time, or read the whole page.', nemo, 410],
+  ['Webtoons', 'One unbroken strip. The sides of the screen match the colour of the art.', potion, 434],
+  ['Books', 'EPUB with footnotes that open on the page, highlights and notes.', frankenstein, 450],
+  ['PDF', 'Sharp at any zoom, with text you can select.', calculus, 400],
 ];
 const NUMBERS = [
   ['1.1 ms', 'Median time to serve a page'],
@@ -52,32 +53,33 @@ const NUMBERS = [
   ['209 MiB', 'Peak memory with 8 readers during a library scan'],
   ['0', 'Requests allowed after access was revoked'],
 ];
+const WAYS: [IconName, string, string][] = [
+  ['kindle', 'Send to Kindle', 'Choose your EPUB or PDF in Amazon’s Send to Kindle.'],
+  ['books', 'Apple Books', 'Open the same file on your iPhone, iPad or Mac.'],
+  ['kobo', 'KOReader', 'Browse your library on an e-reader and keep your place.'],
+];
 
 export function App() {
   return (
     <>
-      <header className="cloth">
-        <div className="bounds bar">
-          <a href="/" className="wordmark"><Icon name="reading" />Readwan</a>
-          <nav aria-label="On this page">
-            <a href="#share">Share</a>
-            <a href="#offline">Offline</a>
-            <a href="#install">Install</a>
-          </nav>
-          <Swatches />
-          <a href={REPO} className="source">GitHub</a>
-        </div>
+      <header className="bounds bar">
+        <a href="/" className="wordmark"><Icon name="reading" />Readwan</a>
+        <nav aria-label="On this page">
+          <a href="#share">Share</a>
+          <a href="#offline">Offline</a>
+          <a href="#install">Install</a>
+        </nav>
+        <Swatches />
+        <a href={REPO} className="source">GitHub</a>
       </header>
       <main>
         <section className="bounds opening">
           <div className="intro">
             <h1>One reader for <em>every shelf.</em></h1>
-            <div>
-              <p>Read your own manga, webtoons, comics and books in any browser. Free, open source, and it works offline.</p>
-              <div className="actions">
-                <a className="button try" href={TRY}>Try it live</a>
-                <a className="button line" href="#install">Host it yourself</a>
-              </div>
+            <p>Read your own manga, webtoons, comics and books in any browser. Free, open source, and it works offline.</p>
+            <div className="actions">
+              <a className="button try" href={TRY}>Try it live</a>
+              <a className="button line" href="#install">Host it yourself</a>
             </div>
           </div>
           <Hero />
@@ -101,25 +103,41 @@ export function App() {
               <p>Save a book while you are online. Later, it opens at the page you left.</p>
             </div>
           </div>
-          <Offline />
+          <div className="beside">
+            <Offline />
+            <ul className="ways">
+              {WAYS.map(([icon, name, text]) => (
+                <li key={name}>
+                  <Icon name={icon} />
+                  <div>
+                    <h3>{name}</h3>
+                    <p>{text}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
         </section>
 
         <section className="bounds" id="formats">
           <h2>What it reads</h2>
-          <dl className="contents">
-            {FORMATS.map(([name, text, art]) => (
-              <div key={name}>
-                <dt>{art ? <img src={art} alt="" loading="lazy" /> : <i className="cloth" />}{name}</dt>
-                <dd>{text}</dd>
-              </div>
+          <ul className="kinds">
+            {FORMATS.map(([name, text, art, height]) => (
+              <li key={name}>
+                <span><img src={art} alt="" width="300" height={height} /></span>
+                <h3>{name}</h3>
+                <p>{text}</p>
+              </li>
             ))}
-          </dl>
-          <dl className="numbers">
-            {NUMBERS.map(([n, text]) => (
-              <div key={n}><dt>{n}</dt><dd>{text}</dd></div>
-            ))}
-          </dl>
-          <p className="quiet">Measured on 2 CPUs with 2 GiB of memory. <a href={`${REPO}/tree/main/bench/rust`}>See the load test</a>.</p>
+          </ul>
+          <div className="receipt">
+            <dl className="numbers">
+              {NUMBERS.map(([n, text]) => (
+                <div key={n}><dt>{n}</dt><dd>{text}</dd></div>
+              ))}
+            </dl>
+            <p className="quiet">Measured on 2 CPUs with 2 GiB of memory. <a href={`${REPO}/tree/main/bench/rust`}>See the load test</a>.</p>
+          </div>
         </section>
 
         <section className="bounds" id="install">
@@ -129,7 +147,7 @@ export function App() {
       </main>
       <footer className="cloth">
         <div className="bounds">
-          <div className="bar">
+          <div className="colophon">
             <span className="wordmark">Readwan</span>
             <p>No tracking. No account needed to read on your own device.</p>
           </div>

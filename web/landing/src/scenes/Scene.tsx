@@ -5,17 +5,21 @@ import { Stage, type StageProps } from '../stageshow/stage';
 import { Icon } from './parts';
 
 /*
- * One scene is one Stageshow stage. It waits until its top edge is well in view, plays once, and rests on
- * its finished picture with a small "Play again". With reduced motion the finished picture is all
- * there is. Nothing in it can be pressed: the words for a screen reader are in `summary`.
+ * One scene is one Stageshow stage. It waits until a fifth of it is in view, plays once, and rests on
+ * its finished picture with a small "Replay". With reduced motion the finished picture is all there
+ * is. Nothing in it can be pressed: the words for a screen reader are in `summary`.
+ *
+ * A scene has two drawings, one for a wide page and one for a phone. A room narrower than `below`
+ * gets the phone drawing, at its own size or a little larger, in the middle of the scene's plate.
  */
-const PHONE_BELOW = 760;
 type Size = { w: number; h: number };
 
 export interface SceneProps<S extends object> {
   name: string;
   wide: Size;
   phone: Size;
+  /** A room narrower than this gets the phone drawing. */
+  below?: number;
   from: S;
   end: S;
   /** Where the pointer waits. Left out, the scene has none. */
@@ -23,6 +27,10 @@ export interface SceneProps<S extends object> {
   /** Above 1 plays faster. */
   speed?: number;
   story: (act: Act<S>, phone: boolean) => Promise<void>;
+  /** Changes when the scene has another story to tell: it starts over with it. */
+  take?: string | number;
+  /** The scene's own object stands on the page, with no plate under it. */
+  bare?: boolean;
   summary: string;
   children: StageProps<S>['children'];
 }
@@ -53,7 +61,7 @@ function useSeen(frame: { current: HTMLElement | null }) {
     });
 }
 
-export function Scene<S extends object>({ name, wide, phone, from, end, pointer, speed, story, summary, children }: SceneProps<S>) {
+export function Scene<S extends object>({ name, wide, phone, below = 860, from, end, pointer, speed, story, take = 0, bare, summary, children }: SceneProps<S>) {
   const reduced = useReducedMotion();
   const frame = useRef<HTMLElement>(null);
   const seen = useSeen(frame);
@@ -63,14 +71,25 @@ export function Scene<S extends object>({ name, wide, phone, from, end, pointer,
   const [live, setLive] = useState(false);
   const [small, setSmall] = useState(false);
   useEffect(() => {
-    const narrow = () => setSmall((frame.current?.clientWidth ?? PHONE_BELOW) < PHONE_BELOW);
+    const narrow = () => setSmall((frame.current?.clientWidth ?? below) < below);
     narrow();
     setLive(true);
     addEventListener('resize', narrow);
     return () => removeEventListener('resize', narrow);
-  }, []);
+  }, [below]);
 
-  // A new script starts the stage again, so there is one for each run.
+  // Things laid over running words are placed by measuring them, and words move when their font
+  // arrives. A scene marks such words with data-words. When they change size the scene is drawn
+  // again, which makes the stage measure again.
+  const [, setDrawn] = useState(0);
+  useEffect(() => {
+    if (!live) return;
+    const watch = new ResizeObserver(() => setDrawn((n) => n + 1));
+    frame.current?.querySelectorAll('[data-words]').forEach((words) => watch.observe(words));
+    return () => watch.disconnect();
+  }, [live, take, run, reduced]);
+
+  // A new script starts the stage again, so there is one for each run and each story.
   const script = useMemo<Script<S>>(() => {
     return async (act) => {
       setDone(false);
@@ -84,38 +103,40 @@ export function Scene<S extends object>({ name, wide, phone, from, end, pointer,
       }
       setDone(true);
     };
-  }, [run]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [run, take]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const style = { '--w': wide.w, '--h': wide.h, '--pw': phone.w, '--ph': phone.h } as CSSProperties;
   return (
-    <figure ref={frame} className="scene" data-scene={name} data-done={reduced || done || undefined} style={style}>
+    <figure ref={frame} className="scene" data-scene={name} data-below={below} data-bare={bare || undefined} data-done={reduced || done || undefined} style={style}>
       <div className="scene-room" aria-hidden="true" inert>
-        {live && (
-          <Stage<S>
-            key={reduced ? 'still' : run}
-            width={wide.w}
-            height={wide.h}
-            compact={{ below: PHONE_BELOW, width: phone.w, height: phone.h }}
-            initial={from}
-            poster={end}
-            script={reduced ? undefined : script}
-            play="once"
-            speed={speed}
-            cursor={pointer && !reduced ? { at: pointer, style: small ? 'touch' : 'real', idle: 1600 } : undefined}
-            unframed
-          >
-            {children}
-          </Stage>
-        )}
+        <div className="scene-fit">
+          {live && (
+            <Stage<S>
+              key={reduced ? `still ${take}` : `${take} ${run}`}
+              width={wide.w}
+              height={wide.h}
+              compact={{ below, width: phone.w, height: phone.h }}
+              initial={from}
+              poster={end}
+              script={reduced ? undefined : script}
+              play="once"
+              speed={speed}
+              cursor={pointer && !reduced ? { at: pointer, style: small ? 'touch' : 'real', idle: 1400 } : undefined}
+              fill
+              unframed
+            >
+              {children}
+            </Stage>
+          )}
+        </div>
       </div>
       <figcaption className="sr">{summary}</figcaption>
       {!reduced && (
         <button type="button" className="again" disabled={!done} onClick={() => setRun((n) => n + 1)}>
           <Icon name="replay" />
-          Play again
+          Replay
         </button>
       )}
     </figure>
   );
 }
-

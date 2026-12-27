@@ -10,42 +10,64 @@ import qr from '../art/qr.svg';
 import { Icon, Press, type IconName } from './parts';
 import { Scene } from './Scene';
 
-/* Friends & Family: one link, one passkey, and a friend is reading. The owner keeps the keys. */
+/*
+ * Friends & Family: one link, one passkey, and a friend is reading. The owner keeps the keys.
+ *
+ * Two places take part: the owner's account, and Theo's phone. A wide page shows them side by side,
+ * the phone arriving when the link does. A phone shows one at a time, and a small marker above
+ * says whose screen it is.
+ */
 
-type Screen = 'waiting' | 'message' | 'join' | 'shelf';
 interface Sharing {
-  invite: boolean;
+  /** What the owner's card shows. */
+  view: 'list' | 'invite';
   copied: boolean;
-  screen: Screen;
+  /** The link has reached Theo. */
+  sent: boolean;
+  /** Whose screen a phone shows. */
+  front: 'owner' | 'theo';
+  screen: 'join' | 'shelf';
   passkey: 'none' | 'asking' | 'made';
   joined: boolean;
 }
-const START: Sharing = { invite: false, copied: false, screen: 'waiting', passkey: 'none', joined: false };
-const END: Sharing = { ...START, screen: 'shelf', joined: true };
+const START: Sharing = { view: 'list', copied: false, sent: false, front: 'owner', screen: 'join', passkey: 'none', joined: false };
+const END: Sharing = { ...START, sent: true, screen: 'shelf', joined: true };
 
 async function story(act: Act<Sharing>, phone: boolean) {
-  await act.wait(120);
+  act.mark('start');
+  await act.wait(700);
   await act.click('invite');
-  await act.set({ invite: true });
-  await act.wait(560);
+  await act.set({ view: 'invite' });
+  act.mark('invite');
+  await act.wait(1200);
   await act.click('copy');
   await act.set({ copied: true });
-  await act.wait(420);
-  await act.set({ screen: 'message' });
-  await act.wait(700);
-  await act.click('link');
-  await act.set({ screen: 'join', invite: false });
-  await act.wait(760);
+  act.mark('copied');
+  await act.wait(900);
+
+  // The link arrives, and Theo opens it.
+  await act.set({ sent: true, front: 'theo' });
+  act.mark('join');
+  await act.wait(1500);
   await act.click('create');
   await act.set({ passkey: 'asking' });
-  await act.wait(700);
+  act.mark('asking');
+  await act.wait(1100);
   await act.set({ passkey: 'made' });
-  await act.wait(640);
-  await act.set({ passkey: 'none', screen: 'shelf' });
-  await act.wait(320);
+  act.mark('passkey');
+  await act.wait(1100);
+  await act.set({ screen: 'shelf' });
+  act.mark('shelf');
+  await act.wait(1600);
+
+  // Back with the owner, who now has Theo on the list.
+  await act.set({ front: 'owner', view: 'list', passkey: 'none', copied: false });
+  act.mark('back');
+  await act.wait(phone ? 800 : 500);
   await act.set({ joined: true });
-  await act.move(phone ? { x: 12, y: 660 } : { x: 806, y: 300 });
-  await act.wait(260);
+  act.mark('joined');
+  await act.move(phone ? { x: 330, y: 570 } : { x: 770, y: 600 });
+  await act.wait(500);
 }
 
 const SHELF = [
@@ -55,11 +77,11 @@ const SHELF = [
   [potion, 'The Potion of Flight'],
 ];
 
-/** A friend's card, as the owner's account has it. */
+/** A friend, as the owner's account has them: the device in use, the limit, and the two ways to step in. */
 function Friend({ name, device, icon, used, limit }: { name: string; device: string; icon: IconName; used: string; limit: string }) {
   return (
     <div className="f-friend">
-      <b className="m-heading">{name}</b>
+      <b className="f-name">{name}</b>
       <div className="f-row">
         <Icon name={icon} />
         <span>{device}<small>{used}</small></span>
@@ -82,35 +104,43 @@ export function Friends() {
   return (
     <Scene<Sharing>
       name="friends"
-      wide={{ w: 1200, h: 580 }}
-      phone={{ w: 358, h: 700 }}
+      wide={{ w: 1200, h: 716 }}
+      phone={{ w: 358, h: 602 }}
       from={START}
       end={END}
-      pointer={{ wide: { x: 560, y: 420 }, compact: { x: 180, y: 260 } }}
-      speed={1.35}
+      pointer={{ wide: { x: 640, y: 470 }, compact: { x: 210, y: 470 } }}
+      speed={1.1}
       story={story}
-      summary="The owner presses Invite a friend and copies a link that works once. Theo opens it, creates a passkey with a fingerprint and lands on the shelf. The owner now sees Theo’s device limit, the phone in use, and a button that revokes access."
+      summary="The owner presses Invite a friend and copies a link that works once. Theo opens it on his phone, creates a passkey with his face and lands in the library. The owner now sees Theo on the list, with his phone, his device limit, and a button that revokes access."
     >
       {(s, _rect, layout) => (
-        <div className="f-table" data-phone={layout === 'compact' || undefined}>
-          <div className="m-case f-owner">
-            <div className="m-paper">
-              <div className="f-head">
-                <b className="m-title">Friends &amp; invites</b>
-                <Press name="invite" className="m-button">Invite a friend</Press>
+        <div className="f-stage" data-phone={layout === 'compact' || undefined} data-sent={s.sent || undefined} data-front={s.front}>
+          <div className="f-where">
+            <span data-on={s.front === 'owner' || undefined}>Your server</span>
+            <span data-on={s.front === 'theo' || undefined}>Theo’s phone</span>
+          </div>
+
+          <div className="f-owner">
+            <span className="f-label">Your server</span>
+            <div className="m-object f-card" data-view={s.view} data-joined={s.joined || undefined}>
+              <div className="f-view" data-on={s.view === 'list' || undefined}>
+                <div className="f-head">
+                  <b className="m-title">Friends &amp; invites</b>
+                  <Press name="invite" className="m-button">Invite a friend</Press>
+                </div>
+                <Collapse open={s.joined} reveal="drop">
+                  <Friend name="Theo" device="iPhone" icon="phone" used="Safari, last used today" limit="2 devices" />
+                </Collapse>
+                <Friend name="Maya" device="iPad" icon="tablet" used="Safari, last used yesterday" limit="5 devices" />
               </div>
-              <Collapse open={s.joined} reveal="drop">
-                <Friend name="Theo" device="iPhone" icon="phone" used="Safari, last used today" limit="2 devices" />
-              </Collapse>
-              <Friend name="Maya" device="iPad" icon="tablet" used="Safari, last used yesterday" limit="5 devices" />
-            </div>
-            <div className="f-veil" data-on={s.invite || undefined} />
-            <div className="m-paper m-sheet f-dialog" data-on={s.invite || undefined}>
-              <header><b className="m-heading">Invite a friend</b><Icon name="close" /></header>
-              <div className="f-link">
-                <img src={qr} alt="" />
-                <div>
-                  <p>Send this link to Theo. It works once, for 7 days.</p>
+              <div className="f-view f-invite" data-on={s.view === 'invite' || undefined}>
+                <div className="f-head">
+                  <b className="m-title">Invite a friend</b>
+                  <Icon name="close" />
+                </div>
+                <div className="f-link">
+                  <img src={qr} alt="" />
+                  <span className="f-say">Send this link to Theo. It works once, for 7 days.</span>
                   <div className="f-copy">
                     <span><small>One-time link</small><b>books.example.com/invite</b></span>
                     <Press name="copy" className="m-button">
@@ -122,31 +152,32 @@ export function Friends() {
             </div>
           </div>
 
-          <div className="f-phone" data-on={s.screen !== 'waiting' || undefined}>
-            <div className="m-paper f-screen" data-on={s.screen === 'message' || s.screen === 'waiting' || undefined}>
-              <b className="m-heading">Messages</b>
-              <p className="f-bubble">Come and read with me. This link is just for you.</p>
-              <Press name="link" className="f-bubble"><u>books.example.com/invite</u></Press>
-            </div>
-            <div className="f-screen f-cloth" data-on={s.screen === 'join' || undefined}>
-              <div className="m-paper f-inside">
-                <b className="m-title">Join Readwan</b>
-                <span className="f-field"><small>Your name</small><b>Theo</b></span>
-                <Press name="create" className="m-button"><Icon name="key" />Create Passkey</Press>
-                <p>Use your face, fingerprint or screen lock. There is no password.</p>
+          <div className="f-theo">
+            <span className="f-label">Theo’s phone</span>
+            <div className="m-phone">
+              <div className="m-screen f-join" data-on={s.screen === 'join' || undefined}>
+                <div className="f-plate">
+                  <b className="m-title">Join Readwan</b>
+                  <span className="f-field"><small>Your name</small><b>Theo</b></span>
+                  <Press name="create" className="m-button f-create" data-state={s.passkey}>
+                    {s.passkey === 'none' ? <Icon name="key" /> : <Check on={s.passkey === 'made'} pending={s.passkey === 'asking'} size={18} />}
+                    <Swap id={s.passkey}>{{ none: 'Create Passkey', asking: 'Checking your face', made: 'Passkey created' }[s.passkey]}</Swap>
+                  </Press>
+                  <span className="f-quiet">You sign in with your face, fingerprint or screen lock. There is no password.</span>
+                </div>
+                <span className="f-address"><Icon name="lock" />books.example.com</span>
               </div>
-            </div>
-            <div className="m-paper f-screen" data-on={s.screen === 'shelf' || undefined}>
-              <b className="m-title">Library</b>
-              <div className="f-shelf">
-                {SHELF.map(([src, title]) => (
-                  <span key={title}><img src={src} alt="" /><small>{title}</small></span>
-                ))}
+              <div className="m-screen f-library" data-on={s.screen === 'shelf' || undefined}>
+                <b className="m-title">Library</b>
+                <div className="m-shelf">
+                  {SHELF.map(([src, title]) => (
+                    <span key={title}><img src={src} alt="" /><span><b>{title}</b></span></span>
+                  ))}
+                </div>
               </div>
-            </div>
-            <div className="m-paper m-sheet f-passkey" data-on={s.passkey !== 'none' || undefined}>
-              <Check on={s.passkey === 'made'} pending={s.passkey === 'asking'} size={44} />
-              <Swap id={s.passkey === 'made' ? 'made' : 'asking'}>{s.passkey === 'made' ? 'Passkey created' : 'Touch the sensor'}</Swap>
+              <span className="m-island" data-on={(s.passkey !== 'none' && s.screen === 'join') || undefined}>
+                <Icon name={s.passkey === 'made' ? 'check' : 'face'} />
+              </span>
             </div>
           </div>
         </div>

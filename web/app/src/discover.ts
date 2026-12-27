@@ -109,7 +109,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       .slice(0, shown)
       .map(
         (work, i) =>
-          `<li data-i="${i}">${art(work)}<div><h3><button type="button" value="${i}">${label(work.title)}</button></h3>${work.creators.length ? `<p class="quiet by">${label(work.creators.join(', '))}</p>` : ''}<p class="quiet num">${workFacts(work).join(' · ')}</p>${work.alreadyOwned || work.onTheWay ? `<p class="tags">${tags(work)}</p>` : ''}${credits(work, 'From')}</div></li>`,
+          `<li data-i="${i}">${art(work)}<div><h3><button type="button" value="${i}">${label(work.title)}</button></h3>${work.creators.length ? `<p class="quiet by">${label(work.creators.join(', '))}</p>` : ''}<p class="quiet num">${workFacts(work).map(label).join(' · ')}</p>${work.alreadyOwned || work.onTheWay ? `<p class="tags">${tags(work)}</p>` : ''}${credits(work, 'From')}</div></li>`,
       )
       .join('')}</ul>${list.length > shown ? button('more', 'Show more', 'button line more') : ''}`;
     box.querySelectorAll<HTMLButtonElement>('h3 button').forEach((el) => {
@@ -237,7 +237,7 @@ function details(summary: Work, host: Host, closed: () => void) {
       ? undefined
       : (ready({ kind: 'book', start: 1, end: 1 }) ?? onShelf(work, host.books()));
     const wanted = !series && host.ui.showAcquire && !work.alreadyOwned && !work.onTheWay;
-    facts.innerHTML = `${work.creators.length ? `<p class="by">${label(work.creators.join(', '))}</p>` : ''}<p class="quiet num">${workFacts(work).join('<br>')}</p>${work.publisher ? `<p class="quiet">${label(work.publisher)}</p>` : ''}${work.alreadyOwned || work.onTheWay ? `<p class="tags">${tags(work)}</p>` : ''}<div class="act">${
+    facts.innerHTML = `${work.creators.length ? `<p class="by">${label(work.creators.join(', '))}</p>` : ''}<p class="quiet num">${workFacts(work).map(label).join('<br>')}</p>${work.alreadyOwned || work.onTheWay ? `<p class="tags">${tags(work)}</p>` : ''}<div class="act">${
       own && work.alreadyOwned
         ? button('open', 'Open', 'button')
         : wanted

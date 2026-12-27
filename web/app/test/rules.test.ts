@@ -47,6 +47,7 @@ import {
   taskOf,
   unitName,
   visualPage,
+  titleAsked,
   workFacts,
   writingLine,
   type Arrival,
@@ -649,17 +650,54 @@ test('a work is told apart by its year, kind, state and length', () => {
   assert.deepEqual(facts({ status: 'unknown', latestUnit: null, firstYear: null }), ['Manga']);
   assert.deepEqual(facts({ formatFamily: 'webtoon', latestUnit: 179 }), ['Webtoon', '179\u00a0chapters']);
   assert.deepEqual(facts({ formatFamily: 'comic', latestUnit: 2 }), ['Comic', '2\u00a0issues']);
+  // A collected comic counts what the catalogue says its numbers are, and names who published it.
+  assert.deepEqual(
+    facts({
+      formatFamily: 'comic',
+      firstYear: 2025,
+      unitKind: 'volume',
+      latestUnit: 3,
+      publisher: 'DC Comics · Trade Paperback',
+    }),
+    ['2025 · Comic · DC Comics · Trade Paperback', '3\u00a0volumes'],
+  );
+  assert.deepEqual(
+    facts({
+      formatFamily: 'comic',
+      firstYear: 2024,
+      unitKind: 'issue',
+      latestUnit: 25,
+      publisher: 'DC Comics',
+    }),
+    ['2024 · Comic · DC Comics', '25\u00a0issues'],
+  );
+  assert.deepEqual(facts({ unitKind: 'chapter', latestUnit: 1, publisher: null }), [
+    'Manga',
+    '1\u00a0chapter',
+  ]);
+  assert.deepEqual(facts({ unitKind: null, latestUnit: 4 }), ['Manga', '4\u00a0volumes']);
   // Every book is complete, and there is one of it.
   assert.deepEqual(facts({ formatFamily: 'book', firstYear: 1851, status: 'completed', latestUnit: 3 }), [
     '1851 · Book',
+  ]);
+  assert.deepEqual(facts({ formatFamily: 'book', firstYear: 1851, unitKind: 'book', publisher: 'Harper' }), [
+    '1851 · Book · Harper',
   ]);
 });
 test('a catalogue is named with everyone it credits', () => {
   const url = 'https://example.org/1';
   const names = (provider: string) => creditsOf(work({ provider, attributionUrl: url })).map((c) => c.name);
   assert.deepEqual(
-    ['open_library', 'hardcover', 'mangaupdates', 'metron', 'comic_vine', 'later'].flatMap(names),
-    ['Open Library', 'Hardcover', 'MangaUpdates', 'Metron', 'Comic Vine', 'Catalogue'],
+    ['open_library', 'hardcover', 'mangaupdates', 'metron', 'comic_vine', 'gcd', 'later'].flatMap(names),
+    [
+      'Open Library',
+      'Hardcover',
+      'MangaUpdates',
+      'Metron',
+      'Comic Vine',
+      'Grand Comics Database',
+      'Catalogue',
+    ],
   );
   const other = { name: 'Original catalogue', url: 'https://example.org/2' };
   assert.deepEqual(creditsOf(work({ attributionUrl: url, credits: [other] })), [
@@ -667,6 +705,29 @@ test('a catalogue is named with everyone it credits', () => {
     other,
   ]);
   assert.deepEqual(creditsOf(work({ credits: [other] })), [other]);
+});
+test('a catalogue that names itself, or gives one page twice, is thanked once', () => {
+  const series = 'https://www.comics.org/series/1/';
+  const home = { name: 'Grand Comics Database', url: 'https://www.comics.org/' };
+  const gcd = (credits: Work['credits']) =>
+    creditsOf(work({ provider: 'gcd', attributionUrl: series, credits }));
+  // Its own name again, however it is written: the page of the record is the one kept.
+  assert.deepEqual(gcd([home]), [{ name: 'Grand Comics Database', url: series }]);
+  assert.deepEqual(gcd([{ ...home, name: ' grand comics-database ' }]), [
+    { name: 'Grand Comics Database', url: series },
+  ]);
+  // The same page under another name, with or without its last stroke and in either case.
+  for (const url of [series, 'https://www.comics.org/series/1', 'HTTPS://WWW.COMICS.ORG/series/1//'])
+    assert.deepEqual(gcd([{ name: 'GCD', url }]), [{ name: 'Grand Comics Database', url: series }]);
+  // Another page of the same site, under another name, is someone else to thank.
+  const other = { name: 'Indexers', url: 'https://www.comics.org/series/12/' };
+  const partner = { name: 'Lambiek', url: 'https://www.lambiek.net/' };
+  assert.deepEqual(
+    gcd([home, other, partner, { ...partner }, { name: 'Comiclopedia', url: 'https://www.lambiek.net' }]),
+    [{ name: 'Grand Comics Database', url: series }, other, partner],
+  );
+  // Without a page of its own, the ones it names are still told apart from each other.
+  assert.deepEqual(creditsOf(work({ credits: [partner, other, partner] })), [partner, other]);
 });
 test('the title that was asked for comes first, then each format in turn', () => {
   const found = [
@@ -684,6 +745,66 @@ test('the title that was asked for comes first, then each format in turn', () =>
   assert.deepEqual(
     ranked([work({ title: 'Moby Dicky' }), work({ title: 'Moby-Dick' })], 'moby  dick').map((w) => w.title),
     ['Moby-Dick', 'Moby Dicky'],
+  );
+});
+test('words after a title that say which kind is wanted are not part of the title', () => {
+  for (const words of [
+    'volumes',
+    'volume',
+    'vol.',
+    'TPB',
+    'hardcover',
+    'hc',
+    'omnibus',
+    'issues',
+    'issue',
+    'comics',
+    'comic',
+    'manga',
+    'webtoon',
+    'Trade Paperback',
+    'vol 2',
+    'Volume 12',
+    'issue #7',
+    'vol. 3 TPB',
+    'comic volumes',
+    'tpb trade paperback hardcover',
+  ])
+    assert.equal(titleAsked('Absolute Batman ' + words), 'absolute batman', words);
+  // A number, a binding or a kind that is the name itself stays.
+  for (const [typed, title] of [
+    ['Manga', 'manga'],
+    ['Trade Paperback', 'trade paperback'],
+    ['Issue 5', 'issue 5'],
+    ['Volumes', 'volumes'],
+    ['1984', '1984'],
+    ['Catch 22', 'catch 22'],
+    ['Batman vol R2', 'batman vol r2'],
+    ['Batman vol 2b', 'batman vol 2b'],
+    ['Batman paperback', 'batman paperback'],
+    ['Batman chapter 3', 'batman chapter 3'],
+    ['The Comic Book History', 'the comic book history'],
+    ['Volume Control', 'volume control'],
+    ['Batman tpbs', 'batman tpbs'],
+    ['Batmanga', 'batmanga'],
+    ['', ''],
+  ])
+    assert.equal(titleAsked(typed), title, typed);
+  // The series asked for comes first, as the server ranked it, whatever else was typed after its name.
+  const found = [
+    work({ formatFamily: 'comic', title: 'Absolute Batman Annual' }),
+    work({ formatFamily: 'manga', title: 'Batman Absolute' }),
+    work({ formatFamily: 'comic', title: 'Absolute Batman', unitKind: 'volume' }),
+    work({ formatFamily: 'comic', title: 'Absolute Batman', unitKind: 'issue' }),
+  ];
+  assert.deepEqual(
+    ranked(found, 'Absolute Batman volumes').map((w) => [w.title, w.unitKind]),
+    [
+      ['Absolute Batman', 'volume'],
+      ['Absolute Batman', 'issue'],
+      ['Absolute Batman Annual', undefined],
+      ['Batman Absolute', undefined],
+    ],
   );
 });
 test('a single book is found on the shelf by its title and who wrote it', () => {

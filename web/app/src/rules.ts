@@ -319,7 +319,10 @@ export type Work = {
   firstYear?: number | null;
   coverUrl?: string | null;
   status?: string | null;
+  /** What the numbers of the series count, where the catalogue says. A collected comic counts volumes. */
+  unitKind?: Span['kind'] | null;
   latestUnit?: number | null;
+  /** Who published it, and for a collected comic how it is bound. */
   publisher?: string | null;
   alreadyOwned: boolean;
   onTheWay: boolean;
@@ -327,13 +330,16 @@ export type Work = {
   credits: Credit[];
 };
 const STATUS: Record<string, string> = { ongoing: 'Ongoing', completed: 'Complete', hiatus: 'On hiatus' };
-/** What there is to say about a work: when and what it is, then whether it goes on and how long it is. */
-export function workFacts({ firstYear, formatFamily, status, latestUnit }: Work) {
+/**
+ * What there is to say about a work: when it is from, what it is and who published it, then whether
+ * it goes on and how long it is. The length is counted in what the catalogue says its numbers are.
+ */
+export function workFacts({ firstYear, formatFamily, status, unitKind, latestUnit, publisher }: Work) {
   const series = formatFamily !== 'book';
-  const count = `${latestUnit}\u00a0${COUNTED[formatFamily]}${latestUnit === 1 ? '' : 's'}`;
+  const count = `${latestUnit}\u00a0${unitKind ?? COUNTED[formatFamily]}${latestUnit === 1 ? '' : 's'}`;
   const line = (facts: unknown[]) => facts.filter(Boolean).join(' · ');
   return [
-    line([firstYear, FAMILIES[formatFamily]]),
+    line([firstYear, FAMILIES[formatFamily], publisher]),
     line(series ? [STATUS[status!], latestUnit && count] : []),
   ].filter(Boolean);
 }
@@ -343,12 +349,25 @@ const SOURCES: Record<string, string> = {
   mangaupdates: 'MangaUpdates',
   metron: 'Metron',
   comic_vine: 'Comic Vine',
+  gcd: 'Grand Comics Database',
 };
-/** Everyone to thank for a record: the catalogue it is from, then whoever that catalogue names. */
-export const creditsOf = ({ provider, attributionUrl, credits }: Work): Credit[] => [
-  ...(attributionUrl ? [{ name: SOURCES[provider] ?? 'Catalogue', url: attributionUrl }] : []),
-  ...credits,
-];
+/**
+ * Everyone to thank for a record: the catalogue it is from, then whoever that catalogue names. Each
+ * is thanked once, by its first link, when a catalogue names itself or gives one page twice. Names and
+ * pages are told apart by their letters and numbers alone.
+ */
+export function creditsOf({ provider, attributionUrl, credits }: Work): Credit[] {
+  const all = [
+    ...(attributionUrl ? [{ name: SOURCES[provider] ?? 'Catalogue', url: attributionUrl }] : []),
+    ...credits,
+  ];
+  return all.filter(
+    (credit, i) =>
+      !all
+        .slice(0, i)
+        .some((before) => bare(before.name) === bare(credit.name) || bare(before.url) === bare(credit.url)),
+  );
+}
 
 /** A title without its accents, capitals and signs, for telling whether two are the same. */
 const bare = (text: string) =>
@@ -358,9 +377,14 @@ const bare = (text: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
     .toLowerCase();
+/** Words after a title that say which kind or part is wanted. The server reads them the same way. */
+const KIND =
+  /(?: (?:(?:vol|volume|issue) \d+|trade paperback|volumes?|vol|tpb|hardcover|hc|omnibus|issues?|comics?|manga|webtoon))+$/;
+/** The title in what was typed: "Absolute Batman volumes" asks for Absolute Batman. One word alone is a title. */
+export const titleAsked = (query: string) => bare(query).replace(KIND, '');
 /** The answers come one format after another. The title that was asked for goes first, then each in turn. */
 export function ranked(works: Work[], query: string) {
-  const wanted = bare(query),
+  const wanted = titleAsked(query),
     seen: Record<string, number> = {};
   return works
     .map((work) => {

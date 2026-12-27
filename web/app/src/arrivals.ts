@@ -82,7 +82,12 @@ const about = (r: Arrival) => (r.formatFamily === 'book' ? '' : unitName(r.span)
 const place = (r: Arrival, book?: Book) =>
   book
     ? coverOf(book.format, book.title, book.cover)
-    : coverOf(r.formatFamily, r.title, art[r.workId], `referrerpolicy="no-referrer" data-work="${esc(r.workId)}"`);
+    : coverOf(
+        r.formatFamily,
+        r.title,
+        art[r.workId],
+        `referrerpolicy="no-referrer" data-work="${esc(r.workId)}"`,
+      );
 /** A cover that does not arrive becomes cloth, and is not asked for again in this visit. */
 function mend(root: HTMLElement) {
   root.addEventListener(

@@ -4,8 +4,9 @@ import { frameStats, machineCoped, percentile } from './stats.ts';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TURNS = 20;
 const BOUNDARIES = 5;
-/** Long enough for 100 or more frames: with fewer, p95 is decided by two or three unlucky ones. */
-const GESTURE_MS = 2000;
+/** About 250 inputs: with 50, p95 is decided by two or three unlucky ones. */
+const READER_MS = 5000;
+const CONTROL_MS = 2000;
 const PATIENCE_MS = 20000;
 
 /** Waits for everything, or with 'complete' only for what is on screen and a page turn away. */
@@ -59,19 +60,19 @@ async function forMs(ms, step) {
   for (let i = 0; performance.now() < end; i++) await step(i);
 }
 
-async function drag(page, { width, height }) {
+async function drag(page, { width, height }, ms) {
   const x = width / 2;
   const y = height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await forMs(GESTURE_MS, async (i) => {
+  await forMs(ms, async (i) => {
     await page.mouse.move(x + Math.sin(i / 12) * width * 0.3, y + Math.cos(i / 17) * height * 0.15);
     await sleep(6);
   });
   await page.mouse.up();
 }
 
-async function wheel(page, ms = GESTURE_MS, step = 36) {
+async function wheel(page, ms, step = 36) {
   await forMs(ms, async () => {
     await page.mouse.wheel(0, step);
     await sleep(8);
@@ -132,8 +133,8 @@ async function control(page, kind, size, refreshMs) {
   await addControl(page, kind);
   let traced = null;
   const intervals = await frames(page, async () => {
-    if (kind === 'scroll') traced = await screenLatencies(page, () => wheel(page));
-    else await drag(page, size);
+    if (kind === 'scroll') traced = await screenLatencies(page, () => wheel(page, CONTROL_MS));
+    else await drag(page, size, CONTROL_MS);
   });
   await sleep(50);
   const inPage = await removeControl(page);
@@ -175,7 +176,7 @@ async function mangaTrial(page, size, refreshMs, backend) {
   await settle(page);
   if ((await page.evaluate(() => window.__spike.reader.zoom)) < 2) throw new Error('Double tap did not zoom');
   await page.evaluate(() => window.__readwanProbe.resetTimings());
-  const intervals = await frames(page, () => drag(page, size));
+  const intervals = await frames(page, () => drag(page, size, READER_MS));
   await sleep(60);
   const { inputs, drawMs } = await page.evaluate(() => {
     const p = window.__readwanProbe;
@@ -198,7 +199,7 @@ async function stripTrial(page, engine, refreshMs, backend) {
   await page.evaluate(() => window.__readwanProbe.resetTimings());
   let traced = null;
   const intervals = await frames(page, async () => {
-    traced = await screenLatencies(page, () => wheel(page));
+    traced = await screenLatencies(page, () => wheel(page, READER_MS));
   });
   await sleep(60);
   const scroll = await page.evaluate(() => {

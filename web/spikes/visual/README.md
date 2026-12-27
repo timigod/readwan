@@ -45,6 +45,27 @@ Any option can be set in the address, for example `/?fixture=manga&backend=webgl
 - **Losing the GPU is normal on phones.** The reader reopens on the next backend down, at the same page.
 - **`scrollend` decides when a fling is over.** A timer alone misreads a slow frame as the end of a fling.
 
+## Webtoon: browser scrolling or one canvas
+
+Measured 27 December 2026 on a busy 16-core Linux box without a GPU, in Chromium. Each cell is browser scrolling, then
+single canvas.
+
+| | Phone | iPad | Desktop |
+| --- | --- | --- | --- |
+| Missed frames | 0.0% / 0.0% | 0.0% / 0.0% | 0.2% / 0.0% |
+| Input to screen, p95 | 35.8 / 41.0 ms | 37.6 / 48.5 ms | 40.6 / 48.8 ms |
+| Chapter boundary, p95 | 16.8 / 16.7 ms | 16.8 / 16.8 ms | 16.8 / 16.8 ms |
+| Script per frame | 0.11 / 0.13 ms | 0.20 / 0.17 ms | 0.18 / 0.14 ms |
+| Peak image memory | 56.1 / 76.0 MiB | 78.6 / 78.6 MiB | 140.5 / 140.5 MiB |
+
+Both are smooth. Browser scrolling answered input sooner on every screen in this run, and the browser supplies momentum,
+pinch and accessibility scrolling, so it is the one to keep. Peak memory depends on what was decoded at the time: in an
+earlier run both phone engines peaked at 75.2 MiB.
+
+**WebKit timing is not proven.** On that box a plain WebKit page also missed the limits, on every screen, so no WebKit
+timing counts towards the gate. In those uncounted runs browser scrolling was slower than the canvas, so this choice
+still needs an iPhone to confirm it.
+
 ## How the benchmark stays honest
 
 - Leaks are counted from the browser's own objects (a closed `ImageBitmap` has width 0), not only the app's ledger.
@@ -53,7 +74,11 @@ Any option can be set in the address, for example `/?fixture=manga&backend=webgl
 - Every timing sits between two runs of a control: the same input on a page with no reader. If either control breaks
   the limit, the machine could not have shown a pass, so that value is listed but not counted. The reader's own
   result never affects that choice. If a metric has no countable value at all, the run exits 3.
-- Latency is counted to the frame after the one that drew the result, so it reads up to one frame too high.
+- Scroll latency comes from Chromium's own trace, input to screen. Everything else uses the page's clock, which counts
+  to the frame after the one that drew the result, so it reads up to one frame too high.
+- Reader gestures last 5 seconds, about 250 inputs, so p95 does not rest on two or three unlucky ones. With 2 second
+  gestures, one earlier full run put iPad native scrolling at 53.9 ms and failed the 50 ms limit. In the trace, most of
+  the delay on slow inputs came before the browser's main thread had received them.
 
 ## What it cannot tell you
 

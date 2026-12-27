@@ -24,6 +24,13 @@ import { store, fileFor, saveFile, get, put, type Book } from './storage';
 import { $, action, edge, icon, label, notice, paint, theme, UNSAVED } from './ui';
 import { names } from './shelf';
 
+// Added to the engine by vite.config.ts.
+declare module '../../spikes/visual/src/engine/paged.ts' {
+  interface PagedReader {
+    guide(on: boolean): void;
+  }
+}
+
 export async function reader(
   b: Book,
   ui: UiSurfaceCapabilities,
@@ -308,32 +315,33 @@ export async function reader(
   /** Named where it is read, so nobody has to look for it in a menu. */
   const viewChip = () => {
     floating.innerHTML = `<button class="chip view">${guided ? 'Panel by panel · <u>Show full page</u>' : 'Full page · <u>Go panel by panel</u>'}</button>`;
-    $('button', floating).onclick = action(async () => {
-      await chooseView(guided ? 'page' : 'panels');
+    $('button', floating).onclick = () => {
+      chooseView(guided ? 'page' : 'panels');
       if (!returning) viewChip();
-    });
+    };
   };
   function drawViews() {
     for (const button of views.querySelectorAll('button'))
       button.ariaPressed = String((button.value === 'panels') === guided);
   }
   /** Kept for the next comic too, on this device. */
-  async function chooseView(view: PageView) {
+  function chooseView(view: PageView) {
     if (reconfiguring) return;
     guided = view === 'panels';
     localStorage.setItem(viewKey, view);
     floating.querySelector('.view')?.remove();
     drawViews();
-    await pictures();
+    host.dataset.guided = String(guided);
+    comic?.guide(guided);
     draw();
   }
   views.querySelectorAll('button').forEach(
     (button) =>
-      (button.onclick = action(async () => {
+      (button.onclick = () => {
         if ((button.value === 'panels') === guided) return;
-        await chooseView(button.value as PageView);
+        chooseView(button.value as PageView);
         if (!panel.hidden && panel.ariaLabel === 'Appearance') appearance();
-      })),
+      }),
   );
   async function pictures() {
     const kind = b.format as 'manga' | 'comic' | 'webtoon';
@@ -555,7 +563,8 @@ export async function reader(
       el.onclick = action(() => {
         switch (el.id) {
           case 'guided':
-            return chooseView(guided ? 'page' : 'panels').then(appearance);
+            chooseView(guided ? 'page' : 'panels');
+            return appearance();
           case 'rtl':
             return changeDirection().then(appearance);
           case 'spread':

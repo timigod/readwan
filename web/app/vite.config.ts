@@ -43,6 +43,24 @@ const edits: Record<string, (code: string, file: string) => string> = {
         "(at === 'first' ? 0 : panels.length - 1)",
         "(typeof at === 'number' ? at : at === 'first' ? 0 : panels.length - 1)",
       ],
+      // Between the panels and the whole page the camera moves. What is decoded stays, so the
+      // screen is never empty. Only a pair of pages has to be laid out again.
+      [
+        '  goTo(page: number): void {',
+        `  guide(on: boolean): void {
+    this.#options.guided = on;
+    this.#panel = null;
+    const { format, pages } = this.#manifest;
+    const pairs = resolveFitPolicy(format, this.#options.device, this.#vw, this.#vh).layout === 'spread';
+    if (pairs || this.#views.length < pages.length) return this.#layout(this.page);
+    this.#panel = this.#panels(this.#view) && 0;
+    this.#aim(this.#restPose(), false);
+    this.#request();
+    this.#options.onProgress(this.page, pages.length);
+  }
+
+  goTo(page: number): void {`,
+      ],
     ]),
   // WebKit rejects even the fork's synthetic probe event in a scriptless
   // frame. Use its documented WebKit listener mode with the publication CSP.

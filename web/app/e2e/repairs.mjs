@@ -1065,6 +1065,8 @@ const walks = {
     await shows(p, upright, 'the same panel upright again');
     assert.equal(await label(), words);
     assert.equal(await pressed(), 'Panel by panel');
+    // The same drawing all along: taking it down would leave the screen empty while it decodes.
+    const drawing = await p.locator('canvas.paged').elementHandle();
     await p.locator('.views').getByText('Full page', { exact: true }).click();
     await at({ guided: 'false', page: '0', panel: 'null' });
     assert.equal(await label(), 'p. 1');
@@ -1072,6 +1074,8 @@ const walks = {
     assert.equal(await pressed(), 'Full page');
     await p.locator('.views').getByText('Panel by panel', { exact: true }).click();
     await at({ guided: 'true', page: '0', panel: '0' });
+    assert.equal(await drawing.evaluate((el) => el.isConnected), true);
+    await shows(p, first, 'the first panel once more');
     assert.match(await label(), /^p\. 1 · Panel 1 of \d+$/);
 
     // Past the last panel is the next page. Back is the panel before.

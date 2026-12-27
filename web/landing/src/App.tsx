@@ -50,7 +50,7 @@ const FORMATS: [string, string, string, number][] = [
 ];
 const NUMBERS = [
   ['1.1 ms', 'Median time to serve a page'],
-  ['20 MB', 'The whole server, in one file'],
+  ['39 MB', 'The whole server, in one file'],
   ['209 MiB', 'Peak memory with 8 readers during a library scan'],
   ['0', 'Requests allowed after access was revoked'],
 ];

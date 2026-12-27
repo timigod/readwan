@@ -1,3 +1,4 @@
+// Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
 const createSVGElement = tag =>
     document.createElementNS('http://www.w3.org/2000/svg', tag)
 
@@ -48,6 +49,13 @@ export class Overlayer {
                     return [key, obj.range]
         }
         return []
+    }
+    // Readwan addition: every key drawn at a point, most recent first
+    hitTestAll({ x, y }) {
+        return Array.from(this.#map.entries())
+            .filter(([, { rects }]) => Array.from(rects).some(({ left, top, right, bottom }) =>
+                top <= y && left <= x && bottom > y && right > x))
+            .map(([key]) => key).reverse()
     }
     static underline(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, writingMode } = options

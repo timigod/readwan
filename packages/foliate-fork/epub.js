@@ -1,4 +1,7 @@
+// Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
 import * as CFI from './epubcfi.js'
+import { rewriteCSS } from './css.js'
+import { sanitizeDocument, injectPolicy } from './sanitize.js'
 
 const NS = {
     CONTAINER: 'urn:oasis:names:tc:opendocument:xmlns:container',
@@ -108,17 +111,6 @@ const resolveURL = (url, relativeTo) => {
 
 const isExternal = uri => /^(?!blob)\w+:/i.test(uri)
 
-// like `path.relative()` in Node.js
-const pathRelative = (from, to) => {
-    if (!from) return to
-    const as = from.replace(/\/$/, '').split('/')
-    const bs = to.replace(/\/$/, '').split('/')
-    const i = (as.length > bs.length ? as : bs).findIndex((_, i) => as[i] !== bs[i])
-    return i < 0 ? '' : Array(as.length - i).fill('..').concat(bs.slice(i)).join('/')
-}
-
-const pathDirname = str => str.slice(0, str.lastIndexOf('/') + 1)
-
 // replace asynchronously and sequentially
 // same technique as https://stackoverflow.com/a/48032528
 const replaceSeries = async (str, regex, f) => {
@@ -128,8 +120,6 @@ const replaceSeries = async (str, regex, f) => {
     for (const args of matches) results.push(await f(...args))
     return str.replace(regex, () => results.shift())
 }
-
-const regexEscape = str => str.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
 
 const tidy = obj => {
     for (const [key, val] of Object.entries(obj))
@@ -703,7 +693,16 @@ class Resources {
     }
 }
 
+const wrapSVG = svg => {
+    const doc = document.implementation.createDocument(NS.XHTML, 'html')
+    const body = doc.createElementNS(NS.XHTML, 'body')
+    body.append(doc.importNode(svg.documentElement, true))
+    doc.documentElement.append(doc.createElementNS(NS.XHTML, 'head'), body)
+    return doc
+}
+
 class Loader {
+    #queue = Promise.resolve()
     #cache = new Map()
     #children = new Map()
     #refCount = new Map()
@@ -712,9 +711,6 @@ class Loader {
         this.loadText = loadText
         this.loadBlob = loadBlob
         this.manifest = resources.manifest
-        this.assets = resources.manifest
-        // needed only when replacing in (X)HTML w/o parsing (see below)
-        //.filter(({ mediaType }) => ![MIME.XHTML, MIME.HTML].includes(mediaType))
     }
     async createURL(href, data, type, parent) {
         if (!data) return ''
@@ -734,7 +730,20 @@ class Loader {
         }
         return url
     }
+    // Readwan patch: with a chapter preloading in the background, two sections can
+    // be loading at once. Shared resources are only cached once created, so
+    // overlapping loads would create a stylesheet twice and revoke one too early.
+    loadSection(item) {
+        const result = this.#queue.then(() => this.loadItem(item))
+        this.#queue = result.catch(() => {})
+        return result
+    }
     ref(href, parent) {
+        // a section has no parent; count each load so that each unload pairs up
+        if (!parent) {
+            this.#refCount.set(href, this.#refCount.get(href) + 1)
+            return this.#cache.get(href)
+        }
         const childList = this.#children.get(parent)
         if (!childList?.includes(href)) {
             this.#refCount.set(href, this.#refCount.get(href) + 1)
@@ -764,8 +773,9 @@ class Loader {
         if (!item) return null
         const { href, mediaType } = item
 
-        const isScript = MIME.JS.test(item.mediaType)
-        const detail = { type: mediaType, isScript, allow: true}
+        // Readwan patch: publication scripts are never loaded
+        if (MIME.JS.test(mediaType)) return null
+        const detail = { type: mediaType, isScript: false, allow: true }
         const event = new CustomEvent('load', { detail })
         this.eventTarget.dispatchEvent(event)
         const allow = await event.detail.allow
@@ -775,7 +785,7 @@ class Loader {
         if (this.#cache.has(href)) return this.ref(href, parent)
 
         const shouldReplace =
-            (isScript || [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(mediaType))
+            [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(mediaType)
             // prevent circular references
             && parents.every(p => p !== href)
         if (shouldReplace) return this.loadReplaced(item, parents)
@@ -784,10 +794,18 @@ class Loader {
         return this.createURL(href, tryLoadBlob, mediaType, parent)
     }
     async loadHref(href, base, parents = []) {
-        if (isExternal(href)) return href
-        const path = resolveURL(href, base)
+        // Readwan patch: only what is inside the publication is ever loaded.
+        // Upstream returned external and unknown URLs unchanged, which made the
+        // browser request them.
+        if (!href || /^\s*(#|data:)/i.test(href)) return href
+        if (isExternal(href)) return null
+        const [path, hash] = resolveURL(href, base).split('#')
         const item = this.manifest.find(item => item.href === path)
-        if (!item) return href
+        if (!item) return null
+        if (hash) {
+            const url = await this.loadItem(item, parents.concat(base))
+            return url ? `${url}#${hash}` : null
+        }
         return this.loadItem(item, parents.concat(base))
     }
     async loadReplaced(item, parents = []) {
@@ -820,6 +838,7 @@ class Loader {
                 item.mediaType = MIME.HTML
                 doc = new DOMParser().parseFromString(str, item.mediaType)
             }
+            sanitizeDocument(doc)
             // replace hrefs in XML processing instructions
             // this is mainly for SVGs that use xml-stylesheet
             if ([MIME.XHTML, MIME.SVG].includes(item.mediaType)) {
@@ -829,7 +848,7 @@ class Loader {
                         const replacedData = await replaceSeries(child.data,
                             /(?:^|\s*)(href\s*=\s*['"])([^'"]*)(['"])/i,
                             (_, p1, p2, p3) => this.loadHref(p2, href, parents)
-                                .then(p2 => `${p1}${p2}${p3}`))
+                                .then(p2 => `${p1}${p2 ?? ''}${p3}`))
                         child.replaceWith(doc.createProcessingInstruction(
                             child.target, replacedData))
                     }
@@ -837,20 +856,31 @@ class Loader {
                 }
             }
             // replace hrefs (excluding anchors)
-            const replace = async (el, attr) => el.setAttribute(attr,
-                await this.loadHref(el.getAttribute(attr), href, parents))
+            const replace = async (el, attr) => {
+                const url = await this.loadHref(el.getAttribute(attr), href, parents)
+                if (url) el.setAttribute(attr, url)
+                else el.removeAttribute(attr)
+            }
             for (const el of doc.querySelectorAll('link[href]')) await replace(el, 'href')
             for (const el of doc.querySelectorAll('[src]')) await replace(el, 'src')
             for (const el of doc.querySelectorAll('[poster]')) await replace(el, 'poster')
             for (const el of doc.querySelectorAll('object[data]')) await replace(el, 'data')
-            for (const el of doc.querySelectorAll('[*|href]:not([href])'))
-                el.setAttributeNS(NS.XLINK, 'href', await this.loadHref(
-                    el.getAttributeNS(NS.XLINK, 'href'), href, parents))
+            // SVG 2 uses a plain `href` for subresources
+            for (const el of doc.querySelectorAll('image[href], use[href], feImage[href]'))
+                await replace(el, 'href')
+            for (const el of doc.querySelectorAll('[*|href]:not([href])')) {
+                // `<a xlink:href>` is a link for the reader, not a subresource
+                if (el.localName === 'a') continue
+                const url = await this.loadHref(
+                    el.getAttributeNS(NS.XLINK, 'href'), href, parents)
+                if (url) el.setAttributeNS(NS.XLINK, 'href', url)
+                else el.removeAttributeNS(NS.XLINK, 'href')
+            }
             for (const el of doc.querySelectorAll('[srcset]'))
                 el.setAttribute('srcset', await replaceSeries(el.getAttribute('srcset'),
                     /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,
                     (_, p1, p2, p3) => this.loadHref(p2, href, parents)
-                        .then(p2 => `${p1}${p2}${p3}`)))
+                        .then(p2 => p2 ? `${p1}${p2}${p3}` : '')))
             // replace inline styles
             for (const el of doc.querySelectorAll('style'))
                 if (el.textContent) el.textContent =
@@ -858,47 +888,19 @@ class Loader {
             for (const el of doc.querySelectorAll('[style]'))
                 el.setAttribute('style',
                     await this.replaceCSS(el.getAttribute('style'), href, parents))
-            // TODO: replace inline scripts? probably not worth the trouble
-            const result = new XMLSerializer().serializeToString(doc)
-            return this.createURL(href, result, item.mediaType, parent)
+            // Readwan patch: an SVG in the spine has no `<body>`, so upstream could
+            // not lay it out, and no `<head>`, so it could not carry a policy
+            const isPage = !parent && item.mediaType === MIME.SVG
+            const page = injectPolicy(isPage ? wrapSVG(doc) : doc)
+            return this.createURL(href, new XMLSerializer().serializeToString(page),
+                isPage ? MIME.XHTML : item.mediaType, parent)
         }
 
-        const result = mediaType === MIME.CSS
-            ? await this.replaceCSS(str, href, parents)
-            : await this.replaceString(str, href, parents)
-        return this.createURL(href, result, mediaType, parent)
+        return this.createURL(href,
+            await this.replaceCSS(str, href, parents), mediaType, parent)
     }
-    async replaceCSS(str, href, parents = []) {
-        const replacedUrls = await replaceSeries(str,
-            /url\(\s*["']?([^'"\n]*?)\s*["']?\s*\)/gi,
-            (_, url) => this.loadHref(url, href, parents)
-                .then(url => `url("${url}")`))
-        // apart from `url()`, strings can be used for `@import` (but why?!)
-        return replaceSeries(replacedUrls,
-            /@import\s*["']([^"'\n]*?)["']/gi,
-            (_, url) => this.loadHref(url, href, parents)
-                .then(url => `@import "${url}"`))
-    }
-    // find & replace all possible relative paths for all assets without parsing
-    replaceString(str, href, parents = []) {
-        const assetMap = new Map()
-        const urls = this.assets.map(asset => {
-            // do not replace references to the file itself
-            if (asset.href === href) return
-            // href was decoded and resolved when parsing the manifest
-            const relative = pathRelative(pathDirname(href), asset.href)
-            const relativeEnc = encodeURI(relative)
-            const rootRelative = '/' + asset.href
-            const rootRelativeEnc = encodeURI(rootRelative)
-            const set = new Set([relative, relativeEnc, rootRelative, rootRelativeEnc])
-            for (const url of set) assetMap.set(url, asset)
-            return Array.from(set)
-        }).flat().filter(x => x)
-        if (!urls.length) return str
-        const regex = new RegExp(urls.map(regexEscape).join('|'), 'g')
-        return replaceSeries(str, regex, async match =>
-            this.loadItem(assetMap.get(match.replace(/^\//, '')),
-                parents.concat(href)))
+    replaceCSS(str, href, parents = []) {
+        return rewriteCSS(str, url => this.loadHref(url, href, parents))
     }
     unloadItem(item) {
         this.unref(item?.href)
@@ -985,7 +987,7 @@ ${doc.querySelector('parsererror').innerText}`)
             }
             return {
                 id: item.href,
-                load: () => this.#loader.loadItem(item),
+                load: () => this.#loader.loadSection(item),
                 unload: () => this.#loader.unloadItem(item),
                 createDocument: () => this.loadDocument(item),
                 size: this.getSize(item.href),

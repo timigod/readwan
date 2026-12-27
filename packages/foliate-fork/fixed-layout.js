@@ -1,33 +1,6 @@
-const parseViewport = str => str
-    ?.split(/[,;\s]/) // NOTE: technically, only the comma is valid
-    ?.filter(x => x)
-    ?.map(x => x.split('=').map(x => x.trim()))
-
-const getViewport = (doc, viewport) => {
-    // use `viewBox` for SVG
-    if (doc.documentElement.localName === 'svg') {
-        const [, , width, height] = doc.documentElement
-            .getAttribute('viewBox')?.split(/\s/) ?? []
-        return { width, height }
-    }
-
-    // get `viewport` `meta` element
-    const meta = parseViewport(doc.querySelector('meta[name="viewport"]')
-        ?.getAttribute('content'))
-    if (meta) return Object.fromEntries(meta)
-
-    // fallback to book's viewport
-    if (typeof viewport === 'string') return parseViewport(viewport)
-    if (viewport?.width && viewport.height) return viewport
-
-    // if no viewport (possibly with image directly in spine), get image size
-    const img = doc.querySelector('img')
-    if (img) return { width: img.naturalWidth, height: img.naturalHeight }
-
-    // just show *something*, i guess...
-    console.warn(new Error('Missing viewport properties'))
-    return { width: 1000, height: 2000 }
-}
+// Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
+import { getSandboxTokens } from './sandbox.js'
+import { getViewport } from './viewport.js'
 
 export class FixedLayout extends HTMLElement {
     static observedAttributes = ['zoom']
@@ -81,22 +54,24 @@ export class FixedLayout extends HTMLElement {
             display: 'none',
             overflow: 'hidden',
         })
-        // `allow-scripts` is needed for events because of WebKit bug
-        // https://bugs.webkit.org/show_bug.cgi?id=218086
-        iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
+        iframe.setAttribute('sandbox', await getSandboxTokens())
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
+        element.style.display = 'none'
         this.#root.append(element)
         if (!src) return { blank: true, element, iframe }
-        return new Promise(resolve => {
+        return new Promise((resolve, reject) => {
             iframe.addEventListener('load', () => {
                 const doc = iframe.contentDocument
+                if (!doc?.documentElement || doc.URL !== src) {
+                    element.remove()
+                    return reject(new Error(`Failed to load page ${index}`))
+                }
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
                 resolve({
                     element, iframe,
-                    width: parseFloat(width),
-                    height: parseFloat(height),
+                    width, height,
                     onZoom,
                 })
             }, { once: true })
@@ -164,21 +139,24 @@ export class FixedLayout extends HTMLElement {
         }
     }
     async #showSpread({ left, right, center, side }) {
-        this.#root.replaceChildren()
-        this.#left = null
-        this.#right = null
-        this.#center = null
+        // Readwan patch: upstream emptied the root first, leaving nothing on screen
+        // until the next spread had loaded
+        const previous = [...this.#root.children]
         if (center) {
-            this.#center = await this.#createFrame(center)
+            const frame = await this.#createFrame(center)
+            this.#left = null
+            this.#right = null
+            this.#center = frame
             this.#side = 'center'
-            this.#render()
         } else {
-            this.#left = await this.#createFrame(left)
-            this.#right = await this.#createFrame(right)
-            this.#side = this.#left.blank ? 'right'
-                : this.#right.blank ? 'left' : side
-            this.#render()
+            const [l, r] = [await this.#createFrame(left), await this.#createFrame(right)]
+            this.#center = null
+            this.#left = l
+            this.#right = r
+            this.#side = l.blank ? 'right' : r.blank ? 'left' : side
         }
+        this.#render()
+        for (const el of previous) el.remove()
     }
     #goLeft() {
         if (this.#center || this.#left?.blank) return
@@ -268,7 +246,6 @@ export class FixedLayout extends HTMLElement {
             this.#render(side)
             return
         }
-        this.#index = index
         const spread = this.#spreads[index]
         if (spread.center) {
             const index = this.book.sections.indexOf(spread.center)
@@ -283,6 +260,8 @@ export class FixedLayout extends HTMLElement {
             const right = { index: indexR, src: srcR }
             await this.#showSpread({ left, right, side })
         }
+        // only a spread that actually loaded becomes the current position
+        this.#index = index
         this.#reportLocation(reason)
     }
     async select(target) {

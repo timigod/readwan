@@ -1,3 +1,4 @@
+// Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
 const getTypes = el => new Set(el?.getAttributeNS?.('http://www.idpf.org/2007/ops', 'type')?.split(' '))
 const getRoles = el => new Set(el?.getAttribute?.('role')?.split(' '))
 
@@ -54,6 +55,8 @@ export class FootnoteHandler extends EventTarget {
     detectFootnotes = true
     #showFragment(book, { index, anchor }, href) {
         const view = document.createElement('foliate-view')
+        // the rest of the chapter list is irrelevant to one note
+        view.setAttribute('no-preload', '')
         return new Promise((resolve, reject) => {
             view.addEventListener('load', e => {
                 try {

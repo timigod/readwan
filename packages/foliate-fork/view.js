@@ -1,126 +1,9 @@
+// Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
+// Archive loading, search and text-to-speech are not part of this fork.
 import * as CFI from './epubcfi.js'
 import { TOCProgress, SectionProgress } from './progress.js'
 import { Overlayer } from './overlayer.js'
-import { textWalker } from './text-walker.js'
-
-const SEARCH_PREFIX = 'foliate-search:'
-
-const isZip = async file => {
-    const arr = new Uint8Array(await file.slice(0, 4).arrayBuffer())
-    return arr[0] === 0x50 && arr[1] === 0x4b && arr[2] === 0x03 && arr[3] === 0x04
-}
-
-const isPDF = async file => {
-    const arr = new Uint8Array(await file.slice(0, 5).arrayBuffer())
-    return arr[0] === 0x25
-        && arr[1] === 0x50 && arr[2] === 0x44 && arr[3] === 0x46
-        && arr[4] === 0x2d
-}
-
-const isCBZ = ({ name, type }) =>
-    type === 'application/vnd.comicbook+zip' || name.endsWith('.cbz')
-
-const isFB2 = ({ name, type }) =>
-    type === 'application/x-fictionbook+xml' || name.endsWith('.fb2')
-
-const isFBZ = ({ name, type }) =>
-    type === 'application/x-zip-compressed-fb2'
-    || name.endsWith('.fb2.zip') || name.endsWith('.fbz')
-
-const makeZipLoader = async file => {
-    const { configure, ZipReader, BlobReader, TextWriter, BlobWriter } =
-        await import('./vendor/zip.js')
-    configure({ useWebWorkers: false })
-    const reader = new ZipReader(new BlobReader(file))
-    const entries = await reader.getEntries()
-    const map = new Map(entries.map(entry => [entry.filename, entry]))
-    const load = f => (name, ...args) =>
-        map.has(name) ? f(map.get(name), ...args) : null
-    const loadText = load(entry => entry.getData(new TextWriter()))
-    const loadBlob = load((entry, type) => entry.getData(new BlobWriter(type)))
-    const getSize = name => map.get(name)?.uncompressedSize ?? 0
-    return { entries, loadText, loadBlob, getSize }
-}
-
-const getFileEntries = async entry => entry.isFile ? entry
-    : (await Promise.all(Array.from(
-        await new Promise((resolve, reject) => entry.createReader()
-            .readEntries(entries => resolve(entries), error => reject(error))),
-        getFileEntries))).flat()
-
-const makeDirectoryLoader = async entry => {
-    const entries = await getFileEntries(entry)
-    const files = await Promise.all(
-        entries.map(entry => new Promise((resolve, reject) =>
-            entry.file(file => resolve([file, entry.fullPath]),
-                error => reject(error)))))
-    const map = new Map(files.map(([file, path]) =>
-        [path.replace(entry.fullPath + '/', ''), file]))
-    const decoder = new TextDecoder()
-    const decode = x => x ? decoder.decode(x) : null
-    const getBuffer = name => map.get(name)?.arrayBuffer() ?? null
-    const loadText = async name => decode(await getBuffer(name))
-    const loadBlob = name => map.get(name)
-    const getSize = name => map.get(name)?.size ?? 0
-    return { loadText, loadBlob, getSize }
-}
-
-export class ResponseError extends Error {}
-export class NotFoundError extends Error {}
-export class UnsupportedTypeError extends Error {}
-
-const fetchFile = async url => {
-    const res = await fetch(url)
-    if (!res.ok) throw new ResponseError(
-        `${res.status} ${res.statusText}`, { cause: res })
-    return new File([await res.blob()], new URL(res.url).pathname)
-}
-
-export const makeBook = async file => {
-    if (typeof file === 'string') file = await fetchFile(file)
-    let book
-    if (file.isDirectory) {
-        const loader = await makeDirectoryLoader(file)
-        const { EPUB } = await import('./epub.js')
-        book = await new EPUB(loader).init()
-    }
-    else if (!file.size) throw new NotFoundError('File not found')
-    else if (await isZip(file)) {
-        const loader = await makeZipLoader(file)
-        if (isCBZ(file)) {
-            const { makeComicBook } = await import('./comic-book.js')
-            book = makeComicBook(loader, file)
-        }
-        else if (isFBZ(file)) {
-            const { makeFB2 } = await import('./fb2.js')
-            const { entries } = loader
-            const entry = entries.find(entry => entry.filename.endsWith('.fb2'))
-            const blob = await loader.loadBlob((entry ?? entries[0]).filename)
-            book = await makeFB2(blob)
-        }
-        else {
-            const { EPUB } = await import('./epub.js')
-            book = await new EPUB(loader).init()
-        }
-    }
-    else if (await isPDF(file)) {
-        const { makePDF } = await import('./pdf.js')
-        book = await makePDF(file)
-    }
-    else {
-        const { isMOBI, MOBI } = await import('./mobi.js')
-        if (await isMOBI(file)) {
-            const fflate = await import('./vendor/fflate.js')
-            book = await new MOBI({ unzlib: fflate.unzlibSync }).open(file)
-        }
-        else if (isFB2(file)) {
-            const { makeFB2 } = await import('./fb2.js')
-            book = await makeFB2(file)
-        }
-    }
-    if (!book) throw new UnsupportedTypeError('File type not supported')
-    return book
-}
+import { findContents } from './contents.js'
 
 class CursorAutohider {
     #timeout
@@ -215,9 +98,6 @@ export class View extends HTMLElement {
     #sectionProgress
     #tocProgress
     #pageProgress
-    #searchResults = new Map()
-    #searchDraw
-    #searchDrawOptions
     #cursorAutohider = new CursorAutohider(this, () =>
         this.hasAttribute('autohide-cursor'))
     isFixedLayout = false
@@ -227,13 +107,10 @@ export class View extends HTMLElement {
         super()
         this.history.addEventListener('popstate', ({ detail }) => {
             const resolved = this.resolveNavigation(detail.state)
-            this.renderer.goTo(resolved)
+            this.renderer.goTo(resolved).catch(e => this.#navigationFailed(detail.state, e))
         })
     }
     async open(book) {
-        if (typeof book === 'string'
-        || typeof book.arrayBuffer === 'function'
-        || book.isDirectory) book = await makeBook(book)
         this.book = book
         this.language = languageInfo(book.metadata?.language)
 
@@ -259,6 +136,7 @@ export class View extends HTMLElement {
             this.renderer = document.createElement('foliate-paginator')
         }
         this.renderer.setAttribute('exportparts', 'head,foot,filter')
+        if (this.hasAttribute('no-preload')) this.renderer.setAttribute('no-preload', '')
         this.renderer.addEventListener('load', e => this.#onLoad(e.detail))
         this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
         this.renderer.addEventListener('create-overlayer', e =>
@@ -275,9 +153,12 @@ export class View extends HTMLElement {
                 const resolved = this.resolveNavigation(e.detail.text)
                 this.renderer.goTo(resolved)
                     .then(() => {
-                        const { doc } = this.renderer.getContents()
-                            .find(x => x.index = resolved.index)
-                        const el = resolved.anchor(doc)
+                        // Readwan patch: upstream wrote `x.index = resolved.index`,
+                        // which always picked the first chapter and renumbered it
+                        const contents = findContents(
+                            this.renderer.getContents(), resolved.index)
+                        const el = contents && resolved.anchor(contents.doc)
+                        if (!el?.classList) return
                         el.classList.add(activeClass)
                         if (playbackActiveClass) el.ownerDocument
                             .documentElement.classList.add(playbackActiveClass)
@@ -300,10 +181,8 @@ export class View extends HTMLElement {
         this.#sectionProgress = null
         this.#tocProgress = null
         this.#pageProgress = null
-        this.#searchResults = new Map()
         this.lastLocation = null
         this.history.clear()
-        this.tts = null
         this.mediaOverlay = null
     }
     goToTextStart() {
@@ -357,9 +236,8 @@ export class View extends HTMLElement {
             const href_ = a.getAttribute('href')
             const href = section?.resolveHref?.(href_) ?? href_
             if (book?.isExternal?.(href))
-                Promise.resolve(this.#emit('external-link', { a, href_ }, true))
-                    .then(x => x ? globalThis.open(href_, '_blank') : null)
-                    .catch(e => console.error(e))
+                // Readwan patch: never opened from here; the app asks the reader
+                this.#emit('external-link', { a, href: href_ })
             else Promise.resolve(this.#emit('link', { a, href }, true))
                 .then(x => x ? this.goTo(href) : null)
                 .catch(e => console.error(e))
@@ -367,21 +245,6 @@ export class View extends HTMLElement {
     }
     async addAnnotation(annotation, remove) {
         const { value } = annotation
-        if (value.startsWith(SEARCH_PREFIX)) {
-            const cfi = value.replace(SEARCH_PREFIX, '')
-            const { index, anchor } = await this.resolveNavigation(cfi)
-            const obj = this.#getOverlayer(index)
-            if (obj) {
-                const { overlayer, doc } = obj
-                if (remove) {
-                    overlayer.remove(value)
-                    return
-                }
-                const range = doc ? anchor(doc) : anchor
-                overlayer.add(value, range, this.#searchDraw, this.#searchDrawOptions)
-            }
-            return
-        }
         const { index, anchor } = await this.resolveNavigation(value)
         const obj = this.#getOverlayer(index)
         if (obj) {
@@ -407,15 +270,13 @@ export class View extends HTMLElement {
         const overlayer = new Overlayer()
         doc.addEventListener('click', e => {
             const [value, range] = overlayer.hitTest(e)
-            if (value && !value.startsWith(SEARCH_PREFIX)) {
+            if (value) {
                 this.#emit('show-annotation', { value, index, range })
             }
         }, false)
 
-        const list = this.#searchResults.get(index)
-        if (list) for (const item of list) this.addAnnotation(item)
-
-        this.#emit('create-overlay', { index })
+        // Readwan patch: emitted once the overlayer is attached, so listeners can draw
+        queueMicrotask(() => this.#emit('create-overlay', { index }))
         return overlayer
     }
     async showAnnotation(annotation) {
@@ -460,13 +321,16 @@ export class View extends HTMLElement {
     async goTo(target) {
         const resolved = this.resolveNavigation(target)
         try {
-            await this.renderer.goTo(resolved)
+            // Readwan patch: `false` means a newer navigation replaced this one
+            if (!resolved || await this.renderer.goTo(resolved) === false) return
             this.history.pushState(target)
             return resolved
         } catch(e) {
-            console.error(e)
-            console.error(`Could not go to ${target}`)
+            this.#navigationFailed(target, e)
         }
+    }
+    #navigationFailed(target, error) {
+        this.#emit('navigation-error', { target, error })
     }
     async goToFraction(frac) {
         const [index, anchor] = this.#sectionProgress.getSection(frac)
@@ -521,72 +385,6 @@ export class View extends HTMLElement {
     }
     goRight() {
         return this.book.dir === 'rtl' ? this.prev() : this.next()
-    }
-    async * #searchSection(matcher, query, index) {
-        const doc = await this.book.sections[index].createDocument()
-        for (const { range, excerpt } of matcher(doc, query))
-            yield { cfi: this.getCFI(index, range), excerpt }
-    }
-    async * #searchBook(matcher, query) {
-        const { sections } = this.book
-        for (const [index, { createDocument }] of sections.entries()) {
-            if (!createDocument) continue
-            const doc = await createDocument()
-            const subitems = Array.from(matcher(doc, query), ({ range, excerpt }) =>
-                ({ cfi: this.getCFI(index, range), excerpt }))
-            const progress = (index + 1) / sections.length
-            yield { progress }
-            if (subitems.length) yield { index, subitems }
-        }
-    }
-    async * search(opts) {
-        this.clearSearch()
-        this.#searchDraw = opts.draw ?? Overlayer.outline
-        this.#searchDrawOptions = opts.drawOptions
-        const { searchMatcher } = await import('./search.js')
-        const { query, index } = opts
-        const matcher = searchMatcher(textWalker,
-            { defaultLocale: this.language, ...opts })
-        const iter = index != null
-            ? this.#searchSection(matcher, query, index)
-            : this.#searchBook(matcher, query)
-
-        const list = []
-        this.#searchResults.set(index, list)
-
-        for await (const result of iter) {
-            if (result.subitems){
-                const list = result.subitems
-                    .map(({ cfi }) => ({ value: SEARCH_PREFIX + cfi }))
-                this.#searchResults.set(result.index, list)
-                for (const item of list) this.addAnnotation(item)
-                yield {
-                    label: this.#tocProgress.getProgress(result.index)?.label ?? '',
-                    subitems: result.subitems,
-                }
-            }
-            else {
-                if (result.cfi) {
-                    const item = { value: SEARCH_PREFIX + result.cfi }
-                    list.push(item)
-                    this.addAnnotation(item)
-                }
-                yield result
-            }
-        }
-        yield 'done'
-    }
-    clearSearch() {
-        for (const list of this.#searchResults.values())
-            for (const item of list) this.deleteAnnotation(item)
-        this.#searchResults.clear()
-    }
-    async initTTS(granularity = 'word', highlight) {
-        const doc = this.renderer.getContents()[0].doc
-        if (this.tts && this.tts.doc === doc) return
-        const { TTS } = await import('./tts.js')
-        this.tts = new TTS(doc, textWalker, highlight || (range =>
-            this.renderer.scrollToAnchor(range, true)), granularity)
     }
     startMediaOverlay() {
         const { index } = this.renderer.getContents()[0]

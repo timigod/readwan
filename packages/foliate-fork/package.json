@@ -1,0 +1,8 @@
+{
+  "name": "@readwan/foliate-fork",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "The parts of foliate-js that Readwan uses to show EPUB books, patched to be safe with untrusted books and steady at night."
+}

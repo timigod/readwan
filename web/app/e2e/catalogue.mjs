@@ -213,6 +213,7 @@ export async function catalogue(folder) {
     if (world.down) return undefined;
     const known = answers[`${method} ${path}`];
     if (known) return known({ query, body });
+    if (method === 'GET' && path.startsWith('/series/name/')) return { results: [] };
     const [, id, rest] = path.match(/^\/(?:works\/OL|series\/)(\d+)W?(.*)$/) ?? [];
     if (path.startsWith('/works/') && books[id])
       return rest === '.json'
@@ -274,6 +275,7 @@ export async function catalogue(folder) {
     JSON.stringify({
       open_library_url: base,
       mangaupdates_url: base,
+      gcd_url: base,
       metron: { url: base, key_file: 'source-key' },
       source_providers: [{ id: 'shelf', url: base, key_file: 'source-key' }],
     }),

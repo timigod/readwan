@@ -1,0 +1,39 @@
+[package]
+name = "readwan-auth"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Accounts, passkeys, device limits, revocation and Web Push for Readwan."
+
+# Standalone until the root workspace lists this crate. Delete this table (and this crate's
+# Cargo.lock) at that point.
+[workspace]
+
+[dependencies]
+argon2 = "0.6"
+axum = "0.8"
+base64 = "0.23"
+md-5 = "0.11"
+percent-encoding = "2"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+# MPL-2.0, used unmodified as a library. See NOTICE.md in this crate.
+webauthn-rs-core = "0.6"
+web-push-native = "0.6"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tower = { version = "0.5", features = ["util"] }
+webauthn-authenticator-rs = { version = "0.6", default-features = false, features = ["softpasskey"] }

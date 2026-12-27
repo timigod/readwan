@@ -35,6 +35,8 @@ pub struct AnalysedEdition {
     /// SHA-256 of the archive. The same bytes are the same edition wherever they are filed.
     pub content_hash: String,
     pub title: String,
+    pub author: Option<String>,
+    pub cover_page: u32,
     pub direction: ReadingDirection,
     pub pages: Vec<AnalysedPage>,
 }
@@ -138,8 +140,11 @@ fn analyse(path: &Path, content_hash: String, options: &ImportOptions) -> Result
     for (page, partner) in pages.iter_mut().zip(pair_split_spreads(&shapes, &info, direction)) {
         page.spread_with = partner;
     }
-    let file_title = || path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    Ok(AnalysedEdition { content_hash, title: info.title.unwrap_or_else(file_title), direction, pages })
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let book = info.book(&stem);
+    Ok(AnalysedEdition {
+        content_hash, title: book.title, author: book.author, cover_page: info.cover_page(pages.len()), direction, pages,
+    })
 }
 
 /// Holds an entry in memory. Entry size is already capped by [`ArchiveLimits`].

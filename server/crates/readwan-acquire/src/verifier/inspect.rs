@@ -1,7 +1,9 @@
-use super::{Failure, Format, rules::drm};
+use super::{BookDetails, Failure, Format, cover, rules::drm};
 use crate::types::FormatFamily;
 use readwan_archive::{
     ArchiveError, ArchiveLimits, PageReader, ZipIndex,
+    book_info::resolve,
+    comic_info,
     page_image::read_page_image,
     zip_index::{IndexedEntry, inspect_zip},
 };
@@ -12,24 +14,42 @@ type Check<T> = Result<T, Failure>;
 
 /// Inspects the bytes on disk. Call on a blocking thread.
 pub fn inspect(path: &Path, family: FormatFamily, claim: Option<Format>) -> Check<Format> {
+    inspect_book(path, family, claim).map(|(format, _)| format)
+}
+
+/// Inspect an original file, falling back to its own filename for missing fields.
+pub fn inspect_book(
+    path: &Path,
+    family: FormatFamily,
+    claim: Option<Format>,
+) -> Check<(Format, BookDetails)> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    inspect_as(path, family, claim, &stem)
+}
+
+pub(super) fn inspect_as(
+    path: &Path,
+    family: FormatFamily,
+    claim: Option<Format>,
+    stem: &str,
+) -> Check<(Format, BookDetails)> {
     let mut file = File::open(path).map_err(|_| Failure::Unknown)?;
     let mut head = [0; 8];
     let n = file.read(&mut head).map_err(|_| Failure::Unknown)?;
     let head = &head[..n];
-    let format = if executable(head) {
+    let (format, details) = if executable(head) {
         return Err(Failure::Executable);
     } else if head.starts_with(b"%PDF-") {
-        pdf(path)?;
-        Format::Pdf
+        (Format::Pdf, pdf(path, stem)?)
     } else if head.starts_with(b"PK\x03\x04") {
-        zip(path)?
+        zip(path, stem)?
     } else {
         return Err(Failure::Unknown);
     };
-    format.check(family, claim)
+    Ok((format.check(family, claim)?, details))
 }
 
-fn pdf(path: &Path) -> Check<()> {
+fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     use lopdf::Document;
     if path.metadata().map_err(|_| Failure::Pdf)?.len() > 512 << 20 {
         return Err(Failure::Pdf);
@@ -89,7 +109,25 @@ fn pdf(path: &Path) -> Check<()> {
     if !content {
         return Err(Failure::Pdf);
     }
-    Ok(())
+    let book = resolve(stem, metadata.title.as_deref(), metadata.author.as_deref());
+    // Extraction is optional. Discard the document even if a font cannot be decoded.
+    let title = &book.title;
+    let index = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let text = |n| {
+            doc.extract_text_with_limit(&[n], 1 << 20)
+                .unwrap_or_default()
+        };
+        super::title_page::select(title, &text(1), (2..=metadata.page_count).map(text))
+    }))
+    .unwrap_or_default();
+    let cover_png = std::panic::catch_unwind(|| cover::pdf(path, index))
+        .ok()
+        .flatten();
+    Ok(BookDetails {
+        title: book.title,
+        author: book.author,
+        cover_png,
+    })
 }
 
 fn executable(head: &[u8]) -> bool {
@@ -111,7 +149,7 @@ fn archive_error(e: ArchiveError) -> Failure {
     }
 }
 
-fn zip(path: &Path) -> Check<Format> {
+fn zip(path: &Path, stem: &str) -> Check<(Format, BookDetails)> {
     let index = inspect_zip(path, &ArchiveLimits::default()).map_err(archive_error)?;
     let read = |entry: &IndexedEntry| -> Check<Vec<u8>> {
         let mut reader =
@@ -173,17 +211,30 @@ fn zip(path: &Path) -> Check<Format> {
         package |= matches!(name.as_str(), "meta-inf/container.xml" | "mimetype") || ext == "opf";
     }
     if package {
-        epub(&index, read)?;
-        return Ok(Format::Epub);
+        return Ok((Format::Epub, epub(&index, read, stem)?));
     }
     if index.pages.is_empty() {
         return Err(Failure::NoPages);
     }
+    let info = index
+        .comic_info
+        .as_ref()
+        .filter(|e| e.location.decoded_length <= 1 << 20)
+        .and_then(|e| comic_info::parse(&read(e).ok()?))
+        .unwrap_or_default();
+    let book = info.book(stem);
+    let front = info.cover_page(index.pages.len()) as usize;
+    let mut cover_png = None;
     let last = index.pages.len() - 1;
     for (i, entry) in index.pages.iter().enumerate() {
         let data = read(entry)?;
-        // Every page has to pass its CRC and image header. Decode a bounded sample.
-        if [0, last / 2, last].contains(&i) {
+        // Every page has to pass its CRC and image header. The cover decode
+        // also counts as a spot check when it belongs to the sample.
+        if i == front
+            && let Some(png) = cover::image(&data)
+        {
+            cover_png = Some(png);
+        } else if [0, last / 2, last].contains(&i) {
             read_page_image(&data)
                 .and_then(|page| page.pixels)
                 .ok_or(Failure::Image)?;
@@ -191,10 +242,17 @@ fn zip(path: &Path) -> Check<Format> {
             return Err(Failure::Image);
         }
     }
-    Ok(Format::Cbz)
+    Ok((
+        Format::Cbz,
+        BookDetails {
+            title: book.title,
+            author: book.author,
+            cover_png,
+        },
+    ))
 }
 
-fn xml(data: &[u8]) -> Check<Document<'_>> {
+pub(super) fn xml(data: &[u8]) -> Check<Document<'_>> {
     let text = std::str::from_utf8(data).map_err(|_| Failure::Package)?;
     Document::parse_with_options(
         text,
@@ -206,7 +264,11 @@ fn xml(data: &[u8]) -> Check<Document<'_>> {
     .map_err(|_| Failure::Package)
 }
 
-fn epub(index: &ZipIndex, read: impl Fn(&IndexedEntry) -> Check<Vec<u8>>) -> Check<()> {
+fn epub(
+    index: &ZipIndex,
+    read: impl Fn(&IndexedEntry) -> Check<Vec<u8>>,
+    stem: &str,
+) -> Check<BookDetails> {
     let entries: HashMap<_, _> = index.entries.iter().map(|e| (e.name.as_str(), e)).collect();
     let entry = |name: &str| entries.get(name).copied().ok_or(Failure::Package);
     let metadata = |name: &str| {
@@ -245,10 +307,8 @@ fn epub(index: &ZipIndex, read: impl Fn(&IndexedEntry) -> Check<Vec<u8>>) -> Che
             .ok_or(Failure::Package)
     };
     let mut manifest = HashMap::new();
-    for item in child("manifest")?
-        .children()
-        .filter(|n| n.has_tag_name("item"))
-    {
+    let items = child("manifest")?;
+    for item in items.children().filter(|n| n.has_tag_name("item")) {
         let id = item.attribute("id").ok_or(Failure::Package)?;
         let href = item.attribute("href").ok_or(Failure::Package)?;
         if manifest.insert(id, href).is_some() {
@@ -262,17 +322,7 @@ fn epub(index: &ZipIndex, read: impl Fn(&IndexedEntry) -> Check<Vec<u8>>) -> Che
     {
         let id = item.attribute("idref").ok_or(Failure::Package)?;
         let href = manifest.get(id).ok_or(Failure::Package)?;
-        let base = url::Url::parse("https://book.invalid/").expect("fixed URL");
-        let target = base
-            .join(opf)
-            .and_then(|u| u.join(href))
-            .map_err(|_| Failure::Package)?;
-        if target.origin() != base.origin() {
-            return Err(Failure::Package);
-        }
-        let name = percent_encoding::percent_decode_str(&target.path()[1..])
-            .decode_utf8()
-            .map_err(|_| Failure::Package)?;
+        let name = resource(opf, href)?;
         let page = entry(&name)?;
         if page.location.decoded_length == 0 {
             return Err(Failure::Package);
@@ -282,11 +332,43 @@ fn epub(index: &ZipIndex, read: impl Fn(&IndexedEntry) -> Check<Vec<u8>>) -> Che
     if count == 0 {
         return Err(Failure::Package);
     }
+    let meta = child("metadata").ok();
+    let book = super::opf::credits(meta, stem);
+    let cover = super::opf::cover(meta, items).and_then(|href| resource(opf, href).ok());
+    let mut cover_png = None;
     // Validate checksums once per entry, even when many spine references share a resource.
     for e in &index.entries {
-        read(e)?;
+        let bytes = read(e)?;
+        if cover.as_deref() == Some(e.name.as_str()) {
+            cover_png = if e.name.to_ascii_lowercase().ends_with(".svg") {
+                std::panic::catch_unwind(|| cover::svg(&bytes))
+                    .ok()
+                    .flatten()
+            } else {
+                cover::image(&bytes)
+            };
+        }
     }
-    Ok(())
+    Ok(BookDetails {
+        title: book.title,
+        author: book.author,
+        cover_png,
+    })
+}
+
+fn resource(opf: &str, href: &str) -> Check<String> {
+    let base = url::Url::parse("https://book.invalid/").expect("fixed URL");
+    let target = base
+        .join(opf)
+        .and_then(|u| u.join(href))
+        .map_err(|_| Failure::Package)?;
+    if target.origin() != base.origin() {
+        return Err(Failure::Package);
+    }
+    let name = percent_encoding::percent_decode_str(&target.path()[1..])
+        .decode_utf8()
+        .map_err(|_| Failure::Package)?;
+    Ok(name.into_owned())
 }
 
 #[cfg(test)]

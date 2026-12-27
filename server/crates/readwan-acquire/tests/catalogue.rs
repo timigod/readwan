@@ -429,7 +429,7 @@ async fn a_database_from_a_newer_version_is_refused() {
         opened,
         Some(Error::NewerSchema {
             found: 99,
-            known: 1
+            known: 2
         })
     ));
     let loose = sqlx::SqlitePool::connect_with(options.foreign_keys(false))
@@ -440,4 +440,34 @@ async fn a_database_from_a_newer_version_is_refused() {
         .err();
     assert!(matches!(opened, Some(Error::ForeignKeysOff)));
     assert!(clock.now() > 0);
+}
+
+#[tokio::test]
+async fn opening_a_version_one_catalogue_preserves_ownership() {
+    let folder = TempDir::new().unwrap();
+    let clock = ManualClock::new();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(folder.path().join("acquire.db"))
+            .create_if_missing(true)
+            .foreign_keys(true),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../src/schema.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TABLE acquire_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+         INSERT INTO acquire_migrations VALUES (1, 0);
+         INSERT INTO works(id, format_family, canonical_title, sort_title, status, default_direction, created_at, updated_at)
+            VALUES ('work', 'comic', 'Sea', 'sea', 'unknown', 'ltr', 0, 0);
+         INSERT INTO editions(id, work_id, edition_kind, unit_kind, number_start, number_end, owned_library_edition_id, created_at)
+            VALUES ('old', 'work', 'volume', 'volume', 1, 1, 'copy', 0);"
+    ).execute(&pool).await.unwrap();
+    pool.close().await;
+    let store = store(folder.path(), &clock).await;
+    assert_eq!(store.held("work").await.unwrap(), [volume(1.0)]);
+    assert!(store.file_details("old").await.unwrap().is_none());
 }

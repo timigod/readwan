@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Each entry brings the database from one version to the next. Released entries never change.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("file_details.sql")];
 
 #[derive(Clone)]
 pub struct Store {
@@ -574,6 +574,22 @@ impl Store {
 
     pub async fn editions(&self, work_id: &str) -> Result<Vec<Edition>> {
         editions_of(&mut *self.pool.acquire().await?, work_id).await
+    }
+
+    /// Credits and artwork from the verified copy, independent of remote
+    /// catalogue metadata. Removed with the file's ownership link.
+    pub async fn file_details(
+        &self,
+        edition_id: &str,
+    ) -> Result<Option<crate::verifier::BookDetails>> {
+        Ok(
+            sqlx::query_as(
+                "SELECT title, author, cover_png FROM file_details WHERE edition_id = ?",
+            )
+            .bind(edition_id)
+            .fetch_optional(&self.pool)
+            .await?,
+        )
     }
 
     /// The library no longer has this file. The edition stays known and can be asked for again.

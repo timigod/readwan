@@ -286,8 +286,18 @@ impl Worker {
             .store
             .transition_in(&mut tx, &intent.id, intent.generation, &step)
             .await?;
-        let outcome = stage.commit(title, checked)?;
+        let outcome = stage.commit(title, &checked)?;
         if let Outcome::Imported(path) = outcome {
+            let (_, mut details) = checked.verdict.map_err(|_| Error::Storage)?;
+            if details.title == "Untitled" {
+                details.title = title.into();
+            }
+            if details.author.is_none() {
+                let work = db::work_by_id(&mut tx, &intent.work_id)
+                    .await?
+                    .ok_or(Error::NotFound("work"))?;
+                details.author = readwan_archive::book_info::clean(&work.creators.0.join(", "));
+            }
             let library_id = path.to_string_lossy();
             let holds = attempt
                 .and_then(|a| a.coverage.clone())
@@ -299,12 +309,14 @@ impl Worker {
                 .await?
                 .into_iter()
                 .find(|e| e.holds == holds && e.owned_library_edition_id.is_none());
-            if let Some(edition) = existing {
-                sqlx::query("UPDATE editions SET owned_library_edition_id=? WHERE id=?")
+            let edition_id = if let Some(edition) = existing {
+                sqlx::query("UPDATE editions SET owned_library_edition_id=?, title=COALESCE(title, ?) WHERE id=?")
                     .bind(library_id.as_ref())
-                    .bind(edition.id)
+                    .bind(&details.title)
+                    .bind(&edition.id)
                     .execute(&mut *tx)
                     .await?;
+                edition.id
             } else {
                 let kind = match holds.span.kind() {
                     UnitKind::Book => EditionKind::SingleBook,
@@ -312,11 +324,18 @@ impl Worker {
                     UnitKind::Issue => EditionKind::Issue,
                     UnitKind::Chapter => EditionKind::Chapter,
                 };
-                let edition = NewEdition::new(kind, holds.span)
+                let mut edition = NewEdition::new(kind, holds.span)
                     .holding(holds.contents)
                     .owned_as(library_id);
-                db::insert_edition(&mut tx, &intent.work_id, &edition, self.store.now()).await?;
-            }
+                edition.title = Some(details.title.clone());
+                db::insert_edition(&mut tx, &intent.work_id, &edition, self.store.now()).await?
+            };
+            sqlx::query("INSERT INTO file_details (edition_id, title, author, cover_png) VALUES (?, ?, ?, ?)")
+                .bind(edition_id)
+                .bind(details.title)
+                .bind(details.author)
+                .bind(details.cover_png)
+                .execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(result)

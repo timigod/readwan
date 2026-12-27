@@ -297,3 +297,32 @@ async fn acbf_reading_order_survives_a_cbz_import_and_database_readback() {
     assert_eq!(geometry.panels[1].rect.x, 0.);
     assert!(geometry.supports_auto_guided_view(1.0));
 }
+
+#[tokio::test]
+async fn display_fields_and_real_cover_page_survive_import_and_legacy_rescan() {
+    let (store, _dir) = store().await;
+    let book = ZipBuilder::new()
+        .stored("ComicInfo.xml", br#"<ComicInfo><Writer>Jo</Writer>
+            <Pages><Page Type="FrontCover" Image="1"/></Pages></ComicInfo>"#)
+        .stored("1.png", &png_page(40, 80))
+        .stored("2.png", &png_page(64, 96))
+        .write();
+    let path = temp_path("Blue_Sky_(2013,_Publisher)_[Digital]_-_files.example.cbz");
+    std::fs::copy(&book, &path).unwrap();
+    let ImportOutcome::Added { edition } = import(&store, &path).await.unwrap() else { panic!() };
+    let token = sign_in(&store).await;
+    let (info, cover) = store.book_info(edition).await.unwrap();
+    assert_eq!(info.title, "Blue Sky");
+    assert_eq!(info.author.as_deref(), Some("Jo"));
+    assert_eq!(cover, 1);
+    let page = store.page(&token, edition, cover).await.unwrap();
+    assert_eq!(page.location.decoded_length, png_page(64, 96).len() as u64);
+    store.write(Lane::Background, move |c| Box::pin(async move {
+        sqlx::query("DELETE FROM edition_display WHERE edition_id = ?").bind(edition).execute(&mut *c).await?;
+        sqlx::query("UPDATE editions SET title = 'Old' WHERE id = ?").bind(edition).execute(c).await?;
+        Ok(())
+    })).await.unwrap();
+    assert_eq!(import(&store, &path).await.unwrap(), ImportOutcome::AlreadyKnown { edition });
+    assert_eq!(store.book_info(edition).await.unwrap(), (info, cover));
+    assert_eq!(import(&store, &path).await.unwrap(), ImportOutcome::Unchanged { edition });
+}

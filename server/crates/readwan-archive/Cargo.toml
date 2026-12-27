@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 percent-encoding = "2"
+regex-lite = "0.1"
 readwan-core = { path = "../readwan-core" }
 readwan-panel-cv = { path = "../readwan-panel-cv" }
 serde.workspace = true

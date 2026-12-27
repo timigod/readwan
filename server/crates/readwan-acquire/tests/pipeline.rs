@@ -14,7 +14,7 @@ use readwan_acquire::{
         torbox,
     },
     types::{EditionKind, FormatFamily::*, State::*, UnitKind},
-    verifier::{Failure, Format, Outcome, Stage, inspect},
+    verifier::{Failure, Format, Outcome, Stage, inspect, inspect_book},
     worker::{Sources, Worker, on_account_progress, on_reading_progress},
 };
 use serde_json::json;
@@ -261,12 +261,15 @@ fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     }
     out.finish().unwrap().into_inner()
 }
-fn comic() -> Vec<u8> {
+fn png(width: u32, height: u32) -> Vec<u8> {
     let mut png = Cursor::new(vec![]);
-    image::GrayImage::new(40, 80)
+    image::GrayImage::new(width, height)
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
-    zip(&[("page.png", png.get_ref())])
+    png.into_inner()
+}
+fn comic() -> Vec<u8> {
+    zip(&[("page.png", &png(40, 80))])
 }
 fn epub() -> Vec<u8> {
     zip(&[("mimetype",b"application/epub+zip"),
@@ -398,6 +401,113 @@ fn requires_a_readable_unencrypted_pdf_with_page_content() {
     assert_eq!(inspect(&path, Book, None), Err(Failure::EncryptedPdf));
 }
 
+#[test]
+fn file_names_fill_missing_credits_without_losing_embedded_fields() {
+    let root = tempdir().unwrap();
+    let stem = "Jo_Park_-_The_Wind_(2013,_Press)_[retail]_-_books.example";
+    for (ext, family, bytes) in [
+        ("cbz", Comic, comic()),
+        ("pdf", Book, pdf(false, b"0 0 40 40 re f")),
+        ("epub", Book, epub()),
+    ] {
+        let path = root.path().join(format!("{stem}.{ext}"));
+        fs::write(&path, bytes).unwrap();
+        let (_, info) = inspect_book(&path, family, None).unwrap();
+        assert_eq!(info.title, "The Wind");
+        assert_eq!(info.author.as_deref(), Some("Jo Park"));
+        assert_eq!(info.cover_png.is_some(), ext != "epub");
+    }
+    let path = root.path().join(format!("{stem}.cbz"));
+    fs::write(
+        &path,
+        zip(&[
+            (
+                "ComicInfo.xml",
+                br#"<ComicInfo><Title>Sea &amp; Sky</Title>
+           <Pages><Page Image="1" Type="FrontCover"/></Pages></ComicInfo>"#,
+            ),
+            ("2.png", &png(60, 30)),
+            ("1.png", &png(30, 60)),
+        ]),
+    )
+    .unwrap();
+    let (_, info) = inspect_book(&path, Comic, None).unwrap();
+    assert_eq!(info.title, "Sea & Sky");
+    assert_eq!(info.author.as_deref(), Some("Jo Park"));
+    let front = image::load_from_memory(&info.cover_png.unwrap()).unwrap();
+    assert_eq!((front.width(), front.height()), (640, 320));
+}
+
+#[test]
+fn pdf_uses_info_and_renders_the_actual_page() {
+    use lopdf::{Document, Object, dictionary};
+    let root = tempdir().unwrap();
+    let path = root.path().join("Not_the_title.pdf");
+    let mut doc = Document::load_mem(&pdf(false, b"0 0 100 300 re f")).unwrap();
+    let id = doc.add_object(dictionary! {
+        "Title" => Object::string_literal(" A   Selection "),
+        "Author" => Object::string_literal("Anne Green"),
+    });
+    doc.trailer.set("Info", id);
+    doc.save(&path).unwrap();
+    let (_, info) = inspect_book(&path, Book, None).unwrap();
+    assert_eq!(info.title, "A Selection");
+    assert_eq!(info.author.as_deref(), Some("Anne Green"));
+    let cover = image::load_from_memory(&info.cover_png.unwrap())
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(cover.height(), 640);
+    assert_eq!(cover.get_pixel(20, 20).0, [0; 3]);
+    assert_eq!(cover.get_pixel(400, 20).0, [255; 3]);
+}
+
+#[test]
+fn epub_prefers_the_declared_art_and_ignores_external_svg_references() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("Draft.epub");
+    let inspect_art = |legacy: &str, properties: &str, ext: &str, art: &[u8]| {
+        let opf = format!(
+            r#"<package xmlns="http://www.idpf.org/2007/opf">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>The Tide</dc:title><dc:creator>Éva</dc:creator>
+            <dc:creator role="edt">An Editor</dc:creator><dc:creator role="aut">Jo</dc:creator>{legacy}
+          </metadata><manifest>
+            <item id="p" href="p.xhtml"/><item id="cover" href="cover.png"/>
+            <item id="front" href="../art/front%20page.{ext}" {properties}/>
+          </manifest><spine><itemref idref="p"/></spine></package>"#
+        );
+        fs::write(&path, zip(&[
+            ("META-INF/container.xml",br#"<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>"#),
+            ("OPS/book.opf",opf.as_bytes()),
+            ("OPS/p.xhtml",b"<html/>"),
+            ("OPS/cover.png",&png(12,12)),
+            (&format!("art/front page.{ext}"),art),
+        ])).unwrap();
+        let (_, info) = inspect_book(&path, Book, None).unwrap();
+        assert_eq!(info.title, "The Tide");
+        assert_eq!(info.author.as_deref(), Some("Éva, Jo"));
+        info.cover_png
+            .map(|bytes| image::load_from_memory(&bytes).unwrap())
+    };
+    let legacy = r#"<meta name="cover" content="front"/>"#;
+    let front = inspect_art(legacy, "", "png", &png(10, 20)).unwrap();
+    assert_eq!((front.width(), front.height()), (320, 640));
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30"><rect width="90" height="30" fill="red"/></svg>"#;
+    let prop = r#"properties="other cover-image""#;
+    let front = inspect_art(r#"<meta name="cover" content="cover"/>"#, prop, "svg", svg).unwrap();
+    assert_eq!((front.width(), front.height()), (640, 213));
+    assert_eq!(front.to_rgb8().get_pixel(1, 1).0, [255, 0, 0]);
+    let local = root.path().join("private.png");
+    fs::write(&local, png(30, 30)).unwrap();
+    let external = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="80" height="90"><image width="80" height="90" xlink:href="{}"/></svg>"#,
+        local.display()
+    );
+    assert!(inspect_art("", prop, "svg", external.as_bytes()).is_none());
+    assert!(inspect_art("", prop, "svg", b"<!DOCTYPE svg><svg/>").is_none());
+    assert!(inspect_art("", prop, "png", b"garbage").is_none());
+}
+
 async fn request(store: &Store, work: &str, span: Span) -> Intent {
     let outcome = store
         .request(&NewIntent {
@@ -478,6 +588,16 @@ async fn download_error_then_quarantine_then_success_using_real_ranker() {
     assert!(!format!("{jobs:?}").contains("opaque"));
     assert!(matches!(worker.run(intent).await, Err(Error::Stale { .. })));
     assert_eq!(server.seen().len(), 4);
+    let edition = store.editions(&work.id).await.unwrap().remove(0);
+    let details = store.file_details(&edition.id).await.unwrap().unwrap();
+    assert_eq!(details.title, "Seabird");
+    assert_eq!(edition.title.as_deref(), Some("Seabird"));
+    assert!(image::load_from_memory(&details.cover_png.unwrap()).is_ok());
+    store
+        .disown(edition.owned_library_edition_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    assert!(store.file_details(&edition.id).await.unwrap().is_none());
 }
 
 #[tokio::test]

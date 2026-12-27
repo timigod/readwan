@@ -1,4 +1,4 @@
-use super::{Failure, Format, inspect};
+use super::{BookDetails, Failure, Format, inspect::inspect_as};
 use crate::{Error, Result, types::FormatFamily};
 use std::{
     fs, io,
@@ -40,7 +40,7 @@ fn directory(parent: &Path, name: &str) -> Result<PathBuf> {
 pub(crate) struct Checked {
     path: PathBuf,
     stamp: Stamp,
-    pub(crate) verdict: std::result::Result<Format, Failure>,
+    pub(crate) verdict: std::result::Result<(Format, BookDetails), Failure>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -208,7 +208,10 @@ impl Stage {
         family: FormatFamily,
         claim: Option<Format>,
     ) -> Result<std::result::Result<Format, Failure>> {
-        Ok(self.check(self.file(), family, claim)?.verdict)
+        Ok(self
+            .check(self.file(), family, claim)?
+            .verdict
+            .map(|(format, _)| format))
     }
 
     pub(crate) fn check(
@@ -218,7 +221,8 @@ impl Stage {
         claim: Option<Format>,
     ) -> Result<Checked> {
         let stamp = regular(&path)?;
-        let verdict = inspect(&path, family, claim);
+        // Neither the staging name nor a publication UUID is a book title.
+        let verdict = inspect_as(&path, family, claim, "");
         Ok(Checked {
             path,
             stamp,
@@ -233,7 +237,7 @@ impl Stage {
         claim: Option<Format>,
     ) -> Result<Outcome> {
         let checked = self.check(self.file(), family, claim)?;
-        self.commit(title, checked)
+        self.commit(title, &checked)
     }
 
     fn library_path(&self, title: &str, format: Format) -> Result<PathBuf> {
@@ -268,13 +272,13 @@ impl Stage {
         Ok(file.try_exists()?.then_some(file))
     }
 
-    pub(crate) fn commit(&self, title: &str, checked: Checked) -> Result<Outcome> {
+    pub(crate) fn commit(&self, title: &str, checked: &Checked) -> Result<Outcome> {
         if regular(&checked.path)? != checked.stamp {
             return Err(Error::Storage);
         }
-        match checked.verdict {
-            Ok(format) => {
-                let path = self.library_path(title, format)?;
+        match &checked.verdict {
+            Ok((format, _)) => {
+                let path = self.library_path(title, *format)?;
                 if checked.path == path {
                     return Ok(Outcome::Imported(path));
                 }
@@ -285,10 +289,11 @@ impl Stage {
                 Ok(Outcome::Imported(path))
             }
             Err(reason) => {
+                let reason = *reason;
                 let path = self.quarantine_dir()?;
                 if checked.path == path.join("download") {
                     return Ok(Outcome::Quarantined {
-                        path: checked.path,
+                        path: checked.path.clone(),
                         reason,
                     });
                 }
@@ -334,7 +339,7 @@ mod tests {
             .unwrap();
         fs::write(stage.file(), b"replaced after the check").unwrap();
         assert!(matches!(
-            stage.commit("Title", checked),
+            stage.commit("Title", &checked),
             Err(Error::Storage)
         ));
         assert!(!root.path().join("library").exists());

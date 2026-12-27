@@ -34,7 +34,27 @@ pub enum Failure {
     Pdf,
 }
 
+/// Only verified files produce display metadata. The optional cover is a
+/// rendered PNG thumbnail, never markup, a remote address or a file path.
+#[derive(Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct BookDetails {
+    pub title: String,
+    pub author: Option<String>,
+    pub cover_png: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for BookDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BookDetails")
+            .field("has_cover", &self.cover_png.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+mod cover;
 mod inspect;
+mod opf;
 mod stage;
-pub use inspect::inspect;
+mod title_page;
+pub use inspect::{inspect, inspect_book};
 pub use stage::{Outcome, Stage};

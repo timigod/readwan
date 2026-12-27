@@ -5,6 +5,7 @@
 //! archive is never unpacked to disk.
 
 pub mod acbf;
+pub mod book_info;
 pub mod comic_info;
 pub mod import;
 pub mod page_image;

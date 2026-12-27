@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS editions (
   page_count INTEGER NOT NULL,
   ready INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+CREATE TABLE IF NOT EXISTS edition_display (
+  edition_id INTEGER PRIMARY KEY REFERENCES editions(id) ON DELETE CASCADE,
+  author TEXT,
+  cover_page INTEGER NOT NULL CHECK (cover_page >= 0)
+) STRICT;
 CREATE TABLE IF NOT EXISTS files (
   path TEXT PRIMARY KEY,
   edition_id INTEGER NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
@@ -405,11 +410,23 @@ impl Store {
         .await?)
     }
 
+    /// The cover references an existing page. Read its bytes through the
+    /// ordinary authenticated page reader, with no duplicate image in SQLite.
+    pub async fn book_info(&self, edition: i64) -> Result<(crate::book_info::BookInfo, u32)> {
+        let (title, author, cover): (String, Option<String>, u32) = sqlx::query_as(
+            "SELECT e.title, d.author, d.cover_page FROM editions e JOIN edition_display d
+             ON d.edition_id = e.id WHERE e.id = ? AND e.ready = 1",
+        )
+        .bind(edition).fetch_optional(&self.readers).await?.ok_or(StoreError::NotFound)?;
+        Ok((crate::book_info::BookInfo { title, author }, cover))
+    }
+
     // --- import ---------------------------------------------------------------------------
 
     pub(crate) async fn edition_for_file(&self, path: &Path, stamp: FileStamp) -> Result<Option<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT e.id FROM files f JOIN editions e ON e.id = f.edition_id
+             JOIN edition_display d ON d.edition_id = e.id
              WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND e.ready = 1",
         )
         .bind(path_text(path))
@@ -425,7 +442,8 @@ impl Store {
         self.write(Lane::Background, move |c| {
             Box::pin(async move {
                 let edition: Option<i64> =
-                    sqlx::query_scalar("SELECT id FROM editions WHERE content_hash = ? AND ready = 1")
+                    sqlx::query_scalar("SELECT id FROM editions JOIN edition_display d ON d.edition_id = editions.id
+                        WHERE content_hash = ? AND ready = 1")
                         .bind(hash)
                         .fetch_optional(&mut *c)
                         .await?;
@@ -447,7 +465,7 @@ impl Store {
         stamp: FileStamp,
         edition: AnalysedEdition,
     ) -> Result<(i64, bool)> {
-        let AnalysedEdition { content_hash, title, direction, pages } = edition;
+        let AnalysedEdition { content_hash, title, author, cover_page, direction, pages } = edition;
         let page_count = pages.len() as i64;
         let direction = match direction {
             ReadingDirection::Ltr => "ltr",
@@ -463,6 +481,7 @@ impl Store {
         let mut outcome = (0, false);
         for (i, batch) in batches.into_iter().enumerate() {
             let (hash, title, file) = (content_hash.clone(), title.clone(), path_text(path));
+            let author = author.clone();
             outcome = self
                 .write(Lane::Background, move |c| {
                     Box::pin(async move {
@@ -471,7 +490,7 @@ impl Store {
                              VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
                         )
                         .bind(&hash)
-                        .bind(title)
+                        .bind(&title)
                         .bind(direction)
                         .bind(page_count)
                         .execute(&mut *c)
@@ -484,6 +503,17 @@ impl Store {
                         if !ready {
                             for (index, page) in &batch {
                                 insert_page(c, id, *index, page).await?;
+                            }
+                        }
+                        // Older imports have pages and reading progress, but no
+                        // display record. Refresh those fields on the next scan.
+                        if i == last || ready {
+                            let added = sqlx::query(
+                                "INSERT OR IGNORE INTO edition_display (edition_id, author, cover_page) VALUES (?, ?, ?)",
+                            ).bind(id).bind(author).bind(cover_page).execute(&mut *c).await?;
+                            if ready && added.rows_affected() != 0 {
+                                sqlx::query("UPDATE editions SET title = ? WHERE id = ?")
+                                    .bind(title).bind(id).execute(&mut *c).await?;
                             }
                         }
                         if i == last {

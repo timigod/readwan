@@ -1412,7 +1412,20 @@ const walks = {
     assert.equal(await quiet(), true);
     const leave = p.getByRole('button', { name: 'Panel by panel · Show full page', exact: true });
     await leave.waitFor();
+    // An empty page holds still too.
+    await until(
+      () => picture(p),
+      (now) => apartBy(now, WHITE) > 12,
+      'the first panel to be drawn',
+    );
     const first = await steady(() => picture(p));
+    // The controls have the same choice, and one of them at a time is enough.
+    await controls(p, true);
+    await p.locator('.views').waitFor();
+    await leave.waitFor({ state: 'hidden' });
+    await press(p, ...middle(p), true);
+    await p.locator('.views').waitFor({ state: 'hidden' });
+    await leave.waitFor();
     await press(p, ...next, true);
     await at({ page: '0', panel: '1' });
     await leave.waitFor({ state: 'detached' });

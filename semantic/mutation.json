@@ -45,6 +45,46 @@
       "source": "bench/competitors/lib/report.ts",
       "tests": ["bench/competitors/report.test.ts"],
       "runner": "node"
+    },
+    "foliate-viewport": {
+      "source": "packages/foliate-fork/viewport.js",
+      "tests": ["web/spikes/literary/test/viewport.test.ts"],
+      "runner": "node"
+    },
+    "foliate-css": {
+      "source": "packages/foliate-fork/css.js",
+      "tests": ["web/spikes/literary/test/css.test.ts"],
+      "runner": "node"
+    },
+    "foliate-contents": {
+      "source": "packages/foliate-fork/contents.js",
+      "tests": ["web/spikes/literary/test/fork.test.ts"],
+      "runner": "node"
+    },
+    "quote-locator": {
+      "source": "packages/foliate-fork/quote-locator.ts",
+      "tests": ["web/spikes/literary/test/quote-locator.test.ts"],
+      "runner": "node"
+    },
+    "archive-limits": {
+      "source": "web/spikes/literary/src/archive-limits.ts",
+      "tests": ["web/spikes/literary/test/archive-limits.test.ts"],
+      "runner": "node"
+    },
+    "pdf-geometry": {
+      "source": "web/spikes/literary/src/pdf-geometry.ts",
+      "tests": ["web/spikes/literary/test/pdf-geometry.test.ts"],
+      "runner": "node"
+    },
+    "offline-protocol": {
+      "source": "web/spikes/literary/src/offline/protocol.ts",
+      "tests": ["web/spikes/literary/test/protocol.test.ts"],
+      "runner": "node"
+    },
+    "literary-bridge": {
+      "source": "web/spikes/literary/src/bridge.ts",
+      "tests": ["web/spikes/literary/test/bridge.test.ts"],
+      "runner": "node"
     }
   }
 }

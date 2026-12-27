@@ -301,4 +301,16 @@ test('validatePublicationManifest accepts valid manifest and rejects malformed s
   assert.ok(firstPage);
   firstPage.segments = [{ id: 's0', y: 0, height: 4096 }];
   assert.equal(validatePublicationManifest(validSegments).valid, true);
+
+  const nonFiniteAndEmptyChapter = makeValidManifest();
+  nonFiniteAndEmptyChapter.chapters[0]!.id = '  ';
+  nonFiniteAndEmptyChapter.chapters[0]!.pages[0]!.cropRect = { x: Number.NaN, y: 0, w: 0.5, h: 0.5 };
+  nonFiniteAndEmptyChapter.chapters[0]!.pages[0]!.panels = [
+    { id: 'p-valid', rect: { x: 0, y: 0, w: 0.5, h: 0.5 }, confidence: 0.5 },
+  ];
+  delete nonFiniteAndEmptyChapter.chapters[0]!.pages[0]!.readingOrder;
+  const edgeRes = validatePublicationManifest(nonFiniteAndEmptyChapter);
+  assert.equal(edgeRes.valid, false);
+  assert.ok(edgeRes.errors.some((e) => e.includes('chapter.id must be non-empty')));
+  assert.ok(edgeRes.errors.some((e) => e.includes('invalid cropRect')));
 });

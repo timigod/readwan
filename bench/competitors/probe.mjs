@@ -63,7 +63,10 @@ async function record(page, viewport) {
     },
     async stop() {
       await page.screencast.stop();
-      return frames.map(decode);
+      // Around a navigation Chromium can send a frame of another size; it cannot be compared with the rest.
+      const decoded = frames.map(decode);
+      const { w, h } = decoded.at(-1);
+      return decoded.filter((f) => f.w === w && f.h === h);
     },
   };
   return recorder;

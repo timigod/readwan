@@ -114,8 +114,8 @@ export interface LayoutShift {
 export function cumulativeLayoutShift(shifts: readonly LayoutShift[]): number {
   let worst = 0;
   let sum = 0;
-  let first = -Infinity;
-  let last = -Infinity;
+  let first = 0;
+  let last = -Infinity; // so the first shift always opens a session
   for (const { t, value } of shifts) {
     if (t - last >= 1000 || t - first >= 5000) {
       sum = 0;

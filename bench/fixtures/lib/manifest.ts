@@ -43,7 +43,8 @@ const RELATIVE = /^[a-z0-9]+(?:[/.-][a-z0-9]+)*$/;
 function downloadProblem(d: Download): string | undefined {
   if (!d.url.startsWith('https://')) return `download is not https: ${d.url}`;
   if (d.sha256 !== undefined) return HEX64.test(d.sha256) ? undefined : `bad download sha256: ${d.url}`;
-  if (d.commit === undefined || !HEX40.test(d.commit) || !d.url.includes(d.commit)) return `download is not pinned: ${d.url}`;
+  const commit = String(d.commit);
+  if (!HEX40.test(commit) || !d.url.includes(commit)) return `download is not pinned: ${d.url}`;
   return undefined;
 }
 

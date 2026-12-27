@@ -104,7 +104,7 @@ test('layout shift sums within a session and reports the worst one', () => {
   assert.equal(cumulativeLayoutShift([{ t: 0, value: 0.25 }, { t: 999, value: 0.25 }]), 0.5);
   assert.equal(cumulativeLayoutShift([{ t: 0, value: 0.25 }, { t: 1000, value: 0.25 }]), 0.25, 'a 1 s gap starts a new session');
   assert.equal(cumulativeLayoutShift([{ t: 0, value: 0.5 }, { t: 2000, value: 0.25 }]), 0.5, 'worst, not latest');
-  const steady = Array.from({ length: 7 }, (_, i) => ({ t: 100 + i * 900, value: 1 }));
+  const steady = Array.from({ length: 7 }, (_, i) => ({ t: 600 + i * 900, value: 1 }));
   assert.equal(cumulativeLayoutShift(steady), 6, 'a session lasts under 5 s');
   assert.equal(cumulativeLayoutShift([0, 900, 1800, 2700, 3600, 4500, 5000].map((t) => ({ t, value: 1 }))), 6, 'the shift at 5 s starts the next session');
   assert.equal(cumulativeLayoutShift([0, 900, 1800, 2700, 3600, 4500, 5000, 5900, 6800, 7700, 8600, 9500, 9999].map((t) => ({ t, value: 1 }))), 7, 'the window is measured from the new session');

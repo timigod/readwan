@@ -55,7 +55,7 @@ Lower is better in every column.
 });
 
 test('only a full run on a quiet machine is publishable', () => {
-  assert.doesNotMatch(toMarkdown(report()), /Not for publication/);
+  assert.match(toMarkdown(report()), /load 1\.0\.\n\n\| Reader/, 'nothing between the run details and the table');
   assert.match(toMarkdown(report({ profile: 'smoke' })), /Not for publication/);
   assert.match(toMarkdown(report({ host: { platform: 'linux x64', cpus: 16, loadAverage: 8 } })), /Not for publication/);
 });

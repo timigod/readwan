@@ -210,6 +210,9 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
   assert.equal(solo.showOpds, true);
   assert.equal(solo.showPushNotifications, false);
 
+  const soloNullPush = resolveUiSurfaceCapabilities({ ...soloCaps, webPushPublicKey: null });
+  assert.equal(soloNullPush.showPushNotifications, false);
+
   const friendsCaps: ServerCapabilities = {
     instanceName: 'Timi Library',
     authMode: 'friends',
@@ -231,86 +234,96 @@ test('resolveUiSurfaceCapabilities hides every unadvertised feature across local
   assert.equal(friends.showPushNotifications, true);
 });
 
-test('validatePublicationManifest accepts valid manifest and rejects malformed structures', () => {
+test('validatePublicationManifest accepts valid manifest and rejects each malformed field individually', () => {
   const valid = makeValidManifest();
   assert.deepEqual(validatePublicationManifest(valid), { valid: true, errors: [] });
 
-  const broken: PublicationManifest = {
-    editionId: ' ',
-    workId: '',
-    contentHash: 'not-a-hash',
-    manifestRevision: 0,
-    title: '',
-    format: 'webtoon',
-    defaultDirection: 'ltr',
-    chapters: [
-      {
-        id: 'ch-1',
-        title: 'Ch 1',
-        ordinal: 2,
-        pages: [
-          {
-            index: 1,
-            width: 0,
-            height: -10,
-            isGreyscale: false,
-            isSpread: false,
-            cropRect: { x: 0.6, y: 0, w: 0.5, h: 1 },
-            panels: [
-              { id: 'p1', rect: { x: -0.1, y: 0, w: 0.5, h: 0.5 }, confidence: 1.5 },
-              { id: 'p1', rect: { x: 0, y: 0, w: 0, h: 0.5 }, confidence: -0.1 },
-            ],
-            readingOrder: ['p1', 'missing-panel'],
-            orderConfidence: 2,
-            segments: [{ id: '', y: -1, height: 0 }],
-          },
-        ],
-      },
-      {
-        id: 'ch-1',
-        title: 'Duplicate + out of order',
-        ordinal: 1,
-        pages: [],
-      },
-    ],
+  const expectInvalid = (mutate: (m: PublicationManifest) => void, fragment: string) => {
+    const m = makeValidManifest();
+    mutate(m);
+    const res = validatePublicationManifest(m);
+    assert.equal(res.valid, false, `expected invalid for ${fragment}`);
+    assert.ok(
+      res.errors.some((e) => e.includes(fragment)),
+      `expected error matching "${fragment}", got ${JSON.stringify(res.errors)}`,
+    );
   };
 
-  const result = validatePublicationManifest(broken);
-  assert.equal(result.valid, false);
-  assert.ok(result.errors.some((e) => e.includes('editionId')));
-  assert.ok(result.errors.some((e) => e.includes('workId')));
-  assert.ok(result.errors.some((e) => e.includes('contentHash')));
-  assert.ok(result.errors.some((e) => e.includes('manifestRevision')));
-  assert.ok(result.errors.some((e) => e.includes('title')));
-  assert.ok(result.errors.some((e) => e.includes('duplicate chapter.id')));
-  assert.ok(result.errors.some((e) => e.includes('ordinal must be monotonic')));
-  assert.ok(result.errors.some((e) => e.includes('index mismatch')));
-  assert.ok(result.errors.some((e) => e.includes('positive width and height')));
-  assert.ok(result.errors.some((e) => e.includes('invalid cropRect')));
-  assert.ok(result.errors.some((e) => e.includes('duplicate panel id')));
-  assert.ok(result.errors.some((e) => e.includes('unknown panel missing-panel')));
-  assert.ok(result.errors.some((e) => e.includes('orderConfidence')));
-  assert.ok(result.errors.some((e) => e.includes('invalid webtoon segment')));
+  expectInvalid((m) => { m.editionId = '  '; }, 'editionId');
+  expectInvalid((m) => { m.workId = '  '; }, 'workId');
+  expectInvalid((m) => { m.contentHash = 'not-a-hash'; }, 'contentHash');
+  expectInvalid((m) => { m.contentHash = '0123456789abcde'; }, 'contentHash');
+  expectInvalid((m) => { m.contentHash = '!0123456789abcdef'; }, 'contentHash');
+  expectInvalid((m) => { m.contentHash = '0123456789abcdef!'; }, 'contentHash');
+  expectInvalid((m) => { m.manifestRevision = 0; }, 'manifestRevision');
+  expectInvalid((m) => { m.manifestRevision = 1.5; }, 'manifestRevision');
+  expectInvalid((m) => { m.title = '  '; }, 'title');
+  expectInvalid((m) => { m.chapters = []; }, 'at least one chapter');
+  expectInvalid((m) => { m.chapters[0]!.id = '  '; }, 'chapter.id must be non-empty');
+  expectInvalid((m) => {
+    m.chapters.push({ id: 'ch-1', title: 'Dup', ordinal: 2, pages: [] });
+  }, 'duplicate chapter.id');
+  expectInvalid((m) => { m.chapters[0]!.ordinal = Number.NaN; }, 'ordinal must be monotonic');
+  expectInvalid((m) => {
+    m.chapters.push({ id: 'ch-2', title: 'Backwards', ordinal: 0, pages: [] });
+  }, 'ordinal must be monotonic');
 
-  const emptyChapters = validatePublicationManifest({ ...makeValidManifest(), chapters: [] });
-  assert.equal(emptyChapters.valid, false);
-  assert.ok(emptyChapters.errors.some((e) => e.includes('at least one chapter')));
+  // Same ordinal is monotonic (allowed)
+  const sameOrdinal = makeValidManifest();
+  sameOrdinal.chapters.push({ id: 'ch-2', title: 'Same ordinal', ordinal: 1, pages: [] });
+  assert.equal(validatePublicationManifest(sameOrdinal).valid, true);
 
+  // Page index & dimensions
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.index = 1; }, 'index mismatch');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.width = 0; }, 'positive width and height');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.width = Number.POSITIVE_INFINITY; }, 'positive width and height');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.height = 0; }, 'positive width and height');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.height = Number.POSITIVE_INFINITY; }, 'positive width and height');
+
+  // NormRect exact boundaries (cropRect)
+  const exactUnitRect = makeValidManifest();
+  exactUnitRect.chapters[0]!.pages[0]!.cropRect = { x: 0, y: 0, w: 1.0001, h: 1.0001 };
+  delete exactUnitRect.chapters[0]!.pages[0]!.panels;
+  delete exactUnitRect.chapters[0]!.pages[0]!.orderConfidence;
+  assert.equal(validatePublicationManifest(exactUnitRect).valid, true);
+
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.cropRect = { x: -0.01, y: 0, w: 0.5, h: 0.5 }; }, 'invalid cropRect');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.cropRect = { x: 0, y: -0.01, w: 0.5, h: 0.5 }; }, 'invalid cropRect');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.cropRect = { x: 0, y: 0, w: 0, h: 0.5 }; }, 'invalid cropRect');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.cropRect = { x: 0, y: 0, w: 0.5, h: 0 }; }, 'invalid cropRect');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.cropRect = { x: 0.6, y: 0, w: 0.5, h: 0.5 }; }, 'invalid cropRect');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.cropRect = { x: 0, y: 0.6, w: 0.5, h: 0.5 }; }, 'invalid cropRect');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.cropRect = { x: Number.NaN, y: 0, w: 0.5, h: 0.5 }; }, 'invalid cropRect');
+
+  // Panel id, rect, confidence, readingOrder
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.panels![0]!.id = '  '; }, 'empty or duplicate panel id');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.panels![1]!.id = 'p1'; }, 'empty or duplicate panel id');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.panels![0]!.rect = { x: 0, y: 0, w: 0, h: 0.5 }; }, 'has invalid rect');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.panels![0]!.confidence = -0.01; }, 'confidence must be in [0, 1]');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.panels![0]!.confidence = 1.01; }, 'confidence must be in [0, 1]');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.readingOrder = ['p1', 'missing']; }, 'unknown panel missing');
+
+  // Boundary confidence 0 and 1 are valid
+  const unitBounds = makeValidManifest();
+  unitBounds.chapters[0]!.pages[0]!.panels![0]!.confidence = 0;
+  unitBounds.chapters[0]!.pages[0]!.panels![1]!.confidence = 1;
+  unitBounds.chapters[0]!.pages[0]!.orderConfidence = 0;
+  delete unitBounds.chapters[0]!.pages[0]!.readingOrder;
+  assert.equal(validatePublicationManifest(unitBounds).valid, true);
+  unitBounds.chapters[0]!.pages[0]!.orderConfidence = 1;
+  assert.equal(validatePublicationManifest(unitBounds).valid, true);
+
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.orderConfidence = -0.01; }, 'orderConfidence');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.orderConfidence = 1.01; }, 'orderConfidence');
+
+  // Webtoon segments
   const validSegments = makeValidManifest();
-  const firstPage = validSegments.chapters[0]?.pages[0];
-  assert.ok(firstPage);
-  firstPage.segments = [{ id: 's0', y: 0, height: 4096 }];
+  validSegments.chapters[0]!.pages[0]!.segments = [{ id: 's0', y: 0, height: 4096 }];
   assert.equal(validatePublicationManifest(validSegments).valid, true);
 
-  const nonFiniteAndEmptyChapter = makeValidManifest();
-  nonFiniteAndEmptyChapter.chapters[0]!.id = '  ';
-  nonFiniteAndEmptyChapter.chapters[0]!.pages[0]!.cropRect = { x: Number.NaN, y: 0, w: 0.5, h: 0.5 };
-  nonFiniteAndEmptyChapter.chapters[0]!.pages[0]!.panels = [
-    { id: 'p-valid', rect: { x: 0, y: 0, w: 0.5, h: 0.5 }, confidence: 0.5 },
-  ];
-  delete nonFiniteAndEmptyChapter.chapters[0]!.pages[0]!.readingOrder;
-  const edgeRes = validatePublicationManifest(nonFiniteAndEmptyChapter);
-  assert.equal(edgeRes.valid, false);
-  assert.ok(edgeRes.errors.some((e) => e.includes('chapter.id must be non-empty')));
-  assert.ok(edgeRes.errors.some((e) => e.includes('invalid cropRect')));
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.segments = [{ id: '  ', y: 0, height: 100 }]; }, 'invalid webtoon segment');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.segments = [{ id: 's0', y: -1, height: 100 }]; }, 'invalid webtoon segment');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.segments = [{ id: 's0', y: Number.POSITIVE_INFINITY, height: 100 }]; }, 'invalid webtoon segment');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.segments = [{ id: 's0', y: 0, height: 0 }]; }, 'invalid webtoon segment');
+  expectInvalid((m) => { m.chapters[0]!.pages[0]!.segments = [{ id: 's0', y: 0, height: Number.POSITIVE_INFINITY }]; }, 'invalid webtoon segment');
 });

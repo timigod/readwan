@@ -127,6 +127,7 @@ test('canPerformAdminAction strictly bounds owner, delegated-admin, and member c
   assert.equal(canPerformAdminAction('owner', 'revoke-member', 'member'), true);
   assert.equal(canPerformAdminAction('owner', 'revoke-member', 'delegated-admin'), true);
   assert.equal(canPerformAdminAction('owner', 'revoke-member', 'owner'), false);
+  assert.equal(canPerformAdminAction('owner', 'update-device-limit', 'owner'), true);
   assert.equal(canPerformAdminAction('owner', 'promote-delegated-admin', 'member'), true);
   assert.equal(canPerformAdminAction('owner', 'demote-delegated-admin', 'delegated-admin'), true);
   assert.equal(canPerformAdminAction('owner', 'edit-server-settings'), true);

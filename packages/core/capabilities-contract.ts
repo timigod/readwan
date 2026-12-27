@@ -188,14 +188,6 @@ export function resolveUiSurfaceCapabilities(
 }
 
 function isValidNormRect(rect: NormRect): boolean {
-  if (
-    !Number.isFinite(rect.x) ||
-    !Number.isFinite(rect.y) ||
-    !Number.isFinite(rect.w) ||
-    !Number.isFinite(rect.h)
-  ) {
-    return false;
-  }
   return (
     rect.x >= 0 &&
     rect.y >= 0 &&
@@ -204,6 +196,14 @@ function isValidNormRect(rect: NormRect): boolean {
     rect.x + rect.w <= 1.0001 &&
     rect.y + rect.h <= 1.0001
   );
+}
+
+function isUnitInterval(value: number): boolean {
+  return value >= 0 && value <= 1;
+}
+
+function isPositiveFinite(value: number): boolean {
+  return Number.isFinite(value) && value > 0;
 }
 
 export function validatePublicationManifest(manifest: PublicationManifest): ManifestValidationResult {
@@ -246,10 +246,10 @@ export function validatePublicationManifest(manifest: PublicationManifest): Mani
     prevOrdinal = chapter.ordinal;
 
     for (const [i, page] of chapter.pages.entries()) {
-      if (!Number.isInteger(page.index) || page.index !== i) {
+      if (page.index !== i) {
         errors.push(`chapter ${chapter.id} page ${i} index mismatch (${page.index})`);
       }
-      if (!Number.isFinite(page.width) || page.width <= 0 || !Number.isFinite(page.height) || page.height <= 0) {
+      if (!isPositiveFinite(page.width) || !isPositiveFinite(page.height)) {
         errors.push(`chapter ${chapter.id} page ${i} must have positive width and height`);
       }
       if (page.cropRect && !isValidNormRect(page.cropRect)) {
@@ -265,7 +265,7 @@ export function validatePublicationManifest(manifest: PublicationManifest): Mani
           if (!isValidNormRect(panel.rect)) {
             errors.push(`chapter ${chapter.id} page ${i} panel ${panel.id} has invalid rect`);
           }
-          if (!Number.isFinite(panel.confidence) || panel.confidence < 0 || panel.confidence > 1) {
+          if (!isUnitInterval(panel.confidence)) {
             errors.push(`chapter ${chapter.id} page ${i} panel ${panel.id} confidence must be in [0, 1]`);
           }
         }
@@ -277,14 +277,12 @@ export function validatePublicationManifest(manifest: PublicationManifest): Mani
           }
         }
       }
-      if (page.orderConfidence !== undefined) {
-        if (!Number.isFinite(page.orderConfidence) || page.orderConfidence < 0 || page.orderConfidence > 1) {
-          errors.push(`chapter ${chapter.id} page ${i} orderConfidence must be in [0, 1]`);
-        }
+      if (page.orderConfidence !== undefined && !isUnitInterval(page.orderConfidence)) {
+        errors.push(`chapter ${chapter.id} page ${i} orderConfidence must be in [0, 1]`);
       }
       if (page.segments) {
         for (const seg of page.segments) {
-          if (seg.id.trim().length === 0 || !Number.isFinite(seg.y) || seg.y < 0 || !Number.isFinite(seg.height) || seg.height <= 0) {
+          if (seg.id.trim().length === 0 || !Number.isFinite(seg.y) || seg.y < 0 || !isPositiveFinite(seg.height)) {
             errors.push(`chapter ${chapter.id} page ${i} has invalid webtoon segment`);
           }
         }

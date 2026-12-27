@@ -38,7 +38,7 @@ const EXTENSION_FORMAT_MAP: Readonly<Record<string, { format: ReadingFormat; dir
 
 export function normalizeSafeRelativePath(rawPath: string): string | null {
   const replaced = rawPath.replace(/\\/g, '/').trim();
-  if (replaced.length === 0 || replaced.startsWith('/') || replaced.includes('\0')) {
+  if (replaced.startsWith('/') || replaced.includes('\0')) {
     return null;
   }
   const segments = replaced.split('/');
@@ -64,19 +64,20 @@ export function inferFormatFromPath(relativePath: string): { format: ReadingForm
     return null;
   }
   const lower = safe.toLowerCase();
-  const dot = lower.lastIndexOf('.');
+  const leaf = lower.slice(lower.lastIndexOf('/') + 1);
+  const dot = leaf.lastIndexOf('.');
   if (dot <= 0) {
     return null;
   }
-  const ext = lower.slice(dot);
+  const ext = leaf.slice(dot);
   const base = EXTENSION_FORMAT_MAP[ext];
   if (!base) {
     return null;
   }
-  if (ext === '.cbz' && /(^|\/)(webtoon|webtoons|manhwa|strip)(\/|$)/i.test(lower)) {
+  if (ext === '.cbz' && /(^|\/)(webtoon|webtoons|manhwa|strip)\//i.test(lower)) {
     return { format: 'webtoon', direction: 'ltr' };
   }
-  if (ext === '.cbz' && /(^|\/)(comic|comics|western|gn)(\/|$)/i.test(lower)) {
+  if (ext === '.cbz' && /(^|\/)(comic|comics|western|gn)\//i.test(lower)) {
     return { format: 'comic', direction: 'ltr' };
   }
   return base;
@@ -87,7 +88,7 @@ export function slugifyPublicationTitle(rawName: string): string {
     .toLowerCase()
     .replace(/\.[a-z0-9]{1,8}$/i, '')
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/^-|-$/g, '');
   return cleaned.length > 0 ? cleaned.slice(0, 64) : 'untitled';
 }
 
@@ -98,7 +99,7 @@ export function humanTitleFromPath(relativePath: string): string {
   }
   const leaf = safe.slice(safe.lastIndexOf('/') + 1);
   const withoutExt = leaf.replace(/\.[a-z0-9]{1,8}$/i, '');
-  const spaced = withoutExt.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const spaced = withoutExt.replace(/[_\s-]+/g, ' ').trim();
   return spaced.length > 0 ? spaced : 'Untitled';
 }
 

@@ -93,10 +93,8 @@ export function evaluateSessionEpoch(input: SessionEpochCheckInput): SessionEpoc
       reason: 'stealth-revoked',
     };
   }
-  if (
-    input.serverAuthEpoch !== undefined &&
-    input.serverAuthEpoch > input.session.authEpoch
-  ) {
+  const serverEpoch = input.serverAuthEpoch ?? input.session.authEpoch;
+  if (serverEpoch > input.session.authEpoch) {
     return {
       action: 'purge-and-lock',
       clearOpfs: true,

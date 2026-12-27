@@ -52,6 +52,7 @@ test('each colour counts, in light and dark', () => {
 test('faint marks are not ink, but a clear difference is', () => {
   const gray = (v: number) => [v, v, v];
   assert.deepEqual(findInkBox(image(100, 100, (x) => x >= 30 && x < 60, { paper: gray(200), ink: gray(153) })), FULL);
+  assert.deepEqual(findInkBox(image(100, 100, (x) => x >= 30 && x < 60, { paper: gray(70), ink: gray(22) })), FULL);
   assert.notDeepEqual(findInkBox(image(100, 100, (x) => x >= 30 && x < 60, { paper: gray(200), ink: gray(150) })), FULL);
 });
 
@@ -85,4 +86,15 @@ test('the box never leaves the page', () => {
   assert.deepEqual(round({ w, h }), { w: 0.515, h: 0.515 });
   const far = findInkBox(image(100, 100, (px, py) => px >= 50 && py >= 50));
   assert.deepEqual(round(far), { x: 0.485, y: 0.485, w: 0.515, h: 0.515 });
+});
+
+test('ink against the left edge does not count for the row above it', () => {
+  const { y, h } = findInkBox(image(100, 100, (px, py) => px < 60 && py >= 50 && py < 80));
+  assert.deepEqual(round({ y, h }), { y: 0.485, h: 0.33 });
+});
+
+test('a buffer longer than the page is only read up to the page', () => {
+  const page = image(100, 100, (x, y) => x >= 30 && x < 60 && y >= 30 && y < 60);
+  const longer = image(100, 101, (x, y) => (x >= 30 && x < 60 && y >= 30 && y < 60) || y === 100);
+  assert.deepEqual(findInkBox({ ...longer, height: 100 }), findInkBox(page));
 });

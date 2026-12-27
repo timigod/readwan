@@ -1,5 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+
+// The build turns these addresses into workers. Nothing here starts one.
+registerHooks({
+  load: (url, context, next) =>
+    url.includes('?worker')
+      ? { format: 'module', source: 'export default class {}', shortCircuit: true }
+      : next(url, context),
+});
 
 // The rest of a browser that locking touches. The real thing is walked in e2e/friends.mjs.
 const kept = new Map<string, string>();

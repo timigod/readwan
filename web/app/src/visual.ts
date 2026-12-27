@@ -23,7 +23,11 @@ export async function source(b: Book, blob: Blob | undefined, urls: string[]): P
   const pages = b.manifest?.chapters.flatMap((c) => c.pages);
   if (!blob && pages?.length)
     return pages.map((p, i) =>
-      visualPage(p, '/api/editions/' + b.editionId + '/pages/' + p.index, pages[i - 1]?.pairedWithNext),
+      visualPage(
+        p,
+        location.origin + '/api/editions/' + b.editionId + '/pages/' + p.index,
+        pages[i - 1]?.pairedWithNext,
+      ),
     );
   if (!blob) throw Error();
   const url = URL.createObjectURL(blob);

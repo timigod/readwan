@@ -49,23 +49,38 @@ const edits: Record<string, (code: string, file: string) => string> = {
     ]),
   '/visual/src/engine/resident-set.ts': (code, file) =>
     from('archiveFor', 'visual.ts') +
-    swap(file, code, [['.postMessage(request)', '.postMessage({...request,archive:archiveFor(url)})']]),
-  '/visual/src/worker/decode.worker.ts': (code, file) =>
+    swap(file, code, [['return request;', 'return { ...request, archive: archiveFor(url) };']]),
+  '/visual/src/worker/decode.ts': (code, file) =>
     from('pageResponse', 'archive.ts') +
     swap(file, code, [
       ['fetch(data.url)', 'pageResponse(data)'],
       [
-        'if (!response.ok)',
+        'if (!response.ok) throw',
         `if ([401,403,404].includes(response.status)) new BroadcastChannel('readwan-access').postMessage(response.status);
-      if (!response.ok)`,
+      if (!response.ok) throw`,
       ],
     ]),
-  '/literary/src/archive.worker.ts': (code, file) =>
+  // The files of a book also have to reach the page while the browser reads no Blobs.
+  '/literary/src/archive-client.ts': (code, file) =>
+    from('kept', 'bytes.ts') + swap(file, code, [['new Blob([bytes], { type })', 'kept(bytes, type)']]),
+  '/foliate-fork/epub.js': (code, file) =>
+    from('addressesChanged, resourceURL', 'chapter.ts') +
+    from('bytesOf, kept', 'bytes.ts') +
     swap(file, code, [
-      ['const file = await getObject({ account, namespace }, publication);', 'const file = publication.file;'],
+      ['await blob.slice(0, length).arrayBuffer()', 'await bytesOf(blob)'],
+      ['new Blob([array, blob.slice(length)], { type: blob.type })', 'kept(array.buffer, blob.type)'],
+      ['URL.createObjectURL(new Blob([newData], { type: newType }))', 'await resourceURL(newData, newType)'],
+      [
+        'this.#queue.then(() => this.loadItem(item))',
+        `this.#queue.then(async () => {
+          if (await addressesChanged())
+            for (const made of [this.#cache, this.#refCount, this.#children]) made.clear();
+          return this.loadItem(item);
+        })`,
+      ],
     ]),
   '/foliate-fork/paginator.js': (code, file) =>
-    from('chapterURL', 'chapter.ts') +
+    from('chapterFor', 'chapter.ts') +
     swap(file, code, [
       // Do not synchronously resize a frame during its own resize delivery.
       [
@@ -82,11 +97,12 @@ const edits: Record<string, (code: string, file: string) => string> = {
       ],
       [
         'async load(src, afterLoad, beforeRender) {',
-        'async load(src, afterLoad, beforeRender) { src = await chapterURL(src);',
+        'async load(src, afterLoad, beforeRender) { const chapter = await chapterFor(src); src = chapter.url;',
       ],
+      ['this.#iframe.src = src', 'chapter.show(this.#iframe)'],
     ]),
   '/foliate-fork/fixed-layout.js': (code, file) =>
-    from('chapterURL', 'chapter.ts') +
+    from('chapterFor', 'chapter.ts') +
     swap(file, code, [
       [
         'new ResizeObserver(() => this.#render())',
@@ -94,8 +110,9 @@ const edits: Record<string, (code: string, file: string) => string> = {
       ],
       [
         'const src = srcOptionIsString ? srcOption : srcOption?.src',
-        'const src = await chapterURL(srcOptionIsString ? srcOption : srcOption?.src)',
+        'const page = await chapterFor(srcOptionIsString ? srcOption : srcOption?.src); const src = page.url',
       ],
+      ['iframe.src = src', 'page.show(iframe)'],
     ]),
   '/literary/src/epub-renderer.ts': (code, file) =>
     from('observeChapter', 'illustration.ts') +
@@ -129,11 +146,16 @@ export default defineConfig({
   base: '/',
   resolve: { dedupe: ['@zip.js/zip.js', 'pdfjs-dist', '@noble/hashes'] },
   plugins: [readers(true)],
-  worker: { format: 'es', plugins: () => [readers()] },
+  // Each is one file: a worker or the EPUB page cannot go back for more without a connection.
+  worker: {
+    format: 'es',
+    plugins: () => [readers()],
+    rollupOptions: { output: { codeSplitting: false } },
+  },
   build: {
     target: 'es2023',
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
-    rollupOptions: { input: ['index.html', 'signin.html', 'invite.html', 'controller.html'] },
+    rollupOptions: { input: ['index.html', 'signin.html', 'invite.html'] },
   },
 });

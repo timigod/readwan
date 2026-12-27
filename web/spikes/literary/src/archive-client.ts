@@ -1,4 +1,4 @@
-import type { ArchiveReply, ArchiveRequest } from './archive.worker.ts';
+import type { ArchiveReply, ArchiveRequest } from './archive-port.ts';
 
 type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 

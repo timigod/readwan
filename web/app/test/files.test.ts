@@ -150,6 +150,26 @@ test(
       }
     }
     refuses = {};
+
+    // The same files, read again without a Blob.
+    await call(blob, hash);
+    const read = async (start: number, end: number, name = hash) => {
+      const { port1, port2 } = new MessageChannel();
+      const answer = new Promise((resolve) => (port1.onmessage = (e) => resolve(e.data)));
+      await self.onmessage!(
+        new MessageEvent('message', { data: { reading: { hash: name, start, end }, port: port2 } }),
+      );
+      const data = await answer;
+      port1.close();
+      return data && new Uint8Array(data as ArrayBuffer);
+    };
+    files.get(hash)![7] = 1;
+    assert.deepEqual(await read(6, 9), new Uint8Array([42, 1, 42]));
+    assert.deepEqual(await read(0, bytes.length), files.get(hash));
+    assert.equal(await read(bytes.length - 1, bytes.length + 1), null, 'past the end');
+    const together = await Promise.all([read(0, 1), read(0, 1, 'f'.repeat(64)), read(7, 8)]);
+    assert.deepEqual(together, [new Uint8Array([42]), null, new Uint8Array([1])]);
+    files.clear();
     handles = false;
     assert.deepEqual(await call(blob, hash), database);
     assert.equal(files.size, 0);

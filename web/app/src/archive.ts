@@ -1,10 +1,13 @@
-import { BlobReader, ZipReader, configure, type FileEntry } from '@zip.js/zip.js';
+import { Uint8ArrayReader, ZipReader, type FileEntry } from '@zip.js/zip.js';
 import { findArchiveProblem } from '../../spikes/literary/src/archive-limits.ts';
+import { RangeReader } from '../../spikes/literary/src/archive-port.ts';
+import { bytesOf } from './bytes';
 import { comparePages, statedFormat } from './rules';
-configure({ useWebWorkers: false });
 
 async function entriesOf(blob: Blob) {
-  const zip = new ZipReader(new BlobReader(blob));
+  const zip = new ZipReader(
+    new RangeReader({ size: blob.size, read: (start, end) => bytesOf(blob, start, end) }),
+  );
   const entries = await zip.getEntries();
   if (
     findArchiveProblem(
@@ -60,15 +63,35 @@ export async function readPage(entry: FileEntry, limit = entry.uncompressedSize)
   return bytes;
 }
 
-let files: ReturnType<typeof pageFiles> | undefined;
+/** One file from an archive that is in memory. */
+export async function packed(archive: ArrayBuffer, name: string) {
+  let entries = packs.get(archive);
+  if (!entries)
+    packs.set(archive, (entries = new ZipReader(new Uint8ArrayReader(new Uint8Array(archive))).getEntries()));
+  const entry = (await entries).find((e): e is FileEntry => !e.directory && e.filename === name);
+  if (!entry) throw Error();
+  return readPage(entry);
+}
+const packs = new WeakMap<ArrayBuffer, ReturnType<ZipReader<unknown>['getEntries']>>();
+
+let last: { book: string; files: ReturnType<typeof pageFiles> } | undefined;
 // A decode worker lives for one reader. Blob structured cloning shares
 // the backing file, so no archive-sized ArrayBuffer crosses the boundary.
+// The page itself does this for a worker that cannot.
 export async function pageResponse({ url, archive }: { url: string; archive?: Blob }) {
   if (!archive) return fetch(url, { cache: 'no-store' });
-  files ??= pageFiles(archive);
-  const page = (await files)[Number(url.split('#')[1])];
-  const type = page.filename.split('.').pop()!.toLowerCase();
-  return new Response(await readPage(page), {
+  const [book, page] = url.split('#');
+  if (last?.book !== book) last = { book, files: pageFiles(archive) };
+  const reading = last;
+  const entry = (
+    await reading.files.catch((e) => {
+      // The next page asks again. It may be readable by then.
+      if (last === reading) last = undefined;
+      throw e;
+    })
+  )[Number(page)];
+  const type = entry.filename.split('.').pop()!.toLowerCase();
+  return new Response(await readPage(entry), {
     headers: { 'Content-Type': 'image/' + (type === 'jpg' ? 'jpeg' : type) },
   });
 }

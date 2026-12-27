@@ -12,9 +12,10 @@ import { confidentPanels } from '../../spikes/visual/src/rules/views.ts';
 import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
 import type { ThemeSettings, TocEntry } from '../../spikes/literary/src/bridge.ts';
 import type { PdfViewer } from '../../spikes/literary/pdf-viewer.ts';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { device } from './device';
 import { epub } from './epub';
+import { bytesOf } from './bytes';
+import { holdsPdfAssets, pdfAsset, pdfViewer, pdfWorker, prepare } from './runtime';
 import { source, releaseArchive } from './visual';
 import { aheadBy, furtherAhead, pageIndex, pagesLeft } from './rules';
 import { api, locked, request, send, sync } from './network';
@@ -196,7 +197,8 @@ export async function reader(
     send();
   }
   function move(next: ProgressLocator) {
-    if (disposed || locked) return;
+    // The shelf can be back on screen before this reader is told to close.
+    if (disposed || locked || !host.isConnected) return;
     previous = here;
     here = next;
     known = Math.max(known, here.fraction);
@@ -261,19 +263,21 @@ export async function reader(
     .forEach((button) => (button.onclick = action(() => open(demo[+button.value]))));
   const toggleChip = () => {
     floating.innerHTML = `<button class="chip">Reading ${rtl ? 'right to left' : 'left to right'} · <u>Change</u></button>`;
-    $('button', floating).onclick = action(async () => {
-      rtl = !rtl;
-      if (b.local) {
-        // On this device the two go together: manga reads from the right, a comic from the left.
-        b.format = rtl ? 'manga' : 'comic';
-        b.defaultDirection = rtl ? 'rtl' : 'ltr';
-        await keep();
-      }
-      await pictures();
-      draw();
-      toggleChip();
-    });
+    $('button', floating).onclick = action(changeDirection);
   };
+  async function changeDirection() {
+    rtl = !rtl;
+    if (b.local) {
+      // On this device the two go together: manga reads from the right, a comic from the left.
+      b.format = rtl ? 'manga' : 'comic';
+      b.defaultDirection = rtl ? 'rtl' : 'ltr';
+      await keep();
+    }
+    await pictures();
+    draw();
+    // The way back to an earlier page has the same spot, and is not offered again.
+    if (!returning) toggleChip();
+  }
   async function pictures() {
     const kind = b.format as 'manga' | 'comic' | 'webtoon';
     const manifest = {
@@ -354,7 +358,11 @@ export async function reader(
   async function save() {
     const { storage, temporary } = await saveFile(await documentFile(), b.contentHash);
     const kept = storage !== 'memory';
-    if (kept) await put('saved:' + id, { storage, manifest: b.manifest });
+    if (kept) {
+      // Saved means it opens without a connection, and that takes more than the file.
+      await prepare(format);
+      await put('saved:' + id, { storage, manifest: b.manifest });
+    }
     b.storage = storage;
     await navigator.storage?.persist?.().catch(() => false);
     if (!disposed && !locked) {
@@ -482,8 +490,7 @@ export async function reader(
             guided = !guided;
             break;
           case 'rtl':
-            rtl = !rtl;
-            break;
+            return changeDirection().then(appearance);
           case 'spread':
             spread = !spread;
             break;
@@ -590,18 +597,20 @@ export async function reader(
       index = pageIndex(resume, count);
       await pictures();
     } else if (plan.engine === 'bounded-pdf-tiles') {
-      const { PdfViewer } = await import('../../spikes/literary/pdf-viewer.ts');
       const file = await documentFile();
+      const [{ PdfViewer }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
+      // The service worker answers for these when there is no connection. Not every window has one,
+      // and a disconnected WebKit does not ask it.
+      const apart = holdsPdfAssets() && (!navigator.onLine || !navigator.serviceWorker?.controller);
       host.innerHTML = '<div id="pdf" tabindex="0" aria-label="Pages"></div>';
       pdf = new PdfViewer({
         scroller: $('#pdf'),
-        workerUrl,
+        worker,
         assetsUrl: location.origin + '/assets/pdf/',
+        readAsset: apart ? pdfAsset : undefined,
         onMove: (n, offset, fraction) => move({ canonical: 'p:' + (n - 1), fraction }),
       });
-      count = b.pageCount = (
-        await pdf.open({ size: file.size, read: (a, z) => file.slice(a, z).arrayBuffer() })
-      ).pages;
+      count = b.pageCount = (await pdf.open({ size: file.size, read: (a, z) => bytesOf(file, a, z) })).pages;
       if (resume) {
         resumePdf(resume);
         here = resume;

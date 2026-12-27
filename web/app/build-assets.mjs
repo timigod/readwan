@@ -28,7 +28,7 @@ write(out + '/THIRD-PARTY-NOTICES.txt', notices());
 mkdirSync(out + '/demo');
 const demo = out + '/demo/',
   panels = data('pages/panels');
-const pack = (entries) => zipSync(entries, { mtime: new Date('2024-01-01T00:00Z'), level: 0 });
+const book = (entries) => zipSync(entries, { mtime: new Date('2024-01-01T00:00Z'), level: 0 });
 const books = [];
 for (const [format, name, title] of [
   ['epub', 'moby-dick', 'Moby-Dick'],
@@ -47,7 +47,7 @@ for (const [format, name, title] of [
       images[i + '.webp'] = bytes;
       geometry.push({ width, height, boxes: panels[format + '-' + i] });
     }
-  if (ext === 'cbz') write(demo + name + '.cbz', pack(images));
+  if (ext === 'cbz') write(demo + name + '.cbz', book(images));
   if (ext === 'epub') {
     const chapter = data('moby-dick');
     const html = chapter.html
@@ -59,7 +59,7 @@ for (const [format, name, title] of [
       );
     write(
       demo + name + '.epub',
-      pack({
+      book({
         mimetype: strToU8('application/epub+zip'),
         'META-INF/container.xml': strToU8(
           '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
@@ -124,14 +124,25 @@ for (const [format, name, title] of [
   });
 }
 write(demo + 'books.json', JSON.stringify(books));
+// All that PDF.js can ask for while it draws, in one file. The app keeps it in memory when a PDF is
+// saved. Offline startup uses the separate files, so this is not cached a second time.
+const pack = 'pdf.pack';
+const parts = {};
+for (const [folder, wanted] of [
+  ['cmaps', /\.bcmap$/],
+  ['standard_fonts', /\.(pfb|ttf)$/],
+  ['wasm', /\.wasm$/],
+])
+  for (const file of readdirSync(out + '/pdf/' + folder).filter((name) => wanted.test(name)))
+    parts[folder + '/' + file] = read(out + '/pdf/' + folder + '/' + file);
+write(out + '/' + pack, zipSync(parts, { mtime: new Date('2024-01-01T00:00Z') }));
 // A public, account-free copy for offline navigation. Never cache a gated response.
-cpSync('dist/controller.html', out + '/controller.html');
 write(
   out + '/offline.txt',
   read('dist/index.html', 'utf8').replace('data-entry="index"', 'data-entry="index" data-offline="true"'),
 );
 const paths = readdirSync(out, { recursive: true, withFileTypes: true })
-  .filter((e) => e.isFile())
+  .filter((e) => e.isFile() && e.name !== pack)
   .map((e) => e.parentPath.slice(4) + '/' + e.name)
   .sort();
 paths.push('/manifest.webmanifest');

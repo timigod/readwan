@@ -75,7 +75,32 @@ async function save(blob: Blob, expected?: string) {
     return { hash, storage: 'idb', temporary: !directory && e instanceof DOMException };
   }
 }
+// One at a time, because an open handle keeps everyone else out of its file.
+let reading: Promise<void> = Promise.resolve();
+async function read({ hash, start, end }: Reading) {
+  const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('readwan');
+  const handle = await (await directory.getFileHandle(hash)).createSyncAccessHandle();
+  try {
+    const bytes = new Uint8Array(end - start);
+    for (let at = 0; at < bytes.length;) {
+      const n = handle.read(bytes.subarray(at), { at: start + at });
+      if (!n) throw Error();
+      at += n;
+    }
+    return bytes.buffer;
+  } finally {
+    handle.close();
+  }
+}
+export type Reading = { hash: string; start: number; end: number };
 self.onmessage = async ({ data }) => {
+  if (data.reading) {
+    const answer = reading.then(() => read(data.reading)).catch(() => null);
+    reading = answer.then(() => {});
+    const bytes = await answer;
+    data.port.postMessage(bytes, bytes ? [bytes] : []);
+    return;
+  }
   try {
     postMessage(await save(data.blob, data.expected));
   } catch {

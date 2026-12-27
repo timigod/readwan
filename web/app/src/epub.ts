@@ -1,11 +1,13 @@
 import { ReaderFrame } from '../../spikes/literary/src/reader-frame.ts';
 import type { RendererEvent, ThemeSettings } from '../../spikes/literary/src/bridge.ts';
-import type { ArchiveOpened } from '../../spikes/literary/src/archive.worker.ts';
+import { serveArchive } from '../../spikes/literary/src/archive-port.ts';
 import type { DualAnchor } from '../../../packages/foliate-fork/dual-anchor.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
 import { store, type Book } from './storage';
 import { $, action, esc, maybe, notice } from './ui';
 import { send } from './network';
+import { bytesOf } from './bytes';
+import { controller } from './runtime';
 const colors = ['straw', 'sage', 'slate', 'rose'];
 const ink = (name: string) =>
   getComputedStyle(document.documentElement)
@@ -20,30 +22,18 @@ export async function epub(
   theme: ThemeSettings,
   onEvent: (e: RendererEvent) => void,
 ) {
-  const frame = new ReaderFrame(location.origin + '/assets/controller.html', 'Book');
+  const frame = new ReaderFrame(location.origin, 'Book');
   // The host refuses framing of any executable HTML. Only this trusted bundled
   // controller is srcdoc. Book bytes travel on an archive port into nested,
   // sanitized and sandboxed chapter documents.
-  const template = await (await fetch('/assets/controller.html')).text();
+  const page = await controller();
   frame.element.removeAttribute('src');
-  frame.element.srcdoc = template.replace('__APP_ORIGIN__', location.origin);
+  frame.element.srcdoc = page;
   host.append(frame.element);
-  const worker = new Worker(new URL('../../spikes/literary/src/archive.worker.ts', import.meta.url), {
-    type: 'module',
-  });
-  const { port1, port2 } = new MessageChannel(),
-    reply = new MessageChannel();
-  const archive = new Promise<ArchiveOpened>((resolve, reject) => {
-    reply.port1.onmessage = (e) => resolve(e.data);
-    worker.onerror = reject;
-  });
-  worker.postMessage(
-    {
-      publication: { format: 'epub', sha256: book.contentHash, file: blob },
-      port: port1,
-      reply: reply.port2,
-    },
-    [port1, reply.port2],
+  const { port1, port2 } = new MessageChannel();
+  const archive = serveArchive(
+    { format: 'epub', size: blob.size, read: (start, end) => bytesOf(blob, start, end) },
+    port1,
   );
   const id = book.editionId;
   let timeout = 0;
@@ -155,7 +145,7 @@ export async function epub(
     const closed = frame.waitFor((e): e is Extract<RendererEvent, { type: 'closed' }> => e.type === 'closed');
     frame.send({ type: 'close' });
     await Promise.race([closed, new Promise((r) => setTimeout(r, 200))]);
-    worker.terminate();
+    port1.close();
     frame.element.remove();
   };
   try {

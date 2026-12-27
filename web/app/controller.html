@@ -6,7 +6,7 @@
     <meta name="readwan-app-origin" content="__APP_ORIGIN__" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; connect-src blob:; img-src blob: data:; style-src 'unsafe-inline' blob:; frame-src blob: 'self'; font-src blob: data:; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'nonce-__NONCE__'; connect-src blob:; img-src blob: data:; style-src 'unsafe-inline' blob:; frame-src blob: 'self'; font-src blob: data:; base-uri 'none'; form-action 'none'"
     />
     <title>Book</title>
     <style>
@@ -48,6 +48,8 @@
   <body>
     <div id="book"></div>
     <div id="note-scrim" hidden><section id="note" role="dialog" aria-label="Note"></section></div>
-    <script type="module" src="/src/controller.ts"></script>
+    <script type="module" nonce="__NONCE__">
+      __CONTROLLER__;
+    </script>
   </body>
 </html>

@@ -824,8 +824,9 @@ export class Paginator extends HTMLElement {
                 // unprefix as most of the props are (only) supported unprefixed
                 .replace(/(?<=[{\s;])-epub-/gi, '')
                 // replace vw and vh as they cause problems with layout
-                .replace(/(\d*\.?\d+)vw/gi, (_, d) => parseFloat(d) * w / 100 + 'px')
-                .replace(/(\d*\.?\d+)vh/gi, (_, d) => parseFloat(d) * h / 100 + 'px')
+                // Readwan patch: but not inside an address. The letters of a data: URL are not sizes
+                .replace(/url\((?:"[^"]*"|'[^']*'|[^)]*)\)|(\d*\.?\d+)v([wh])/gi, (all, d, side) =>
+                    d ? parseFloat(d) * (side.toLowerCase() === 'w' ? w : h) / 100 + 'px' : all)
                 // `page-break-*` unsupported in columns; replace with `column-break-*`
                 .replace(/page-break-(after|before|inside)\s*:/gi, (_, x) =>
                     `-webkit-column-break-${x}:`)

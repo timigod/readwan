@@ -16,6 +16,8 @@ RUN --mount=type=cache,target=/root/.npm \
 FROM rust:1.100-bookworm AS build
 # Lower this on a small machine: `--build-arg JOBS=2`.
 ARG JOBS=4
+# Two systems can be built at once, and one must not pick up the other's program.
+ARG TARGETARCH
 WORKDIR /src
 COPY Cargo.toml Cargo.lock LICENSE-APACHE LICENSE-MIT NOTICE.md ./
 COPY server server
@@ -23,7 +25,7 @@ COPY server server
 COPY bench/rust/rust-notices.mjs bench/rust/rust-notices.mjs
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+    --mount=type=cache,id=readwan-target-${TARGETARCH},target=/src/target \
     CARGO_BUILD_JOBS=${JOBS} cargo build --release --locked -p readwan-server \
     && install -D -s target/release/readwan /out/usr/local/bin/readwan \
     && install -D -m 644 -t /out/usr/share/doc/readwan LICENSE-APACHE LICENSE-MIT NOTICE.md \

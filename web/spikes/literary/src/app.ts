@@ -1,5 +1,6 @@
 import type { DualAnchor, Highlight } from '../../../../packages/foliate-fork/dual-anchor.ts';
-import type { ArchiveOpened, OpenArchive } from './archive.worker.ts';
+import type { ArchiveOpened } from './archive-port.ts';
+import type { OpenArchive } from './archive.worker.ts';
 import type { RendererEvent, ThemeSettings } from './bridge.ts';
 import type { DownloadReply, DownloadRequest } from './download.worker.ts';
 import { cleanUp, getObject, removeAccountFiles } from './offline/objects.ts';

@@ -23,6 +23,7 @@ A small, patched copy of [foliate-js](https://github.com/johnfactotum/foliate-js
 - A font that arrives late, a new size or a rotation keeps the same words on screen. A jump to a percentage holds on to the words it landed on.
 - Quick turns are queued (up to three) where upstream ignored them. Selecting text and swiping from the screen edge do not turn pages.
 - `fixed-layout.js`, `viewport.js` (new): `width=1200,height=1600` in a string is parsed. Upstream returned unusable values. Failed pages are reported.
+- `paginator.js`: `vw` and `vh` are still turned into pixels, but no longer inside an address. Upstream also changed the letters of `data:` fonts and pictures.
 - `view.js`, `contents.js` (new): chapters are found by index with `===`. Upstream's media overlay code assigned where it meant to compare.
 
 **Highlights**

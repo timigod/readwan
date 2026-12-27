@@ -221,26 +221,24 @@ async function statically(fn) {
 // --- What is really on the screen --------------------------------------------
 
 /** The middle of the screen, small enough to compare. Controls and chips stay outside it. */
-async function picture(p) {
+async function picture(p, [top, tall] = [0.2, 0.55]) {
   const { width, height } = p.viewportSize();
-  const clip = { x: width * 0.1, y: height * 0.2, width: width * 0.8, height: height * 0.55 };
+  const clip = { x: width * 0.1, y: height * top, width: width * 0.8, height: height * tall };
   const shot = await p.screenshot({ clip });
   return sharp(shot).removeAlpha().resize(48, 48, { fit: 'fill' }).raw().toBuffer();
 }
 /** The mean difference per channel, from 0 to 255. */
 const apartBy = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
-async function shows(p, wanted, what) {
+async function shows(p, wanted, what, { part, limit = 4 } = {}) {
   let last;
   await until(
-    async () => apartBy((last = await picture(p)), wanted),
-    (far) => far < 4,
+    async () => apartBy((last = await picture(p, part)), wanted),
+    (far) => far < limit,
     what,
     // A first picture takes seconds on a busy machine. A stale one never goes away.
     45,
   ).catch(async (e) => {
-    const [far, white, black] = [wanted, WHITE, Buffer.alloc(WHITE.length)].map((b) =>
-      Math.round(apartBy(last, b)),
-    );
+    const [far, white, black] = [wanted, WHITE, BLACK].map((b) => Math.round(apartBy(last, b)));
     const shot = join(process.env.READWAN_E2E_LOG_DIR ?? tmpdir(), what.replaceAll(/\W+/g, '-') + '.png');
     await p.screenshot({ path: shot }).catch(() => {});
     throw Error(`${e.message}: ${far} away, ${white} from white, ${black} from black, ${shot}`);
@@ -252,7 +250,8 @@ const sizes = [
   { viewport: { width: 1280, height: 820 } },
 ];
 const turned = ({ width, height }) => ({ width: height, height: width });
-const WHITE = Buffer.alloc(48 * 48 * 3, 255);
+const WHITE = Buffer.alloc(48 * 48 * 3, 255),
+  BLACK = Buffer.alloc(48 * 48 * 3);
 /** Forward and back, as a tap at the side of the screen. */
 const sides = (title, { width, height }) => {
   const [left, right] = [
@@ -321,6 +320,136 @@ async function match(p, wanted, key, plain, what, different = WHITE) {
     45,
   );
   wanted[key] = await steady(() => picture(p));
+}
+
+// --- Reading without a connection ---------------------------------------------
+
+/** How to go on in each kind of book, and what to wait for when it has been done. */
+const readings = {
+  [MANGA]: tapped,
+  [COMIC]: tapped,
+  [WEBTOON]: scrolled('.strip', 700),
+  [EPUB]: async (p, on) => {
+    await book(p).evaluate((on) => {
+      const { view } = window.readwanRenderer.current;
+      return on ? view.next() : view.goToFraction(0);
+    }, on);
+    await until(
+      () => stage(p),
+      (s) => (on ? +s.fraction > 0 : +s.fraction === 0),
+      'the chapter to turn',
+    );
+  },
+  [PDF]: scrolled('#pdf', 500),
+};
+async function tapped(p, on, title) {
+  const { next, prev } = sides(title, p.viewportSize());
+  await press(p, ...(on ? next : prev), true);
+  await onPage(p, on ? 1 : 0);
+}
+function scrolled(selector, top) {
+  return (p, on) => p.locator(selector).evaluate((el, y) => (el.scrollTop = y), on ? top : 0);
+}
+/** A page of a PDF is mostly paper. Its words are at the top. */
+const partOf = (title) => (title === PDF ? [0.08, 0.2] : undefined);
+/** How much there is to see. An empty page is this far from the real one, or further. */
+const ink = (a) => Math.min(apartBy(a, WHITE), apartBy(a, BLACK));
+/** The words of the chapter or of the first page, for the two formats that have words. */
+const wording = {
+  [EPUB]: (p) =>
+    book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()[0].doc.body.innerText),
+  [PDF]: (p) => p.locator('#pdf').innerText(),
+};
+/**
+ * Save a book, go back to the shelf, lose the connection and read it again. What it shows then has
+ * to be what it showed before, to the eye and not only in the controls.
+ */
+async function savedThenOffline({ start, context, halt }, title, temporary) {
+  const url = await start();
+  let p = await context(phone, { temporary });
+  // Reading what is saved may not ask the network for anything.
+  const refused = [];
+  let connected = true;
+  const watch = () =>
+    p.on('requestfailed', (r) => {
+      if (!connected && r.url().startsWith('http')) refused.push(new URL(r.url()).pathname);
+    });
+  watch();
+  const connect = async (on) => {
+    // WebKit reports a request that is cut off as an error of the page.
+    if (!on) await steady(async () => (await state(p)).revision);
+    connected = on;
+    await p.context().setOffline(!on);
+  };
+  /** Another tab, because the first may still be syncing when it is left. */
+  const visit = async () => {
+    const before = p;
+    p = await context.another(before);
+    watch();
+    await shelf(p, url);
+    await before.close();
+  };
+  const turn = (on) => readings[title](p, on, title);
+  const showing = (wanted, what) =>
+    shows(p, wanted, `${title} ${what}`, { part: partOf(title), limit: Math.min(4, ink(wanted) / 4) });
+  const drawn = async (from) => {
+    await until(
+      () => picture(p, partOf(title)),
+      (now) => ink(now) > 1 && (!from || apartBy(now, from) > ink(from) / 2),
+      `${title} to be drawn`,
+      45,
+    );
+    return steady(() => picture(p, partOf(title)));
+  };
+
+  await shelf(p, url);
+  await open(p, title);
+  const first = await drawn();
+  await turn(true);
+  const next = await drawn(first);
+  await turn(false);
+  await showing(first, 'turned back online');
+  await contents(p, true);
+  await p.getByText('Save offline', { exact: true }).click();
+  await p.getByText('Saved offline', { exact: true }).waitFor();
+  await p.locator('.panel header button').click();
+  await p.evaluate(() => history.back());
+  await p.locator('.shelf').waitFor();
+
+  const read = async (when) => {
+    await open(p, title);
+    await showing(first, when);
+    if (wording[title])
+      await until(
+        () => wording[title](p),
+        (text) => text.includes(title === PDF ? 'A still pond at dawn.' : 'Cetology'),
+        `the words of ${title} ${when}`,
+      );
+    await turn(true);
+    await showing(next, 'turned ' + when);
+    await turn(false);
+    await showing(first, 'turned back ' + when);
+    await back(p, true);
+    assert.deepEqual(refused, [], when);
+  };
+  await connect(false);
+  await read('in the same visit');
+
+  // A new visit that loses the connection before any book was opened.
+  await connect(true);
+  await visit();
+  await p.waitForLoadState('networkidle');
+  await connect(false);
+  await read('in a new visit');
+  if (temporary) return;
+
+  // Nothing left but this device: no connection, no server, and the app started again.
+  await connect(true);
+  await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await halt();
+  await visit();
+  await p.locator('.stamp').waitFor();
+  await read('without a server');
 }
 
 /** Two devices read one book while one of them is away. */
@@ -1295,6 +1424,13 @@ const walks = {
       await open(p, COMIC);
       assert.equal(await length(), first + 1);
     }
+    // WebKit reports what is still loading when a page goes away as an error of the page.
+    await until(
+      () => picture(p),
+      (now) => apartBy(now, WHITE) > 12,
+      'the comic to be drawn',
+    );
+    await steady(() => picture(p));
     await p.reload();
     await p.locator('.shelf').waitFor();
     await until(
@@ -1380,6 +1516,44 @@ const walks = {
         await p.reload();
         await p.locator('.shelf').waitFor();
         assert.equal(await filed('Plain'), shelf, 'after a reload');
+      }
+
+      // The chip is gone after a page turn. The switch in Appearance does all that it did.
+      await added('Turned', LEFT, 'Comics');
+      for (const [way, dir, shelf] of [
+        [RIGHT, 'rtl', 'Manga'],
+        [LEFT, 'ltr', 'Comics'],
+        [RIGHT, 'rtl', 'Manga'],
+      ]) {
+        await open(p, 'Turned');
+        const scrub = p.locator('.scrub input');
+        const [forward, back1] = dir === 'rtl' ? [350, 40] : [40, 350];
+        await press(p, forward, middle(p)[1], true);
+        await onPage(p, 1);
+        await p.locator('.turns .chip').waitFor({ state: 'detached' });
+        assert.notEqual(await scrub.getAttribute('dir'), dir);
+        await controls(p, true);
+        await p.locator('.aa').click();
+        const right = p.getByRole('switch', { name: 'Right to left' });
+        await right.click();
+        await p.locator(`#rtl[aria-checked="${dir === 'rtl'}"]`).waitFor();
+        assert.equal(await scrub.getAttribute('dir'), dir);
+        assert.equal(await p.locator('.scrub .edge').getAttribute('dir'), dir);
+        await chip(way).waitFor({ state: 'attached' });
+        assert.equal((await stage(p)).page, '1', 'the page stays');
+        await p.locator('.panel header button').click();
+        // What went forward now goes back.
+        await press(p, forward, middle(p)[1], true);
+        await onPage(p, 0);
+        await press(p, back1, middle(p)[1], true);
+        await onPage(p, 1);
+        await press(p, forward, middle(p)[1], true);
+        await onPage(p, 0);
+        await back(p, true);
+        assert.equal(await filed('Turned'), shelf);
+        await p.reload();
+        await p.locator('.shelf').waitFor();
+        assert.equal(await filed('Turned'), shelf, 'after a reload');
       }
 
       // Someone who mostly reads manga says so once. A file that states what it is still wins.
@@ -1576,6 +1750,114 @@ const walks = {
   },
 };
 
+/** A book with what a publisher adds: shared and imported styles, a scrambled font, a picture. */
+async function styledBook() {
+  const { zipSync } = await import('fflate');
+  const id = 'urn:uuid:12345678-1234-1234-1234-123456789abc';
+  const folder = '../design-system/fonts/';
+  const font = Uint8Array.from(readFileSync(folder + 'atkinson-400-normal.woff2'));
+  const key = createHash('sha1').update(id).digest();
+  for (let i = 0; i < 1040; i++) font[i] ^= key[i % key.length];
+  const page = (name, body) =>
+    `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${name}</title><link rel="stylesheet" href="style.css"/><script>parent.ran = 1</script></head><body>${body}</body></html>`;
+  const chapter = (n) =>
+    page(
+      'Part ' + n,
+      `<h1>Part ${n}</h1><p>Words &lt;b&gt;as they are&lt;/b&gt; <a epub:type="noteref" href="two.xhtml#n">1</a></p><a id="empty"/><p>After <img src="art.jpg" alt="Art" onload="parent.ran = 1"/></p>`,
+    );
+  const files = {
+    mimetype: 'application/epub+zip',
+    'META-INF/container.xml':
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'META-INF/encryption.xml':
+      '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><enc:CipherData><enc:CipherReference URI="odd.woff2"/></enc:CipherData></enc:EncryptedData></encryption>',
+    'book.opf': `<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Styled</dc:title><dc:identifier id="id">${id}</dc:identifier><dc:language>en</dc:language></metadata><manifest><item id="nav" properties="nav" href="nav.xhtml" media-type="application/xhtml+xml"/><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="two" href="two.xhtml" media-type="application/xhtml+xml"/><item id="three" href="three.xhtml" media-type="application/xhtml+xml"/><item id="css" href="style.css" media-type="text/css"/><item id="more" href="more.css" media-type="text/css"/><item id="font" href="odd.woff2" media-type="font/woff2"/><item id="art" href="art.jpg" media-type="image/jpeg"/></manifest><spine><itemref idref="one"/><itemref idref="two"/><itemref idref="three"/></spine></package>`,
+    'nav.xhtml': page('Contents', '<nav epub:type="toc"><ol><li><a href="one.xhtml">One</a></li></ol></nav>'),
+    'one.xhtml': chapter(1),
+    'two.xhtml': chapter(2),
+    'three.xhtml': chapter(3),
+    'style.css':
+      '@import url("more.css"); @font-face{font-family:Odd;src:url(odd.woff2)} h1{font-family:Odd!important}',
+    'more.css': 'h1{letter-spacing:7px}',
+    'odd.woff2': font,
+    'art.jpg': readFileSync('../design-system/art/covers/moby-dick.jpg'),
+  };
+  const zipped = Object.fromEntries(Object.entries(files).map(([name, data]) => [name, Buffer.from(data)]));
+  return {
+    name: 'Styled.epub',
+    mimeType: 'application/epub+zip',
+    buffer: Buffer.from(zipSync(zipped, { level: 0 })),
+  };
+}
+/** The connection goes away in the middle of a book, and the rest of it looks the same. */
+async function lostWhileReading({ start, context }, temporary) {
+  const p = await context(phone, { temporary });
+  await p.goto((await start()) + '/?local=1');
+  const looks = () =>
+    book(p).evaluate(async () => {
+      const [{ doc, index }] = window.readwanRenderer.current.view.renderer.getContents();
+      // The reader's own typeface wins, so nothing on the page asks for this one.
+      const face = [...doc.fonts].find((face) => face.family.includes('Odd'));
+      await face?.load().catch(() => {});
+      const [art] = doc.images;
+      return {
+        index,
+        words: doc.querySelector('p').textContent,
+        spacing: getComputedStyle(doc.querySelector('h1')).letterSpacing,
+        font: face?.status,
+        art: art.complete && art.naturalWidth > 0,
+        note: doc.querySelector('a').getAttributeNS('http://www.idpf.org/2007/ops', 'type'),
+        // An empty anchor stays empty. Read as HTML it would swallow the rest of the page.
+        anchor: doc.getElementById('empty').childNodes.length,
+        scripts: doc.scripts.length + Number('ran' in window),
+      };
+    });
+  const right = (index) => ({
+    index,
+    words: 'Words <b>as they are</b> 1',
+    spacing: '7px',
+    font: 'loaded',
+    art: true,
+    note: 'noteref',
+    anchor: 0,
+    scripts: 0,
+  });
+  const at = async (index, what) => {
+    let last;
+    await until(
+      async () => JSON.stringify((last = await looks().catch((e) => e.message))),
+      (now) => now === JSON.stringify(right(index)),
+      what,
+    ).catch(() => assert.deepEqual(last, right(index), what));
+  };
+  const go = (index) => book(p).evaluate((index) => window.readwanRenderer.current.view.goTo(index), index);
+  await add(p, await styledBook(), () => at(0, 'the first part'));
+  await p.context().setOffline(true);
+  // The second part may have been made ready before. The third was not.
+  for (const index of [1, 2, 0]) {
+    await go(index);
+    await at(index, `part ${index + 1} without a connection`);
+  }
+  await go(2);
+  // The middle of this page has a picture.
+  await p.locator('.reveal').evaluate((el) => el.click());
+  await back(p, true);
+  await open(p, 'Styled');
+  await at(2, 'the book opened again');
+  await p.context().setOffline(false);
+  for (const index of [1, 0]) {
+    await go(index);
+    await at(index, `part ${index + 1} with the connection back`);
+  }
+}
+
+for (const window of ['private', 'ordinary'])
+  walks[`lost while reading, ${window} window`] = (tools) => lostWhileReading(tools, window === 'private');
+for (const title of Object.keys(readings))
+  for (const window of ['private', 'ordinary'])
+    walks[`saved offline, ${window} window, ${title}`] = (tools) =>
+      savedThenOffline(tools, title, window === 'private');
+
 /**
  * Stands in front of a server and changes some of its answers. Playwright can do that too, but in
  * WebKit it does not see the requests of a page that has a service worker.
@@ -1625,7 +1907,7 @@ async function strip(heights, name = 'Parts.cbz', info = '') {
 
 async function walk(browser, name) {
   const id = `${browser.name()} ${name}`,
-    slug = id.replaceAll(' ', '-');
+    slug = id.replaceAll(/\W+/g, '-');
   const contexts = [],
     windows = [],
     servers = [],
@@ -1663,11 +1945,15 @@ async function walk(browser, name) {
         headless: true,
       });
     contexts.push(c);
-    const p = c.pages()[0] ?? (await c.newPage());
+    return prepared(c.pages()[0] ?? (await c.newPage()));
+  };
+  const prepared = (p) => {
     p.setDefaultTimeout(45000);
     p.on('pageerror', (e) => errors.push(e.message));
     return p;
   };
+  /** One more tab in the window of a page. */
+  context.another = async (p) => prepared(await p.context().newPage());
   const began = Date.now();
   try {
     await walks[name]({ start, context, browser, halt });

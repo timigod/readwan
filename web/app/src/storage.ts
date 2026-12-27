@@ -1,5 +1,8 @@
 import { OfflineStore, databaseName } from '../../spikes/literary/src/offline/store.ts';
 import { deleteDatabase, openDatabase, done, result } from '../../spikes/literary/src/offline/idb.ts';
+import FilesWorker from './files.worker.ts?worker&inline';
+import type { Reading } from './files.worker.ts';
+import { backed } from './bytes.ts';
 import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 import type { ServerCapabilities, PublicationManifest } from '../../../packages/core/source-adapter.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
@@ -55,6 +58,7 @@ export async function init() {
 export async function openStore(id: string) {
   if (id !== 'local' && id !== 'demo') localStorage.setItem('readwan-user', id);
   store = await OfflineStore.open({ account: id });
+  if (localStorage.getItem('readwan-files')) filesReader();
 }
 export async function get<T>(key: string): Promise<T | undefined> {
   return result(db.transaction('files').objectStore('files').get(key));
@@ -74,10 +78,43 @@ export async function putBlob(key: string, blob: Blob) {
 }
 export async function getBlob(key: string) {
   const value = await get<Blob | { bytes: ArrayBuffer; type: string }>(key);
-  return !value || value instanceof Blob ? value : new Blob([value.bytes], { type: value.type });
+  if (!value || value instanceof Blob) return value;
+  let bytes: Promise<ArrayBuffer> | undefined;
+  return backed(new Blob([value.bytes], { type: value.type }), async (start, end) => {
+    bytes ??= get<{ bytes: ArrayBuffer }>(key).then((again) => again!.bytes);
+    return (await bytes).slice(start, end);
+  });
+}
+let reader: Worker | undefined;
+/**
+ * Reads kept files without a Blob. A disconnected browser may refuse to start a worker, so it runs
+ * from the moment there is a file to read.
+ */
+function filesReader() {
+  if (!reader) {
+    const worker = (reader = new FilesWorker());
+    worker.addEventListener('error', () => {
+      worker.terminate();
+      if (reader === worker) reader = undefined;
+    });
+  }
+  return reader;
+}
+function readKept(reading: Reading) {
+  const worker = filesReader(),
+    { port1, port2 } = new MessageChannel(),
+    settled = new AbortController();
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    port1.onmessage = ({ data }) => (data ? resolve(data) : reject(Error()));
+    worker.addEventListener('error', reject, { signal: settled.signal });
+    worker.postMessage({ reading, port: port2 }, [port2]);
+  }).finally(() => {
+    settled.abort();
+    port1.close();
+  });
 }
 export async function saveFile(blob: Blob, expected?: string): Promise<Saved> {
-  const worker = new Worker(new URL('./files.worker.ts', import.meta.url), { type: 'module' });
+  const worker = new FilesWorker();
   writers.add(worker);
   try {
     const saved = await new Promise<Saved>((resolve, reject) => {
@@ -85,8 +122,10 @@ export async function saveFile(blob: Blob, expected?: string): Promise<Saved> {
       worker.onerror = reject;
       worker.postMessage({ blob, expected });
     });
-    if (saved.storage === 'opfs') localStorage.setItem('readwan-files', '1');
-    else
+    if (saved.storage === 'opfs') {
+      localStorage.setItem('readwan-files', '1');
+      filesReader();
+    } else
       try {
         await putBlob(saved.hash, blob);
       } catch (e) {
@@ -104,12 +143,16 @@ export async function fileFor(book: Book): Promise<Blob> {
   if (book.storage === 'memory') return memory.get(book.contentHash)!;
   if (book.storage === 'idb') return (await getBlob(book.contentHash))!;
   const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('readwan');
-  return (await dir.getFileHandle(book.contentHash)).getFile();
+  const hash = book.contentHash,
+    file = await (await dir.getFileHandle(hash)).getFile();
+  return backed(file, (start, end) => readKept({ hash, start, end }));
 }
 export function close() {
   closed = true;
   memory.clear();
   writers.forEach((worker) => worker.terminate());
+  reader?.terminate();
+  reader = undefined;
   store?.close();
   db?.close();
 }

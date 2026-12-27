@@ -18,6 +18,7 @@ import { geometry } from './visual';
 import { pageIndex, isStrip, pictureFormat } from './rules';
 import { settings } from './settings';
 import { reader } from './reader';
+import { prepare } from './runtime';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
 const picker = (shared: boolean) =>
@@ -215,6 +216,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       notice(e instanceof Unavailable ? GONE : 'This file could not be opened.');
     }
   }
+  /** A window without a service worker has only this visit to get ready for reading offline. */
+  function ready() {
+    for (const format of new Set(books.filter((b) => b.storage).map((b) => b.format)))
+      void prepare(format).catch(() => {});
+  }
   async function add(files: FileList) {
     let first: Book | undefined,
       unsaved = false;
@@ -252,6 +258,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       first ??= existing ?? book;
     }
     await keep();
+    ready();
     if (first) await open(first);
     if (unsaved && !locked) notice(UNSAVED);
   }
@@ -276,6 +283,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     void leave();
   });
   await show();
+  ready();
   // Reloading a page with a book open starts on the shelf, so step off the book's entry.
   if (reading()) history.back();
 }

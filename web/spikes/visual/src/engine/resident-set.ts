@@ -1,6 +1,8 @@
 import type { Rgb } from '../fixtures/spec.ts';
 import { BYTES_PER_PIXEL, planEviction, planResidency, type ResidencyBudget } from '../rules/residency.ts';
-import type { DecodeReply, DecodeRequest } from '../worker/decode.worker.ts';
+import { decode, reusesBitmaps, type DecodeReply, type DecodeRequest } from '../worker/decode.ts';
+// Part of this bundle: a worker with a file of its own is asked for each time a book opens.
+import DecodeWorker from '../worker/decode.worker.ts?worker&inline';
 import type { Probe } from './probe.ts';
 
 export interface Want {
@@ -38,12 +40,15 @@ export class ResidentSet<H> {
   #probe: Probe;
   #holder: Holder<H>;
   #onArrive: (key: string) => void;
-  #workers: Worker[];
+  /** `null` once a worker has failed. The page does its share from then on. */
+  #workers: (Worker | null)[];
   /** Least recently wanted first. */
   #residents = new Map<string, Resident<H>>();
   #wants: Want[] = [];
   #accepted = new Set<string>();
   #inFlight = new Map<number, Want>();
+  /** Which of those the page is decoding itself. */
+  #here = new Set<number>();
   #failed = new Set<string>();
   #nextId = 0;
   #drained: (() => void) | null = null;
@@ -54,9 +59,17 @@ export class ResidentSet<H> {
     this.#probe = probe;
     this.#holder = holder;
     this.#onArrive = onArrive;
-    this.#workers = Array.from({ length: budget.maxDecodesInFlight }, () => {
-      const worker = new Worker(new URL('../worker/decode.worker.ts', import.meta.url), { type: 'module' });
-      worker.onmessage = (e: MessageEvent<DecodeReply>) => this.#arrived(e.data);
+    this.#workers = Array.from({ length: budget.maxDecodesInFlight }, (_, i) => {
+      const worker = new DecodeWorker();
+      worker.onmessage = ({ data }: MessageEvent<DecodeReply>) => {
+        if ('error' in data && !data.refused && !this.#disposed) void this.#decodeHere(data.id);
+        else this.#arrived(data);
+      };
+      worker.onerror = () => {
+        worker.terminate();
+        this.#workers[i] = null;
+        for (const id of [...this.#inFlight.keys()]) if (id % this.#workers.length === i) void this.#decodeHere(id);
+      };
       return worker;
     });
   }
@@ -113,11 +126,30 @@ export class ResidentSet<H> {
       const id = this.#nextId++;
       this.#inFlight.set(id, want);
       this.#probe.decodeStarted(this.#decodingBytesOf(want));
-      const { url, outW, outH } = want;
-      const { sampleEdges, bleedRows } = this.#holder;
-      const request: DecodeRequest = { id, url, outW, outH, sampleEdges, bleedRows };
-      (this.#workers[id % this.#workers.length] as Worker).postMessage(request);
+      const worker = this.#workers[id % this.#workers.length];
+      if (worker) worker.postMessage(this.#request(id, want));
+      else void this.#decodeHere(id);
     }
+  }
+
+  #request(id: number, { url, outW, outH }: Want): DecodeRequest {
+    const { sampleEdges, bleedRows } = this.#holder;
+    const request = { id, url, outW, outH, sampleEdges, bleedRows };
+    return request;
+  }
+
+  /** Slower than a worker, but a page is never left blank because a worker could not start or read. */
+  async #decodeHere(id: number): Promise<void> {
+    if (this.#here.has(id)) return;
+    this.#here.add(id);
+    const reply = await decode(this.#request(id, this.#inFlight.get(id) as Want));
+    this.#here.delete(id);
+    if ('bitmap' in reply && reusesBitmaps) {
+      const own = structuredClone(reply.bitmap);
+      reply.bitmap.close();
+      reply.bitmap = own;
+    }
+    this.#arrived(reply);
   }
 
   #arrived(reply: DecodeReply): void {
@@ -179,6 +211,6 @@ export class ResidentSet<H> {
         this.#drained = resolve;
       });
     }
-    for (const worker of this.#workers) worker.terminate();
+    for (const worker of this.#workers) worker?.terminate();
   }
 }

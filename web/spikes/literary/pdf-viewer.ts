@@ -3,6 +3,7 @@ import {
   getDocument,
   GlobalWorkerOptions,
   PDFDataRangeTransport,
+  PDFWorker,
   RenderingCancelledException,
   TextLayer,
   type PDFDocumentLoadingTask,
@@ -61,6 +62,15 @@ interface PageSlot {
   pending: Set<string>;
 }
 
+const ASSET_FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
+/** PDF.js makes one of these for each document and asks it for every file. */
+const assetsFrom = (read: (path: string) => Promise<Uint8Array>) =>
+  class {
+    fetch({ kind, filename }: { kind: keyof typeof ASSET_FOLDERS; filename: string }): Promise<Uint8Array> {
+      return read(ASSET_FOLDERS[kind] + filename);
+    }
+  };
+
 class ReaderTransport extends PDFDataRangeTransport {
   #source: PdfSource;
   #onError: (error: Error) => void;
@@ -91,6 +101,9 @@ export class PdfViewer {
   #scroller: HTMLElement;
   #column = document.createElement('div');
   #assets: string;
+  #readAsset: ((path: string) => Promise<Uint8Array>) | undefined;
+  #port: Worker | null = null;
+  #worker: PDFWorker | null = null;
   #onMove: (page: number, offset: number, fraction: number) => void;
   #task: PDFDocumentLoadingTask | null = null;
   #transport: ReaderTransport | null = null;
@@ -120,12 +133,20 @@ export class PdfViewer {
 
   constructor(options: {
     scroller: HTMLElement;
-    workerUrl: string;
+    /** The address of the PDF.js worker, or one that is already running. The viewer ends it. */
+    worker: string | Worker;
     /** Same-origin folder with PDF.js fonts, character maps and decoders. */
     assetsUrl: string;
+    /** Reads a file of that folder, where the PDF.js worker should not ask the network for it. */
+    readAsset?: (path: string) => Promise<Uint8Array>;
     onMove?: (page: number, offset: number, fraction: number) => void;
   }) {
-    GlobalWorkerOptions.workerSrc = options.workerUrl;
+    if (typeof options.worker === 'string') GlobalWorkerOptions.workerSrc = options.worker;
+    else {
+      this.#port = options.worker;
+      this.#worker = PDFWorker.create({ port: this.#port });
+    }
+    this.#readAsset = options.readAsset;
     this.#scroller = options.scroller;
     this.#assets = options.assetsUrl;
     this.#onMove = options.onMove ?? (() => {});
@@ -147,6 +168,8 @@ export class PdfViewer {
       standardFontDataUrl: `${this.#assets}standard_fonts/`,
       iccUrl: `${this.#assets}iccs/`,
       wasmUrl: `${this.#assets}wasm/`,
+      ...(this.#worker && { worker: this.#worker }),
+      ...(this.#readAsset && { useWorkerFetch: false, BinaryDataFactory: assetsFrom(this.#readAsset) }),
       disableWorkerRendering: true,
       enableXfa: false,
       // a scan this large would take several hundred MB on its own
@@ -540,6 +563,8 @@ export class PdfViewer {
     for (const page of this.#pages) this.#release(page);
     await Promise.all(running);
     await this.#task?.destroy();
+    this.#worker?.destroy();
+    this.#port?.terminate();
     // tasks that were cancelled mid-paint have released their canvas by now
     this.#column.remove();
     this.#document = null;

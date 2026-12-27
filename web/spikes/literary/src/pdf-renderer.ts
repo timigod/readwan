@@ -55,7 +55,7 @@ async function open(command: OpenPdf, port: MessagePort): Promise<void> {
   const archive = new ArchiveClient(port);
   const viewer = new PdfViewer({
     scroller,
-    workerUrl,
+    worker: workerUrl,
     assetsUrl: new URL('/pdf-assets/', location.href).href,
     onMove: (page, offset, fraction) =>
       send({ type: 'moved', position: formatPosition(page, offset), fraction, atEnd: fraction >= 1 }),

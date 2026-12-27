@@ -8,6 +8,18 @@ function readers(): Plugin {
     name: 'publication-sources',
     enforce: 'pre',
     transform(code, id) {
+      // Reuse the strip's pre-paint scroll sample. Measuring its column after
+      // mounting canvases would force Safari to lay out newly decoded slices.
+      if (id.endsWith('/visual/src/engine/strip.ts')) {
+        const progress =
+          'this.#options.onProgress(this.#anchor, (pages[this.#anchor.index] as FixturePage).chapter);';
+        if (!code.includes(progress)) throw new Error('Strip progress callback changed');
+        code = code.replace(
+          progress,
+          `const travel = Math.max(1, Math.round(boundaries.at(-1) / dpr) - Math.round(this.#viewportPx / dpr));
+           this.#options.onProgress(this.#anchor, pages[this.#anchor.index].chapter, Math.min(1, Math.max(0, top / travel)));`,
+        );
+      }
       if (/visual\/src\/engine\/(paged|strip)\.ts$/.test(id))
         return code
           .replace('`/fixtures/${page.file}`', 'page.file')

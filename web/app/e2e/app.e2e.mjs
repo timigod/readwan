@@ -333,9 +333,49 @@ async function run(browser, viewport, url, friends) {
     console.log(name, 'webtoon');
     await open(books[1]);
     await wait('.strip canvas');
-    await p.locator('.strip').evaluate((s) => (s.scrollTop = 600));
-    await p.waitForFunction(() => document.querySelector('.strip').scrollTop > 0);
-    await p.waitForTimeout(400);
+    // The next segment is decoded before scrolling. Count layout reads after
+    // mounting so a progress callback can't silently reintroduce forced layout.
+    await p.locator('.strip canvas').nth(1).waitFor();
+    const expected = await p.locator('.strip').evaluate((s) => {
+      const range = s.scrollHeight - s.clientHeight;
+      const top = Math.min(600, Math.floor(range / 2));
+      s.dataset.reads = '0';
+      for (const key of ['scrollHeight', 'clientHeight']) {
+        const read = Object.getOwnPropertyDescriptor(Element.prototype, key).get;
+        Object.defineProperty(s, key, {
+          configurable: true,
+          get() {
+            s.dataset.reads = String(+s.dataset.reads + 1);
+            return read.call(s);
+          },
+        });
+      }
+      s.scrollTop = top;
+      return top / range;
+    });
+    assert(expected > 0);
+    await p.waitForFunction(
+      (f) => Math.abs(+document.querySelector('#stage').dataset.fraction - f) < 0.001,
+      expected,
+    );
+    assert.equal(await p.locator('.strip').getAttribute('data-reads'), '0');
+    await p.locator('.strip').evaluate((s) => {
+      delete s.clientHeight;
+      delete s.scrollHeight;
+      s.scrollTop = s.scrollHeight;
+    });
+    await p.waitForFunction(() => +document.querySelector('#stage').dataset.fraction === 1);
+    // Two back-to-back programmatic scrolls can coalesce scrollend. The
+    // engine protects against accidental taps for up to SCROLL_STUCK_MS (1s).
+    await p.waitForTimeout(1100);
+    await p.waitForFunction(
+      async (title) => {
+        const { items } = await (await fetch('/api/library')).json();
+        return items.find((b) => b.title === title)?.progress?.resumeLocator.fraction === 1;
+      },
+      books[1],
+      { polling: 100 },
+    );
     await back();
     console.log(name, 'comic');
     await open(books[2]);

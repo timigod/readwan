@@ -214,15 +214,11 @@ export async function reader(
           device: hardware.deviceClass,
           startPage: 0,
           onToggleChrome: toggle,
-          onProgress(anchor) {
+          onProgress(anchor, _chapter, fraction?: number) {
             index = anchor.index;
-            if (scroll)
-              move({
-                canonical: 'p:' + index,
-                fraction:
-                  scroll.scroller.scrollTop /
-                  Math.max(1, scroll.scroller.scrollHeight - scroll.scroller.clientHeight),
-              });
+            // The constructor reports before resume is restored. The build
+            // adapter passes the sampled fraction on each subsequent frame.
+            if (scroll && fraction !== undefined) move({ canonical: 'p:' + index, fraction });
           },
         },
         new Probe(),

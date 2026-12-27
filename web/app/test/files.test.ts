@@ -4,10 +4,12 @@ import { createHash } from 'node:crypto';
 
 // Run the worker entry against controlled file handles to exercise the two
 // browser feature gaps independently of the installed browser versions.
-test('worker verifies overwrites without move, rejects corruption and falls back without handles', async () => {
+test('worker uses directory and name for moves, verifies overwrites, rejects corruption and falls back without handles', async () => {
   const files = new Map<string, Uint8Array>();
   let handles = true,
-    corrupt = false;
+    corrupt = false,
+    movable = false,
+    moves = 0;
   const dir = {
     async getDirectoryHandle() {
       return dir;
@@ -21,6 +23,15 @@ test('worker verifies overwrites without move, rejects corruption and falls back
         files.set(name, new Uint8Array());
       }
       return {
+        move: movable
+          ? async (target: unknown, key: string) => {
+              assert.equal(target, dir);
+              assert.equal(key, hash);
+              files.set(key, files.get(name)!);
+              files.delete(name);
+              moves++;
+            }
+          : undefined,
         getFile: async () => new Blob([new Uint8Array(files.get(name)!)]),
         createSyncAccessHandle: handles
           ? async () => ({
@@ -78,6 +89,13 @@ test('worker verifies overwrites without move, rejects corruption and falls back
   files.set(hash, new Uint8Array(2));
   corrupt = true;
   assert.equal(await call(blob, hash), null);
+  assert.equal(files.size, 1);
+  corrupt = false;
+  movable = true;
+  files.delete(hash);
+  assert.deepEqual(await call(blob, hash), { hash, storage: 'opfs' });
+  assert.equal(moves, 1);
+  assert.deepEqual(files.get(hash), bytes);
   assert.equal(files.size, 1);
   handles = false;
   assert.deepEqual(await call(blob, hash), { hash, storage: 'idb' });

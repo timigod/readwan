@@ -25,6 +25,11 @@
       "source": "packages/core/access-policy.ts",
       "tests": ["packages/core/test/access-policy.test.ts"],
       "runner": "node"
+    },
+    "bake-contract": {
+      "source": "packages/core/bake-contract.ts",
+      "tests": ["packages/core/test/bake-contract.test.ts"],
+      "runner": "node"
     }
   }
 }

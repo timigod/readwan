@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  buildBakedLibraryIndex,
+  buildIsolatedEpubCsp,
+  humanTitleFromPath,
+  inferFormatFromPath,
+  normalizeSafeRelativePath,
+  slugifyPublicationTitle,
+} from '../bake-contract.ts';
+
+test('normalizeSafeRelativePath blocks traversal, absolute paths, and null bytes', () => {
+  assert.equal(normalizeSafeRelativePath('manga/vol-01.cbz'), 'manga/vol-01.cbz');
+  assert.equal(normalizeSafeRelativePath('./books\\moby-dick.epub'), 'books/moby-dick.epub');
+  assert.equal(normalizeSafeRelativePath('../secret.epub'), null);
+  assert.equal(normalizeSafeRelativePath('books/../../etc/passwd'), null);
+  assert.equal(normalizeSafeRelativePath('/etc/passwd'), null);
+  assert.equal(normalizeSafeRelativePath('books/a\0b.epub'), null);
+  assert.equal(normalizeSafeRelativePath('   '), null);
+  assert.equal(normalizeSafeRelativePath('./.'), null);
+});
+
+test('inferFormatFromPath classifies EPUB, PDF, manga, webtoon, and comics cleanly', () => {
+  assert.deepEqual(inferFormatFromPath('books/moby.epub'), { format: 'epub', direction: 'ltr' });
+  assert.deepEqual(inferFormatFromPath('papers/spec.PDF'), { format: 'pdf', direction: 'ltr' });
+  assert.deepEqual(inferFormatFromPath('manga/one.cbz'), { format: 'manga', direction: 'rtl' });
+  assert.deepEqual(inferFormatFromPath('webtoons/ep01.cbz'), { format: 'webtoon', direction: 'ltr' });
+  assert.deepEqual(inferFormatFromPath('comics/issue01.cbz'), { format: 'comic', direction: 'ltr' });
+  assert.deepEqual(inferFormatFromPath('archive/book.zip'), { format: 'comic', direction: 'ltr' });
+  assert.equal(inferFormatFromPath('readme.txt'), null);
+  assert.equal(inferFormatFromPath('noext'), null);
+  assert.equal(inferFormatFromPath('../bad.epub'), null);
+});
+
+test('slugifyPublicationTitle and humanTitleFromPath sanitize cleanly', () => {
+  assert.equal(slugifyPublicationTitle('Moby_Dick (1851).epub'), 'moby-dick-1851');
+  assert.equal(slugifyPublicationTitle('---.cbz'), 'untitled');
+  assert.equal(humanTitleFromPath('books/the_wind-in-the-willows.epub'), 'the wind in the willows');
+  assert.equal(humanTitleFromPath('books/___.epub'), 'Untitled');
+  assert.equal(humanTitleFromPath('../bad.epub'), 'Untitled');
+});
+
+test('buildBakedLibraryIndex builds deterministic deduplicated index and skips invalid inputs', () => {
+  const index = buildBakedLibraryIndex(
+    [
+      { relativePath: 'manga/vol_01.cbz', byteLength: 5000, sha256: 'ABCDEF0123456789ABCDEF0123456789' },
+      { relativePath: 'comics/vol_01.cbz', byteLength: 6000, sha256: '11112222333344445555666677778888' },
+      { relativePath: 'books/moby.epub', byteLength: 3000, sha256: 'fedcba9876543210fedcba9876543210' },
+      { relativePath: '../escape.epub', byteLength: 1000, sha256: 'fedcba9876543210fedcba9876543210' },
+      { relativePath: 'books/empty.epub', byteLength: 0, sha256: 'fedcba9876543210fedcba9876543210' },
+      { relativePath: 'books/badhash.epub', byteLength: 100, sha256: 'zzz' },
+      { relativePath: 'notes/ignore.txt', byteLength: 100, sha256: 'fedcba9876543210fedcba9876543210' },
+    ],
+    '2026-12-27T00:00:00Z',
+  );
+
+  assert.equal(index.schemaVersion, 1);
+  assert.equal(index.publications.length, 3);
+  assert.equal(index.publications[0]?.slug, 'moby');
+  assert.equal(index.publications[1]?.slug, 'vol-01');
+  assert.equal(index.publications[1]?.format, 'comic');
+  assert.equal(index.publications[2]?.slug, 'vol-01-abcdef');
+  assert.equal(index.publications[2]?.format, 'manga');
+  assert.equal(index.publications[2]?.manifestPath, 'books/vol-01-abcdef-abcdef012345/manifest.json');
+});
+
+test('buildIsolatedEpubCsp forbids scripts, network fetches, forms, and plugins', () => {
+  const csp = buildIsolatedEpubCsp({ rendererOrigin: 'https://render.readwan.test/' });
+  assert.ok(csp.includes("default-src 'none'"));
+  assert.ok(csp.includes("script-src 'none'"));
+  assert.ok(csp.includes("connect-src 'none'"));
+  assert.ok(csp.includes("form-action 'none'"));
+  assert.ok(csp.includes("object-src 'none'"));
+  assert.ok(csp.includes("style-src 'self' 'unsafe-inline' https://render.readwan.test blob:"));
+
+  const strict = buildIsolatedEpubCsp({
+    rendererOrigin: 'https://render.readwan.test',
+    allowInlineStyles: false,
+  });
+  assert.ok(!strict.includes("'unsafe-inline'"));
+});

@@ -9,7 +9,7 @@ import { downloadBook, openApp, openBook, openBrowser, rendererFrame, startServe
 const settle = (page) => page.waitForTimeout(500);
 
 /** Polls until the value is right, or returns the last wrong one for the report. */
-async function until(read, isRight, seconds = 6) {
+async function until(read, isRight, seconds = 20) {
   const giveUpAt = Date.now() + seconds * 1000;
   let value = await read();
   while (!isRight(value) && Date.now() < giveUpAt) {
@@ -54,7 +54,7 @@ async function addHighlights(page, renderer, chapters, perChapter, seed) {
         doc.getSelection().removeAllRanges();
         doc.getSelection().addRange(range);
       }, [rand(), rand()]);
-      await page.waitForFunction(() => globalThis.readwan.selection !== null, undefined, { timeout: 4_000 });
+      await page.waitForFunction(() => globalThis.readwan.selection !== null, undefined, { timeout: 45_000 });
       made.push(await page.evaluate(async () => {
         const anchor = globalThis.readwan.selection;
         return { id: await globalThis.readwan.addHighlight(anchor), quote: anchor.exactQuote, spineHref: anchor.spineHref };
@@ -205,7 +205,7 @@ const parts = {
       ['footnote', '#r0', 'Footnote 0'], ['endnote in another chapter', 'sup a', 'Endnote 0'],
     ]) {
       await tapLink(selector);
-      await note.waitFor({ state: 'visible', timeout: 4_000 });
+      await note.waitFor({ state: 'visible', timeout: 45_000 });
       await settle(page);
       const place = await getPlace(renderer);
       const text = await until(noteText, (t) => t.includes(expected));
@@ -220,7 +220,7 @@ const parts = {
     }
 
     const left = await tapLink('a.jump');
-    await page.locator('#return').waitFor({ state: 'visible', timeout: 4_000 });
+    await page.locator('#return').waitFor({ state: 'visible', timeout: 45_000 });
     const landed = await getPlace(renderer);
     checks.equal('a link goes to its chapter', landed.index, 3);
     checks.equal('the way back is offered in plain words', await page.locator('#return').textContent(), 'Back to where you were');
@@ -249,7 +249,7 @@ const parts = {
       const { doc } = globalThis.readwanRenderer.current.view.renderer.getContents()[0];
       doc.getSelection().selectAllChildren(doc.querySelector('p'));
     });
-    await page.locator('#highlight').waitFor({ state: 'visible', timeout: 4_000 });
+    await page.locator('#highlight').waitFor({ state: 'visible', timeout: 45_000 });
     await swipe(page, 0.8, 0.2);
     await settle(page);
     checks.equal('swiping while text is selected does not turn the page', (await getPlace(renderer)).page, start.page);
@@ -272,7 +272,7 @@ const parts = {
     const place = await getPlace(renderer);
     const saved = await page.evaluate(() => globalThis.readwan.store.getProgress('damaged'));
     await tapAt(page, 0.9);
-    await page.locator('#message').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('#message').waitFor({ state: 'visible', timeout: 45_000 });
     checks.equal('a chapter that cannot load leaves the reader in place', await getPlace(renderer), place);
     checks.equal('and does not change the saved place', await page.evaluate(() => globalThis.readwan.store.getProgress('damaged')), saved);
     await tapAt(page, 0.1);

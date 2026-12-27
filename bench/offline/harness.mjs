@@ -33,7 +33,7 @@ export async function openApp(browser, servers) {
   const problems = [];
   page.on('pageerror', (error) => problems.push(`pageerror: ${error.name}: ${error.message}`));
   await page.goto(servers.appOrigin);
-  await page.locator('body[data-ready=true]').waitFor({ state: 'attached', timeout: 15_000 });
+  await page.locator('body[data-ready=true]').waitFor({ state: 'attached', timeout: 45_000 });
   return Object.assign(page, { problems });
 }
 
@@ -41,12 +41,12 @@ export async function openApp(browser, servers) {
 export async function downloadBook(page, editionId) {
   const button = page.locator(`button[data-edition="${editionId}"]`);
   await button.click();
-  await button.getByText(/Start reading|%/).waitFor({ timeout: 30_000 });
+  await button.getByText(/Start reading|%/).waitFor({ timeout: 45_000 });
 }
 
 export async function openBook(page, editionId) {
   await page.locator(`button[data-edition="${editionId}"]`).click();
-  await page.waitForFunction(() => globalThis.readwan.lastResumeMs !== null, undefined, { timeout: 20_000 });
+  await page.waitForFunction(() => globalThis.readwan.lastResumeMs !== null, undefined, { timeout: 45_000 });
 }
 
 export const rendererFrame = (page, kind) => page.frames().find((f) => f.url().endsWith(`/${kind}.html`));

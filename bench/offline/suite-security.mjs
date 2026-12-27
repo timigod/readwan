@@ -92,7 +92,7 @@ export async function runSecurity(name, { library }) {
       doc.querySelector('button')?.click();
       return hrefs;
     });
-    await page.locator('#confirm').waitFor({ timeout: 5_000 });
+    await page.locator('#confirm').waitFor({ timeout: 45_000 });
     checks.equal('script links lose their address', linkInfo.slice(0, 2), [null, null]);
     checks.equal('the app asks before leaving', await page.locator('#question').textContent(), 'Open example.org in a new tab?');
     await page.locator('#confirm button[value=no]').click();

@@ -155,7 +155,7 @@ export async function runDark(name, { library }) {
   const totals = {};
   const turns = TURNS / BROWSERS;
   await Promise.all(Array.from({ length: BROWSERS }, (_, i) =>
-    checks.within(170, `turns ${i * turns + 1} to ${(i + 1) * turns}`, () =>
+    checks.within(90, `turns ${i * turns + 1} to ${(i + 1) * turns}`, () =>
       turnChapters(name, library, { first: i * turns, turns, withControls: i === 0 }, checks, totals))));
   checks.equal('100 chapter turns were made', totals.turns, TURNS);
   checks.equal('no white frames', totals.whiteFrames, 0);

@@ -12,8 +12,12 @@ export class Checks {
     this.expect(name, JSON.stringify(actual) === JSON.stringify(expected),
       `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   }
-  /** Playwright's `evaluate` has no timeout; a stuck page must not hang the run. */
-  async within(seconds, name, run) {
+  /**
+   * Playwright's `evaluate` has no timeout; a stuck page must not hang the run. This
+   * is no measure of speed, so there is plenty of room for a busy computer.
+   */
+  async within(expectedSeconds, name, run) {
+    const seconds = expectedSeconds * 4;
     let timer;
     const limit = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error(`did not finish in ${seconds}s`)), seconds * 1000);

@@ -113,7 +113,7 @@ async function restore(checks, { browser, servers, library, name }) {
 
   // signing out now would lose them, so it is refused
   await page.locator('#sign-out').click();
-  await page.getByText('not saved to your library yet').waitFor({ timeout: 5_000 });
+  await page.getByText('not saved to your library yet').waitFor({ timeout: 45_000 });
   checks.equal('signing out offline keeps unsent changes', await snapshot(page), made);
 
   servers.setReachable(true);

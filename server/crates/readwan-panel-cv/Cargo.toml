@@ -1,0 +1,8 @@
+[package]
+name = "readwan-panel-cv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+readwan-core = { path = "../readwan-core" }

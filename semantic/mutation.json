@@ -30,6 +30,21 @@
       "source": "packages/core/bake-contract.ts",
       "tests": ["packages/core/test/bake-contract.test.ts"],
       "runner": "node"
+    },
+    "fixture-manifest": {
+      "source": "bench/fixtures/lib/manifest.ts",
+      "tests": ["bench/fixtures/manifest.test.ts"],
+      "runner": "node"
+    },
+    "competitor-metrics": {
+      "source": "bench/competitors/lib/metrics.ts",
+      "tests": ["bench/competitors/metrics.test.ts"],
+      "runner": "node"
+    },
+    "competitor-report": {
+      "source": "bench/competitors/lib/report.ts",
+      "tests": ["bench/competitors/report.test.ts"],
+      "runner": "node"
     }
   }
 }

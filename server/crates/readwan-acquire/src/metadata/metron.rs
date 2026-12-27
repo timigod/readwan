@@ -10,7 +10,7 @@ use url::Url;
 
 use super::{
     Connection, Credit, EditionRecord, Limit, MAX_PAGES, MetadataError, MetadataProvider, Result,
-    SearchQuery, Secret, WorkDetails, WorkRecord,
+    SearchQuery, Secret, WorkDetails, WorkRecord, comic_publisher,
     http::{Api, bearer},
     numeric_id, text, web_url,
 };
@@ -42,6 +42,7 @@ struct Named {
 struct Row {
     id: u64,
     series: Option<String>,
+    series_type: Option<Named>,
     year_began: Option<i64>,
     volume: Option<i64>,
     issue_count: Option<u32>,
@@ -84,18 +85,24 @@ struct Issue {
 }
 
 /// What the numbers of a series count. A series of trade paperbacks counts books.
-fn unit_of(series_type: &str) -> (EditionKind, UnitKind) {
-    match series_type {
-        "Trade Paperback" => (EditionKind::Tpb, UnitKind::Volume),
-        "Omnibus" => (EditionKind::Omnibus, UnitKind::Volume),
-        "Hardcover" | "Graphic Novel" => (EditionKind::Hardcover, UnitKind::Volume),
-        _ => (EditionKind::Issue, UnitKind::Issue),
+fn unit_of(series_type: Option<Named>) -> (EditionKind, Option<UnitKind>) {
+    match series_type.and_then(|kind| text(kind.name)).as_deref() {
+        Some("Trade Paperback" | "TPB") => (EditionKind::Tpb, Some(UnitKind::Volume)),
+        Some("Omnibus") => (EditionKind::Omnibus, Some(UnitKind::Volume)),
+        Some("Hardcover" | "Graphic Novel" | "HC") => {
+            (EditionKind::Hardcover, Some(UnitKind::Volume))
+        }
+        Some("Single Issue" | "Ongoing Series" | "Limited Series" | "One-Shot") => {
+            (EditionKind::Issue, Some(UnitKind::Issue))
+        }
+        _ => (EditionKind::Issue, None),
     }
 }
 
 impl Row {
     fn record(self) -> Option<WorkRecord> {
         let name = text(self.series)?;
+        let (kind, unit_kind) = unit_of(self.series_type);
         let title = self
             .year_began
             .and_then(|year| name.strip_suffix(&format!(" ({year})")))
@@ -110,8 +117,12 @@ impl Row {
             status: WorkStatus::Unknown,
             first_year: self.year_began,
             series_volume: self.volume,
+            unit_kind,
             latest_unit: self.issue_count.map(f64::from),
-            publisher: self.publisher.and_then(|publisher| text(publisher.name)),
+            publisher: comic_publisher(
+                self.publisher.and_then(|publisher| text(publisher.name)),
+                kind,
+            ),
             cover_url: None,
             description: None,
             attribution_url: format!("{SITE}/series/{}/", self.id),
@@ -164,13 +175,8 @@ impl Metron {
             .0
             .json("series", self.0.get(&["series", &id, ""])?)
             .await?;
-        let (kind, unit) = unit_of(
-            series
-                .series_type
-                .as_ref()
-                .and_then(|kind| kind.name.as_deref())
-                .unwrap_or_default(),
-        );
+        let (kind, unit_kind) = unit_of(series.series_type);
+        let unit = unit_kind.unwrap_or(UnitKind::Issue);
         let publisher = series.publisher.and_then(|publisher| text(publisher.name));
 
         let mut issues: Vec<Issue> = Vec::new();
@@ -223,9 +229,10 @@ impl Metron {
             },
             first_year: series.year_began,
             series_volume: series.volume,
+            unit_kind,
             // The count is the better guess for a series longer than the pages that were read.
             latest_unit: highest.into_iter().chain(counted).reduce(f64::max),
-            publisher,
+            publisher: comic_publisher(publisher, kind),
             cover_url,
             description: text(series.desc),
             attribution_url: web_url(series.resource_url)

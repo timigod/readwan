@@ -630,24 +630,104 @@ async fn cancelling_during_transfer_prevents_import_and_releases_the_slot() {
     }
 }
 
+fn batman_trade() -> Value {
+    json!({
+        "api_url":"https://www.comics.org/api/series/226633/?format=json",
+        "name":"Absolute Batman", "year_began":2025, "language":"en",
+        "publisher":"https://www.comics.org/api/publisher/54/?format=json",
+        "publishing_format":"collected edition", "binding":"trade paperback",
+        "issue_descriptors":["1 - The Zoo", "2 - Abomination", "3 - Devil's Workshop"],
+        "active_issues":["/api/issue/81/", "/api/issue/82/", "/api/issue/83/"]
+    })
+}
+
+async fn all_catalogues(mirror: Router) -> Instance {
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("acquire.toml");
+    let config = format!("gcd_url = '{base}/api'\nopen_library_url = '{base}'\nmangaupdates_url = '{base}'");
+    fs::write(&path, config).unwrap();
+    Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await
+}
+
+#[tokio::test]
+async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first() {
+    // No catalogue answers until all four searches are in flight. A serial search
+    // cannot produce these four families, regardless of machine speed.
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let mirror = Router::new()
+        .route("/search.json", get(|Query(params): Query<HashMap<String, String>>| async move {
+            assert_eq!(params["q"], "Absolute Batman volumes");
+            Json(json!({"docs":[{"key":"/works/OL1W","title":"Absolute Batman"}]}))
+        }))
+        .route("/series/search", post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["search"], "Absolute Batman");
+            Json(json!({"results":[
+                {"record":{"series_id":7,"title":"Absolute Batman Manga","type":"Manga"}},
+                {"record":{"series_id":8,"title":"Absolute Batman Webtoon","type":"Manhwa"}}
+            ]}))
+        }))
+        .route("/api/series/name/Absolute%20Batman/", get(|headers: HeaderMap| async move {
+            assert!(!headers.contains_key("authorization"));
+            // Put a newer issue run first so the catalogue's default ranking would lose the trade.
+            Json(json!({"results":[
+                {"id":216143, "name":"Absolute Batman", "year_began":2026, "language":"en",
+                 "publishing_format":"ongoing series", "publisher":"/api/publisher/54/",
+                 "issue_descriptors":["1","25"]},
+                batman_trade()
+            ]}))
+        }))
+        .layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let barrier = barrier.clone();
+            async move {
+                barrier.wait().await;
+                next.run(request).await
+            }
+        }));
+    let app = all_catalogues(mirror).await;
+    let found = app.json("/api/discover?q=Absolute+Batman+volumes", &[]).await;
+    safe(&found);
+    let works = found["works"].as_array().unwrap();
+    let first = &works[0];
+    assert_eq!(first["provider"], "gcd");
+    assert_eq!(first["title"], "Absolute Batman");
+    assert_eq!(first["publisher"], "DC Comics · Trade Paperback");
+    assert_eq!(first["unitKind"], "volume");
+    assert_eq!(first["latestUnit"], 3.);
+    let families: Vec<_> = works.iter().map(|r| r["formatFamily"].as_str().unwrap()).collect();
+    assert_eq!(families, ["comic", "manga", "book", "comic", "webtoon"]);
+    // The same clean query hits the cache. Reorder the answer for this reader.
+    let issues = tokio::time::timeout(
+        Duration::from_secs(3),
+        app.json("/api/discover?q=Absolute+Batman+issue+1&format=comic", &[]),
+    ).await.unwrap();
+    assert_eq!(issues["works"][0]["externalId"], "216143");
+    assert_eq!(issues["works"][0]["unitKind"], "issue");
+    assert_eq!(issues["works"][0]["publisher"], "DC Comics");
+    assert_eq!(issues["works"][1]["unitKind"], "volume");
+}
+
+#[tokio::test]
+async fn all_keeps_results_when_a_catalogue_stalls_and_another_fails() {
+    let mirror = Router::new()
+        .route("/search.json", get(std::future::pending::<StatusCode>))
+        .route("/series/search", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/api/series/name/Absolute%20Batman/", get(|| async { Json(json!([batman_trade()])) }));
+    let app = all_catalogues(mirror).await;
+    let found = tokio::time::timeout(Duration::from_secs(10),
+        app.json("/api/discover?q=Absolute+Batman+TPB&format=", &[])).await.unwrap();
+    assert_eq!(found["works"].as_array().unwrap().len(), 1);
+    assert_eq!(found["works"][0]["unitKind"], "volume");
+}
+
 #[tokio::test]
 async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
-    fn trade() -> Value {
-        json!({
-            "api_url":"https://www.comics.org/api/series/226633/?format=json",
-            "name":"Absolute Batman", "year_began":2025, "language":"en",
-            "publisher":"https://www.comics.org/api/publisher/54/?format=json",
-            "publishing_format":"collected edition", "binding":"trade paperback",
-            "issue_descriptors":["1 - The Zoo", "2 - Abomination", "3 - Devil's Workshop"],
-            "active_issues":["/api/issue/81/", "/api/issue/82/", "/api/issue/83/"]
-        })
-    }
     let mirror = Router::new()
         .route("/api/series/name/{name}/", get(|headers: HeaderMap| async move {
             assert!(!headers.contains_key("authorization"));
-            Json(json!({"results":[trade()]}))
+            Json(json!({"results":[batman_trade()]}))
         }))
-        .route("/api/series/226633/", get(|| async { Json(trade()) }))
+        .route("/api/series/226633/", get(|| async { Json(batman_trade()) }))
         .route("/api/issue/81/", get(|| async { StatusCode::TOO_MANY_REQUESTS }));
     let base = listen(mirror).await;
     let dir = tempfile::tempdir().unwrap();
@@ -665,6 +745,7 @@ async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
     safe(&details);
     assert_eq!(details["credits"][0]["name"], "Grand Comics Database");
     assert_eq!(details["latestUnit"], 3.);
+    assert_eq!(details["unitKind"], "volume");
     let editions = details["editions"].as_array().unwrap();
     assert_eq!(editions.len(), 3);
     for (i, edition) in editions.iter().enumerate() {

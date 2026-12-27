@@ -25,7 +25,7 @@ pub use router::{MetadataRouter, Search};
 use crate::{
     clock::{BoxFuture, Clock},
     rules::containment::Span,
-    types::{EditionKind, FormatFamily, Provider, WorkStatus},
+    types::{EditionKind, FormatFamily, Provider, UnitKind, WorkStatus},
 };
 
 pub type Result<T> = std::result::Result<T, MetadataError>;
@@ -106,6 +106,9 @@ pub struct WorkRecord {
     pub status: WorkStatus,
     pub first_year: Option<i64>,
     pub series_volume: Option<i64>,
+    /// What the series numbers count, when the catalogue says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_kind: Option<UnitKind>,
     /// The highest number that is out.
     pub latest_unit: Option<f64>,
     pub publisher: Option<String>,
@@ -121,6 +124,20 @@ pub struct WorkRecord {
 pub struct Credit {
     pub name: String,
     pub url: String,
+}
+
+/// Distinguish collections from issue runs without changing the title used for matching.
+fn comic_publisher(publisher: Option<String>, kind: EditionKind) -> Option<String> {
+    let label = match kind {
+        EditionKind::Tpb => "Trade Paperback",
+        EditionKind::Hardcover => "Hardcover",
+        EditionKind::Omnibus => "Omnibus",
+        _ => return publisher,
+    };
+    Some(match publisher {
+        Some(name) => format!("{name} · {label}"),
+        None => label.into(),
+    })
 }
 
 /// A release of a work as a provider describes it.

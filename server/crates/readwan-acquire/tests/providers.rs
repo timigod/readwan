@@ -420,7 +420,9 @@ async fn metron_finds_comics_run_by_run() {
     );
     assert_eq!(seen.header("authorization"), Some("Bearer s3cret-t0ken"));
 
+    assert_eq!(works[0].unit_kind, Some(UnitKind::Issue));
     let batman = provider.fetch("8143").await.unwrap();
+    assert_eq!(batman.work.unit_kind, Some(UnitKind::Issue));
     assert_eq!(
         (batman.work.latest_unit, batman.work.status),
         (Some(163.0), WorkStatus::Completed)
@@ -450,11 +452,42 @@ async fn metron_finds_comics_run_by_run() {
     is_credited(&batman, "https://metron.cloud/");
 
     let books = provider.fetch("9").await.unwrap();
+    assert_eq!(books.work.unit_kind, Some(UnitKind::Volume));
+    assert_eq!(books.work.publisher.as_deref(), Some("Trade Paperback"));
     assert_eq!(
         (books.editions[0].kind, books.editions[0].span.kind()),
         (EditionKind::Tpb, UnitKind::Volume)
     );
     assert_eq!(books.work.attribution_url, "https://metron.cloud/series/9/");
+}
+
+#[tokio::test]
+async fn metron_search_labels_collections_and_keeps_unknown_units_optional() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| {
+        Reply::ok(json!({"results":[
+            {"id":1,"series":"Saga","series_type":{"name":"Trade Paperback"},"publisher":{"name":"Image Comics"}},
+            {"id":2,"series":"Saga","series_type":{"name":"Hardcover"}},
+            {"id":3,"series":"Saga","series_type":{"name":"Omnibus"}},
+            {"id":4,"series":"Saga"}
+        ]}))
+    }).await;
+    let hits = make(Provider::Metron, &server)
+        .search(&query(FormatFamily::Comic, "Saga"))
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 4);
+    for (work, label) in hits
+        .iter()
+        .zip(["Image Comics · Trade Paperback", "Hardcover", "Omnibus"])
+    {
+        assert_eq!(work.unit_kind, Some(UnitKind::Volume));
+        assert_eq!(work.publisher.as_deref(), Some(label));
+    }
+    assert_eq!(hits[3].unit_kind, None);
+    let old = serde_json::to_value(&hits[3]).unwrap();
+    assert!(old.get("unit_kind").is_none());
+    assert_eq!(serde_json::from_value::<WorkRecord>(old).unwrap(), hits[3]);
 }
 
 #[tokio::test]
@@ -1264,6 +1297,9 @@ async fn gcd_ranks_runs_and_deduplicates_only_overlapping_bindings_in_one_reques
     assert_eq!(hits[0].title, "Absolute Batman");
     assert_eq!(hits[1].publisher.as_deref(), Some("DC Comics · Hardcover"));
     assert_eq!(hits[2].publisher.as_deref(), Some("DC Comics"));
+    assert_eq!(hits[0].unit_kind, Some(UnitKind::Volume));
+    assert_eq!(hits[1].unit_kind, Some(UnitKind::Volume));
+    assert_eq!(hits[2].unit_kind, Some(UnitKind::Issue));
     assert_eq!(hits[2].latest_unit, Some(25.));
     assert_eq!(hits[2].status, WorkStatus::Ongoing);
     let seen = server.seen();
@@ -1393,6 +1429,7 @@ async fn gcd_uses_primary_descriptors_and_keeps_every_number_on_a_cover_throttle
     let details = client.fetch("216143").await.unwrap();
     assert_eq!(details.work.latest_unit, Some(25.));
     assert_eq!(details.work.cover_url, None);
+    assert_eq!(details.work.unit_kind, Some(UnitKind::Issue));
     assert_eq!(details.work.publisher.as_deref(), Some("DC Comics"));
     assert_eq!(details.editions.len(), 25);
     for (i, e) in details.editions.iter().enumerate() {

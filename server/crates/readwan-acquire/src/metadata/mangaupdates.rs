@@ -156,6 +156,7 @@ impl Series {
             status,
             first_year: self.year.as_deref().and_then(year_in),
             series_volume: None,
+            unit_kind: Some(family.default_unit()),
             latest_unit: if family == FormatFamily::Manga {
                 volumes
             } else {

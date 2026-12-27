@@ -8,7 +8,8 @@ use url::Url;
 
 use super::{
     Connection, Credit, EditionRecord, Limit, MetadataError, MetadataProvider, Result, SearchQuery,
-    Secret, WorkDetails, WorkRecord, http::Api, numeric_id, plain_text, text, web_url,
+    Secret, WorkDetails, WorkRecord, comic_publisher, http::Api, numeric_id, plain_text, text,
+    web_url,
 };
 use crate::{
     clock::{BoxFuture, Clock},
@@ -201,6 +202,7 @@ impl Series {
             status,
             first_year: self.year_began,
             series_volume: None,
+            unit_kind: Some(unit),
             latest_unit: entries.last().map(|e| e.span.end()),
             publisher: publisher_id.and_then(publisher_name).map(str::to_owned),
             cover_url: None,
@@ -250,16 +252,7 @@ impl Run {
     }
 
     fn label(&mut self) {
-        let label = match self.kind {
-            EditionKind::Tpb => "Trade Paperback",
-            EditionKind::Hardcover => "Hardcover",
-            EditionKind::Omnibus => "Omnibus",
-            _ => return,
-        };
-        self.work.publisher = Some(match &self.work.publisher {
-            Some(name) => format!("{name} · {label}"),
-            None => label.into(),
-        });
+        self.work.publisher = comic_publisher(self.work.publisher.take(), self.kind);
     }
 
     fn details(mut self, issue: Option<Issue>) -> WorkDetails {

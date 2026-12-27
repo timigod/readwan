@@ -1,14 +1,17 @@
+use std::time::Duration;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use futures_util::future::join_all;
 use readwan_acquire::{
     db::{NewEdition, Work},
     metadata::{SearchQuery, WorkDetails, WorkRecord},
     rules::{
         containment::{Span, satisfied},
         release::{Names, read_as},
-        title::{Identity, same_work},
+        title::{Identity, key, same_work},
     },
     types::{EditionKind, FormatFamily, Provider, UnitKind},
 };
@@ -27,6 +30,80 @@ use crate::{
 pub(super) struct Search {
     q: String,
     format: Option<String>,
+}
+
+// Keep qualifiers out of the catalogue query and out of the cache key. Different
+// requests for the same series can then rank one cached answer differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SeriesQuery<'a> {
+    title: &'a str,
+    unit: Option<UnitKind>,
+    family: Option<FormatFamily>,
+}
+
+fn last_word(text: &str) -> (&str, &str) {
+    let (prefix, word) = text.rsplit_once(char::is_whitespace).unwrap_or(("", text));
+    (prefix.trim_end(), word)
+}
+
+impl<'a> SeriesQuery<'a> {
+    fn parse(text: &'a str) -> Self {
+        let original = Self { title: text, unit: None, family: None };
+        let mut query = original;
+        loop {
+            let (mut prefix, last) = last_word(query.title);
+            let mut word = last.trim_end_matches('.').to_ascii_lowercase();
+            if word.trim_start_matches('#').parse::<u32>().is_ok() {
+                let (rest, before) = last_word(prefix);
+                word = before.trim_end_matches('.').to_ascii_lowercase();
+                if !matches!(word.as_str(), "vol" | "volume" | "issue") {
+                    break;
+                }
+                prefix = rest;
+            }
+            match word.as_str() {
+                "paperback" => {
+                    let (rest, before) = last_word(prefix);
+                    if !before.eq_ignore_ascii_case("trade") {
+                        break;
+                    }
+                    prefix = rest;
+                    query.unit.get_or_insert(UnitKind::Volume);
+                }
+                "volumes" | "volume" | "vol" | "tpb" | "hardcover" | "hc" | "omnibus" => {
+                    query.unit.get_or_insert(UnitKind::Volume);
+                }
+                "issues" | "issue" => {
+                    query.unit.get_or_insert(UnitKind::Issue);
+                }
+                "comics" | "comic" => {
+                    query.family.get_or_insert(FormatFamily::Comic);
+                }
+                "manga" => {
+                    query.family.get_or_insert(FormatFamily::Manga);
+                }
+                "webtoon" => {
+                    query.family.get_or_insert(FormatFamily::Webtoon);
+                }
+                _ => break,
+            }
+            if prefix.is_empty() {
+                return original;
+            }
+            query.title = prefix;
+        }
+        query
+    }
+
+    fn rank(&self, records: &mut [WorkRecord]) {
+        let title = key(self.title);
+        // Stable ties retain catalogue order, independent of which search finished first.
+        records.sort_by_cached_key(|record| (
+            self.family.is_some_and(|family| family != record.family),
+            self.unit.is_some_and(|unit| Some(unit) != record.unit_kind),
+            key(&record.title) != title,
+        ));
+    }
 }
 
 // A public catalogue link must not carry the credentials used to fetch the record.
@@ -53,7 +130,7 @@ fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> 
         "provider": record.provider, "externalId": record.external_id, "workId": id,
         "formatFamily": record.family, "title": record.title, "creators": record.creators,
         "firstYear": record.first_year, "coverUrl": record.cover_url.as_deref().and_then(public_link), "status": record.status,
-        "latestUnit": record.latest_unit, "publisher": record.publisher,
+        "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "publisher": record.publisher,
         "alreadyOwned": owned, "onTheWay": active,
         "attributionUrl": public_link(&record.attribution_url), "credits": credits,
     })
@@ -218,35 +295,53 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             vec![*FormatFamily::ALL.iter().find(|f| f.as_str() == format).ok_or(ApiError::bad("Unknown format."))?]
         }
     };
-    let mut works = Vec::new();
+    let series = SeriesQuery::parse(text);
+    let all = families.len() > 1;
+    let searches = families.into_iter().map(|family| async move {
+        let title = if family == FormatFamily::Book { text } else { series.title };
+        let query = SearchQuery { family, text: title.to_owned(), year: None, limit: 25 };
+        let lookup = service.metadata.search(&query);
+        // A stalled catalogue should not hold up the other answers for its full retry cycle.
+        let result = if all {
+            tokio::time::timeout(Duration::from_secs(5), lookup).await.map_err(|_| {
+                ApiError::Refused(axum::http::StatusCode::GATEWAY_TIMEOUT, "The catalogue took too long to respond.")
+            })?
+        } else {
+            lookup.await
+        };
+        result.map_err(ApiError::from)
+    });
+    let mut records = Vec::new();
     let mut failed = None;
     let mut answered = false;
-    let shelf = local(&app).await?;
-    for family in families {
-        let query = SearchQuery { family, text: text.to_owned(), year: None, limit: 25 };
-        let result = match service.metadata.search(&query).await {
-            Ok(found) => found,
-            Err(error) => {
-                failed = Some(error);
-                continue;
+    for result in join_all(searches).await {
+        match result {
+            Ok(found) => {
+                answered = true;
+                records.extend(found.works);
             }
-        };
-        answered = true;
-        for record in result.works {
-            let id = service.store.cached_ref(record.provider, &record.external_id).await?.and_then(|r| r.work_id);
-            let (owned, active) = if let Some(id) = &id {
-                (!service.store.held(id).await?.is_empty(), !service.store.on_the_way(id).await?.is_empty())
-            } else {
-                (false, false)
-            };
-            let identity = Identity { title: &record.title, creators: &record.creators, first_year: record.first_year };
-            let owned = owned
-                || !record.creators.is_empty() && shelf.iter().any(|b| b.matches(record.family, identity).is_some());
-            works.push(summary(&record, id.as_deref(), owned, active));
+            Err(error) => failed = Some(error),
         }
     }
     if !answered && let Some(error) = failed {
-        return Err(error.into());
+        return Err(error);
+    }
+    if all || series.unit.is_some() {
+        series.rank(&mut records);
+    }
+    let shelf = local(&app).await?;
+    let mut works = Vec::with_capacity(records.len());
+    for record in records {
+        let id = service.store.cached_ref(record.provider, &record.external_id).await?.and_then(|r| r.work_id);
+        let (owned, active) = if let Some(id) = &id {
+            (!service.store.held(id).await?.is_empty(), !service.store.on_the_way(id).await?.is_empty())
+        } else {
+            (false, false)
+        };
+        let identity = Identity { title: &record.title, creators: &record.creators, first_year: record.first_year };
+        let owned = owned
+            || !record.creators.is_empty() && shelf.iter().any(|b| b.matches(record.family, identity).is_some());
+        works.push(summary(&record, id.as_deref(), owned, active));
     }
     Ok(Json(json!({ "works": works })))
 }
@@ -268,7 +363,7 @@ pub(super) async fn details(
     result["seriesVolume"] = json!(record.series_volume);
     let mut editions = Vec::new();
     let mut numbered = std::collections::HashSet::new();
-    let unit = work.format_family.default_unit();
+    let unit = record.unit_kind.unwrap_or_else(|| work.format_family.default_unit());
     for edition in service.store.editions(&work.id).await? {
         let span = edition.holds.span;
         if span.kind() == unit && span.start() == span.end() && span.start().fract() == 0. {
@@ -311,4 +406,80 @@ pub(super) async fn details(
         .map(|f| follows::view(f, &work))
         .unwrap_or(Value::Null);
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn series_qualifiers_preserve_the_title_and_requested_unit() {
+        use FormatFamily::{Comic, Manga, Webtoon};
+        use UnitKind::{Issue, Volume};
+        let title = "Ultimate Spider-Man";
+        for (suffix, unit, family) in [
+            ("volumes", Some(Volume), None),
+            ("volume", Some(Volume), None),
+            ("vol 1", Some(Volume), None),
+            ("Vol. 02", Some(Volume), None),
+            ("Volume 4", Some(Volume), None),
+            ("TPB", Some(Volume), None),
+            ("Trade   Paperback", Some(Volume), None),
+            ("hardcover", Some(Volume), None),
+            ("HC", Some(Volume), None),
+            ("omnibus", Some(Volume), None),
+            ("issues", Some(Issue), None),
+            ("issue 25", Some(Issue), None),
+            ("issue #1", Some(Issue), None),
+            ("comic", None, Some(Comic)),
+            ("comics", None, Some(Comic)),
+            ("Manga", None, Some(Manga)),
+            ("webtoon", None, Some(Webtoon)),
+            ("COMICS vol 1", Some(Volume), Some(Comic)),
+            ("TPB comic", Some(Volume), Some(Comic)),
+        ] {
+            let raw = format!("{title}  {suffix}");
+            assert_eq!(SeriesQuery::parse(&raw), SeriesQuery { title, unit, family }, "{raw}");
+        }
+    }
+
+    #[test]
+    fn keep_titles_when_a_qualifier_is_internal_or_would_leave_nothing() {
+        for title in [
+            "Volume", "Vol 1", "trade paperback", "comic volumes", "issue #1", "Manga",
+            "Ultimate Comics Spider-Man", "Manga Classics", "Issue Zero", "Paperbacks",
+            "The Paperback", "Blade Runner 2049", "Batman 1", "Batman Comics 2", "バットマン",
+        ] {
+            assert_eq!(SeriesQuery::parse(title), SeriesQuery { title, unit: None, family: None });
+        }
+    }
+
+    #[test]
+    fn ranking_prefers_requested_series_and_keeps_the_order_of_ties() {
+        let record = |id: &str, title: &str, family: FormatFamily, unit_kind: Option<UnitKind>| WorkRecord {
+            provider: Provider::Gcd, external_id: id.into(), family, unit_kind, title: title.into(),
+            creators: vec![], aliases: vec![], status: readwan_acquire::types::WorkStatus::Unknown,
+            first_year: None, series_volume: None, latest_unit: None, publisher: None, cover_url: None,
+            description: None, attribution_url: String::new(), credits: vec![],
+        };
+        use FormatFamily::{Book, Comic, Manga};
+        use UnitKind::{Issue, Volume};
+        let works = [
+            record("book", "Absolute Batman", Book, None),
+            record("other", "Absolute Batman Annual", Manga, Some(Volume)),
+            record("run", "Absolute Batman", Comic, Some(Issue)),
+            record("trade", "Absolute Batman", Comic, Some(Volume)),
+            record("hardcover", "Absolute Batman", Comic, Some(Volume)),
+        ];
+        let ranked = |q| {
+            let mut result = works.clone();
+            SeriesQuery::parse(q).rank(&mut result);
+            result.map(|r| r.external_id)
+        };
+        assert_eq!(ranked("Absolute Batman volumes"), ["trade", "hardcover", "other", "book", "run"]);
+        assert_eq!(ranked("Absolute Batman issue 1"), ["run", "book", "trade", "hardcover", "other"]);
+        assert_eq!(ranked("Absolute Batman comics"), ["run", "trade", "hardcover", "book", "other"]);
+        assert_eq!(ranked("Absolute Batman manga"), ["other", "book", "run", "trade", "hardcover"]);
+        assert_eq!(ranked("Absolute Batman"), ["book", "run", "trade", "hardcover", "other"]);
+    }
 }

@@ -160,6 +160,7 @@ impl Document {
             status: WorkStatus::Completed,
             first_year: self.release_year,
             series_volume: None,
+            unit_kind: None,
             latest_unit: None,
             publisher: None,
             cover_url: web_url(self.image.and_then(|image| image.url)),

@@ -7,7 +7,7 @@ import frankenstein from '../art/cover-frankenstein.webp';
 import nemo from '../art/cover-little-nemo.webp';
 import potion from '../art/cover-potion-of-flight.webp';
 import qr from '../art/qr.svg';
-import { Icon, Press } from './parts';
+import { Icon, Press, type IconName } from './parts';
 import { Scene } from './Scene';
 
 /* Friends & Family: one link, one passkey, and a friend is reading. The owner keeps the keys. */
@@ -24,28 +24,28 @@ const START: Sharing = { invite: false, copied: false, screen: 'waiting', passke
 const END: Sharing = { ...START, screen: 'shelf', joined: true };
 
 async function story(act: Act<Sharing>, phone: boolean) {
-  await act.wait(700);
+  await act.wait(120);
   await act.click('invite');
   await act.set({ invite: true });
-  await act.wait(900);
+  await act.wait(560);
   await act.click('copy');
   await act.set({ copied: true });
-  await act.wait(900);
+  await act.wait(420);
   await act.set({ screen: 'message' });
-  await act.wait(900);
+  await act.wait(700);
   await act.click('link');
   await act.set({ screen: 'join', invite: false });
-  await act.wait(1300);
+  await act.wait(760);
   await act.click('create');
   await act.set({ passkey: 'asking' });
-  await act.wait(1100);
+  await act.wait(700);
   await act.set({ passkey: 'made' });
-  await act.wait(900);
+  await act.wait(640);
   await act.set({ passkey: 'none', screen: 'shelf' });
-  await act.wait(500);
+  await act.wait(320);
   await act.set({ joined: true });
   await act.move(phone ? { x: 12, y: 660 } : { x: 806, y: 300 });
-  await act.wait(500);
+  await act.wait(260);
 }
 
 const SHELF = [
@@ -54,6 +54,29 @@ const SHELF = [
   [demons, 'One Hundred Demons'],
   [potion, 'The Potion of Flight'],
 ];
+
+/** A friend's card, as the owner's account has it. */
+function Friend({ name, device, icon, used, limit }: { name: string; device: string; icon: IconName; used: string; limit: string }) {
+  return (
+    <div className="f-friend">
+      <b className="m-heading">{name}</b>
+      <div className="f-row">
+        <Icon name={icon} />
+        <span>{device}<small>{used}</small></span>
+        <b>Remove</b>
+      </div>
+      <div className="f-row">
+        <Icon name="devices" />
+        <span>Device limit</span>
+        <span className="f-select">{limit}<Icon name="down" /></span>
+      </div>
+      <div className="f-row f-end">
+        <b>Recovery link</b>
+        <b>Revoke access</b>
+      </div>
+    </div>
+  );
+}
 
 export function Friends() {
   return (
@@ -64,6 +87,7 @@ export function Friends() {
       from={START}
       end={END}
       pointer={{ wide: { x: 560, y: 420 }, compact: { x: 180, y: 260 } }}
+      speed={1.35}
       story={story}
       summary="The owner presses Invite a friend and copies a link that works once. Theo opens it, creates a passkey with a fingerprint and lands on the shelf. The owner now sees Theo’s device limit, the phone in use, and a button that revokes access."
     >
@@ -76,30 +100,9 @@ export function Friends() {
                 <Press name="invite" className="m-button">Invite a friend</Press>
               </div>
               <Collapse open={s.joined} reveal="drop">
-                <div className="f-friend">
-                  <b className="m-heading">Theo</b>
-                  <div className="f-row">
-                    <span>Device limit</span>
-                    <span className="f-select">2 devices</span>
-                  </div>
-                  <div className="f-row">
-                    <span>Theo’s phone<small>Last used today</small></span>
-                    <u>Remove</u>
-                  </div>
-                  <span className="m-button line">Revoke access</span>
-                </div>
+                <Friend name="Theo" device="iPhone" icon="phone" used="Safari, last used today" limit="2 devices" />
               </Collapse>
-              <div className="f-friend">
-                <b className="m-heading">Maya</b>
-                <div className="f-row">
-                  <span>Device limit</span>
-                  <span className="f-select">5 devices</span>
-                </div>
-                <div className="f-row">
-                  <span>Maya’s tablet<small>Last used yesterday</small></span>
-                  <u>Remove</u>
-                </div>
-              </div>
+              <Friend name="Maya" device="iPad" icon="tablet" used="Safari, last used yesterday" limit="5 devices" />
             </div>
             <div className="f-veil" data-on={s.invite || undefined} />
             <div className="m-paper m-sheet f-dialog" data-on={s.invite || undefined}>
@@ -107,7 +110,7 @@ export function Friends() {
               <div className="f-link">
                 <img src={qr} alt="" />
                 <div>
-                  <p>Only share this link with the person who will use it.</p>
+                  <p>Send this link to Theo. It works once, for 7 days.</p>
                   <div className="f-copy">
                     <span><small>One-time link</small><b>books.example.com/invite</b></span>
                     <Press name="copy" className="m-button">

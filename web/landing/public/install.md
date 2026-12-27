@@ -114,7 +114,7 @@ docker compose exec readwan /usr/local/bin/readwan owner-link
 
 The last command prints a private link that works once. Give it only to the owner. They open it, type their name and create a passkey. There is no password.
 
-After that, the owner invites people from **Devices**, then **Friends & invites**. Each invite works once. The owner can set a device limit for each person, remove one device, or revoke all of a person's access.
+After that, the owner invites people from **Account**, then **Friends & invites**. Each invite works once. The owner can set a device limit for each person, remove one device, or revoke all of a person's access.
 
 - The address in `READWAN_PUBLIC_URL` must be exactly the one people open. Passkeys belong to that address and stop working if it changes.
 - If a web server already uses ports 80 and 443, leave out the `caddy` service, add `ports: ["127.0.0.1:8080:8080"]` to `readwan`, and send the address there from the existing server.

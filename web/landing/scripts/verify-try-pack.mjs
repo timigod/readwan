@@ -70,14 +70,24 @@ async function read(engine, type, [view, width, height]) {
     await drawn('manga');
     await picture('manga');
 
-    // Comic: Guided View follows the measured panels.
+    // Comic: opens on its first panel by itself, on every screen, and follows the measured panels.
     await choose('comic');
     await wait('.paged');
+    await wait('#stage[data-guided=true][data-page="0"][data-panel="0"]');
+    await wait('.shades.on');
+    await page.getByRole('button', { name: 'Panel by panel · Show full page', exact: true }).waitFor();
+    await drawn('comic first panel');
+    await picture('comic-first');
+    // The whole page is one press away, and so is the way back.
     await controls(true);
-    await page.locator('.hud .aa').click();
-    await page.locator('#guided').click();
-    await wait('#stage[data-guided=true]');
-    await page.locator('.panel [aria-label=Close]').click();
+    assert.match(await page.locator('.scrub-label span').first().textContent(), /^p\. 1 · Panel 1 of \d+$/, where);
+    await page.locator('.views').getByText('Full page', { exact: true }).click();
+    await wait('#stage[data-guided=false][data-panel=null]');
+    assert.equal(await page.locator('.scrub-label span').first().textContent(), 'p. 1', where);
+    await drawn('comic whole page');
+    await page.locator('.views').getByText('Panel by panel', { exact: true }).click();
+    await wait('#stage[data-guided=true][data-panel="0"]');
+    await page.evaluate(() => document.activeElement?.blur()); // arrow keys belong to a focused button
     await controls(false);
     const panels = [];
     for (let i = 0; i < 3; i++) {
@@ -85,8 +95,7 @@ async function read(engine, type, [view, width, height]) {
       await page.waitForTimeout(500);
       panels.push(`${await stage('page')}:${await stage('panel')}`);
     }
-    assert.equal(new Set(panels).size, 3, `${where} panels: ${panels}`);
-    assert.match(panels[2], /:\d+$/, `${where} never reached a panel: ${panels}`);
+    assert.deepEqual(panels, ['0:1', '0:2', '0:3'], `${where} panels: ${panels}`);
     await drawn('comic');
     await picture('comic');
 

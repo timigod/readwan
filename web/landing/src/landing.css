@@ -30,21 +30,24 @@ section { padding-top: clamp(72px, 10vw, 128px); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s5); }
 .try { min-height: 54px; padding: 0 var(--s6); font-size: 1.125rem; }
 .actions .line { min-height: 54px; }
-.actions .text-button { display: inline-flex; align-items: center; min-height: 54px; padding: 0 var(--s2); }
 @media (min-width: 860px) {
   .intro, .lead { grid-template-columns: 7fr 5fr; gap: var(--s7); align-items: end; }
 }
 
 .contents { margin-top: var(--s6); }
-.contents > div { display: grid; gap: var(--s1) var(--s6); padding: var(--s4) 0; border-top: 1px solid var(--rule); }
+.contents > div { display: grid; gap: var(--s1) var(--s6); padding: var(--s3) 0; border-top: 1px solid var(--rule); }
 .contents > div:last-child { border-bottom: 1px solid var(--rule); }
-.contents dt { font: 500 1.5rem/1.2 var(--font-display); }
+.contents dt { display: flex; align-items: center; gap: var(--s5); font: 500 1.5rem/1.2 var(--font-display); }
+/* The books of the demo, each beside its kind. */
+.contents dt > i { display: grid; align-content: center; padding: 0 7px; }
+.contents dt > i::before { content: ""; height: 14px; border-block: 1px solid currentColor; }
+.contents dt > :is(img, i) { flex: none; width: 48px; height: 68px; object-fit: cover; object-position: top; border-radius: 2px; box-shadow: var(--shadow); }
 dd { margin: 0; }
 .numbers { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--s5); margin: var(--s7) 0 var(--s4); }
 .numbers dt { font: 400 2.25rem/1.1 var(--font-display); letter-spacing: -0.02em; }
 .numbers dd { margin-top: var(--s2); color: var(--ink-2); font-size: 0.9375rem; line-height: 1.4; }
 @media (min-width: 860px) {
-  .contents > div { grid-template-columns: 4fr 8fr; align-items: baseline; }
+  .contents > div { grid-template-columns: 4fr 8fr; align-items: center; }
   .numbers { grid-template-columns: repeat(4, 1fr); gap: var(--s6); }
 }
 
@@ -74,13 +77,18 @@ code { font: 400 0.875rem/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospa
 
 footer { padding: var(--s6) 0 calc(var(--s6) + var(--safe-b)); font-size: 0.9375rem; }
 footer .bar { flex-wrap: wrap; justify-content: space-between; gap: var(--s2) var(--s5); }
-summary { min-height: var(--touch); padding: 10px 0; cursor: pointer; font-weight: 600; }
+summary { display: flex; align-items: center; gap: 12px; width: fit-content; min-height: var(--touch); cursor: pointer; font-weight: 600; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ""; width: 8px; height: 8px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform var(--quick) var(--ease); }
+[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
 details li { max-width: 60rem; padding: var(--s2) 0; }
 .legal { display: flex; flex-wrap: wrap; gap: 0 var(--s5); }
 .legal a, details a { display: inline-block; padding: 3px 0; }
 .legal a { padding: 10px 0; }
 
 @media (max-width: 699px) {
+  .contents dd { margin-left: 72px; margin-top: -40px; }
+  .contents dt { align-items: flex-start; }
   .command { grid-template-columns: minmax(0, 1fr); padding: var(--s2) var(--s4) var(--s4); }
   .command .button { justify-self: start; }
   .prompt { padding: var(--s4); }
@@ -90,5 +98,4 @@ details li { max-width: 60rem; padding: var(--s2) 0; }
   .themes { margin-left: auto; }
   .themes button { width: 32px; }
   .actions .button { flex: 1 1 auto; padding: 0 var(--s4); }
-  .actions .text-button { display: none; }
 }

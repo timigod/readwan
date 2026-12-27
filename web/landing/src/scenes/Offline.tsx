@@ -20,25 +20,25 @@ const START: Travel = { view: 'book', contents: false, saved: 'no', offline: fal
 const END: Travel = { view: 'book', contents: false, saved: 'yes', offline: true };
 
 async function story(act: Act<Travel>, phone: boolean) {
-  await act.wait(700);
+  await act.wait(120);
   await act.click('contents');
   await act.set({ contents: true });
-  await act.wait(600);
+  await act.wait(420);
   await act.click('save');
   await act.set({ saved: 'saving' });
-  await act.wait(900);
+  await act.wait(620);
   await act.set({ saved: 'yes' });
-  await act.wait(900);
+  await act.wait(620);
   await act.click('back');
   await act.set({ view: 'shelf', contents: false });
-  await act.wait(900);
+  await act.wait(620);
   await act.set({ offline: true });
-  await act.wait(1500);
+  await act.wait(1050);
   await act.click('reopen');
   await act.set({ view: 'book' });
-  await act.wait(900);
+  await act.wait(560);
   await act.move(phone ? { x: 330, y: 400 } : { x: 700, y: 420 });
-  await act.wait(300);
+  await act.wait(180);
 }
 
 const SHELF = [
@@ -62,6 +62,7 @@ export function Offline() {
       from={START}
       end={END}
       pointer={{ wide: { x: 500, y: 400 }, compact: { x: 180, y: 330 } }}
+      speed={1.35}
       story={story}
       summary="Frankenstein is saved offline from its contents page. The connection drops, and books that were not saved turn grey. Frankenstein still opens at page 87, where it was left. Beside it are three other ways to read: Send to Kindle, Apple Books and KOReader."
     >
@@ -104,13 +105,13 @@ export function Offline() {
               <div className="o-stamp" data-on={(s.offline && s.view === 'shelf') || undefined}><Icon name="offline" />Offline</div>
               <div className="m-paper m-sheet o-contents" data-on={s.contents || undefined}>
                 <b className="m-heading">Contents</b>
-                <span className="o-chapter">Chapter 4</span>
-                <span className="o-chapter on">Chapter 5</span>
-                <span className="o-chapter">Chapter 6</span>
                 <Press name="save" className="o-save">
                   <Icon name="saved" />
                   <Swap id={s.saved}>{{ no: 'Save offline', saving: 'Saving', yes: 'Saved offline' }[s.saved]}</Swap>
                 </Press>
+                <span className="o-chapter">Chapter 4</span>
+                <span className="o-chapter on">Chapter 5</span>
+                <span className="o-chapter">Chapter 6</span>
               </div>
               <Collapse open={s.offline && s.view === 'book'} className="o-line">
                 <span><Icon name="offline" />Offline. Open at the page you left.</span>

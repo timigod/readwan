@@ -5,7 +5,7 @@ import { Stage, type StageProps } from '../stageshow/stage';
 import { Icon } from './parts';
 
 /*
- * One scene is one Stageshow stage. It waits until most of it can be seen, plays once, and rests on
+ * One scene is one Stageshow stage. It waits until its top edge is well in view, plays once, and rests on
  * its finished picture with a small "Play again". With reduced motion the finished picture is all
  * there is. Nothing in it can be pressed: the words for a screen reader are in `summary`.
  */
@@ -27,14 +27,17 @@ export interface SceneProps<S extends object> {
   children: StageProps<S>['children'];
 }
 
-/** Opens once most of the frame, or most of the screen, is showing it. */
+/** How much of a scene, or of the screen if that is shorter, has to be showing before it plays. */
+const SHOWING = 0.2;
+
+/** Opens as soon as a visitor has scrolled to the scene. */
 function useSeen(frame: { current: HTMLElement | null }) {
   const seen = useRef<{ now: boolean; tell: (() => void)[] }>({ now: false, tell: [] });
   useEffect(() => {
     const watch = new IntersectionObserver(
       ([entry]) => {
         const room = Math.min(entry.boundingClientRect.height, innerHeight);
-        seen.current.now = entry.intersectionRect.height >= room * 0.6;
+        seen.current.now = entry.intersectionRect.height >= room * SHOWING;
         if (seen.current.now) seen.current.tell.splice(0).forEach((tell) => tell());
       },
       { threshold: Array.from({ length: 21 }, (_, i) => i / 20) },

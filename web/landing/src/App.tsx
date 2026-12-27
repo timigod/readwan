@@ -4,6 +4,10 @@ import '../../design-system/components.css';
 import './landing.css';
 import './scenes/scenes.css';
 import manifest from '../demo-manifest.json';
+import demons from './art/cover-one-hundred-demons.webp';
+import frankenstein from './art/cover-frankenstein.webp';
+import nemo from './art/cover-little-nemo.webp';
+import potion from './art/cover-potion-of-flight.webp';
 import { REPO, TRY } from './config';
 import { Install } from './Install';
 import { Friends } from './scenes/Friends';
@@ -35,11 +39,11 @@ function Swatches() {
   );
 }
 
-const FORMATS = [
-  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.'],
-  ['Comics', 'Read the whole page, or follow it one panel at a time.'],
-  ['Webtoons', 'One unbroken strip. The sides of the screen match the colour of the art.'],
-  ['Books', 'EPUB with footnotes that open on the page, highlights and notes.'],
+const FORMATS: [string, string, string?][] = [
+  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.', demons],
+  ['Comics', 'Follow it one panel at a time, or read the whole page.', nemo],
+  ['Webtoons', 'One unbroken strip. The sides of the screen match the colour of the art.', potion],
+  ['Books', 'EPUB with footnotes that open on the page, highlights and notes.', frankenstein],
   ['PDF', 'Sharp at any zoom, with text you can select.'],
 ];
 const NUMBERS = [
@@ -73,7 +77,6 @@ export function App() {
               <div className="actions">
                 <a className="button try" href={TRY}>Try it live</a>
                 <a className="button line" href="#install">Host it yourself</a>
-                <a className="text-button" href={REPO}>GitHub</a>
               </div>
             </div>
           </div>
@@ -104,8 +107,11 @@ export function App() {
         <section className="bounds" id="formats">
           <h2>What it reads</h2>
           <dl className="contents">
-            {FORMATS.map(([name, text]) => (
-              <div key={name}><dt>{name}</dt><dd>{text}</dd></div>
+            {FORMATS.map(([name, text, art]) => (
+              <div key={name}>
+                <dt>{art ? <img src={art} alt="" loading="lazy" /> : <i className="cloth" />}{name}</dt>
+                <dd>{text}</dd>
+              </div>
             ))}
           </dl>
           <dl className="numbers">

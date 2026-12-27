@@ -43,56 +43,50 @@ const LAST_PANEL = 0.957;
 // The room the page has, inside the case and below the bar.
 const ROOM = { wide: { w: 1172, h: 526 }, compact: { w: 342, h: 542 } };
 const NEMO = { w: 1400, h: 1912 };
-// Panels 4 to 6 of the page, as the demo's Guided View has them.
+// The first three panels of the page, as the demo's Guided View has them.
 const PANELS = [
-  [0.505, 0.336, 0.492, 0.164],
-  [0.005, 0.501, 0.493, 0.166],
-  [0.505, 0.501, 0.492, 0.166],
+  [0.005, 0, 0.99, 0.167],
+  [0.005, 0.168, 0.493, 0.166],
+  [0.505, 0.168, 0.492, 0.166],
 ];
 
 async function story(act: Act<Reader>, phone: boolean) {
   const open = async (format: Format) => {
     await act.click(`format-${format}`);
     await act.set({ format, look: false });
-    await act.wait(900);
+    await act.wait(520);
   };
-  await act.wait(700);
+  await act.wait(120);
 
   // Manga: the next page is on the left.
   await act.click('left');
   await act.set({ turned: true });
-  await act.wait(1000);
+  await act.wait(720);
   await act.click('look');
   await act.set({ look: true });
-  await act.wait(450);
+  await act.wait(220);
   await act.click('dark');
   await act.set({ dark: true });
-  await act.wait(1100);
+  await act.wait(820);
 
-  // Comic: the whole page, then one panel at a time.
+  // Comic: a crowded page opens on its first panel, and goes on one at a time.
   await open('comic');
-  await act.click('look');
-  await act.set({ look: true });
-  await act.wait(400);
-  await act.click('guided');
   await act.set({ guided: true });
-  await act.wait(350);
-  await act.set({ look: false });
   await act.wait(900);
   for (const panel of [1, 2]) {
     await act.click('right');
     await act.set({ panel });
-    await act.wait(1000);
+    await act.wait(780);
   }
 
   // Webtoon: one strip, and the sides follow its colour.
   await open('webtoon');
   const sides = async () => {
-    await act.wait(2100);
+    await act.wait(1400);
     await act.set({ sky: true });
   };
-  await Promise.all([act.scroll('strip', LAST_PANEL * act.rect('art').height - ROOM[act.layout].h, { duration: 3800 }), sides()]);
-  await act.wait(1100);
+  await Promise.all([act.scroll('strip', LAST_PANEL * act.rect('art').height - ROOM[act.layout].h, { duration: 2600 }), sides()]);
+  await act.wait(620);
 
   // Book: mark a line, keep a note, read the footnote.
   await open('book');
@@ -102,20 +96,20 @@ async function story(act: Act<Reader>, phone: boolean) {
   await act.drag({ x: to.x, y: to.y + to.height / 2 }, (at) => {
     const picked = act.caret('passage', at) - BEFORE.length;
     act.put({ picked: Math.max(0, Math.min(PICK.length, picked)) });
-  }, { duration: phone ? 1000 : 1200 });
+  }, { duration: phone ? 760 : 860 });
   await act.set({ picked: PICK.length, bar: true });
-  await act.wait(500);
+  await act.wait(260);
   await act.click('note');
   await act.set({ writing: true });
-  await act.wait(350);
-  await act.type('note', NOTE, { interval: 38 });
-  await act.wait(350);
+  await act.wait(180);
+  await act.type('note', NOTE, { interval: 30 });
+  await act.wait(260);
   await act.click('save');
   await act.set({ bar: false, noted: true });
-  await act.wait(800);
+  await act.wait(420);
   await act.click('footnote');
   await act.set({ foot: true });
-  await act.wait(700);
+  await act.wait(420);
   await act.move(phone ? { x: 40, y: 560 } : { x: 330, y: 500 });
 }
 
@@ -196,7 +190,7 @@ export function Hero() {
       from={START}
       end={END}
       pointer={{ wide: { x: 640, y: 420 }, compact: { x: 180, y: 420 } }}
-      speed={1.3}
+      speed={1.5}
       story={story}
       summary="The reader opens four kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one unbroken strip, with sides that match its colour. In Frankenstein, a line is highlighted with a note and a footnote opens on the page."
     >
@@ -246,6 +240,9 @@ export function Hero() {
                   <Pages picked={s.picked} noted={s.noted} foot={s.foot} />
                 </div>
               </div>
+              <span className="h-chip" data-on={(s.format === 'comic' && s.guided && !s.panel) || undefined}>
+                Panel by panel · <u>Show full page</u>
+              </span>
               <div className="h-foot">
                 <Edge at={place} rtl={s.format === 'manga'} />
               </div>
@@ -260,19 +257,12 @@ export function Hero() {
                   </Press>
                 ))}
               </div>
-              {s.format === 'comic' ? (
+              <Collapse open={s.dark}>
                 <div className="h-setting">
-                  Guided view
-                  <Press name="guided" className={`h-switch${s.guided ? ' on' : ''}`} />
+                  Night ink
+                  <span className="h-switch on" />
                 </div>
-              ) : (
-                <Collapse open={s.dark}>
-                  <div className="h-setting">
-                    Night ink
-                    <span className="h-switch on" />
-                  </div>
-                </Collapse>
-              )}
+              </Collapse>
             </div>
             <div className="m-paper m-sheet h-pop" data-theme={theme} data-on={s.bar || undefined}
               style={{ ...near('picked', 300), top: pick.y + pick.height + 12 } as CSSProperties}>

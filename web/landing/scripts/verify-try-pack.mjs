@@ -1,0 +1,167 @@
+/** Opens the built demo in the real reader, in Chromium and WebKit, and reads from all five books. */
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { chromium, webkit } from 'playwright';
+import sharp from 'sharp';
+import { serve } from './serve.mjs';
+
+const root = resolve(import.meta.dirname, '..');
+const folder = join(root, 'dist-try');
+if (!existsSync(join(folder, 'index.html'))) throw new Error('Run `npm run try-pack` first, after building web/app');
+const screens = process.env.SCREENS ?? join(root, '.try-pack/screens');
+mkdirSync(screens, { recursive: true });
+const books = JSON.parse(readFileSync(join(folder, 'assets/demo/books.json'), 'utf8'));
+assert.deepEqual(books.map((book) => book.format), ['manga', 'comic', 'webtoon', 'epub', 'pdf']);
+
+// A chapter may not run scripts, so its frame refuses the listener a scripted click tries to add. That refusal is the message.
+const SANDBOX = /^Blocked script execution in '[^']*\/render-epub\/[^']*' because the document's frame is sandboxed/;
+
+async function read(engine, type, [view, width, height]) {
+  const site = await serve(folder);
+  const browser = await type.launch();
+  const where = `${engine} ${view}`;
+  try {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: view === 'phone' });
+    const page = await context.newPage();
+    page.setDefaultTimeout(45_000);
+    const problems = [];
+    page.on('console', (message) => message.type() === 'error' && !SANDBOX.test(message.text()) && problems.push(message.text()));
+    page.on('pageerror', (error) => problems.push(error.message));
+    const picture = (name) => page.screenshot({ path: join(screens, `try-${name}-${engine}-${view}.png`) });
+    const wait = (selector) => page.locator(selector).first().waitFor();
+    const stage = (name) => page.locator('#stage').getAttribute('data-' + name);
+    /** The page is painted on a canvas, so a picture of the screen is the only proof it is there. */
+    const drawn = async (name) => {
+      for (let tries = 0; ; tries++) {
+        const { channels } = await sharp(await page.screenshot({ clip: { x: width / 4, y: height / 4, width: width / 2, height: height / 2 } })).stats();
+        if (channels[0].stdev > 12) return;
+        assert(tries < 40, `${where} ${name} stayed blank`);
+        await page.waitForTimeout(500);
+      }
+    };
+    const controls = async (on) => {
+      if ((await page.locator('body.controls').count()) !== Number(on)) await page.locator('.reveal').evaluate((button) => button.click());
+      if (on) await page.locator('.hud.top .aa').waitFor();
+    };
+    const choose = async (format) => {
+      await page.locator('.demo button').nth(books.findIndex((book) => book.format === format)).click();
+      await wait(`.demo button:nth-child(${books.findIndex((book) => book.format === format) + 1})[aria-pressed=true]`);
+      await wait('#stage[data-ready]');
+    };
+
+    // The bare address opens the samples.
+    await page.goto(site.url);
+    await wait('[data-book]');
+    assert.equal(new URL(page.url()).search, '?demo=1');
+    for (const book of books) assert(await page.getByText(book.title).count(), `${where} shelf has no ${book.title}`);
+    await page.waitForFunction(() => navigator.serviceWorker.ready.then(() => true));
+    await picture('shelf');
+
+    // Manga: the left arrow is forwards.
+    await page.locator('[data-book="0"]').first().evaluate((link) => link.click());
+    await wait('#stage[data-ready] .paged');
+    assert.equal(await stage('page'), '0');
+    for (let i = 0; i < 4; i++) {
+      const before = await stage('page');
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForFunction((n) => Number(document.querySelector('#stage').dataset.page) > Number(n), before);
+    }
+    await drawn('manga');
+    await picture('manga');
+
+    // Comic: Guided View follows the measured panels.
+    await choose('comic');
+    await wait('.paged');
+    await controls(true);
+    await page.locator('.hud .aa').click();
+    await page.locator('#guided').click();
+    await wait('#stage[data-guided=true]');
+    await page.locator('.panel [aria-label=Close]').click();
+    await controls(false);
+    const panels = [];
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(500);
+      panels.push(`${await stage('page')}:${await stage('panel')}`);
+    }
+    assert.equal(new Set(panels).size, 3, `${where} panels: ${panels}`);
+    assert.match(panels[2], /:\d+$/, `${where} never reached a panel: ${panels}`);
+    await drawn('comic');
+    await picture('comic');
+
+    // Webtoon: one strip, longer than the screen, with nothing between its parts.
+    await choose('webtoon');
+    await wait('.strip canvas');
+    const strip = await page.locator('.strip').evaluate((el) => ({ long: el.scrollHeight, screen: el.clientHeight }));
+    assert(strip.long > strip.screen * 2, `${where} strip is ${strip.long} long`);
+    await page.locator('.strip').evaluate((el) => el.scrollTo(0, (el.scrollHeight - el.clientHeight) * 0.92));
+    await drawn('webtoon');
+    await picture('webtoon');
+
+    // Book: chapter five, and its footnote in place.
+    await choose('epub');
+    await wait('#stage iframe');
+    await controls(true);
+    await page.locator('.hud .title').click();
+    const chapters = page.locator('.toc button');
+    await chapters.first().waitFor();
+    assert((await chapters.count()) > 24, `${where} book has ${await chapters.count()} chapters`);
+    await chapters.filter({ hasText: /^(V|5)$|Chapter (V|5)$/ }).first().evaluate((button) => button.click());
+    if (await page.locator('.panel:not([hidden])').count()) await page.locator('.panel [aria-label=Close]').click();
+    await controls(false);
+    // Chapters sit in frames of their own, a few at a time.
+    let mark;
+    for (let tries = 0; !mark; tries++) {
+      for (const frame of page.frames()) if (await frame.locator('#noteref-1').count().catch(() => 0)) mark = frame.locator('#noteref-1');
+      assert(mark || tries < 60, `${where} never opened chapter five`);
+      if (!mark) await page.waitForTimeout(500);
+    }
+    const shown = async () => {
+      const box = await mark.boundingBox();
+      return box && box.x > 0 && box.x < width - 10;
+    };
+    await page.evaluate(() => document.activeElement?.blur()); // arrow keys belong to a focused button
+    for (let i = 0; i < 14 && !(await shown()); i++) {
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(500);
+    }
+    await mark.click();
+    await page.frameLocator('#stage iframe').locator('#note-scrim').waitFor();
+    for (let tries = 0; ; tries++) {
+      const notes = await Promise.all(page.frames().map((frame) => frame.locator('body').innerText({ timeout: 1000 }).catch(() => '')));
+      if (notes.some((words) => words.length < 400 && words.includes('Ancient Mariner'))) break;
+      assert(tries < 40, `${where} footnote never opened`);
+      await page.waitForTimeout(500);
+    }
+    await page.waitForTimeout(400);
+    await picture('book');
+
+    // PDF: words, not only pictures of them.
+    await choose('pdf');
+    await wait('.textLayer span');
+    await wait('.pdf-sheet canvas:not(.preview)');
+    await picture('pdf');
+
+    // Without a connection the shelf still opens.
+    await site.close();
+    if (engine === 'chromium') await context.setOffline(true);
+    assert.deepEqual(problems, [], where);
+    await page.goto(site.url + '/?demo=1', { waitUntil: 'domcontentloaded' });
+    await wait('[data-book]');
+    await page.locator('[data-book="1"]').first().evaluate((link) => link.click());
+    await wait('#stage[data-ready] .paged');
+    await drawn('comic without a connection');
+    console.log(`PASS ${where}: shelf, manga, comic (${panels.join(' ')}), webtoon, book with footnote, PDF text, offline`);
+  } finally {
+    await browser.close();
+    await site.close().catch(() => {});
+  }
+}
+
+const only = process.argv[2]; // `node scripts/verify-try-pack.mjs webkit` runs one engine
+const results = await Promise.allSettled(
+  Object.entries({ chromium, webkit }).filter(([engine]) => !only || engine === only).flatMap(([engine, type]) => [['desktop', 1280, 820], ['phone', 390, 844]].map((view) => read(engine, type, view))),
+);
+for (const result of results) if (result.status === 'rejected') console.error('FAIL', result.reason);
+process.exitCode = results.some((result) => result.status === 'rejected') ? 1 : 0;

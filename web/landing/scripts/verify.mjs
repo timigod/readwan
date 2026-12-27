@@ -1,0 +1,222 @@
+/**
+ * Opens the built page in Chromium and WebKit, on a desk and on a phone, and checks what a visitor
+ * gets. Pictures go to $SCREENS, or .try-pack/screens. Run `npm run verify` to build first.
+ */
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { chromium, webkit } from 'playwright';
+import { serve } from './serve.mjs';
+
+const root = resolve(import.meta.dirname, '..');
+const dist = join(root, 'dist');
+const screens = process.env.SCREENS ?? join(root, '.try-pack/screens');
+mkdirSync(screens, { recursive: true });
+const THEMES = ['paper', 'warm', 'sepia', 'oled-dark'];
+const SCENES = ['hero', 'friends', 'offline'];
+const VIEWS = [['desktop', 1280, 820], ['phone', 390, 844]];
+
+// Words. The files people and their agents read, as they are served.
+const html = readFileSync(join(dist, 'index.html'), 'utf8');
+const words = html.replace(/<(script|style)[\s\S]*?<\/\1>/g, ' ');
+const text = { 'index.html': words, 'install.md': readFileSync(join(dist, 'install.md'), 'utf8'), 'llms.txt': readFileSync(join(dist, 'llms.txt'), 'utf8') };
+const sources = readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile() && !entry.parentPath.includes('stageshow') && /\.(tsx?|css)$/.test(entry.name))
+  .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+  .join('\n');
+const extra = { CREDITS: readFileSync(join(root, 'CREDITS.md'), 'utf8'), README: readFileSync(join(root, 'README.md'), 'utf8'), manifest: readFileSync(join(root, 'demo-manifest.json'), 'utf8') };
+// Spelled in two parts, so this list is not itself a mention.
+const BRANDS = ['Clau|de', 'Anth|ropic', 'Cod|ex', 'Open|AI', 'Chat|GPT', 'Gem|ini', 'Copi|lot', 'Gr|ok', 'Anti|gravity', 'Cur|sor AI'].map((name) => name.replace('|', ''));
+for (const [name, body] of Object.entries({ ...text, ...extra, sources })) {
+  assert(!body.includes('\u2014'), `${name} has an em dash`);
+  for (const brand of BRANDS) assert(!new RegExp(`\\b${brand}\\b`, 'i').test(body), `${name} names ${brand}`);
+}
+for (const word of ['CFI', 'WebPub', 'API key', 'manifest', 'OPDS'])
+  for (const [name, body] of Object.entries(text)) assert(!new RegExp(`\\b${word}\\b`, 'i').test(body.replace(/<[^>]*>/g, ' ')), `${name} says ${word}`);
+for (const [name, body] of Object.entries(text)) assert(!body.includes('{{'), `${name} has an address that was not filled in`);
+
+const site = await serve(dist);
+const PROMPT = 'Read https://readwan.org/install.md and set up Readwan for me. Ask whether I want solo local mode or Friends & Family mode with HTTPS and passkeys, then install it, point it at my books folder, and verify it opens cleanly.';
+
+/** The lowest contrast between words and what is behind them. */
+function contrast() {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  const rgba = (color) => {
+    canvas.clearRect(0, 0, 1, 1);
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const light = ([r, g, b]) => [r, g, b].map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const low = [];
+  let checked = 0, worst = 21;
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const element = walk.currentNode.parentElement;
+    if (!walk.currentNode.data.trim() || element.closest('script, .sr') || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const style = getComputedStyle(element);
+    let behind;
+    for (let node = element; node; node = node.parentElement) {
+      const color = rgba(getComputedStyle(node).backgroundColor);
+      if (color[3] > 0.99) { behind = color; break; }
+    }
+    const [a, b] = [light(rgba(style.color)), light(behind ?? [255, 255, 255])].sort((x, y) => y - x);
+    const ratio = (a + 0.05) / (b + 0.05);
+    checked++;
+    worst = Math.min(worst, ratio);
+    if (ratio < 7) low.push(`${walk.currentNode.data.trim().slice(0, 30)} ${ratio.toFixed(2)}`);
+  }
+  return { low, checked, worst };
+}
+
+async function open(browser, [view, width, height], still, theme = 'paper') {
+  const context = await browser.newContext({
+    viewport: { width, height }, deviceScaleFactor: view === 'phone' ? 2 : 1, hasTouch: view === 'phone', reducedMotion: still ? 'reduce' : 'no-preference',
+  });
+  const page = await context.newPage();
+  const problems = [];
+  page.on('console', (message) => ['error', 'warning'].includes(message.type()) && problems.push(message.text()));
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('response', (response) => response.status() >= 400 && problems.push(response.status() + ' ' + response.url()));
+  await page.addInitScript((name) => localStorage.setItem('readwan-theme', name), theme);
+  await page.goto(site.url, { waitUntil: 'load' });
+  await page.locator('[data-scene=hero] .ss-stage').waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  return { page, context, problems };
+}
+const fits = async (page, where) =>
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${where} scrolls sideways`);
+const scene = (page, name) => page.locator(`[data-scene=${name}]`);
+const show = (page, name) => scene(page, name).evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+/** What a scene shows, as words, so two endings can be compared. */
+const picture = (page, name) =>
+  scene(page, name).locator('.ss-stage').evaluate((stage) => {
+    const walk = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT), seen = [];
+    while (walk.nextNode()) if (walk.currentNode.parentElement.checkVisibility({ opacityProperty: true, visibilityProperty: true })) seen.push(walk.currentNode.data);
+    return seen.join('').replace(/\s+/g, ' ');
+  });
+
+/** Reduced motion: finished pictures at once, every theme, and the install card. */
+async function still(browser, engine, view) {
+  const where = `${engine} ${view[0]}`;
+  const { page, context, problems } = await open(browser, view, true);
+  const ends = {};
+  for (const name of SCENES) {
+    assert(await scene(page, name).getAttribute('data-done'), `${where} ${name} is not finished under reduced motion`);
+    assert.equal(await scene(page, name).locator('.again').count(), 0);
+    ends[name] = await picture(page, name);
+    assert.equal(await scene(page, name).locator('.ss-cursor').count(), 0, 'a still picture has no pointer');
+  }
+  assert.match(ends.hero, /Ancient Mariner/);
+  assert.match(ends.friends, /Theo.*Device limit.*Revoke access/);
+  assert.match(ends.offline, /Offline.*Send to Kindle.*Apple Books.*KOReader/);
+  let worst = 21;
+  for (const panel of ['agent', 'self']) {
+    await page.locator(`#tab-${panel}`).click();
+    for (const theme of THEMES) {
+      await page.locator(`.themes [data-theme=${theme}]`).click();
+      await page.waitForFunction((name) => document.documentElement.dataset.theme === name, theme);
+      await page.waitForTimeout(500); // colours ease over
+      const result = await page.evaluate(contrast);
+      assert(result.checked > 60, `${where} found only ${result.checked} pieces of text`);
+      assert.deepEqual(result.low, [], `${where} ${theme} has text under 7:1`);
+      worst = Math.min(worst, result.worst);
+      await fits(page, `${where} ${theme} ${panel}`);
+      if (engine === 'chromium' && (theme === 'paper' || theme === 'oled-dark')) {
+        const light = theme === 'paper' ? 'light' : 'dark';
+        await page.evaluate(() => Promise.all([...document.images].map((image) => image.decode().catch(() => {}))));
+        if (panel === 'agent') await page.screenshot({ path: join(screens, `page-${view[0]}-${light}.png`), fullPage: true });
+        else await page.locator('#install').screenshot({ path: join(screens, `install-self-${view[0]}-${light}.png`) });
+        if (panel === 'agent') for (const name of SCENES) await scene(page, name).screenshot({ path: join(screens, `scene-${name}-${view[0]}-${light}.png`) });
+      }
+    }
+  }
+  assert.deepEqual(problems, [], where);
+  await context.close();
+  return { ends, worst };
+}
+
+/** The install card: opens on the agent's side, copies, and changes over. */
+async function install(browser, engine, view) {
+  const where = `${engine} ${view[0]}`;
+  const { page, context, problems } = await open(browser, view, true);
+  const agent = page.locator('#panel-agent'), self = page.locator('#panel-self');
+  assert.equal(await page.locator('[role=tab][aria-selected=true]').textContent(), 'For an agent');
+  assert(await agent.isVisible() && !(await self.isVisible()), where);
+  assert.equal(await agent.locator('.prompt p').textContent(), PROMPT);
+  await page.evaluate(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (words) => void window.copied.push(words) } });
+  });
+  await agent.getByRole('button', { name: 'Copy prompt' }).click();
+  await agent.getByRole('button', { name: 'Copied' }).waitFor();
+  await agent.getByRole('button', { name: 'Copy prompt' }).waitFor();
+  await page.locator('#tab-agent').press('ArrowRight');
+  assert(await self.isVisible() && !(await agent.isVisible()), where);
+  for (const button of await self.locator('.command button').all()) await button.click();
+  const copied = await page.evaluate(() => window.copied);
+  assert.equal(copied.length, 6);
+  assert.equal(copied[0], PROMPT);
+  assert.deepEqual(copied.slice(1), await self.locator('pre').allTextContents());
+  await page.locator('#tab-agent').click();
+  assert(await agent.isVisible(), where);
+  assert.equal(await page.locator('.try').getAttribute('href'), 'https://try.readwan.org');
+  assert.deepEqual(problems, [], where);
+  await context.close();
+}
+
+/** One scene, at full speed: it waits to be seen, plays, rests on its finished picture, and plays again. */
+async function play(browser, engine, view, name, end) {
+  const where = `${engine} ${view[0]} ${name}`;
+  const { page, context, problems } = await open(browser, view, false);
+  const it = scene(page, name);
+  if (name !== 'hero') {
+    await page.waitForTimeout(600);
+    assert.notEqual(await picture(page, name), end, `${where} did not wait to be seen`);
+  }
+  await show(page, name);
+  const started = performance.now();
+  const waiting = await picture(page, name);
+  await page.waitForFunction((n) => document.querySelector(`[data-scene=${n}][data-done]`), name, { timeout: 90_000 });
+  const seconds = (performance.now() - started) / 1000;
+  await page.waitForTimeout(600);
+  assert.notEqual(waiting, end, `${where} had nothing to play`);
+  assert.equal(await picture(page, name), end, `${where} did not end on its finished picture`);
+  if (engine === 'chromium') await it.screenshot({ path: join(screens, `played-${name}-${view[0]}.png`) });
+  await it.getByRole('button', { name: 'Play again' }).click();
+  await page.waitForFunction((n) => !document.querySelector(`[data-scene=${n}]`).hasAttribute('data-done'), name);
+  assert.notEqual(await picture(page, name), end, `${where} did not start again`);
+  await fits(page, where);
+  assert.deepEqual(problems, [], where);
+  await context.close();
+  return seconds;
+}
+
+const started = performance.now();
+try {
+  for (const [file, type] of [['/install.md', /^text\/markdown/], ['/llms.txt', /^text\/plain/], ['/licenses.txt', /^text\/plain/]]) {
+    const reply = await fetch(site.url + file);
+    assert.equal(reply.status, 200, file);
+    assert.match(reply.headers.get('content-type'), type);
+  }
+  assert.match(await (await fetch(site.url + '/install.md')).text(), /^# Install Readwan\n/);
+  const only = process.argv[2]; // `node scripts/verify.mjs webkit` runs one engine
+  await Promise.all(
+    Object.entries({ chromium, webkit }).filter(([engine]) => !only || engine === only).map(async ([engine, type]) => {
+      const browser = await type.launch();
+      try {
+        for (const view of VIEWS) {
+          const [{ ends, worst }] = await Promise.all([still(browser, engine, view), install(browser, engine, view)]);
+          const times = await Promise.all(SCENES.map((name) => play(browser, engine, view, name, ends[name])));
+          console.log(`PASS ${engine} ${view[0]}: lowest contrast ${worst.toFixed(2)}, ${SCENES.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
+        }
+      } finally {
+        await browser.close();
+      }
+    }),
+  );
+  console.log(`Page checks passed in ${((performance.now() - started) / 1000).toFixed(0)} s. Pictures in ${screens}`);
+} finally {
+  await site.close();
+}

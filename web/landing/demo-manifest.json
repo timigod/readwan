@@ -1,0 +1,399 @@
+{
+  "schemaVersion": 1,
+  "maxBytes": 12000000,
+  "books": [
+    {
+      "name": "one-hundred-demons",
+      "title": "Pictures of One Hundred Demons",
+      "creator": "Kawanabe Kyōsai",
+      "format": "manga",
+      "year": 1890,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://www.metmuseum.org/art/collection/search/78669",
+      "credit": "Kyōsai hyakki gadan, 1890. The Metropolitan Museum of Art, Open Access, CC0 1.0.",
+      "changes": "Cropped to the printed area, cut into right and left pages, and converted to black and white.",
+      "evidence": {
+        "url": "https://collectionapi.metmuseum.org/public/collection/v1/objects/78669",
+        "text": "\"isPublicDomain\":true"
+      },
+      "build": {
+        "kind": "openings",
+        "pageWidth": 960,
+        "pageHeight": 1252,
+        "quality": 40,
+        "black": 52,
+        "white": 200
+      },
+      "downloads": [
+        {
+          "file": "demons-01.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_01.jpg",
+          "sha256": "eb59f8f794350d1f128ebd148e7b6dc0e15d89233dceeae0627015d80b929c94",
+          "cover": true,
+          "crop": [1218, 95, 1570, 2470]
+        },
+        {
+          "file": "demons-04.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_04.jpg",
+          "sha256": "0d6ceeb1f2486eda40f5685ad82cae16bcee4661b856c0aa405f15e03c20413f",
+          "crop": [550, 486, 2995, 1949]
+        },
+        {
+          "file": "demons-05.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_05.jpg",
+          "sha256": "6d6b804683c3e761f7c67d5483c7f034d822c681e30864b3c7623128df4fda5b",
+          "crop": [548, 466, 2999, 1944]
+        },
+        {
+          "file": "demons-06.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_06.jpg",
+          "sha256": "d9960e8668b3ffac264d12f2df52f219fd8bcf7454a61540f0ab0113b4a70320",
+          "crop": [551, 477, 2996, 1947]
+        },
+        {
+          "file": "demons-07.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_07.jpg",
+          "sha256": "d9453015876dd338f02ddea223659a7cdb8bd589f7626fa3da86868f3c16fc2e",
+          "crop": [556, 484, 2991, 1943]
+        },
+        {
+          "file": "demons-08.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_08.jpg",
+          "sha256": "0283c9988527a8ed9e1b1045db0502b771d7ad1bc68c55d351a8260cc42a96ff",
+          "crop": [563, 484, 2986, 1938]
+        },
+        {
+          "file": "demons-10.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_10.jpg",
+          "sha256": "924a2ae0ad13734eb5ec598b84394d62beff8abc614fd8ad96ad1bc8e2462ed6",
+          "crop": [527, 482, 3010, 1941]
+        },
+        {
+          "file": "demons-12.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_12.jpg",
+          "sha256": "78fc52c575df366ddf5f7df1d0bd6197d748f4743037746e5b93f38baff1e5ad",
+          "crop": [543, 495, 3017, 1933]
+        },
+        {
+          "file": "demons-15.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_15.jpg",
+          "sha256": "109567066ce60a736d65fc3022db3077928a6bf41c965457a897f119e224c7a9",
+          "crop": [517, 473, 3019, 1948]
+        },
+        {
+          "file": "demons-16.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_16.jpg",
+          "sha256": "d44c8c92b98c0b2d73e20fabd0b03c581b78b16a3fce563ed4f929776123b600",
+          "crop": [521, 492, 3015, 1935]
+        },
+        {
+          "file": "demons-17.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_17.jpg",
+          "sha256": "7e634e0a943955131100a770ebfb64d8f68faa756cff4e139492ddfce6b5ebf6",
+          "crop": [522, 481, 3019, 1940]
+        },
+        {
+          "file": "demons-20.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_20.jpg",
+          "sha256": "6041f4792a8a2c24da5cfcd409e54e079db1ecbd55416aa5678595ef86c362df",
+          "crop": [545, 505, 3017, 1941]
+        },
+        {
+          "file": "demons-23.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_23.jpg",
+          "sha256": "23799578d20a6604c6c23842acb24e6f0e5820baf4789f77505a856ab97653e0",
+          "crop": [557, 463, 3014, 1959]
+        },
+        {
+          "file": "demons-24.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_24.jpg",
+          "sha256": "f1ea2ce87156c413b3bc13b02240b884732da10af6730cb4ba0a901a5bf07a2b",
+          "crop": [554, 472, 3016, 1948]
+        },
+        {
+          "file": "demons-27.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_27.jpg",
+          "sha256": "0812d9948ba110faa0a77d1845b373950ceb7c659fb2db376274f074dea412b3",
+          "crop": [587, 466, 2989, 1956]
+        },
+        {
+          "file": "demons-28.jpg",
+          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_28.jpg",
+          "sha256": "faf4ffa04ef07442daf7725d101332dabf9beb769978c57c41e41c327f6def45",
+          "crop": [585, 492, 2987, 1940]
+        }
+      ],
+      "output": {
+        "bytes": 3814391,
+        "sha256": "efb8bd8ef57c83fc3b1a9b536ec11701b2e8e4364ee2614f8fe81950ac4ad505"
+      }
+    },
+    {
+      "name": "little-nemo",
+      "title": "Little Nemo in Slumberland",
+      "creator": "Winsor McCay",
+      "format": "comic",
+      "year": 1905,
+      "license": "Public Domain",
+      "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/Category:Little_Nemo_in_Slumberland",
+      "credit": "Six Sunday pages from the New York Herald, 1905 to 1908. Scans from Wikimedia Commons, public domain.",
+      "changes": "Saved as WebP. Panel positions measured for Guided View.",
+      "evidence": {
+        "url": "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=extmetadata&iiextmetadatafilter=LicenseShortName&titles=File%3ALittle+Nemo+1905-10-15.jpg%7CFile%3ALittle+Nemo+in+Slumberland+%281905-10-22%29.jpeg%7CFile%3ALittle+Nemo+1905-11-26.jpg%7CFile%3ALittle+Nemo+1905-12-17.jpg%7CFile%3ALittle+Nemo+1905-12-31.jpg%7CFile%3ALittle+Nemo+1908-07-26.jpg",
+        "text": "\"LicenseShortName\":{\"value\":\"Public domain\"",
+        "count": 6
+      },
+      "build": {
+        "kind": "pages",
+        "quality": 66
+      },
+      "downloads": [
+        {
+          "file": "nemo-1905-10-15.jpg",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/3/38/Little_Nemo_1905-10-15.jpg",
+          "sha256": "339d7b1228ca24bbffa55afe46efb4203db484afb6875eaa5888684694fce9d6",
+          "panels": [
+            [0.005, 0, 0.99, 0.167],
+            [0.005, 0.168, 0.493, 0.166],
+            [0.505, 0.168, 0.492, 0.166],
+            [0.005, 0.336, 0.493, 0.164],
+            [0.505, 0.336, 0.492, 0.164],
+            [0.005, 0.501, 0.493, 0.166],
+            [0.505, 0.501, 0.492, 0.166],
+            [0.005, 0.667, 0.493, 0.165],
+            [0.503, 0.667, 0.494, 0.165],
+            [0, 0.833, 0.249, 0.162],
+            [0.25, 0.833, 0.247, 0.162],
+            [0.5, 0.833, 0.24, 0.162],
+            [0.742, 0.833, 0.246, 0.162]
+          ]
+        },
+        {
+          "file": "nemo-1905-10-22.jpg",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/5/5c/Little_Nemo_in_Slumberland_%281905-10-22%29.jpeg",
+          "sha256": "fc4e5a8fbcfbcc287e8bc5415d2ae1f1c52e3fa490fc39a853499f8b3c2ce165",
+          "panels": [
+            [0.003, 0, 0.994, 0.178],
+            [0.005, 0.18, 0.334, 0.171],
+            [0.34, 0.18, 0.331, 0.171],
+            [0.672, 0.18, 0.326, 0.171],
+            [0.005, 0.351, 0.25, 0.167],
+            [0.257, 0.351, 0.248, 0.273],
+            [0.507, 0.351, 0.243, 0.375],
+            [0.752, 0.351, 0.246, 0.478],
+            [0.004, 0.517, 0.252, 0.477],
+            [0.256, 0.623, 0.248, 0.371],
+            [0.505, 0.727, 0.245, 0.267],
+            [0.75, 0.829, 0.248, 0.166]
+          ]
+        },
+        {
+          "file": "nemo-1905-11-26.jpg",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/f/f7/Little_Nemo_1905-11-26.jpg",
+          "sha256": "601aa0447ec59794a5441b4cb40d28285b4889de2141ffdeb0ddb58d1acbd0d2",
+          "panels": [
+            [0, 0, 1, 0.183],
+            [0, 0.185, 0.235, 0.17],
+            [0.236, 0.185, 0.235, 0.17],
+            [0.472, 0.185, 0.233, 0.17],
+            [0.706, 0.185, 0.292, 0.17],
+            [0, 0.354, 0.42, 0.226],
+            [0, 0.58, 0.37, 0.223],
+            [0.21, 0.353, 0.58, 0.442],
+            [0.6, 0.354, 0.398, 0.226],
+            [0.62, 0.578, 0.378, 0.225],
+            [0, 0.805, 0.254, 0.19],
+            [0.255, 0.805, 0.252, 0.19],
+            [0.508, 0.805, 0.254, 0.19],
+            [0.763, 0.805, 0.236, 0.187]
+          ]
+        },
+        {
+          "file": "nemo-1905-12-17.jpg",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/e/ee/Little_Nemo_1905-12-17.jpg",
+          "sha256": "d79c92ac7b5f1eb81f511f31ba3e5a99f7f9a43146b294288492ebbcccad663a",
+          "panels": [
+            [0, 0.007, 0.985, 0.156],
+            [0, 0.163, 0.243, 0.158],
+            [0.243, 0.163, 0.18, 0.158],
+            [0.423, 0.163, 0.189, 0.158],
+            [0.611, 0.163, 0.188, 0.158],
+            [0.799, 0.163, 0.186, 0.158],
+            [0, 0.322, 0.25, 0.151],
+            [0.25, 0.322, 0.247, 0.151],
+            [0.499, 0.322, 0.485, 0.312],
+            [0, 0.473, 0.498, 0.372],
+            [0.499, 0.635, 0.485, 0.209],
+            [0.011, 0.844, 0.245, 0.154],
+            [0.256, 0.844, 0.247, 0.154],
+            [0.502, 0.842, 0.25, 0.154],
+            [0.75, 0.841, 0.237, 0.153]
+          ]
+        },
+        {
+          "file": "nemo-1905-12-31.jpg",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/9/93/Little_Nemo_1905-12-31.jpg",
+          "sha256": "955af02d6a00245a1dd4e4685b81bac82d750da3fa406e8b79d00e9f2e489cc9",
+          "panels": [
+            [0, 0.008, 0.995, 0.155],
+            [0.004, 0.163, 0.246, 0.159],
+            [0.25, 0.163, 0.243, 0.202],
+            [0.493, 0.161, 0.245, 0.246],
+            [0.738, 0.161, 0.258, 0.289],
+            [0.004, 0.32, 0.246, 0.392],
+            [0.25, 0.366, 0.243, 0.391],
+            [0.492, 0.407, 0.245, 0.394],
+            [0.738, 0.451, 0.254, 0.39],
+            [0, 0.711, 0.247, 0.285],
+            [0.247, 0.756, 0.245, 0.242],
+            [0.492, 0.801, 0.245, 0.198],
+            [0.738, 0.842, 0.25, 0.156]
+          ]
+        },
+        {
+          "file": "nemo-1908-07-26.jpg",
+          "url": "https://upload.wikimedia.org/wikipedia/commons/f/f2/Little_Nemo_1908-07-26.jpg",
+          "sha256": "f06dd95b40981cb1bb7515c58b28ea8e2a5a3be83785e4f3c496d6214d91275f",
+          "panels": [
+            [0.008, 0.005, 0.199, 0.191],
+            [0.207, 0.005, 0.197, 0.191],
+            [0.404, 0.005, 0.197, 0.191],
+            [0.601, 0.005, 0.198, 0.191],
+            [0.799, 0.005, 0.196, 0.193],
+            [0.006, 0.196, 0.195, 0.3],
+            [0.203, 0.197, 0.197, 0.299],
+            [0.401, 0.197, 0.198, 0.299],
+            [0.6, 0.197, 0.196, 0.299],
+            [0.797, 0.197, 0.199, 0.299],
+            [0.006, 0.497, 0.197, 0.489],
+            [0.205, 0.497, 0.196, 0.489],
+            [0.402, 0.497, 0.197, 0.489],
+            [0.6, 0.497, 0.192, 0.489],
+            [0.792, 0.499, 0.202, 0.311],
+            [0.792, 0.811, 0.2, 0.176]
+          ]
+        }
+      ],
+      "output": {
+        "bytes": 4170696,
+        "sha256": "432fa60b3667675163f0f70a7da4ef4cf2beab89dc61af3628aa6cd688927be6"
+      }
+    },
+    {
+      "name": "potion-of-flight",
+      "title": "Pepper&Carrot: The Potion of Flight",
+      "creator": "David Revoy",
+      "format": "webtoon",
+      "year": 2014,
+      "license": "CC-BY-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "sourceUrl": "https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html",
+      "credit": "Pepper&Carrot, episode 1, by David Revoy, www.peppercarrot.com, CC BY 4.0.",
+      "changes": "Panels rearranged into one vertical strip and saved as WebP.",
+      "evidence": {
+        "url": "https://www.peppercarrot.com/en/license/index.html",
+        "text": "Creative Commons Attribution 4.0 International"
+      },
+      "build": {
+        "kind": "strip",
+        "width": 1103,
+        "gap": 112,
+        "background": "#0b1514",
+        "slices": 2,
+        "quality": 86,
+        "panels": [
+          [0, 49, 15, 1103, 531],
+          [0, 49, 579, 1103, 497],
+          [0, 49, 1108, 1103, 503],
+          [1, 49, 15, 1103, 515],
+          [1, 49, 563, 1103, 482],
+          [1, 49, 1078, 1103, 533],
+          [2, 49, 15, 1103, 1596]
+        ]
+      },
+      "downloads": [
+        {
+          "file": "pepper-1.jpg",
+          "url": "https://www.peppercarrot.com/0_sources/ep01_Potion-of-Flight/low-res/en_Pepper-and-Carrot_by-David-Revoy_E01P01.jpg",
+          "sha256": "f1de30872ce216b4ea57f6d99110867ba44396211119ffd20bce6277332f64d3"
+        },
+        {
+          "file": "pepper-2.jpg",
+          "url": "https://www.peppercarrot.com/0_sources/ep01_Potion-of-Flight/low-res/en_Pepper-and-Carrot_by-David-Revoy_E01P02.jpg",
+          "sha256": "7696832a48b3cd75a2c8faef7827e0abe69cce987b28aea6a60865955f0ed803"
+        },
+        {
+          "file": "pepper-3.jpg",
+          "url": "https://www.peppercarrot.com/0_sources/ep01_Potion-of-Flight/low-res/en_Pepper-and-Carrot_by-David-Revoy_E01P03.jpg",
+          "sha256": "2555dff43af17bf07e2c01758c5f3ef0c03d5588c7a9d1e0f08d2d63d5c4b278"
+        }
+      ],
+      "output": {
+        "bytes": 520985,
+        "sha256": "efe11e381f0a5ebffbf255eab0e1d4240fe7ecbcd756204c1b409d9c5782ca30"
+      }
+    },
+    {
+      "name": "frankenstein",
+      "title": "Frankenstein",
+      "creator": "Mary Shelley",
+      "format": "epub",
+      "year": 1831,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://standardebooks.org/ebooks/mary-shelley/frankenstein",
+      "credit": "Text and artwork in the public domain. Edition by Standard Ebooks, CC0 1.0.",
+      "changes": "Packed unmodified from the publisher's own source files.",
+      "evidence": {
+        "url": "https://raw.githubusercontent.com/standardebooks/mary-shelley_frankenstein/ada1de28360d7392f761c68af9fea2bc9bb4f3a5/LICENSE.md",
+        "text": "CC0 1.0 Universal Public Domain Dedication"
+      },
+      "build": {
+        "kind": "standard-ebooks"
+      },
+      "downloads": [
+        {
+          "file": "frankenstein.zip",
+          "url": "https://codeload.github.com/standardebooks/mary-shelley_frankenstein/zip/ada1de28360d7392f761c68af9fea2bc9bb4f3a5"
+        }
+      ],
+      "output": {
+        "bytes": 704206,
+        "sha256": "a821cb384cea8f6f2f44caadafcd4b657d4bb096fe9a1fcf1127c9aa223675bb"
+      }
+    },
+    {
+      "name": "calculus-made-easy",
+      "title": "Calculus Made Easy",
+      "creator": "Silvanus P. Thompson",
+      "format": "pdf",
+      "year": 1914,
+      "license": "Public Domain",
+      "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+      "sourceUrl": "https://www.gutenberg.org/ebooks/33283",
+      "credit": "Second edition, 1914. Typeset edition from Project Gutenberg, public domain in the USA.",
+      "changes": "None.",
+      "evidence": {
+        "url": "https://www.gutenberg.org/ebooks/33283",
+        "text": "Public domain in the USA"
+      },
+      "build": {
+        "kind": "copy",
+        "pageCount": 292
+      },
+      "downloads": [
+        {
+          "file": "calculus-made-easy.pdf",
+          "url": "https://www.gutenberg.org/files/33283/33283-pdf.pdf",
+          "sha256": "0a6957ae86625bbabcb71e070ef32e5dc7197cebb8bf90f0275caab45e71baf6"
+        }
+      ],
+      "output": {
+        "bytes": 1298365,
+        "sha256": "0a6957ae86625bbabcb71e070ef32e5dc7197cebb8bf90f0275caab45e71baf6"
+      }
+    }
+  ]
+}

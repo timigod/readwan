@@ -1,0 +1,149 @@
+import '../../design-system/tokens.css';
+import '../../design-system/typography.css';
+import '../../design-system/components.css';
+import './landing.css';
+import './scenes/scenes.css';
+import manifest from '../demo-manifest.json';
+import { REPO, TRY } from './config';
+import { Install } from './Install';
+import { Friends } from './scenes/Friends';
+import { Hero } from './scenes/Hero';
+import { Offline } from './scenes/Offline';
+import { Icon, useTheme, type Theme } from './scenes/parts';
+
+const THEMES: [Theme, string][] = [
+  ['paper', 'Paper'],
+  ['warm', 'Warm'],
+  ['sepia', 'Sepia'],
+  ['oled-dark', 'OLED Dark'],
+];
+
+function Swatches() {
+  const theme = useTheme();
+  const choose = (next: Theme) => {
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('readwan-theme', next);
+    } catch {}
+  };
+  return (
+    <div className="themes" role="group" aria-label="Page theme">
+      {THEMES.map(([id, name]) => (
+        <button key={id} type="button" data-theme={id} title={name} aria-label={name} aria-pressed={theme === id} onClick={() => choose(id)} />
+      ))}
+    </div>
+  );
+}
+
+const FORMATS = [
+  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.'],
+  ['Comics', 'Read the whole page, or follow it one panel at a time.'],
+  ['Webtoons', 'One unbroken strip. The sides of the screen match the colour of the art.'],
+  ['Books', 'EPUB with footnotes that open on the page, highlights and notes.'],
+  ['PDF', 'Sharp at any zoom, with text you can select.'],
+];
+const NUMBERS = [
+  ['1.1 ms', 'Median time to serve a page'],
+  ['20 MB', 'The whole server, in one file'],
+  ['209 MiB', 'Peak memory with 8 readers during a library scan'],
+  ['0', 'Requests allowed after access was revoked'],
+];
+
+export function App() {
+  return (
+    <>
+      <header className="cloth">
+        <div className="bounds bar">
+          <a href="/" className="wordmark"><Icon name="reading" />Readwan</a>
+          <nav aria-label="On this page">
+            <a href="#share">Share</a>
+            <a href="#offline">Offline</a>
+            <a href="#install">Install</a>
+          </nav>
+          <Swatches />
+          <a href={REPO} className="source">GitHub</a>
+        </div>
+      </header>
+      <main>
+        <section className="bounds opening">
+          <div className="intro">
+            <h1>One reader for <em>every shelf.</em></h1>
+            <div>
+              <p>Read your own manga, webtoons, comics and books in any browser. Free, open source, and it works offline.</p>
+              <div className="actions">
+                <a className="button try" href={TRY}>Try it live</a>
+                <a className="button line" href="#install">Host it yourself</a>
+                <a className="text-button" href={REPO}>GitHub</a>
+              </div>
+            </div>
+          </div>
+          <Hero />
+        </section>
+
+        <section className="bounds" id="share">
+          <div className="lead">
+            <h2>Share your shelf without sharing a password.</h2>
+            <div>
+              <p>Send a friend a link that works once. They create a passkey and start reading.</p>
+              <p>You set how many devices they can use. You can end their access on all of them at any time.</p>
+            </div>
+          </div>
+          <Friends />
+        </section>
+
+        <section className="bounds" id="offline">
+          <div className="lead">
+            <h2>Yours even without signal.</h2>
+            <div>
+              <p>Save a book while you are online. Later, it opens at the page you left.</p>
+            </div>
+          </div>
+          <Offline />
+        </section>
+
+        <section className="bounds" id="formats">
+          <h2>What it reads</h2>
+          <dl className="contents">
+            {FORMATS.map(([name, text]) => (
+              <div key={name}><dt>{name}</dt><dd>{text}</dd></div>
+            ))}
+          </dl>
+          <dl className="numbers">
+            {NUMBERS.map(([n, text]) => (
+              <div key={n}><dt>{n}</dt><dd>{text}</dd></div>
+            ))}
+          </dl>
+          <p className="quiet">Measured on 2 CPUs with 2 GiB of memory. <a href={`${REPO}/tree/main/bench/rust`}>See the load test</a>.</p>
+        </section>
+
+        <section className="bounds" id="install">
+          <h2>Install it on your own machine</h2>
+          <Install />
+        </section>
+      </main>
+      <footer className="cloth">
+        <div className="bounds">
+          <div className="bar">
+            <span className="wordmark">Readwan</span>
+            <p>No tracking. No account needed to read on your own device.</p>
+          </div>
+          <details>
+            <summary>Books shown here and in the demo</summary>
+            <ul>
+              {manifest.books.map((book) => (
+                <li key={book.name}>
+                  <a href={book.sourceUrl}>{book.title}</a> by {book.creator}. {book.credit}{' '}
+                  <a href={book.licenseUrl}>Licence</a>. {book.changes !== 'None.' && `Changes: ${book.changes}`}
+                </li>
+              ))}
+            </ul>
+          </details>
+          <p className="legal">
+            <a href={REPO}>Source code, MIT or Apache 2.0</a>
+            <a href="/licenses.txt">Licences for fonts and code used here</a>
+          </p>
+        </div>
+      </footer>
+    </>
+  );
+}

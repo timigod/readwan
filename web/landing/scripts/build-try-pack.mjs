@@ -1,0 +1,266 @@
+#!/usr/bin/env node
+/**
+ * Builds the sample library for try.readwan.org from the works listed in demo-manifest.json.
+ *
+ *   node web/landing/scripts/build-try-pack.mjs          download, verify, pack into web/landing/dist-try/
+ *   ... --refresh                                        ignore cached downloads
+ *   ... --pin                                            record the size and SHA-256 of what was built
+ *   ... --app <folder>                                   the built web app (default: web/app/dist)
+ *   ... --art                                            also redraw the small stills in src/art/
+ *
+ * Every download must match its SHA-256, or the commit named in its address. Every source page must
+ * still state the licence. With a built web app, dist-try/ is a complete site: the app, these books
+ * in place of its own samples, and an offline list that matches. Without one it holds only the books.
+ */
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { strToU8, unzipSync, zipSync } from 'fflate';
+import sharp from 'sharp';
+
+const root = resolve(import.meta.dirname, '..');
+const cache = join(root, '.try-pack');
+const out = join(root, 'dist-try');
+const manifestFile = join(root, 'demo-manifest.json');
+const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+const args = process.argv.slice(2);
+const has = (flag) => args.includes(flag);
+const app = resolve(has('--app') ? args[args.indexOf('--app') + 1] : join(root, '../app/dist'));
+
+const LICENSES = ['Public Domain', 'CC0-1.0', 'CC-BY-4.0'];
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const mb = (bytes) => (bytes / 1e6).toFixed(2) + ' MB';
+
+async function get(url) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(60_000),
+        headers: { 'user-agent': 'readwan-pack-builder/1.0' },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt === 4) throw new Error(`Could not fetch ${url}`, { cause: error });
+      await new Promise((done) => setTimeout(done, attempt * 2000));
+    }
+  }
+}
+
+async function download({ file, url, sha256: pinned }) {
+  if (!pinned && !/[0-9a-f]{40}$/.test(url)) throw new Error(`${url} has neither a SHA-256 nor a commit`);
+  const path = join(cache, file);
+  if (!has('--refresh') && existsSync(path)) {
+    const bytes = readFileSync(path);
+    if (!pinned || sha256(bytes) === pinned) return bytes;
+  }
+  const bytes = await get(url);
+  if (pinned && sha256(bytes) !== pinned)
+    throw new Error(`${url} has changed.\n  pinned ${pinned}\n  actual ${sha256(bytes)}\nCheck its licence and pages before pinning it again.`);
+  writeFileSync(path, bytes);
+  return bytes;
+}
+
+/** The source must still say what the credits say it says. */
+async function checkLicense(book) {
+  if (!LICENSES.includes(book.license)) throw new Error(`${book.title}: ${book.license} is not allowed here`);
+  const { url, text, count = 1 } = book.evidence;
+  if ((await get(url)).toString('utf8').split(text).length - 1 < count) throw new Error(`${book.title}: "${text}" is no longer stated at ${url}`);
+}
+
+const zip = (entries) => zipSync(entries, { mtime: new Date('2024-01-01T00:00Z') });
+const stored = (bytes) => [bytes, { level: 0 }];
+const xml = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+
+/** Pages in order, with the credit inside the archive so it travels with the file. */
+function cbz(book, pages) {
+  const info = `<?xml version="1.0" encoding="utf-8"?>\n<ComicInfo><Title>${xml(book.title)}</Title><Writer>${xml(book.creator)}</Writer><Notes>${xml(`${book.credit} ${book.changes}`)}</Notes><Web>${xml(book.sourceUrl)}</Web><PageCount>${pages.length}</PageCount><Manga>${book.format === 'manga' ? 'YesAndRightToLeft' : 'No'}</Manga></ComicInfo>\n`;
+  const entries = { 'ComicInfo.xml': strToU8(info) };
+  pages.forEach(({ data }, i) => (entries[String(i + 1).padStart(3, '0') + '.webp'] = stored(data)));
+  return zip(entries);
+}
+
+const region = ([left, top, width, height]) => ({ left, top, width, height });
+const cover = (image) => image.resize({ width: 500 }).jpeg({ quality: 84, mozjpeg: true }).toBuffer();
+const webp = async (image, quality) => {
+  const { data, info } = await image.webp({ quality, effort: 4 }).toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+};
+
+const builders = {
+  /** Photographs of an open book: the printed area of each, cut into its right page and then its left. */
+  async openings(book, files) {
+    const { pageWidth, pageHeight, quality, black, white } = book.build;
+    const contrast = 255 / (white - black);
+    const ink = (image) => image.greyscale().linear(contrast, -black * contrast);
+    const page = (bytes, box) =>
+      webp(ink(sharp(bytes).extract(region(box)).resize(pageWidth, pageHeight, { fit: 'fill' })), quality);
+    const pages = await Promise.all(
+      book.downloads.flatMap(({ crop, cover: single }, i) => {
+        if (single) return [page(files[i], crop)];
+        const [x, y, w, h] = crop;
+        const half = Math.floor(w / 2);
+        return [page(files[i], [x + half, y, half, h]), page(files[i], [x, y, half, h])];
+      }),
+    );
+    const front = book.downloads.findIndex((d) => d.cover);
+    return {
+      bytes: cbz(book, pages),
+      geometry: pages.map(({ width, height }) => ({ width, height })),
+      cover: await cover(sharp(files[front]).extract(region(book.downloads[front].crop))),
+    };
+  },
+
+  /** Whole pages with the panels measured by hand, so Guided View needs no detection. */
+  async pages(book, files) {
+    const pages = await Promise.all(files.map((file) => webp(sharp(file), book.build.quality)));
+    return {
+      bytes: cbz(book, pages),
+      geometry: pages.map(({ width, height }, i) => ({ width, height, boxes: book.downloads[i].panels })),
+      cover: await cover(sharp(files[0])),
+    };
+  },
+
+  /** Panels one under the other on a single strip, cut at even heights the way webtoons are published. */
+  async strip(book, files) {
+    const { width, gap, background, slices, quality, panels } = book.build;
+    let y = gap;
+    const layers = [];
+    for (const [file, ...box] of panels) {
+      layers.push({ input: await sharp(files[file]).extract(region(box)).png().toBuffer(), left: 0, top: y });
+      y += box[3] + gap;
+    }
+    const height = Math.ceil(y / slices) * slices;
+    const strip = await sharp({ create: { width, height, channels: 3, background } }).composite(layers).png().toBuffer();
+    const pages = await Promise.all(
+      Array.from({ length: slices }, (_, i) =>
+        webp(sharp(strip).extract({ left: 0, top: (i * height) / slices, width, height: height / slices }), quality),
+      ),
+    );
+    // The reader treats a page as part of a strip from this shape on.
+    if (pages.some((p) => p.height * 2 <= p.width * 5)) throw new Error(`${book.title}: slices are too short for a strip`);
+    const [file, ...last] = panels.at(-1);
+    return {
+      bytes: cbz(book, pages),
+      geometry: pages.map((p) => ({ width: p.width, height: p.height })),
+      cover: await cover(sharp(files[file]).extract(region(last)).resize({ width: 500, height: 750, fit: 'cover' })),
+    };
+  },
+
+  /** The publisher keeps the unpacked book in src/. That tree is packed as it is. */
+  async 'standard-ebooks'(_book, [archive]) {
+    const tree = Object.entries(unzipSync(archive))
+      .map(([name, data]) => [name.split('/src/')[1], data])
+      .filter(([name]) => name && !name.endsWith('/'))
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    const files = Object.fromEntries(tree);
+    if (!files.mimetype) throw new Error('No src/mimetype in the archive');
+    const { mimetype, ...rest } = files;
+    const entries = { mimetype: stored(mimetype) };
+    for (const [name, data] of Object.entries(rest)) entries[name] = /\.(xhtml|opf|ncx|xml|css|svg)$/.test(name) ? data : stored(data);
+    return { bytes: zip(entries), geometry: [], cover: await cover(sharp(Buffer.from(files['epub/images/cover.svg']))) };
+  },
+
+  async copy(_book, [file]) {
+    return { bytes: file, geometry: [], cover: null };
+  },
+};
+
+async function build(book) {
+  const files = [];
+  for (const item of book.downloads) files.push(await download(item)); // one at a time: these are shared, free hosts
+  const made = await builders[book.build.kind](book, files);
+  return { book, files, ...made, sha256: sha256(made.bytes) };
+}
+
+/** The app, with these books in place of its own samples and its offline list made again to match. */
+function assemble(demo) {
+  cpSync(app, out, { recursive: true, filter: (from) => !from.startsWith(join(app, 'assets/demo')) });
+  cpSync(demo, join(out, 'assets/demo'), { recursive: true });
+  // The address on its own opens the samples. A device's own shelf stays at /?local=1.
+  writeFileSync(
+    join(out, 'assets/try.js'),
+    "if (location.pathname === '/' && !/[?&](demo|local)=/.test(location.search)) location.replace('/?demo=1')\n",
+  );
+  for (const file of ['index.html', 'assets/offline.txt']) {
+    const html = readFileSync(join(out, file), 'utf8');
+    if (!html.includes('<title>')) throw new Error(file + ' has no title to follow');
+    writeFileSync(join(out, file), html.replace('<title>', '<script src="/assets/try.js"></script>\n    <title>'));
+  }
+  writeFileSync(
+    join(out, '_headers'),
+    '/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: SAMEORIGIN\n/sw.js\n  Cache-Control: no-cache\n',
+  );
+  const source = readFileSync(join(app, '../sw.js'), 'utf8');
+  const paths = readdirSync(join(out, 'assets'), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name).slice(out.length))
+    .sort();
+  paths.push('/manifest.webmanifest');
+  const hash = createHash('sha256').update(source);
+  for (const path of paths) hash.update(path).update(readFileSync(join(out, path)));
+  writeFileSync(
+    join(out, 'sw.js'),
+    source.replace('PRECACHE_LIST', JSON.stringify(paths)).replace('CACHE_HASH', hash.digest('hex').slice(0, 16)),
+  );
+}
+
+const started = performance.now();
+mkdirSync(cache, { recursive: true });
+await Promise.all(manifest.books.map(checkLicense)); // before any slow work
+const built = await Promise.all(manifest.books.map(build));
+
+const demo = join(cache, 'demo');
+rmSync(demo, { recursive: true, force: true });
+rmSync(out, { recursive: true, force: true });
+mkdirSync(demo, { recursive: true });
+const items = [];
+for (const { book, bytes, geometry, cover: front, sha256: digest } of built) {
+  const pin = { bytes: bytes.length, sha256: digest };
+  if (has('--pin')) book.output = pin;
+  else if (book.output?.sha256 !== digest) {
+    // Another image encoder may round differently. Text is packed the same everywhere.
+    const text = ['epub', 'pdf'].includes(book.format);
+    const message = `${book.title}: built ${digest}, pinned ${book.output?.sha256}`;
+    if (text) throw new Error(message);
+    console.warn('Different image encoding. ' + message);
+  }
+  const file = book.name + '.' + (['epub', 'pdf'].includes(book.format) ? book.format : 'cbz');
+  writeFileSync(join(demo, file), bytes);
+  if (front) writeFileSync(join(demo, book.name + '.jpg'), front);
+  items.push({
+    editionId: 'try-' + book.name,
+    title: book.title,
+    format: book.format,
+    creator: book.creator,
+    defaultDirection: book.format === 'manga' ? 'rtl' : 'ltr',
+    cover: front && `/assets/demo/${book.name}.jpg`,
+    file: `/assets/demo/${file}`,
+    geometry,
+    pageCount: geometry.length || book.build.pageCount || 0,
+    contentHash: digest,
+  });
+  console.log(`${book.format.padEnd(8)} ${book.title.padEnd(38)} ${book.license.padEnd(14)} ${mb(bytes.length).padStart(9)}  ${digest}`);
+}
+writeFileSync(join(demo, 'books.json'), JSON.stringify(items));
+writeFileSync(
+  join(demo, 'CREDITS.txt'),
+  manifest.books.map((b) => `${b.title} (${b.year})\n${b.credit}\nLicence: ${b.license}, ${b.licenseUrl}\nSource: ${b.sourceUrl}\nChanges: ${b.changes}\n`).join('\n'),
+);
+const total = readdirSync(demo).reduce((sum, file) => sum + statSync(join(demo, file)).size, 0);
+if (total > manifest.maxBytes) throw new Error(`The pack is ${mb(total)}. The limit is ${mb(manifest.maxBytes)}.`);
+
+const whole = existsSync(join(app, 'index.html'));
+if (whole) assemble(demo);
+else cpSync(demo, join(out, 'assets/demo'), { recursive: true });
+if (has('--pin'))
+  writeFileSync(
+    manifestFile,
+    JSON.stringify(manifest, null, 2).replace(/\[\s+((?:-?[\d.]+,?\s*)+)\]/g, (_, list) => '[' + list.trim().split(/,\s*/).join(', ') + ']') + '\n',
+  );
+if (has('--art')) {
+  const { drawArt } = await import('./scene-art.mjs');
+  await drawArt(built, join(root, 'src/art'));
+}
+console.log(`${built.length} books, ${mb(total)} in all, in ${((performance.now() - started) / 1000).toFixed(1)} s.`);
+console.log(whole ? `Site ready in ${out}` : `Books only, in ${out}. Build web/app first for a complete site.`);

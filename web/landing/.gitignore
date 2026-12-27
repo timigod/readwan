@@ -1,0 +1,5 @@
+dist/
+dist-ssr/
+dist-try/
+.try-pack/
+node_modules/

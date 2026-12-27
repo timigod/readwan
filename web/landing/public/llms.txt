@@ -1,0 +1,13 @@
+# Readwan
+
+> A free, open-source reader for your own manga, webtoons, comics and books. It runs in any browser, works offline, and can be hosted for one person or for friends and family.
+
+Readwan reads CBZ, EPUB and PDF files. Solo mode runs on one machine. Friends & Family mode uses HTTPS and passkeys, with device limits and access that can be revoked. It can also make a static web page of book downloads.
+
+## Install
+
+- [Installation steps]({{SITE}}/install.md): Docker, building from source, Friends & Family with HTTPS and passkeys, adding books, static libraries, and how to check that it works
+
+## Source
+
+- [Source code]({{REPO}}): MIT or Apache 2.0

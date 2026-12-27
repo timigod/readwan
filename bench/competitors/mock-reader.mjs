@@ -25,17 +25,16 @@ export async function startMockReader({ manga, webtoon, epub, flaws = [] }) {
        addEventListener('keydown',async(e)=>{if(e.key!=='ArrowLeft'||n+1>=${books.manga.length})return;n++;
          const i=new Image();i.src='/image/manga/'+n;await i.decode();page.src=i.src;new Image().src='/image/manga/'+(n+1)});`,
     ),
-    // Every segment has its final size from the start and is drawn at screen resolution, so scrolling only moves pixels.
-    '/webtoon': () => shell(
-      books.webtoon.map((png) => {
-        const { w, h } = pngSize(png);
-        return `<canvas style="display:block;width:100vw;aspect-ratio:${w}/${h}${has('blank') ? ';opacity:0' : ''}"></canvas>`;
-      }).join(''),
-      `document.querySelectorAll('canvas').forEach(async(c,n)=>{const i=new Image();i.src='/image/webtoon/'+n;await i.decode();
-         const r=c.getBoundingClientRect();c.width=r.width;c.height=r.height;const d=c.getContext('2d');d.imageSmoothingQuality='high';d.drawImage(i,0,0,c.width,c.height)});
-       ${has('shift') ? "setTimeout(()=>{const b=document.createElement('div');b.style.height='200px';document.body.prepend(b)},400);" : ''}
-       ${has('blank') ? "const o=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)setTimeout(()=>e.target.style.opacity=1,600)}));document.querySelectorAll('canvas').forEach(c=>o.observe(c));" : ''}`,
-    ),
+    // The strip goes in once, at its final size and drawn at screen resolution, so scrolling only moves pixels.
+    '/webtoon': () => shell('', `(async()=>{
+         const strip=await Promise.all(${JSON.stringify(books.webtoon.map(pngSize))}.map(async({w,h},n)=>{
+           const i=new Image();i.src='/image/webtoon/'+n;await i.decode();
+           const c=document.createElement('canvas');c.width=innerWidth;c.height=innerWidth*h/w;c.style.cssText='display:block;width:100vw;aspect-ratio:'+w+'/'+h;
+           const d=c.getContext('2d');d.imageSmoothingQuality='high';d.drawImage(i,0,0,c.width,c.height);return c}));
+         document.body.append(...strip);
+         ${has('shift') ? "setTimeout(()=>{const b=document.createElement('div');b.style.height='200px';document.body.prepend(b)},400);" : ''}
+         ${has('blank') ? "const o=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)setTimeout(()=>e.target.style.opacity=1,600)}));strip.forEach(c=>{c.style.opacity=0;o.observe(c)});" : ''}
+       })()`),
     '/epub': () => shell(
       `<main id="text" style="padding:24px">${chapters[0]}</main>`,
       `let n=0;addEventListener('keydown',async(e)=>{if(e.key!=='ArrowRight')return;const html=await(await fetch('/chapter/'+(++n))).text();

@@ -4,7 +4,7 @@
  *
  *   start()             make the reader reachable and its library ready
  *   prepare(page, kind) anything that must not be timed: sign-in, theme, landing page
- *   open(page, kind)    the timed action
+ *   open(page, kind)    the timed action; may return the epoch ms at which the reader actually got the book
  *   keys[kind]          key that moves forward; a kind that is absent is not supported
  */
 import fs from 'node:fs';
@@ -43,7 +43,7 @@ export function mockTarget(source = {}) {
       server = await startMockReader({ manga: read('manga'), webtoon: read('webtoon'), epub: read('epub'), flaws: source.flaws });
     },
     async prepare() {},
-    open: (page, kind) => page.goto(`${server.url}/${kind}`, { waitUntil: 'commit' }),
+    open: async (page, kind) => void (await page.goto(`${server.url}/${kind}`, { waitUntil: 'commit' })),
     stop: () => server.stop(),
   };
 }
@@ -73,11 +73,18 @@ function mangaReader({ dist }) {
       base = `http://127.0.0.1:${server.address().port}`;
     },
     async prepare(page) {
-      await page.addInitScript(() => localStorage.setItem('manga-reader:prefs', JSON.stringify({ theme: 'dark' })));
+      await page.addInitScript(() => {
+        localStorage.setItem('manga-reader:prefs', JSON.stringify({ theme: 'dark' }));
+        addEventListener('change', () => { globalThis.__handedOver = Date.now(); }, { capture: true, once: true });
+      });
       await page.goto(base);
     },
-    // It picks paged or strip mode by itself from the page shapes.
-    open: (page, kind) => page.locator('input[type=file]').first().setInputFiles(bookPaths(kind)),
+    // It picks paged or strip mode by itself from the page shapes. Timing starts when the reader receives the file, so
+    // the time the test driver spends copying it into the browser is not held against it.
+    async open(page, kind) {
+      await page.locator('input[type=file]').first().setInputFiles(bookPaths(kind));
+      return page.evaluate(() => globalThis.__handedOver);
+    },
     stop: async () => server?.close(),
   };
 }
@@ -142,7 +149,7 @@ function komga() {
       await setCookies(page, base, cookie); // the default theme follows the system, which the probe sets to dark
       await page.goto(base);
     },
-    open: (page, kind) => page.goto(`${base}/book/${ids[kind]}/${kind === 'epub' ? 'read-epub' : 'read?page=1'}`, { waitUntil: 'commit' }),
+    open: async (page, kind) => void (await page.goto(`${base}/book/${ids[kind]}/${kind === 'epub' ? 'read-epub' : 'read?page=1'}`, { waitUntil: 'commit' })),
     async stop() {},
   };
 }
@@ -194,7 +201,7 @@ function kavita() {
       await page.addInitScript((value) => localStorage.setItem('kavita-user', value), JSON.stringify(user));
       await page.goto(base);
     },
-    open: (page, kind) => page.goto(`${base}${paths[kind]}`, { waitUntil: 'commit' }),
+    open: async (page, kind) => void (await page.goto(`${base}${paths[kind]}`, { waitUntil: 'commit' })),
     async stop() {},
   };
 }
@@ -240,7 +247,7 @@ function stump() {
       await setCookies(page, base, cookie);
       await page.goto(base);
     },
-    open: (page, kind) => page.goto(`${base}/books/${ids[kind]}/${kind === 'epub' ? 'epub-reader' : 'reader'}`, { waitUntil: 'commit' }),
+    open: async (page, kind) => void (await page.goto(`${base}/books/${ids[kind]}/${kind === 'epub' ? 'epub-reader' : 'reader'}`, { waitUntil: 'commit' })),
     async stop() {},
   };
 }

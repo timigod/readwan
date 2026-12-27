@@ -47,8 +47,6 @@ export function whiteShare(frame: Frame): number {
 
 const pictured = (t: Tile): boolean => t.contrast >= FLAT;
 
-/** Whether anything other than flat colour is on screen. */
-export const hasPicture = (frame: Frame, tile: number): boolean => tiles(frame, tile).flat().some(pictured);
 
 /** Share of the finished page's pictured tiles that already look the same in `now`. */
 const sameTiles = (now: Tile[][], settled: Tile[][]): number => {
@@ -56,15 +54,25 @@ const sameTiles = (now: Tile[][], settled: Tile[][]): number => {
   return pairs.filter(([x, y]) => Math.abs(x.mean - y.mean) < SAME && Math.abs(x.contrast - y.contrast) < 4 * SAME).length / pairs.length;
 };
 
+/** Whether `now` shows most of the picture in `settled`. A flat `settled` screen is never shown: it has no picture. */
+export function shows(now: Frame, settled: Frame, tile: number): boolean {
+  return sameTiles(tiles(now, tile), tiles(settled, tile)) >= VISIBLE_SHARE;
+}
+
+/** Whether `now` holds a picture that was not already on screen in `before`, such as a start page. */
+export function isNewPicture(now: Frame, before: Frame, tile: number): boolean {
+  return shows(now, now, tile) && !shows(before, now, tile);
+}
+
 /**
- * Milliseconds from `start` to the first frame that shows most of what the finished page shows.
- * Null when the finished page has no picture on it at all.
+ * Milliseconds from `start` to the first frame that shows most of what the finished page shows. Null when the last
+ * frame holds nothing that was not already there before `start`: the book never appeared.
  */
 export function firstVisibleMs(frames: readonly Frame[], start: number, tile: number): number | null {
-  const last = frames.at(-1)!;
-  if (!hasPicture(last, tile)) return null;
-  const settled = tiles(last, tile);
-  return frames.find((f) => f.t >= start && sameTiles(tiles(f, tile), settled) >= VISIBLE_SHARE)!.t - start;
+  const settled = frames.at(-1)!;
+  const before = frames.findLast((f) => f.t < start);
+  if (!shows(settled, settled, tile) || (before && shows(before, settled, tile))) return null;
+  return frames.find((f) => f.t >= start && shows(f, settled, tile))!.t - start;
 }
 
 export interface FlashResult {
@@ -94,10 +102,12 @@ export function countWhiteFlashes(frames: readonly Frame[], turnTimes: readonly 
 
 /**
  * Share of the strip left unpainted while it scrolls. The fixture has detail in every tile, so a flat tile means the
- * reader had nothing to show. `settled` tells us which columns the strip occupies. Null when no strip is on screen.
+ * reader had nothing to show. The best-painted frame, which may be `resting` from before the scroll, tells us which
+ * columns the strip occupies. Null when no strip was ever on screen.
  */
-export function blankTileShare(frames: readonly Frame[], settled: Frame, tile: number): number | null {
-  const reference = tiles(settled, tile);
+export function blankTileShare(frames: readonly Frame[], resting: Frame, tile: number): number | null {
+  const painted = (rows: Tile[][]) => rows.flat().filter(pictured).length;
+  const reference = [resting, ...frames].map((f) => tiles(f, tile)).reduce((best, rows) => (painted(rows) > painted(best) ? rows : best));
   const columns = reference[0]!.map((_, c) => c).filter((c) => reference.filter((row) => pictured(row[c]!)).length >= reference.length * VISIBLE_SHARE);
   if (columns.length === 0) return null;
   const strip = frames.flatMap((f) => tiles(f, tile)).flatMap((row) => columns.map((c) => row[c]!));

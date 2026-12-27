@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import jpeg from 'jpeg-js';
-import { blankTileShare, countWhiteFlashes, cumulativeLayoutShift, firstVisibleMs, hasPicture } from './lib/metrics.ts';
+import { blankTileShare, countWhiteFlashes, cumulativeLayoutShift, firstVisibleMs, isNewPicture } from './lib/metrics.ts';
 
 export const PROFILES = {
   /** Shows the harness works. Too short to publish. */
@@ -29,6 +29,8 @@ function decode({ t, data }) {
   for (let i = 0; i < luma.length; i++) luma[i] = (rgba[i * 4] * 299 + rgba[i * 4 + 1] * 587 + rgba[i * 4 + 2] * 114) / 1000;
   return { t, w, h, luma };
 }
+
+const BLANK = (like) => ({ ...like, luma: new Uint8Array(like.luma.length) });
 
 /** Records what the screen shows. Frames are decoded only after recording stops, so decoding never slows the reader. */
 async function record(page, viewport) {
@@ -54,12 +56,19 @@ async function record(page, viewport) {
       while (changedAt < since && Date.now() - since < limit) await sleep(10);
       await recorder.quiet(400, limit);
     },
-    /** Waits for a still screen with something on it: a loaded image can reach the recorder late on a busy machine. */
-    async settled(limit = 15_000) {
-      for (const from = Date.now(); Date.now() - from < limit; ) {
+    /**
+     * Waits for a still screen holding something that was not there when the book was opened. A start page is already a
+     * still picture, and a loaded image can reach the recorder late on a busy machine. False if it never comes.
+     */
+    async settled(openedAt, limit = 20_000) {
+      const from = Date.now();
+      while (Date.now() - from < limit) {
         await recorder.quiet(800);
-        if (frames.length && hasPicture(decode(frames.at(-1)), Math.floor(width / TILES_ACROSS))) return;
+        const before = frames.findLast((f) => f.t < openedAt);
+        const last = frames.at(-1);
+        if (last && last !== before && isNewPicture(decode(last), before ? decode(before) : BLANK(decode(last)), Math.floor(width / TILES_ACROSS))) return true;
       }
+      return false;
     },
     async stop() {
       await page.screencast.stop();
@@ -157,10 +166,12 @@ export async function probeOnce({ browserType, target, viewport, pageTurns, chap
       try {
         await target.prepare(page, kind);
         const recorder = await record(page, viewport);
-        const openedAt = Date.now();
-        await target.open(page, kind);
+        const askedAt = Date.now();
+        const openedAt = (await target.open(page, kind)) ?? askedAt;
+        if (openedAt !== askedAt) evidence.handOverMs = openedAt - askedAt;
         if (!(await contentReady(page, kind))) return missing('the reader never showed the book');
-        await recorder.settled();
+        (evidence.readyMs ??= {})[kind] = Date.now() - openedAt; // cross-check on the picture-based timing
+        if (!(await recorder.settled(openedAt))) return missing('the reader never showed the book');
         const result = await use({ page, recorder, openedAt });
         if (shots) await page.screenshot({ path: `${shots}-${kind}.png` });
         return result;

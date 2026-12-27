@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankTileShare, countWhiteFlashes, cumulativeLayoutShift, firstVisibleMs, median, tiles, whiteShare } from './lib/metrics.ts';
+import { blankTileShare, countWhiteFlashes, cumulativeLayoutShift, firstVisibleMs, isNewPicture, median, tiles, whiteShare } from './lib/metrics.ts';
 import type { Frame } from './lib/metrics.ts';
 
 /** 4x4 px tiles: 'P' picture (0/200 checks), 'Q' another picture, '.' black, '#' white, 'g' mid-grey. */
@@ -34,10 +34,23 @@ test('white share counts pixels from the white threshold up', () => {
 
 test('first visible page is the first frame after opening that shows most of the final picture', () => {
   const done = 'PPPPP';
-  const frames = [frame(90, done), frame(110, '.....'), frame(120, 'PPP..'), frame(150, 'PPPP.'), frame(200, done)];
+  const frames = [frame(90, 'QQQQQ'), frame(110, '.....'), frame(120, 'PPP..'), frame(150, 'PPPP.'), frame(200, done)];
   assert.equal(firstVisibleMs(frames, 100, TILE), 50);
-  assert.equal(firstVisibleMs(frames, 90, TILE), 0, 'a frame at the opening instant counts');
+  assert.equal(firstVisibleMs([frame(90, done), frame(200, done)], 90, TILE), 0, 'a frame at the opening instant counts');
   assert.equal(firstVisibleMs([frame(110, '.....'), frame(130, '#####')], 100, TILE), null, 'a plain page is not a picture');
+});
+
+test('a start page that never gives way to the book is not a first page', () => {
+  assert.equal(firstVisibleMs([frame(90, 'QQQ..'), frame(110, 'QQQ..')], 100, TILE), null);
+  assert.equal(firstVisibleMs([frame(80, '.....'), frame(90, 'QQQ..'), frame(110, 'QQQ..')], 100, TILE), null, 'the latest screen before opening counts');
+  assert.equal(firstVisibleMs([frame(100, 'QQQ..'), frame(110, 'PPP..')], 100, TILE), 10);
+  assert.equal(firstVisibleMs([frame(80, 'PPP..'), frame(90, '.....'), frame(110, 'PPP..')], 100, TILE), 10, 'an earlier showing is ignored');
+});
+
+test('a new picture is one that was not on screen before', () => {
+  assert.equal(isNewPicture(frame(1, 'PPPPP'), frame(0, 'QQQ..'), TILE), true);
+  assert.equal(isNewPicture(frame(1, 'QQQ..'), frame(0, 'QQQ..'), TILE), false);
+  assert.equal(isNewPicture(frame(1, '#####'), frame(0, '.....'), TILE), false);
 });
 
 test('blank tiles in the final page do not count towards visibility, and a different picture does not match', () => {
@@ -83,7 +96,13 @@ test('blank share counts flat tiles in the strip columns only', () => {
   const settled = frame(0, '.PP.', '.PP.');
   assert.equal(blankTileShare([frame(1, '.PP.', '.P#.'), frame(2, '.PP.', '.PP.')], settled, TILE), 1 / 8);
   assert.equal(blankTileShare([frame(1, '.gg.', '.##.')], settled, TILE), 1);
-  assert.equal(blankTileShare([frame(1, 'PPPP', 'PPPP')], frame(0, '....', '....'), TILE), null);
+  assert.equal(blankTileShare([frame(1, '....', '####')], frame(0, '....', '....'), TILE), null);
+});
+
+test('a half-painted resting frame does not hide the strip', () => {
+  const half = frame(0, '.PP.', '....');
+  assert.equal(blankTileShare([frame(1, '.PP.', '.PP.'), frame(2, '.P..', '.PP.')], half, TILE), 1 / 8);
+  assert.equal(blankTileShare([frame(1, 'PP', '..')], frame(0, 'P.', 'P.'), TILE), 0.5, 'on a tie the resting frame decides');
 });
 
 test('a column belongs to the strip when at least 80% of its settled tiles have detail', () => {
@@ -96,7 +115,7 @@ test('a column belongs to the strip when at least 80% of its settled tiles have 
   assert.equal(tiles(edge(24), 2).length, 0);
   assert.equal(blankTileShare([square(24)], square(24), 2), 0);
   assert.equal(blankTileShare([square(23)], square(24), 2), 1);
-  assert.equal(blankTileShare([square(24)], square(23), 2), null);
+  assert.equal(blankTileShare([square(23)], square(23), 2), null);
 });
 
 test('layout shift sums within a session and reports the worst one', () => {

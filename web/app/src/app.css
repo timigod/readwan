@@ -102,6 +102,13 @@
   width: 100%;
   overflow-wrap: anywhere;
 }
+.cloth b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 7;
+  overflow: hidden;
+  font-weight: inherit;
+}
 /* Too small for words, and the title is beside it. */
 .also .cloth span {
   padding: 26% 0;

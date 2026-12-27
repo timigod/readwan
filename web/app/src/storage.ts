@@ -22,6 +22,8 @@ export type Book = {
   geometry?: { width: number; height: number; boxes?: number[][] }[];
   progress?: { resumeLocator: ProgressLocator; furthestLocator?: ProgressLocator; updatedAt: number };
   local?: boolean;
+  /** Whether its file was read for a title and a cover. Not there on what was added before that. */
+  described?: boolean;
   /** `memory` lasts until the page closes and is never written down as saved. */
   storage?: Saved['storage'];
   manifest?: PublicationManifest;
@@ -66,6 +68,11 @@ export async function get<T>(key: string): Promise<T | undefined> {
 export async function put(key: string, value: unknown) {
   const tx = db.transaction('files', 'readwrite');
   tx.objectStore('files').put(value, key);
+  await done(tx);
+}
+export async function drop(key: string) {
+  const tx = db.transaction('files', 'readwrite');
+  tx.objectStore('files').delete(key);
   await done(tx);
 }
 /** WebKit's private windows keep bytes in the database but refuse a Blob. */
@@ -147,6 +154,34 @@ export async function fileFor(book: Book): Promise<Blob> {
     file = await (await dir.getFileHandle(hash)).getFile();
   return backed(file, (start, end) => readKept({ hash, start, end }));
 }
+/** Not there, or in a private window, which cannot open its files at all and so has none. */
+const absent = (e: unknown) =>
+  !localStorage.getItem('readwan-files') ||
+  (e instanceof DOMException && ['NotFoundError', 'NotSupportedError', 'SecurityError'].includes(e.name));
+/**
+ * Deletes the file of a book. The same file can be two books, one opened from this device and one
+ * saved from the library, and then it stays for the other. `rest` is every other book on the shelf.
+ */
+export async function removeFile({ editionId, contentHash: hash }: Book, rest: Book[]) {
+  const files = db.transaction('files').objectStore('files');
+  const range = IDBKeyRange.bound('saved:', 'saved;', false, true);
+  const [keys, saved] = await Promise.all([result(files.getAllKeys(range)), result(files.getAll(range))]);
+  const shared = keys.some((key, i) => {
+    if (key === 'saved:' + editionId) return false;
+    const other = saved[i].contentHash ?? rest.find((b) => key === 'saved:' + b.editionId)?.contentHash;
+    // Saved before the file was written down with it, and not on this shelf. It may be this one.
+    return !other || other === hash;
+  });
+  if (shared || rest.some((b) => b.storage && b.contentHash === hash)) return;
+  try {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('readwan');
+    await dir.removeEntry(hash);
+  } catch (e) {
+    if (!absent(e)) throw e;
+  }
+  await drop(hash);
+  memory.delete(hash);
+}
 export function close() {
   closed = true;
   memory.clear();
@@ -172,10 +207,7 @@ export async function purge() {
       try {
         await (await navigator.storage.getDirectory()).removeEntry('readwan', { recursive: true });
       } catch (e) {
-        // A private window cannot open its files at all, so it has none to remove.
-        const known = ['NotFoundError', 'NotSupportedError', 'SecurityError'];
-        if (localStorage.getItem('readwan-files') && !(e instanceof DOMException && known.includes(e.name)))
-          throw e;
+        if (!absent(e)) throw e;
       }
     })(),
     (async () => {

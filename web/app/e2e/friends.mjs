@@ -316,7 +316,7 @@ export async function friendWalk({ temp, bin, server, check }) {
     assert.equal(await friend.getByText('Friends & invites').count(), 0);
     await intact();
     await friend.locator('nav').getByText('Reading', { exact: true }).click();
-    await friend.locator('.shelf strong').getByText('low-orbit', { exact: true }).click();
+    await friend.locator('.shelf strong').getByText('Low orbit', { exact: true }).click();
     await friend.locator('#stage[data-ready] .paged').waitFor();
     console.log('Out of date admin PASS: claimed invite and lost role keep files, databases and caches');
 

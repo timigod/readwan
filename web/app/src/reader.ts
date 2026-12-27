@@ -41,6 +41,7 @@ export async function reader(
   demo: Book[],
   open: (b: Book) => Promise<void>,
   keep: () => Promise<void>,
+  remove: (b: Book) => Promise<void>,
 ) {
   const { editionId: id, format } = b;
   const remote = !b.local && !b.file;
@@ -452,7 +453,7 @@ export async function reader(
     if (kept) {
       // Saved means it opens without a connection, and that takes more than the file.
       await prepare(format);
-      await put('saved:' + id, { storage, manifest: b.manifest });
+      await put('saved:' + id, { storage, manifest: b.manifest, contentHash: b.contentHash });
     }
     b.storage = storage;
     await navigator.storage?.persist?.().catch(() => false);
@@ -494,10 +495,12 @@ export async function reader(
       'Contents',
       `<div class="actions">${remote ? `<button id="save" ${kept ? 'disabled' : ''}>${icon('saved')}${kept ? 'Saved offline' : 'Save offline'}</button>` : ''}
  ${book || pdf ? `${ui.showSendToKindle ? `<button id="kindle">${icon('kindle')}Send to Kindle</button>` : ''}<button id="apple">${icon('books')}Open in Apple Books</button>` : ''}
- ${marked ? `<button id="bookmark">${icon('bookmark')}Bookmark · ${place(marked)}</button>` : ''}<button id="restart">${icon('scan')}Start over</button></div>
+ ${marked ? `<button id="bookmark">${icon('bookmark')}Bookmark · ${place(marked)}</button>` : ''}<button id="restart">${icon('scan')}Start over</button>
+ ${b.local || (remote && kept) ? `<button id="remove">${icon('remove')}${b.local ? 'Remove from device' : 'Remove offline copy'}</button>` : ''}</div>
  <div class="toc">${toc.map((item, i) => `<button value="${i}" ${i === index && !book ? 'aria-current="true"' : ''}><span>${label(item.label)}</span></button>`).join('')}</div>`,
     );
     if (remote) $('#save').onclick = action(save);
+    if ($('#remove')) $('#remove').onclick = action(() => remove(b));
     if ($('#apple')) $('#apple').onclick = action(() => share(false));
     if ($('#kindle')) $('#kindle').onclick = action(() => share(true));
     if (marked) $('#bookmark').onclick = () => jump(marked!, true, true);

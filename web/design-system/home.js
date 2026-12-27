@@ -22,7 +22,7 @@ const also = item => `<li class="${gone(item) ? 'away' : ''}"><a ${link(item)}>$
   <span class="quiet num">${gone(item) ? 'Needs a connection' : `${item.place} · ${KINDS[item.kind]}`}</span></span></a></li>`
 const book = item => {
   const status = gone(item) ? 'Needs a connection' : `${KINDS[item.kind]}${item.saved ? `<span class="sr">, saved on this device</span>${icon('saved')}` : ''}`
-  return `<li class="${gone(item) ? 'away' : ''}"><a ${link(item)}>${cover(item)}<span class="cap"><strong>${item.title}</strong><span>${status}</span></span></a></li>`
+  return `<li class="${gone(item) ? 'away' : ''}"><a ${link(item)}>${cover(item)}<span class="cap"><strong>${item.title}</strong><span>${status}</span></span></a>${item.local ? `<button class="icon-button manage" aria-label="Manage ${item.title}">${icon('more')}</button>` : ''}</li>`
 }
 
 function fill() {

@@ -113,6 +113,11 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 .hero { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--s5); align-items: end; }
 .hero > a { text-decoration: none; }
 .hero .title { font: 500 1.75rem/1.05 var(--font-display); letter-spacing: -0.02em; text-wrap: balance; }
+/* A long title ends in dots. The whole of it is in the reader and wherever the book is managed. */
+.hero .title, .also strong, .shelf .cap strong { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.hero .title { -webkit-line-clamp: 4; }
+.also strong { -webkit-line-clamp: 2; }
+.shelf .cap strong { -webkit-line-clamp: 3; }
 .hero .by { margin-top: var(--s1); }
 .hero .where { margin-top: var(--s4); }
 .hero .place { grid-column: 1 / -1; }
@@ -122,7 +127,7 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 .also { display: grid; }
 .also a { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: var(--s4); align-items: center; padding: var(--s3) 0; text-decoration: none; border-top: 1px solid var(--rule); }
 .also li:last-child a { border-bottom: 1px solid var(--rule); }
-.also strong { display: block; font: 500 var(--text-lg)/1.2 var(--font-display); }
+.also strong { font: 500 var(--text-lg)/1.2 var(--font-display); }
 .also .edge { height: 7px; margin: 9px 0 6px; }
 .also .edge > b { width: 4px; height: 15px; }
 
@@ -144,13 +149,17 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 /* The shelf. Each row's covers stand on one line; captions hang below it. */
 .shelf { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--s4); row-gap: var(--s5); margin-top: var(--s4); }
 .shelf li { display: grid; grid-template-rows: subgrid; grid-row: span 2; row-gap: 0; }
-.shelf a { display: grid; grid-template-rows: subgrid; grid-row: span 2; text-decoration: none; }
+.shelf a { display: grid; grid-template-rows: subgrid; grid-area: 1 / 1 / span 2; text-decoration: none; }
 .shelf .cover { align-self: end; }
 .shelf .cap { position: relative; padding-top: 10px; }
 .shelf .cap::before { content: ""; position: absolute; top: 0; left: calc(var(--s4) * -0.5); right: calc(var(--s4) * -0.5); height: 1px; background: var(--rule-strong); }
-.shelf .cap strong { display: block; font: 500 var(--text-md)/1.2 var(--font-display); overflow-wrap: anywhere; }
+.shelf .cap strong { font: 500 var(--text-md)/1.2 var(--font-display); }
 .shelf .cap span { display: flex; align-items: center; gap: 5px; margin-top: 3px; color: var(--ink-2); font-size: var(--text-xs); }
 .shelf .cap .icon { width: 15px; height: 15px; }
+/* In the gap beside the first line of the title, so the title keeps its whole width. */
+.manage { position: relative; grid-area: 2 / 1; align-self: start; justify-self: end; margin: -2px -16px 0 0; color: var(--ink-2); }
+.manage .icon { translate: 12px 0; }
+.manage:hover { color: var(--ink); background: none; }
 .away .cover img { filter: grayscale(1); opacity: 0.45; box-shadow: none; }
 .empty { max-width: 30rem; padding: var(--s7) 0; }
 .empty p { margin-top: var(--s3); }

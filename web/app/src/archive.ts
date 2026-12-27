@@ -4,7 +4,7 @@ import { RangeReader } from '../../spikes/literary/src/archive-port.ts';
 import { bytesOf } from './bytes';
 import { comparePages, statedFormat } from './rules';
 
-async function entriesOf(blob: Blob) {
+export async function entriesOf(blob: Blob) {
   const zip = new ZipReader(
     new RangeReader({ size: blob.size, read: (start, end) => bytesOf(blob, start, end) }),
   );
@@ -20,15 +20,17 @@ async function entriesOf(blob: Blob) {
       !e.directory && !e.filename.split('/').some((part) => part.startsWith('.') || part === '__MACOSX'),
   );
 }
-/** Whether the file itself says it is manga. Reads the same line the server reads. */
-export async function statedIn(blob: Blob) {
+/** What a file of pictures says about itself, in the lines the server reads too. */
+export async function comicInfo(blob: Blob) {
   const info = (await entriesOf(blob)).find((e) => /(^|\/)comicinfo\.xml$/i.test(e.filename));
   if (!info || info.uncompressedSize > 1 << 20) return;
   const text = new TextDecoder().decode(await readPage(info));
   if (text.includes('<!DOCTYPE')) return;
-  const root = new DOMParser().parseFromString(text, 'text/xml').documentElement;
-  return statedFormat([...root.children].find((el) => el.tagName === 'Manga')?.textContent);
+  const { children } = new DOMParser().parseFromString(text, 'text/xml').documentElement;
+  return (name: string) => [...children].find((el) => el.tagName === name)?.textContent?.trim() || undefined;
 }
+/** Whether the file itself says it is manga. */
+export const statedIn = async (blob: Blob) => statedFormat((await comicInfo(blob))?.('Manga'));
 export async function pageFiles(blob: Blob) {
   const pages = (await entriesOf(blob))
     .filter((e) => /\.(png|jpe?g|webp)$/i.test(e.filename))

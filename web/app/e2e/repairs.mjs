@@ -10,7 +10,7 @@ import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import sharp from 'sharp';
 
 const temp = mkdtempSync(join(tmpdir(), 'rw-repairs-'));
@@ -205,6 +205,52 @@ async function saveNow(p, words) {
   await p.getByText('Save offline', { exact: true }).click();
   await p.getByText(words, { exact: true }).waitFor();
 }
+/** An archive with some of its files changed, or added. */
+async function repacked(buffer, changes) {
+  const { strFromU8, strToU8, unzipSync, zipSync } = await import('fflate');
+  const files = unzipSync(buffer);
+  for (const [name, change] of Object.entries(changes))
+    files[name] = strToU8(change(files[name] ? strFromU8(files[name]) : ''));
+  return Buffer.from(zipSync(files, { level: 0 }));
+}
+/** What the shelf of this window holds on to: files, wherever they are, covers and offline copies. */
+const holding = (p) =>
+  p.evaluate(async () => {
+    const answer = (request) =>
+      new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = reject;
+      });
+    const db = await answer(indexedDB.open('readwan-shelf'));
+    const keys = await answer(db.transaction('files').objectStore('files').getAllKeys());
+    db.close();
+    const files = keys.filter((key) => key.length === 64);
+    try {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('readwan');
+      for await (const [name] of dir.entries()) files.push(name);
+    } catch {}
+    const count = (start) => keys.filter((key) => key.startsWith(start)).length;
+    return { files: files.length, covers: count('cover:local-'), saved: count('saved:') };
+  });
+const holds = (p, wanted, what) =>
+  until(
+    () => holding(p),
+    (now) => JSON.stringify(now) === JSON.stringify(wanted),
+    what + ' ' + JSON.stringify(wanted),
+  );
+const onShelf = (p) => p.locator('.shelf strong').allTextContents();
+/** A cover from the shelf, small enough to compare, and how wide it is. */
+async function coverOf(p, title) {
+  const image = p.locator('.shelf li', { hasText: title }).locator('.cover img');
+  await image.waitFor();
+  const [width, bytes] = await image.evaluate(async (img) => {
+    await img.decode();
+    return [img.naturalWidth, [...new Uint8Array(await (await fetch(img.src)).arrayBuffer())]];
+  });
+  return { width, look: await sharp(Buffer.from(bytes)).resize(48, 48, { fit: 'fill' }).raw().toBuffer() };
+}
+const small = (picture) => sharp(picture).removeAlpha().resize(48, 48, { fit: 'fill' }).raw().toBuffer();
+
 const UNSAVED = 'This browser could not keep the file. It stays open until you close or reload this page.';
 const TEMPORARY = 'Saved for now. Private browsing forgets saved books when you close it.';
 /** The app on a host that has no Readwan server. */
@@ -655,7 +701,7 @@ const walks = {
     const after = await held();
     assert.deepEqual(after, before);
     assert.equal(await p.evaluate(() => localStorage.getItem('readwan-locked')), null);
-    await p.locator('.shelf strong').getByText('low-orbit', { exact: true }).click();
+    await p.locator('.shelf strong').getByText('Low orbit', { exact: true }).click();
     await p.locator('#stage[data-ready] .paged').waitFor();
     await back(p);
     await open(p, EPUB);
@@ -745,7 +791,10 @@ const walks = {
       const p = await context(phone);
       await p.goto(url);
       const [, moby, ready] = samples()[1];
-      await add(p, { ...moby, name: 'Manifest Destiny.epub' }, ready);
+      const buffer = await repacked(moby.buffer, {
+        'book.opf': (text) => text.replace(/<dc:title>.*?<\/dc:title>/, ''),
+      });
+      await add(p, { ...moby, buffer, name: 'Manifest Destiny.epub' }, ready);
       assert.equal(await p.locator('.hud .title strong').textContent(), 'Manifest Destiny');
       await back(p, true);
       assert((await shown(p)).includes('Manifest Destiny'), String(await shown(p)));
@@ -767,6 +816,331 @@ const walks = {
     const seen = await shown(p);
     for (const title of titles) assert(seen.includes(title), `${title} is not in ${seen}`);
     assert(!seen.includes('Untitled'));
+  },
+
+  async 'files say what they are'({ context }) {
+    const LONG = 'Braiding Sweetgrass: Indigenous Wisdom, Scientific Knowledge and the Teachings of Plants';
+    const NAME =
+      'Robin Wall Kimmerer - Braiding Sweetgrass_ Indigenous Wisdom, Scientific Knowledge and the Teachings of Plants (2013, Milkweed Editions) - libgen.li';
+    const pdf = async (name, about = () => {}) => {
+      const file = await PDFDocument.create();
+      // Green above, white below, so the picture shows it is the right page the right way up.
+      const page = file.addPage([400, 600]);
+      page.drawRectangle({ x: 0, y: 300, width: 400, height: 300, color: rgb(0, 0.5, 0) });
+      file.addPage([400, 600]);
+      about(file);
+      return { name: name + '.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await file.save()) };
+    };
+    const green = await small(
+      await sharp({ create: { width: 48, height: 48, channels: 3, background: 'white' } })
+        .composite([
+          {
+            input: { create: { width: 48, height: 24, channels: 3, background: '#008000' } },
+            top: 0,
+            left: 0,
+          },
+        ])
+        .png()
+        .toBuffer(),
+    );
+    const [, [, moby], [, cat]] = samples();
+    // Drawn, not photographed, around a picture, and with only its proportions stated.
+    const dot = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#008000' } })
+      .png()
+      .toBuffer();
+    const drawn = await repacked(moby.buffer, {
+      'book.opf': (text) =>
+        text
+          .replace('<dc:title>Moby-Dick', '<dc:title>Woodcut')
+          .replace('Herman Melville', 'Lynd Ward')
+          .replace('href="art.jpg"', 'href="cover.svg"')
+          .replace('image/jpeg', 'image/svg+xml'),
+      'cover.svg': () =>
+        `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1400 2100"><rect width="1400" height="2100" fill="#fff"/><image width="1400" height="1050" preserveAspectRatio="none" xlink:href="data:image/png;base64,${dot.toString('base64')}"/></svg>`,
+    });
+    const files = [
+      await pdf(NAME),
+      await pdf('scan_0042', (file) => {
+        file.setTitle('On Growth and Form');
+        file.setAuthor('D’Arcy Wentworth Thompson');
+      }),
+      await pdf('Jane Austen - Emma', (file) => {
+        file.setTitle('Microsoft Word - emma final.doc');
+        file.setAuthor('user');
+      }),
+      { ...moby, name: 'pg2701-images.epub' },
+      { ...moby, name: 'pg1.epub', buffer: drawn },
+      {
+        ...cat,
+        name: 'hc_v01.cbz',
+        buffer: await repacked(cat.buffer, {
+          'ComicInfo.xml': () =>
+            '<ComicInfo><Title>Fog</Title><Series>Harbour Cat</Series><Number>3</Number><Writer>Mori Aoki</Writer></ComicInfo>',
+        }),
+      },
+      { name: 'broken_file.pdf', mimeType: 'application/pdf', buffer: Buffer.from('not a document at all') },
+    ];
+    const wanted = [
+      'Woodcut',
+      'Emma',
+      'Harbour Cat #3',
+      'Moby-Dick',
+      'On Growth and Form',
+      'Broken file',
+      LONG,
+    ];
+    await statically(async (url) => {
+      const p = await context(phone);
+      await p.goto(url);
+      await p.locator('input[type=file]').first().setInputFiles(files);
+      await p.locator('#stage[data-ready]').waitFor();
+      await back(p, true);
+      const settled = async () =>
+        until(
+          async () => [(await onShelf(p)).sort(), await p.locator('.shelf .cover img').count()],
+          ([titles, covers]) => JSON.stringify(titles) === JSON.stringify([...wanted].sort()) && covers === 6,
+          'titles and covers from the files',
+        );
+      const covers = async () => {
+        for (const title of ['On Growth and Form', 'Emma', 'Braiding Sweetgrass', 'Woodcut']) {
+          const { width, look } = await coverOf(p, title);
+          assert.equal(width, 420, title);
+          assert(apartBy(look, green) < 6, title + ' shows its first page');
+        }
+        for (const [title, picture] of [
+          ['Moby-Dick', '../design-system/art/covers/moby-dick.jpg'],
+          ['Harbour Cat', '../design-system/art/pages/manga-1.webp'],
+        ]) {
+          const away = apartBy((await coverOf(p, title)).look, await small(readFileSync(picture)));
+          assert(away < 6, `${title} is ${away} from its picture`);
+        }
+      };
+      await settled();
+      await covers();
+      // Kept, not worked out again: nothing is read from the files the second time.
+      await p.reload();
+      await p.locator('.shelf').waitFor();
+      await settled();
+      await covers();
+      // The name of whoever wrote it is under the title, and can be searched for.
+      await p.locator('nav').getByText('Library', { exact: true }).click();
+      for (const [who, title] of [
+        ['kimmerer', LONG],
+        ['thompson', 'On Growth and Form'],
+        ['austen', 'Emma'],
+        ['melville', 'Moby-Dick'],
+        ['aoki', 'Harbour Cat #3'],
+      ]) {
+        await p.locator('input[type=search]').fill(who);
+        assert.deepEqual(await onShelf(p), [title], who);
+      }
+      await p.locator('input[type=search]').fill('');
+
+      // What was added before any of this gets the same, once, by itself.
+      await p.evaluate(async (NAME) => {
+        const answer = (request) =>
+          new Promise((resolve) => (request.onsuccess = () => resolve(request.result)));
+        const db = await answer(indexedDB.open('readwan-shelf'));
+        const files = () => db.transaction('files', 'readwrite').objectStore('files');
+        const local = await answer(files().get('local'));
+        const old = local.filter((b) => b.title !== 'Broken file');
+        for (const b of old) {
+          b.title = b.title.startsWith('Braiding') ? NAME : 'raw_name';
+          for (const key of ['creator', 'described', 'hasCover', 'cover']) delete b[key];
+          await answer(files().delete('cover:' + b.editionId));
+        }
+        await answer(files().put(old, 'local'));
+        db.close();
+      }, NAME);
+      await p.reload();
+      await until(
+        async () => [await onShelf(p), await p.locator('.shelf .cover img').count()],
+        ([titles, count]) =>
+          titles.includes(LONG) && !titles.some((title) => /raw|_/.test(title)) && count === 6,
+        'older books to be named',
+      );
+
+      // However long, a title stays a caption, and on plain cloth nothing is cut off at the edge.
+      await p.locator('nav').getByText('Library', { exact: true }).click();
+      const caption = p.locator('.shelf strong').getByText(LONG, { exact: true });
+      const lines = (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight);
+      assert(Math.round(await caption.evaluate(lines)) <= 3, 'at most three lines');
+      const cloth = await p
+        .locator('.shelf .cover')
+        .first()
+        .evaluate((cover, title) => {
+          cover.innerHTML = '<span class="cloth"><span><b></b></span></span>';
+          cover.querySelector('b').textContent = title.repeat(2);
+          const [outer, inner] = ['.cloth', '.cloth b'].map((s) =>
+            cover.querySelector(s).getBoundingClientRect(),
+          );
+          return inner.top - outer.top > 8 && outer.bottom - inner.bottom > 8;
+        }, LONG);
+      assert(cloth, 'the title stays inside the cloth');
+    });
+  },
+
+  async 'removing a book'({ context }) {
+    await statically(async (url) => {
+      // A private window keeps files in the database instead, in WebKit.
+      for (const temporary of [false, true]) {
+        const p = await context(hand, { temporary });
+        await p.goto(url);
+        const [notes, moby, cat] = samples();
+        for (const [, file, shown] of [notes, moby, cat]) {
+          await add(p, file, shown);
+          await back(p, true);
+        }
+        await holds(p, { files: 3, covers: 3, saved: 0 }, 'every file and cover');
+        await p.locator('nav').getByText('Library', { exact: true }).click();
+        const manage = (title) => p.getByRole('button', { name: 'Manage ' + title, exact: true }).tap();
+        const answer = (words) => p.locator('dialog').getByRole('button', { name: words, exact: true }).tap();
+
+        // Asked first, and any other answer is no.
+        for (const no of ['Cancel', 'Close']) {
+          await manage('Field Notes');
+          await answer(no);
+          await p.locator('dialog').waitFor({ state: 'detached' });
+        }
+        assert.equal((await onShelf(p)).length, 3);
+        assert.equal((await holding(p)).files, 3);
+        await manage('Field Notes');
+        await answer('Remove from device');
+        await until(
+          () => onShelf(p),
+          (titles) => !titles.includes('Field Notes'),
+          'the book to leave the shelf',
+        );
+        assert.equal(await p.locator('nav [aria-current]').textContent(), 'Library');
+        await holds(p, { files: 2, covers: 2, saved: 0 }, 'only what is left');
+
+        // From the book itself, which is open and being read.
+        await open(p, 'Harbour Cat');
+        await press(p, 350, 422, true);
+        await until(
+          () => stage(p),
+          (now) => now.page === '1',
+          'the next page',
+        );
+        await contents(p, true);
+        await p.locator('#remove').tap();
+        await answer('Remove from device');
+        await p.locator('.shelf').waitFor();
+        assert.deepEqual(await onShelf(p), ['Moby-Dick']);
+        await holds(p, { files: 1, covers: 1, saved: 0 }, 'only what is left');
+        await p.reload();
+        await p.locator('.shelf').waitFor();
+        assert.deepEqual(await onShelf(p), ['Moby-Dick']);
+
+        // What the question promises: the same file again is at the same place, with its notes.
+        await add(p, cat[1], cat[2]);
+        assert.equal((await stage(p)).page, '1');
+        await back(p, true);
+        await open(p, 'Moby-Dick');
+        await moby[2](p);
+        await book(p).evaluate(() => {
+          const { doc } = window.readwanRenderer.current.view.renderer.getContents()[0];
+          const range = doc.createRange();
+          range.selectNodeContents(doc.querySelectorAll('p')[1]);
+          doc.getSelection().removeAllRanges();
+          doc.getSelection().addRange(range);
+        });
+        await p.locator('.ink').first().click();
+        await p.locator('#pop').waitFor({ state: 'hidden' });
+        // A tap in the middle could land on what was just marked.
+        await p.locator('.reveal').evaluate((button) => button.click());
+        await contents(p, true);
+        await p.locator('#remove').tap();
+        await answer('Remove from device');
+        await p.locator('.shelf').waitFor();
+        await add(p, moby[1], moby[2]);
+        await spots(p);
+        await p.locator('.reveal').evaluate((button) => button.click());
+        await back(p, true);
+
+        // The last one leaves an empty shelf that says what to do.
+        for (const title of ['Harbour Cat', 'Moby-Dick']) {
+          await manage(title);
+          await answer('Remove from device');
+          await until(
+            () => p.getByRole('button', { name: 'Manage ' + title }).count(),
+            (n) => !n,
+            title + ' to leave',
+          );
+        }
+        await p.getByText('Your shelf is empty').waitFor();
+        await holds(p, { files: 0, covers: 0, saved: 0 }, 'nothing');
+      }
+    });
+  },
+
+  async 'removing an offline copy'({ start, context, halt }) {
+    const url = await start();
+    const p = await context(hand);
+    await shelf(p, url);
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    const free = async () => {
+      await contents(p, true);
+      await p.getByText('Remove offline copy', { exact: true }).tap();
+    };
+    const save = async () => {
+      await saveNow(p, 'Saved on this device.');
+      await p.locator('.panel header button').click();
+    };
+    // Nothing is offered that is not there.
+    await open(p, COMIC);
+    await contents(p, true);
+    assert.equal(await p.locator('#remove').count(), 0);
+    await p.locator('.panel header button').click();
+    await save();
+    await back(p, true);
+    // The same file, opened from this device too, is kept once and belongs to both.
+    await p
+      .locator('input[type=file]')
+      .first()
+      .setInputFiles(bookPath(join(temp, 'library'), 2));
+    await p.locator('#stage[data-ready]').waitFor();
+    await back(p, true);
+    await holds(p, { files: 1, covers: 1, saved: 1 }, 'one file for two books');
+    await p.getByRole('button', { name: 'Manage ' + COMIC, exact: true }).tap();
+    await p.locator('dialog').getByText('Remove from device', { exact: true }).tap();
+    await holds(p, { files: 1, covers: 0, saved: 1 }, 'the file of the offline copy');
+
+    // It goes while the book is open. The book stays open, at the same place, from the server.
+    await open(p, COMIC);
+    await p.locator('.chip').getByText('Show full page').tap();
+    await press(p, 350, 422, true);
+    const on = (page) =>
+      until(
+        () => stage(p),
+        (now) => now.page === page && now.ready === 'true',
+        'page ' + page,
+      );
+    await on('1');
+    await free();
+    await p.getByText('Offline copy removed.', { exact: true }).waitFor();
+    await on('1');
+    await holds(p, { files: 0, covers: 0, saved: 0 }, 'nothing');
+    await steady(() => picture(p));
+    assert(apartBy(await picture(p), WHITE) > 12, 'the page is drawn');
+    await save();
+    await holds(p, { files: 1, covers: 0, saved: 1 }, 'the copy again');
+    await back(p, true);
+
+    // Without a connection that is a bigger step, so it is asked.
+    await halt();
+    await p.goto(url + '/?cold=1', { waitUntil: 'domcontentloaded' });
+    await p.locator('.stamp').waitFor();
+    await open(p, COMIC);
+    await free();
+    await p.locator('dialog').getByText('Cancel', { exact: true }).tap();
+    assert.equal((await holding(p)).files, 1);
+    await p.locator('.panel header button').click();
+    await free();
+    await p.locator('dialog').getByText('Remove offline copy', { exact: true }).tap();
+    await p.locator('.shelf').waitFor();
+    await p.locator('.shelf li.away', { hasText: COMIC }).waitFor();
+    await holds(p, { files: 0, covers: 0, saved: 0 }, 'nothing');
   },
 
   async 'private window without a database'({ start, context, browser }) {

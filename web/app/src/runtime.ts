@@ -22,7 +22,7 @@ function hold(url: string) {
   }
   return bytes;
 }
-export const pdfViewer = () => import('../../spikes/literary/pdf-viewer.ts');
+export const pdfViewer = () => import('./pdf');
 
 /** Get everything a kind of book needs to open. Pictures need nothing more than the app. */
 export async function prepare(format: ReadingFormat) {

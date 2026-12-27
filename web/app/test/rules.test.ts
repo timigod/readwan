@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bookDetails,
+  comicTitle,
   comparePages,
   aheadBy,
   alertState,
@@ -9,6 +11,7 @@ import {
   installGuide,
   isStrip,
   memberRole,
+  namedFile,
   openingView,
   pageIndex,
   pagesLeft,
@@ -278,57 +281,78 @@ test('each role has the powers the shared contract gives it', () => {
 });
 test('mobile browsers receive exact Home Screen steps and desktops receive none', () => {
   assert.equal(
-    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27.12 Mobile/15E148 Safari/604.1'),
+    installGuide(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27.12 Mobile/15E148 Safari/604.1',
+    ),
     'ios27',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27 Mobile/15E148 Safari/604.1'),
+    installGuide(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27 Mobile/15E148 Safari/604.1',
+    ),
     'ios27',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27.0x Mobile/15E148 Safari/604.1'),
+    installGuide(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Version/27.0x Mobile/15E148 Safari/604.1',
+    ),
     'top',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1'),
+    installGuide(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1',
+    ),
     'ios26',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1'),
+    installGuide(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1',
+    ),
     'safari',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 CriOS/130.0 Mobile/15E148 Safari/604.1'),
+    installGuide(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 CriOS/130.0 Mobile/15E148 Safari/604.1',
+    ),
     'top',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (iPod touch; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'),
+    installGuide(
+      'Mozilla/5.0 (iPod touch; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+    ),
     'top',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Safari/604.1'),
+    installGuide(
+      'Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Safari/604.1',
+    ),
     'top',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/604.1', 5),
+    installGuide(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/604.1',
+      5,
+    ),
     'top',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/604.1', 1),
+    installGuide(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/604.1',
+      1,
+    ),
     'desktop',
   );
   assert.equal(
-    installGuide('Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'),
+    installGuide(
+      'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36',
+    ),
     'chrome',
   );
   assert.equal(
     installGuide('Mozilla/5.0 (Linux; Android 15) SamsungBrowser/27.0 Mobile Safari/537.36'),
     'menu',
   );
-  assert.equal(
-    installGuide('Mozilla/5.0 (Android 15; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0'),
-    'menu',
-  );
+  assert.equal(installGuide('Mozilla/5.0 (Android 15; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0'), 'menu');
   assert.equal(
     installGuide('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36', 5),
     'desktop',
@@ -342,4 +366,207 @@ test('Home Screen prompt shows right after signup, cools down for a day, and hid
   assert.equal(shouldPromptInstall('ios27', false, false, null, 1000), true);
   assert.equal(shouldPromptInstall('ios27', false, false, now - INSTALL_COOLDOWN_MS + 1, now), false);
   assert.equal(shouldPromptInstall('ios27', false, false, now - INSTALL_COOLDOWN_MS, now), true);
+});
+
+test('a file name reads as a title and who wrote it', () => {
+  const named = (name: string, title: string, creator?: string) =>
+    assert.deepEqual(namedFile(name, false), creator ? { title, creator } : { title }, name);
+  named(
+    'Robin Wall Kimmerer - Braiding Sweetgrass_ Indigenous Wisdom, Scientific Knowledge and the Teachings of Plants (2013, Milkweed Editions) - libgen.li',
+    'Braiding Sweetgrass: Indigenous Wisdom, Scientific Knowledge and the Teachings of Plants',
+    'Robin Wall Kimmerer',
+  );
+  // One name is enough where the site always puts it first.
+  named('Plato - Republic - libgen.rs', 'Republic', 'Plato');
+  named('Plato - Republic', 'Plato - Republic');
+  named(
+    'Braiding Sweetgrass (Robin Wall Kimmerer) (z-lib.org)',
+    'Braiding Sweetgrass',
+    'Robin Wall Kimmerer',
+  );
+  named(
+    'Braiding Sweetgrass (Robin Wall Kimmerer) (Z-Library)',
+    'Braiding Sweetgrass',
+    'Robin Wall Kimmerer',
+  );
+  named('Emma (Jane Austen) [zlibrary]', 'Emma', 'Jane Austen');
+  named('Emma (Jane Austen) (1lib.sk, z-lib.sk)', 'Emma', 'Jane Austen');
+  named('Emma - Volume 1 (z-lib.org)', 'Emma - Volume 1');
+  named(
+    'Braiding Sweetgrass_ Indigenous Wisdom -- Robin Wall Kimmerer -- First edition, 2013 -- 9781571313355 -- Anna_s Archive',
+    'Braiding Sweetgrass: Indigenous Wisdom',
+    'Robin Wall Kimmerer',
+  );
+  named("Emma -- Jane Austen -- Anna's Archive", 'Emma', 'Jane Austen');
+  named('Emma -- Jane Austen -- Annas Archive', 'Emma', 'Jane Austen');
+  named('Emma -- Anna’s Archive', 'Emma');
+  named('Emma (Jane Austen) annotated (z-lib.org)', 'Emma (Jane Austen) annotated');
+  named('Emma-libgen', 'Emma');
+});
+test('only a person is taken for the writer', () => {
+  const by = (creator: string) => namedFile(creator + ' - Essays', false).creator;
+  for (const person of [
+    'Ursula K. Le Guin',
+    'Simone de Beauvoir',
+    'Terry Pratchett & Neil Gaiman',
+    'Kimmerer, Robin Wall',
+    'Émile Zola',
+    'Ludwig van Beethoven',
+    'Vincent von der Heide',
+    'Maria da Silva',
+    'Leonardo di Caprio',
+    'Daphne du Maurier',
+    'Lope del Rey',
+    'Andrea della Robbia',
+    'Anna den Berg',
+    'Christine la Fay',
+    'John le Carré',
+    'Faisal bin Said',
+    'Ahmad ibn Hanbal',
+    'Naguib al Mahfouz',
+    'Nawal el Saadawi',
+    'Ortega y Gasset',
+    'Marx and Engels',
+  ])
+    assert.equal(by(person), person);
+  for (const other of [
+    'Sapiens',
+    'The Rest',
+    'A Life',
+    'An Hour',
+    'Part 2',
+    'Some notes',
+    'Notes of Me',
+    'Catch 22',
+    'Catch22 Notes',
+    'iPhone Notes',
+    'THE REST',
+  ])
+    assert.equal(by(other), undefined, other);
+  // The first dash parts them, and the title keeps the others.
+  assert.deepEqual(namedFile('Jane Austen - Emma - Part One', false), {
+    title: 'Emma - Part One',
+    creator: 'Jane Austen',
+  });
+  // Comics are named after the series.
+  assert.deepEqual(namedFile('Little Nemo - Volume 1', true), { title: 'Little Nemo - Volume 1' });
+  assert.deepEqual(namedFile('Little Nemo - Volume 1 - libgen.li', true), {
+    title: 'Little Nemo - Volume 1',
+  });
+});
+test('low lines, years and what follows them are not part of a title', () => {
+  const title = (name: string) => namedFile(name, true).title;
+  assert.equal(title('one__piece-v01'), 'One piece v01');
+  assert.equal(title('one-piece-vol-01'), 'One piece vol 01');
+  assert.equal(title('One__Piece-v01'), 'One Piece-v01');
+  assert.equal(title('one piece-v01'), 'one piece-v01');
+  assert.equal(title(' Ender_s  Game '), 'Ender’s Game');
+  assert.equal(title('a_summer_story'), 'A summer story');
+  assert.equal(title('Blink_ 7 Habits_ (Notes)'), 'Blink: 7 Habits (Notes)');
+  assert.equal(title('Rest_ émigré'), 'Rest: émigré');
+  assert.equal(title('Saga 001 (2012) (Digital) (Zone-Empire)'), 'Saga 001');
+  assert.equal(title('Saga 001 (2012)[c2c] {x}'), 'Saga 001 (2012)[c2c] {x}');
+  assert.equal(title('Saga 001 (2012)[c2c]'), 'Saga 001');
+  assert.equal(title('Walden  (Boston, 1854, Ticknor)'), 'Walden');
+  assert.equal(title('Quixote (1605)'), 'Quixote');
+  assert.equal(title('Beowulf (1405)'), 'Beowulf (1405)');
+  assert.equal(title('Plain (Manga)'), 'Plain (Manga)');
+  assert.equal(title('Dune (1965) again'), 'Dune (1965) again');
+  assert.equal(title('(2013)'), '(2013)');
+  assert.equal(title('Moby-Dick'), 'Moby-Dick');
+  assert.equal(title('Inside libgen'), 'Inside libgen');
+  assert.equal(title('Emma [ libgen.li ] again'), 'Emma [ libgen.li ] again');
+  assert.equal(title('Emma -  libgen.li'), 'Emma');
+  assert.equal(title('Emma [ libgen.li ]'), 'Emma');
+  assert.equal(title('__'), 'Untitled');
+});
+test('what a file says about itself wins, unless a program left it there', () => {
+  const known = { title: 'Known', creator: 'Someone' };
+  assert.deepEqual(bookDetails(known, ' Braiding \n Sweetgrass ', ' Robin  Wall Kimmerer '), {
+    title: 'Braiding Sweetgrass',
+    creator: 'Robin Wall Kimmerer',
+  });
+  assert.deepEqual(bookDetails(known, undefined, 7), known);
+  assert.deepEqual(bookDetails({ title: 'Known' }, '', ''), { title: 'Known', creator: undefined });
+  for (const leftover of [
+    'untitled',
+    'Untitled-1',
+    'UNKNOWN',
+    'Unknown Author',
+    'Title',
+    'Document12',
+    'Layout 1',
+    'Author',
+    'User',
+    'Admin',
+    'Administrator',
+    'Owner',
+    'Microsoft Word - Braiding Sweetgrass',
+    'sweetgrass final.doc',
+    'sweetgrass final.docx',
+    'Sweet grass.PDF',
+    'cover art.indd',
+    'cover art.qxd',
+    'cover art.qxp',
+    'my text.rtf',
+    'my text.odt',
+    'my text.tex',
+    'my text.dvi',
+    'my text.ps',
+    'my text.htm',
+    'my text.html',
+    'my text.txt',
+    'my text.epub',
+    'my text.cbz',
+    'my text.cbr',
+    'WWW.example.com for books',
+    'braiding_sweetgrass',
+    'C:\\books\\sweetgrass',
+    'https://example.com/sweetgrass',
+    '978-1571313355',
+    '1571313355',
+    ' - ',
+    '???',
+  ])
+    assert.deepEqual(bookDetails(known, leftover, leftover), known, leftover);
+  for (const title of [
+    'Unknown Pleasures',
+    'The Unknown',
+    'My Microsoft Word - Notes',
+    'Microsoft',
+    'The pdf reader',
+    'A.pdf story',
+    'Dotdoc',
+    'Notes on www.example.com',
+    'Snake_case in Practice',
+    'On snake_case',
+    '1984',
+    'Year 1571313355',
+    '1571313355 and on',
+    '猫',
+    '¿Qué?',
+  ])
+    assert.equal(bookDetails(known, title, title).title, title);
+  // One word in small letters is a computer's name for someone.
+  for (const [creator, wanted] of [
+    ['jsmith2', 'Someone'],
+    ['j.smith@example.com', 'Someone'],
+    ['bell hooks', 'bell hooks'],
+    ['Plato', 'Plato'],
+    ['eE', 'eE'],
+  ])
+    assert.equal(bookDetails(known, 'Emma', creator).creator, wanted);
+  const from = (title: string) => bookDetails(known, title, '').title;
+  assert.equal(from('The Project Gutenberg eBook #33283: Calculus Made Easy'), 'Calculus Made Easy');
+  assert.equal(from('The Project Gutenberg EBook of Emma'), 'Emma');
+  assert.equal(from('On The Project Gutenberg eBook of Emma'), 'On The Project Gutenberg eBook of Emma');
+});
+test('a comic is called by its series and number, or by its own title', () => {
+  assert.equal(comicTitle('Saga', '1', 'Chapter One'), 'Saga #1');
+  assert.equal(comicTitle('Saga', undefined, 'Chapter One'), 'Saga: Chapter One');
+  assert.equal(comicTitle('Saga', '1'), 'Saga #1');
+  assert.equal(comicTitle('Saga'), 'Saga');
+  assert.equal(comicTitle('Saga', '1', 'Saga, Volume One'), 'Saga, Volume One');
+  assert.equal(comicTitle(undefined, '1', 'Chapter One'), 'Chapter One');
+  assert.equal(comicTitle(), undefined);
 });

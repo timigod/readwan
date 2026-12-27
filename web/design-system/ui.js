@@ -2,6 +2,7 @@
 // they cannot leak a title. Classic script, so the showcase also opens from disk.
 
 const ICONS = {
+  more: '<circle cx="12" cy="5.500" r="1.200" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.200" fill="currentColor" stroke="none"/><circle cx="12" cy="18.500" r="1.200" fill="currentColor" stroke="none"/>',
   reading: '<path d="M12 6.2C9.700 4.700 6.700 4.300 3.500 4.600v13.200c3.200-.3 6.200.1 8.500 1.600 2.300-1.500 5.300-1.900 8.500-1.600V4.600c-3.200-.3-6.200.1-8.500 1.600zM12 6.200v13.200"/>',
   library: '<path d="M4 4.500h4v15H4zM8 4.500h4v15H8zM13.200 5.600l3.800-1.100 4 14-3.800 1.100z"/>',
   account: '<circle cx="12" cy="8.300" r="3.800"/><path d="M4.800 20c.5-3.700 3.300-5.700 7.200-5.700s6.700 2 7.200 5.700"/>',
@@ -38,7 +39,7 @@ const SHELF = [
   { id: 'middlemarch', kind: 'book', title: 'Middlemarch', by: 'George Eliot', saved: true },
   { id: 'salt-road', kind: 'comic', title: 'The Salt Road', by: 'Issue 1' },
   { id: 'night-ferry', kind: 'webtoon', title: 'Night Ferry', by: '31 episodes' },
-  { id: 'book-of-tea', kind: 'book', title: 'The Book of Tea', by: 'Kakuzō Okakura', saved: true },
+  { id: 'book-of-tea', kind: 'book', title: 'The Book of Tea', by: 'Kakuzō Okakura', saved: true, local: true },
   { id: 'frankenstein', kind: 'book', title: 'Frankenstein', by: 'Mary Shelley' },
   { id: 'walden', kind: 'book', title: 'Walden', by: 'Henry David Thoreau' },
   { id: 'wind-in-the-willows', kind: 'book', title: 'The Wind in the Willows', by: 'Kenneth Grahame', saved: true }

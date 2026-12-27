@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// Spike 1 benchmark: node bench/browser/spike1-visual.mjs [--only timing|integrity]
+//   [--browser chromium|webkit] [--viewport phone|ipad|desktop]
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { BROWSERS, VIEWPORTS, launch, startHost } from './lib/host.mjs';
+import { integrityJobs, runIntegrityJob } from './lib/integrity.mjs';
+import { mergeTrials } from './lib/stats.ts';
+import { timeCell } from './lib/timing.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+const PARALLEL_JOBS = 3;
+
+const { values: args } = parseArgs({ options: { only: { type: 'string' }, browser: { type: 'string' }, viewport: { type: 'string' } } });
+// A partial run gets its own file, so it can never pass for the full report.
+const part = [args.only, args.browser, args.viewport].filter(Boolean).map((p) => `-${p}`).join('');
+const REPORT = path.join(ROOT, `bench/reports/spike1-visual${part}.json`);
+const DETAILS = path.join(ROOT, `bench/reports/spike1-visual${part}-details.json`);
+const viewports = Object.keys(VIEWPORTS).filter((v) => !args.viewport || v === args.viewport);
+const browsers = BROWSERS.filter((b) => !args.browser || b === args.browser);
+const started = performance.now();
+const host = await startHost();
+const loadBefore = os.loadavg()[0];
+const cells = [];
+const integrity = [];
+
+// Timing runs before the heavy jobs. The browsers share the machine: that can only slow them down, never flatter
+// them, and a slowdown big enough to matter also fails the controls.
+if (args.only !== 'integrity') {
+  await Promise.all(
+    browsers.map(async (name) => {
+      const browser = await launch(name);
+      for (const viewport of viewports) {
+        const cell = await timeCell(browser, name, host.url, viewport);
+        cells.push(cell);
+        console.log(`timed ${cell.cell} in ${cell.seconds.toFixed(0)} s`);
+      }
+      await browser.close();
+    }),
+  );
+}
+const timed = performance.now();
+if (args.only !== 'timing') {
+  await Promise.all(
+    browsers.map(async (name) => {
+      const plain = await launch(name);
+      const emulated = await launch(name, { emulateGpu: true });
+      const queue = integrityJobs(name).filter((job) => viewports.includes(job.viewport));
+      const worker = async () => {
+        for (let job = queue.shift(); job; job = queue.shift()) {
+          const result = await runIntegrityJob(job.emulateGpu ? emulated : plain, name, host.url, job);
+          integrity.push(result);
+          const bad = result.checks.filter((c) => !c.passed).length;
+          console.log(`checked ${result.cell} in ${result.seconds.toFixed(0)} s${bad ? `, ${bad} FAILED` : ''}`);
+        }
+      };
+      await Promise.all(Array.from({ length: PARALLEL_JOBS }, worker));
+      await Promise.all([plain.close(), emulated.close()]);
+    }),
+  );
+}
+await host.close();
+
+const scorecard = JSON.parse(fs.readFileSync(path.join(ROOT, 'bench/baselines/scorecard.json'), 'utf8'));
+const limits = Object.fromEntries(Object.entries(scorecard.metrics).map(([k, m]) => [k, m.hardLimit]));
+const trials = [...cells.flatMap((c) => c.trials), ...integrity.flatMap((r) => r.trials)];
+const checks = integrity.flatMap((r) => r.checks);
+const { report, excluded, unmeasured } = mergeTrials(trials, limits);
+const failed = checks.filter((c) => !c.passed);
+
+fs.mkdirSync(path.dirname(REPORT), { recursive: true });
+fs.writeFileSync(REPORT, `${JSON.stringify(report, null, 2)}\n`);
+const machine = { cpus: os.cpus().length, loadBefore, loadAfter: os.loadavg()[0] };
+const jobs = integrity.map(({ cell, seconds }) => ({ cell, seconds }));
+const details = { machine, report, unmeasured, excluded, checks, jobs, cells, trials };
+fs.writeFileSync(DETAILS, `${JSON.stringify(details, null, 2)}\n`);
+
+const f = (n, digits = 1) => n.toFixed(digits);
+const pct = (n) => `${f(n * 100)}%`;
+if (cells.length) {
+  console.log('\nWebtoon head to head (native scrolling | single canvas). * = the machine failed its own control');
+  console.table(
+    Object.fromEntries(
+      cells.flatMap((c) =>
+        [
+          ['native', c.strip],
+          ['canvas', c.canvas],
+        ].map(([engine, { value: v, controls }]) => {
+          const shaky = controls.some((k) => k.missedFrameRatio > 0.02 || k.frameIntervalP95Ratio > 1.1) ? '*' : '';
+          return [
+            `${c.cell} ${engine}`,
+            {
+              'missed frames': pct(v.missedFrameRatio) + shaky,
+              'p95 frame': `${f(v.frameIntervalP95Ratio, 2)}x${shaky}`,
+              'input p95 ms': f(v.inputP95),
+              'boundary p95 ms': f(v.boundaryP95),
+              'JS ms/frame': f(v.drawMs, 2),
+              'blank, fast fling': pct(v.flingBlankFrameRatio),
+              'peak MiB': f(v.peakMiB),
+              draws: v.backend,
+            },
+          ];
+        }),
+      ),
+    ),
+  );
+}
+console.log(`Checks: ${checks.length - failed.length} of ${checks.length} passed.`);
+for (const { cell, what } of failed) console.log(`  FAILED  ${cell}: ${what}`);
+for (const note of integrity.flatMap((r) => r.notes)) console.log(`  ${note}`);
+if (excluded.length) {
+  console.log('Not counted, because the same page without the reader also broke the limit on this machine:');
+  for (const t of excluded) {
+    console.log(`  ${t.cell}: ${t.metric} read ${f(t.value, 3)}, control ${t.controls.map((c) => f(c, 3)).join(' and ')}`);
+  }
+}
+if (unmeasured.length) console.log(`NOT MEASURED ON THIS MACHINE: ${unmeasured.join(', ')}`);
+console.log(`Timing ${f((timed - started) / 1000)} s, total ${f((performance.now() - started) / 1000)} s, load ${f(loadBefore)}.`);
+
+const gate = spawnSync(process.execPath, ['--import', 'tsx', 'bench/gate.mjs', '--report', REPORT], { cwd: ROOT, stdio: 'inherit' });
+// 1: something is wrong. 3: nothing failed, but a metric has no trustworthy value.
+process.exitCode = failed.length || gate.status ? 1 : unmeasured.length ? 3 : 0;

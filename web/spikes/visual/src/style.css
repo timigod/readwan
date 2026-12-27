@@ -1,0 +1,87 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #000;
+  color: #eee;
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+#reader {
+  position: fixed;
+  inset: 0;
+}
+
+/* Readwan handles every gesture on the paged canvas itself. */
+.paged {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* The browser handles scrolling and pinch-zoom on the strip. */
+.strip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: pan-y pinch-zoom;
+  transition: background-color 0.3s;
+  outline: none;
+}
+
+.column {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.column canvas {
+  position: absolute;
+  left: 0;
+  display: block;
+}
+
+#bar {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 24px calc(10px + env(safe-area-inset-bottom));
+  background: rgb(20 20 20 / 0.92);
+}
+
+#bar[hidden] {
+  display: none;
+}
+
+#bar button {
+  padding: 6px 12px;
+  border: 1px solid #555;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+#place {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strip {
+    transition: none;
+  }
+}

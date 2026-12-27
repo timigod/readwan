@@ -22,6 +22,19 @@ jobs:
       - run: npm run verify:task
       - run: npm run bench:gate
 
+  web-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/app/package-lock.json
+      - run: npm ci --prefix web/app
+      - run: npm run build --prefix web/app
+      - run: npm test --prefix web/app
+
   rust-workspace:
     runs-on: ubuntu-latest
     steps:

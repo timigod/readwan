@@ -1,10 +1,23 @@
 # syntax=docker/dockerfile:1
 
+FROM node:22-bookworm-slim AS web
+WORKDIR /src
+COPY packages/core packages/core
+COPY packages/foliate-fork packages/foliate-fork
+COPY web/design-system web/design-system
+COPY web/spikes/visual/src web/spikes/visual/src
+COPY web/spikes/literary/src web/spikes/literary/src
+COPY web/app web/app
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix web/app \
+    && npm run build --prefix web/app
+
 FROM rust:1.100-bookworm AS build
 # Lower this on a small machine: `--build-arg JOBS=2`.
 ARG JOBS=4
 WORKDIR /src
-COPY . .
+COPY Cargo.toml Cargo.lock LICENSE-APACHE LICENSE-MIT NOTICE.md ./
+COPY server server
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     CARGO_BUILD_JOBS=${JOBS} cargo build --release --locked -p readwan-server \
@@ -15,6 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # Certificates, the C library and nothing else: no shell, no package manager.
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/usr /usr
+COPY --from=web /src/web/app/dist /usr/share/readwan/web
 # Owned by the image's own user, so new volumes are writable without root.
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build --chown=65532:65532 /out/library /library
@@ -24,7 +38,8 @@ COPY --from=build --chown=65532:65532 /out/incoming /incoming
 ENV READWAN_BIND=0.0.0.0:8080 \
     READWAN_DATA_DIR=/data \
     READWAN_LIBRARY_DIR=/library \
-    READWAN_INCOMING_DIR=/incoming
+    READWAN_INCOMING_DIR=/incoming \
+    READWAN_WEB_DIR=/usr/share/readwan/web
 USER 65532:65532
 VOLUME ["/data", "/library", "/incoming"]
 EXPOSE 8080

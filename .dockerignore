@@ -1,4 +1,4 @@
-# Only what the server build needs.
+# Only what the server and web app builds need.
 *
 !Cargo.toml
 !Cargo.lock
@@ -6,4 +6,23 @@
 !LICENSE-MIT
 !NOTICE.md
 !server/
+!packages/
+!packages/core/
+!packages/foliate-fork/
+!web/
+!web/app/
+!web/design-system/
+!web/spikes/
+!web/spikes/visual/
+!web/spikes/visual/src/
+!web/spikes/literary/
+!web/spikes/literary/src/
 **/target
+**/node_modules
+**/dist
+**/screenshots
+**/coverage
+**/reports
+web/app/e2e
+web/app/test
+web/app/semantic

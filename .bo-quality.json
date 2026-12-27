@@ -5,7 +5,8 @@
     "test:bench",
     "test:visual",
     "test:literary",
-    "test:cli"
+    "test:cli",
+    "test:app"
   ],
   "discoverNodeTests": false
 }

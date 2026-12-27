@@ -120,6 +120,11 @@
       "source": "bench/browser/lib/stats.ts",
       "tests": ["bench/browser/test/stats.test.ts"],
       "runner": "node"
+    },
+    "app-rules": {
+      "source": "web/app/src/rules.ts",
+      "tests": ["web/app/test/rules.test.ts"],
+      "runner": "node"
     }
   }
 }

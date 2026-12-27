@@ -49,7 +49,8 @@ impl FileFormat {
     fn from_extension(extension: &str) -> Option<Self> {
         Some(match extension {
             "zip" | "rar" | "7z" | "tar" | "gz" => Self::Archive,
-            "txt" | "doc" | "html" => Self::Other,
+            // On its own this is a page list. Inside a comic archive it is where the panels are.
+            "txt" | "doc" | "html" | "acbf" => Self::Other,
             "exe" | "scr" | "bat" | "cmd" | "com" | "msi" | "vbs" | "js" | "jar" | "ps1"
             | "lnk" | "iso" | "img" | "dmg" | "apk" | "hta" | "pif" => Self::Executable,
             word => return Self::from_word(word),
@@ -64,6 +65,8 @@ impl FileFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Hint {
+    /// Carries the place of every panel, for reading a page panel by panel.
+    Panels,
     /// Sold as a file, or taken straight from one.
     Digital,
     HighQuality,
@@ -401,6 +404,12 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         ("high", "quality" | "res") => Tag::Hint(Hint::HighQuality),
         ("low", "quality" | "res") => Tag::Hint(Hint::LowQuality),
         ("long", "strip") => Tag::Hint(Hint::Strip),
+        ("paper", "scan" | "scans") => Tag::Hint(Hint::Scan),
+        ("guided" | "panel", "view") => Tag::Hint(Hint::Panels),
+        ("panel", "annotated" | "data" | "metadata") => Tag::Hint(Hint::Panels),
+        ("no" | "without", "panels") => Tag::Noise,
+        // Outside brackets it is a word like any other: "Broken Panels 001".
+        ("panels", _) if tokens[i].group != 0 => return Some((Tag::Hint(Hint::Panels), 1)),
         ("trade", "paperback") => Tag::Collection(EditionKind::Tpb),
         ("drm", "free") | ("no", "drm") | ("a", "novel") => Tag::Noise,
         _ => return one_word_tag(word).map(|tag| (tag, 1)),
@@ -432,11 +441,12 @@ fn one_word_tag(word: &str) -> Option<Tag> {
     let version = word.starts_with('v') && word.ends_with(".0");
     let isbn = matches!(word.len(), 10 | 13) && word.chars().all(|c| c.is_ascii_digit());
     Some(match word {
-        "digital" | "retail" | "official" => Tag::Hint(Hint::Digital),
+        "digital" | "digitalhd" | "comixology" | "retail" | "official" => Tag::Hint(Hint::Digital),
         "hq" | "hd" | "uhd" => Tag::Hint(Hint::HighQuality),
         "lq" | "compressed" => Tag::Hint(Hint::LowQuality),
         "webrip" => Tag::Hint(Hint::WebRip),
-        "scan" | "scans" | "scanned" | "c2c" => Tag::Hint(Hint::Scan),
+        "scan" | "scans" | "scanned" | "paperscan" | "c2c" => Tag::Hint(Hint::Scan),
+        "guidedview" | "panelview" | "acbf" => Tag::Hint(Hint::Panels),
         "ocr" => Tag::Hint(Hint::Ocr),
         "webtoon" | "vertical" | "longstrip" => Tag::Hint(Hint::Strip),
         "raw" | "raws" | "untranslated" => Tag::Hint(Hint::Raw),
@@ -1119,6 +1129,8 @@ mod tests {
         assert_eq!(formats("Dune.scr.epub"), [Epub, Executable]);
         assert_eq!(formats("Dune Audiobook M4B"), [Other, Other]);
         assert_eq!(formats("Dune.txt"), [Other]);
+        assert_eq!(formats("Batman 001.acbf"), [Other]);
+        assert_eq!(formats("Batman.001.ACBF.cbz"), [Cbz]);
         assert_eq!(formats("The.Bat.epub"), [Epub]);
         assert_eq!(formats("Dune (1965)"), []);
         for program in [
@@ -1206,12 +1218,66 @@ mod tests {
         ] {
             assert_eq!(hints(free), [], "{free}");
         }
+        for digital in ["ComiXology", "Digital", "DigitalHD"] {
+            assert_eq!(
+                hints(&format!("Batman 001 ({digital})")),
+                [Digital],
+                "{digital}"
+            );
+        }
+        assert_eq!(hints("Batman 001 (Digital-HD)"), [Digital, HighQuality]);
+        for scan in ["PaperScan", "Paper Scan", "Paper-Scans", "Scan", "c2c"] {
+            assert_eq!(hints(&format!("Batman 001 ({scan})")), [Scan], "{scan}");
+        }
+        assert_eq!(parse_release("Batman 1 Paper Scan").title, "batman");
         let pixels = |name: &str| parse_release(name).pixels;
         assert_eq!(pixels("Berserk v01 (1920px)"), Some(1920));
         assert_eq!(pixels("Berserk v01 (1280x1920)"), Some(1920));
         assert_eq!(pixels("Berserk v01 (300px)"), Some(300));
         assert_eq!(pixels("Berserk v01 (6x9)"), None);
         assert_eq!(pixels("Berserk v01 (Xerox)"), None);
+    }
+
+    #[test]
+    fn panel_data_is_recognised_where_it_is_meant() {
+        let hints = |name: &str| parse_release(name).hints.into_iter().collect::<Vec<_>>();
+        for tag in [
+            "Guided View",
+            "Guided-View",
+            "GuidedView",
+            "Panel View",
+            "PanelView",
+            "ACBF",
+            "Panel-Annotated",
+            "Panel Data",
+            "Panel Metadata",
+        ] {
+            for name in [
+                format!("Batman 001 (2016) ({tag}).cbz"),
+                format!("Batman 001 {tag}.cbz"),
+            ] {
+                let release = parse_release(&name);
+                assert_eq!(release.title, "batman", "{name}");
+                assert_eq!(hints(&name), [Hint::Panels], "{name}");
+            }
+        }
+        assert_eq!(hints("Batman 001 (Panels).cbz"), [Hint::Panels]);
+        assert_eq!(
+            hints("Batman 001 [with panels] (c2c).cbz"),
+            [Hint::Panels, Hint::Scan]
+        );
+        for none in [
+            "Batman 001 (No Panels)",
+            "Batman 001 (without panels)",
+            "Batman 001 (Panel)",
+        ] {
+            assert_eq!(hints(none), [], "{none}");
+        }
+        let title = parse_release("Broken Panels 001 (2011).cbz");
+        assert_eq!(
+            (title.title.as_str(), title.hints.len()),
+            ("broken panels", 0)
+        );
     }
 
     #[test]

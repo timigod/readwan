@@ -348,6 +348,37 @@ fn comics() -> Vec<Case> {
                 (format!("{title} 002 ({year}).cbz"), Some(WrongUnit)),
                 (format!("{title} Annual 001 ({year}).cbz"), Some(WrongTitle)),
                 (format!("{title} 001 ({year}).cbr"), Some(Unreadable)),
+                (
+                    format!("{title} 001 ({year}) (Digital) (Guided View).cbz"),
+                    None,
+                ),
+                (format!("{title} ({year}) #1 (ComiXology) (Panels)"), None),
+                (format!("{title} 001 ({year}) (PaperScan) (ACBF).cbz"), None),
+                (
+                    format!("{title} 001 ({other_year}) (Digital) (Guided View).cbz"),
+                    Some(WrongYear),
+                ),
+                (
+                    format!("{title} v{other_series} 001 (PanelView).cbz"),
+                    Some(WrongSeries),
+                ),
+                (
+                    format!("{title} 001 (Digital-HD) (Guided View).cbz"),
+                    Some(Ambiguous),
+                ),
+                (
+                    format!("{title} 002 ({year}) (Guided View).cbz"),
+                    Some(WrongUnit),
+                ),
+                (
+                    format!("{title} Annual 001 ({year}) (Panels).cbz"),
+                    Some(WrongTitle),
+                ),
+                (
+                    format!("{title} 001 ({year}) (Guided View) (German).cbz"),
+                    Some(WrongLanguage),
+                ),
+                (format!("{title} 001 ({year}).acbf"), Some(Unreadable)),
                 (format!("{title} 001 ({year}).cbz.scr"), Some(Executable)),
                 (
                     format!("{title} 001 ({year}) (French).cbz"),
@@ -375,6 +406,14 @@ fn comics() -> Vec<Case> {
                 (format!("{title} v02 ({year}) (TPB).cbz"), Some(WrongUnit)),
                 (format!("{title} 001-003 ({year}).cbz"), Some(WrongUnit)),
                 (format!("{title} v01 (TPB).cbz"), Some(Ambiguous)),
+                (
+                    format!("{title} v01 ({year}) (TPB) (Digital) (Guided View).cbz"),
+                    None,
+                ),
+                (
+                    format!("{title} v02 ({year}) (TPB) (Guided View).cbz"),
+                    Some(WrongUnit),
+                ),
             ] {
                 cases.push(case(&book, name, truth));
             }
@@ -555,6 +594,51 @@ fn the_best_release_comes_first() {
             "Batman 001 (2016) (webrip) (lq).cbz",
         ],
     );
+}
+
+/// Panels known, then digital, then scanned. For one issue and for the book that collects it,
+/// and in every series, whichever year it began.
+#[test]
+fn comics_with_panels_come_before_digital_and_digital_before_scans() {
+    for (title, author, old, new) in COMICS {
+        for (year, _) in [old, new] {
+            let issue = wanted(
+                FormatFamily::Comic,
+                title,
+                author,
+                year,
+                run(UnitKind::Issue, 1.0, 1.0),
+            );
+            let issues = run(UnitKind::Issue, 1.0, 6.0);
+            let mut book = issue.clone();
+            book.unit = Collected {
+                span: run(UnitKind::Volume, 1.0, 1.0),
+                contents: vec![issues],
+            };
+            for (wanted, unit) in [(&issue, "001"), (&book, "v01 (TPB)")] {
+                let names = [
+                    "(Digital-HD) (Guided View)",
+                    "(ComiXology) (PanelView)",
+                    "=(Digital) (Guided View)",
+                    "(ACBF)",
+                    "(c2c) (Panels)",
+                    "(Digital-HD) (1920px)",
+                    "(Digital-HD)",
+                    "(Digital)",
+                    "(HD)",
+                    "(PaperScan) (HD)",
+                    "(Scan)",
+                    "=(c2c)",
+                ];
+                let names = names.map(|tags| {
+                    let same = if tags.starts_with('=') { "=" } else { "" };
+                    let tags = tags.trim_start_matches('=');
+                    format!("{same}{title} {unit} ({year}) {tags}.cbz")
+                });
+                in_order(wanted, &names.each_ref().map(String::as_str));
+            }
+        }
+    }
 }
 
 #[test]

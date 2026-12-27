@@ -398,6 +398,9 @@ fn quality(family: FormatFamily, format: Option<FileFormat>, release: &Release) 
         FormatFamily::Webtoon => score + hint(Hint::Strip, 25),
         // Whole volumes are cleaned up for print. Loose chapters are not.
         FormatFamily::Manga if release.chapter.is_none() => score + hint(Hint::WebRip, -30) + 15,
+        // A file that knows its panels comes before any other, unless it is a poor copy. Without
+        // one, panels are found by looking at the page, which goes best on clean digital art.
+        FormatFamily::Comic => score + hint(Hint::WebRip, -30) + hint(Hint::Panels, 80),
         _ => score + hint(Hint::WebRip, -30),
     }
 }
@@ -695,6 +698,30 @@ mod tests {
         assert_eq!(score(&episode, "Tower of God Ep. 12 (webrip).cbz"), Ok(100));
         assert_eq!(score(&episode, "Tower of God Ep. 13.cbz"), Err(WrongUnit));
         assert_eq!(score(&episode, "Tower of God v12.cbz"), Err(WrongUnit));
+    }
+
+    #[test]
+    fn comics_that_know_their_panels_come_first() {
+        let new = |name: &str| score(&batman(2016, 1.0), &format!("Batman 001 (2016) {name}"));
+        assert_eq!(new("(Digital) (Guided View).cbz"), Ok(210));
+        assert_eq!(new("(Guided View).cbz"), Ok(190));
+        assert_eq!(new("(c2c) (ACBF).cbz"), Ok(170));
+        assert_eq!(new("(Digital-HD) (1920px).cbz"), Ok(155));
+        assert_eq!(new("(ComiXology).cbz"), Ok(130));
+        assert_eq!(new("(PaperScan) (HD) (1920px).cbz"), Ok(115));
+        assert_eq!(new("(PaperScan).cbz"), Ok(90));
+        // A poor copy is not saved by it, and one Readwan cannot open is still refused.
+        assert_eq!(new("(lq) (Guided View).cbz"), Ok(150));
+        assert_eq!(new("(Guided View).cbr"), Err(Unreadable));
+        assert_eq!(
+            score(&batman(2016, 1.0), "Batman 001.acbf"),
+            Err(Unreadable)
+        );
+        // It is about comics. Manga and webtoons are ranked as before.
+        assert_eq!(
+            score(&berserk(1.0), "Berserk v01 (Guided View).cbz"),
+            Ok(115)
+        );
     }
 
     #[test]

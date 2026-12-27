@@ -43,7 +43,7 @@ Real works also carry:
 
 ## Notes on the real works
 
-- **Standard Ebooks** asks AI agents not to use its download links, and its finished files change in place. The fixture is packed from the publisher's own CC0 source repository at a fixed commit.
+- **Standard Ebooks** restricts automated use of its download links, and its finished files change in place. The fixture is packed from the publisher's own CC0 source repository at a fixed commit.
 - **Pepper&Carrot** pages are packed unmodified. The credit is written into `ComicInfo.xml`.
 - **Aozora Bunko** text is converted to EPUB 3 as its terms allow. The source edition and volunteer credits stay in the colophon.
 - Public-domain status can differ by country.

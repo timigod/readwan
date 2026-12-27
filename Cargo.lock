@@ -2678,6 +2678,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "readwan-companion"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "async-stream",
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "image",
+ "rand",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "readwan-core"
 version = "0.1.0"
 dependencies = [
@@ -2709,6 +2732,7 @@ dependencies = [
  "percent-encoding",
  "readwan-archive",
  "readwan-auth",
+ "readwan-companion",
  "readwan-core",
  "reqwest",
  "roxmltree",

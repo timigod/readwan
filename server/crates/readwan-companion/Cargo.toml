@@ -1,0 +1,28 @@
+[package]
+name = "readwan-companion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Private reading conversations, spoiler limits and model connections."
+
+[dependencies]
+aes-gcm = "0.11"
+async-stream = "0.3"
+base64 = "0.23"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "form"] }
+serde.workspace = true
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive"] }
+thiserror.workspace = true
+tokio = { version = "1", features = ["net", "sync", "time"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

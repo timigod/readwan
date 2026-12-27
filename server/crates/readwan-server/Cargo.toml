@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 readwan-archive = { path = "../readwan-archive" }
 readwan-auth = { path = "../readwan-auth" }
+readwan-companion = { path = "../readwan-companion" }
 readwan-core = { path = "../readwan-core" }
 axum = "0.8"
 bytes = "1"

@@ -6,6 +6,7 @@
 
 mod alerts;
 pub mod catalog;
+mod companion;
 pub mod config;
 mod db;
 mod epub;
@@ -56,6 +57,7 @@ pub struct App(Arc<Inner>);
 
 pub struct Inner {
     library: Library,
+    companion: Option<Arc<readwan_companion::Companion>>,
     library_dir: PathBuf,
     incoming: Incoming,
     capabilities: Capabilities,
@@ -83,6 +85,7 @@ impl Deref for App {
 pub struct Capabilities {
     instance_name: String,
     auth_mode: AuthMode,
+    companion_enabled: bool,
     requests_enabled: bool,
     external_search_enabled: bool,
     send_to_kindle_enabled: bool,
@@ -163,7 +166,13 @@ impl Server {
             Some(url) => Some(Webhook::new(url.clone(), settings.request_webhook_secret.clone())?),
             None => None,
         };
+        let companion = if settings.companion.enabled {
+            Some(readwan_companion::Companion::open(&settings.data_dir, settings.companion.presets()?).await?)
+        } else {
+            None
+        };
         let capabilities = Capabilities {
+            companion_enabled: companion.is_some(),
             instance_name: settings.instance_name.trim().to_owned(),
             auth_mode: settings.auth_mode(),
             requests_enabled: webhook.is_some(),
@@ -177,6 +186,7 @@ impl Server {
         let alerts = capabilities.web_push_public_key.is_some().then(|| Alerts::new(auth.clone(), transport));
         let app = App(Arc::new(Inner {
             library,
+            companion,
             // One spelling, so a scan recognises a file however the folder was named.
             library_dir: settings.library_dir().canonicalize()?,
             incoming: Incoming::open(settings.incoming_dir())?,
@@ -194,7 +204,7 @@ impl Server {
 
     /// Everything, behind sign-in. Serve it with `into_make_service_with_connect_info`.
     pub fn router(&self) -> Router {
-        self.auth.guard(self.app.routes())
+        self.auth.guard(self.app.routes()).layer(axum::middleware::from_fn(companion::reject_app_passwords))
     }
 
     /// Watch the folders and send queued requests until the returned tasks are aborted.
@@ -256,6 +266,9 @@ impl App {
                 .route("/opds/editions/{id}", get(opds::edition))
                 .route("/opds/editions/{id}/cover", get(catalog::cover))
                 .route("/opds/editions/{id}/file", get(catalog::file));
+        }
+        if let Some(companion) = &self.companion {
+            routes = routes.merge(companion::routes(companion.clone()));
         }
         routes.fallback(web::serve).layer(DefaultBodyLimit::max(4 << 20)).with_state(self.clone())
     }

@@ -1,0 +1,507 @@
+use crate::{
+    Audience, Depth, Error, ProviderKind as Kind, Reader, Result,
+    device_auth::{Devices, Endpoints, Tokens},
+    prompt::{Answer, Ask},
+    providers::{CompanionProvider, HttpProvider, configured_url, model_info},
+    rules::{ModelInfo, SpoilerScope, default_friends_model},
+    store::{Store, now},
+};
+use futures_util::{StreamExt, stream::BoxStream};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{Row, SqliteConnection};
+use std::{path::Path, sync::Arc};
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connect {
+    #[serde(alias = "providerKind")]
+    pub provider: Kind,
+    pub base_url: Option<String>,
+    #[serde(default, alias = "secretKey", alias = "apiKey")]
+    pub key: String,
+    pub model_id: Option<String>,
+    pub thinking_depth: Option<Depth>,
+}
+
+#[derive(Default)]
+pub struct Presets {
+    pub personal: Option<Connect>,
+    pub friends: Option<Connect>,
+    pub endpoints: Endpoints,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    pub audience: Audience,
+    pub model_id: String,
+    pub thinking_depth: Depth,
+}
+
+pub struct Companion {
+    pub(crate) store: Store,
+    pub(crate) devices: Devices,
+    presets: tokio::sync::Mutex<Option<Presets>>,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct Connection {
+    pub id: String,
+    pub account_id: String,
+    pub provider_kind: Kind,
+    pub base_url: String,
+    pub secret_ciphertext_or_blob: Vec<u8>,
+    pub refresh_token_blob: Option<Vec<u8>>,
+    pub token_expires_at: Option<i64>,
+    pub model_id: String,
+    pub thinking_depth: Depth,
+    pub catalog_json: String,
+    pub managed: bool,
+}
+
+impl Connection {
+    fn model(&self) -> Result<ModelInfo> {
+        let models: Vec<ModelInfo> =
+            serde_json::from_str(&self.catalog_json).map_err(|_| Error::Storage)?;
+        Ok(models
+            .into_iter()
+            .find(|m| m.id == self.model_id)
+            .unwrap_or_else(|| model_info(&self.model_id, self.provider_kind, &Value::Null)))
+    }
+    pub(crate) fn context(&self, field: &'static str) -> [&str; 4] {
+        [&self.account_id, &self.id, &self.base_url, field]
+    }
+}
+
+fn base(config: &Connect) -> Result<&str> {
+    let default = match config.provider {
+        Kind::Local => "http://127.0.0.1:11434",
+        Kind::ResponsesApi => "https://api.openai.com/v1",
+        Kind::MessagesApi => "https://api.anthropic.com/v1",
+        _ => return Err(Error::Invalid),
+    };
+    if config.provider != Kind::Local && config.key.trim().is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(config
+        .base_url
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default))
+}
+
+fn model_id(value: &str) -> Result<&str> {
+    if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+        return Err(Error::Invalid);
+    }
+    Ok(value.trim())
+}
+
+pub(crate) struct Selection<'a> {
+    pub kind: Kind,
+    pub base: &'a str,
+    pub tokens: Tokens,
+    pub models: &'a [ModelInfo],
+    pub chosen: &'a ModelInfo,
+    pub depth: Depth,
+    pub audience: Audience,
+    pub managed: bool,
+}
+
+impl Companion {
+    pub async fn open(dir: &Path, mut presets: Presets) -> Result<Arc<Self>> {
+        for config in [&presets.personal, &presets.friends].into_iter().flatten() {
+            configured_url(base(config)?, config.provider)?;
+            model_id(config.model_id.as_deref().ok_or(Error::Invalid)?)?;
+        }
+        let store = Store::open(dir).await?;
+        let devices = Devices::new(std::mem::take(&mut presets.endpoints))?;
+        let companion = Arc::new(Self {
+            store,
+            devices,
+            presets: tokio::sync::Mutex::new(Some(presets)),
+        });
+        companion.initialize().await?;
+        Ok(companion)
+    }
+
+    // On a fresh friends instance the owner may not exist until the first invitation
+    // is redeemed. Never transfer operator credentials to a subsequent owner.
+    pub async fn initialize(&self) -> Result<()> {
+        let mut pending = self.presets.lock().await;
+        let Some(presets) = pending.as_ref() else {
+            return Ok(());
+        };
+        let mut tx = self.store.db.begin_with("BEGIN IMMEDIATE").await?;
+        let owner:Option<(String,bool)>=sqlx::query_as("SELECT id,revoked_at IS NULL FROM accounts WHERE role='owner' ORDER BY created_at,id LIMIT 1")
+            .fetch_optional(&mut *tx).await?;
+        let Some((id, true)) = owner else {
+            return Ok(());
+        };
+        for (audience, config) in [
+            (Audience::Personal, &presets.personal),
+            (Audience::Friends, &presets.friends),
+        ] {
+            if let Some(config) = config {
+                let url = configured_url(base(config)?, config.provider)?;
+                let name = model_id(config.model_id.as_deref().ok_or(Error::Invalid)?)?;
+                let chosen = model_info(name, config.provider, &Value::Null);
+                let depth = config
+                    .thinking_depth
+                    .unwrap_or(if audience == Audience::Friends {
+                        Depth::Short
+                    } else {
+                        Depth::Medium
+                    });
+                let mut base = url.as_str().trim_end_matches('/').to_owned();
+                if config.provider == Kind::Local && url.path() == "/" {
+                    base.push_str("/api")
+                }
+                self.save(
+                    &mut tx,
+                    &id,
+                    Selection {
+                        kind: config.provider,
+                        base: &base,
+                        tokens: Tokens::key(&config.key),
+                        models: std::slice::from_ref(&chosen),
+                        chosen: &chosen,
+                        depth,
+                        audience,
+                        managed: true,
+                    },
+                )
+                .await?;
+            } else {
+                sqlx::query("DELETE FROM companion_connections WHERE managed=1 AND account_id=? AND audience=?")
+                    .bind(&id).bind(audience).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+        *pending = None;
+        Ok(())
+    }
+
+    pub(crate) async fn save(
+        &self,
+        db: &mut SqliteConnection,
+        account: &str,
+        selection: Selection<'_>,
+    ) -> Result<()> {
+        let Selection {
+            kind,
+            base,
+            tokens,
+            models,
+            chosen,
+            depth,
+            audience,
+            managed,
+        } = selection;
+        let id = Uuid::new_v4().to_string();
+        let key = self
+            .store
+            .seal(&[account, &id, base, "key"], &tokens.access)?;
+        let refresh = tokens
+            .refresh
+            .as_deref()
+            .map(|r| self.store.seal(&[account, &id, base, "refresh"], r))
+            .transpose()?;
+        sqlx::query("INSERT INTO companion_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(account_id,audience) DO UPDATE SET id=excluded.id,provider_kind=excluded.provider_kind,base_url=excluded.base_url,
+          secret_ciphertext_or_blob=excluded.secret_ciphertext_or_blob,refresh_token_blob=excluded.refresh_token_blob,
+          token_expires_at=excluded.token_expires_at,model_id=excluded.model_id,thinking_depth=excluded.thinking_depth,
+          supports_vision=excluded.supports_vision,supports_thinking_depth=excluded.supports_thinking_depth,
+          catalog_json=excluded.catalog_json,managed=excluded.managed,updated_at=excluded.updated_at")
+            .bind(&id).bind(account).bind(audience).bind(kind).bind(base).bind(key).bind(refresh).bind(tokens.expires)
+            .bind(&chosen.id).bind(depth).bind(chosen.supports_vision).bind(chosen.supports_thinking_depth)
+            .bind(json!(models).to_string()).bind(managed).bind(now()).execute(&mut *db).await?;
+        let friends = audience == Audience::Friends;
+        let default = if friends {
+            Some(chosen.id.as_str())
+        } else {
+            default_friends_model(models, &chosen.id)
+        };
+        sqlx::query("INSERT INTO companion_owner_settings(owner_account_id,friends_model_id,friends_thinking_depth,updated_at)
+            SELECT id,?,?,? FROM accounts WHERE id=? AND role='owner' AND revoked_at IS NULL
+            ON CONFLICT(owner_account_id) DO UPDATE SET friends_model_id=excluded.friends_model_id,
+            friends_thinking_depth=excluded.friends_thinking_depth,updated_at=excluded.updated_at
+            WHERE ? OR companion_owner_settings.friends_model_id IS NULL")
+            .bind(default).bind(if friends {depth}else{Depth::Short}).bind(now()).bind(account).bind(friends).execute(db).await?;
+        Ok(())
+    }
+
+    pub async fn connect(&self, reader: &Reader, config: Connect) -> Result<Value> {
+        let mut provider =
+            HttpProvider::new(config.provider, base(&config)?, config.key.clone(), false).await?;
+        let mut models = match provider.discover().await {
+            Ok(models) => models,
+            Err(_) if config.model_id.is_some() => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let selected = model_id(
+            config
+                .model_id
+                .as_deref()
+                .or_else(|| models.first().map(|m| m.id.as_str()))
+                .ok_or(Error::Provider)?,
+        )?
+        .to_owned();
+        // A typed name is not part of the provider's ranking. Preserve the original
+        // catalog for the shared default, even when the reader types an unlisted model.
+        let custom = model_info(&selected, config.provider, &Value::Null);
+        let chosen = models.iter().find(|m| m.id == selected).unwrap_or(&custom);
+        let depth = config.thinking_depth.unwrap_or(Depth::Medium);
+        provider.check(chosen, depth).await?;
+        let _guard = self.devices.lock(&reader.id).await;
+        self.devices.cancel(&reader.id).await;
+        let mut tx = self.store.begin(reader, true).await?;
+        self.save(
+            &mut tx,
+            &reader.id,
+            Selection {
+                kind: config.provider,
+                base: &provider.base,
+                tokens: Tokens::key(&config.key),
+                models: &models,
+                chosen,
+                depth,
+                audience: Audience::Personal,
+                managed: false,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        if !models.iter().any(|model| model.id == selected) {
+            models.push(custom);
+        }
+        let mut status = self.status(reader).await?;
+        status["models"] = json!(models);
+        Ok(status)
+    }
+
+    pub async fn disconnect(&self, reader: &Reader) -> Result<()> {
+        let _guard = self.devices.lock(&reader.id).await;
+        self.devices.cancel(&reader.id).await;
+        let mut tx = self.store.begin(reader, true).await?;
+        sqlx::query("DELETE FROM companion_connections WHERE account_id=? AND audience='personal'")
+            .bind(&reader.id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn choose(&self, reader: &Reader, choice: ModelChoice) -> Result<()> {
+        let mut tx = self.store.begin(reader, true).await?;
+        let model = model_id(&choice.model_id)?;
+        match choice.audience {
+            Audience::Friends => {
+                if !reader.owner {
+                    return Err(Error::Forbidden);
+                }
+                sqlx::query("INSERT INTO companion_owner_settings(owner_account_id,friends_model_id,friends_thinking_depth,updated_at)
+                VALUES(?,?,?,?) ON CONFLICT(owner_account_id) DO UPDATE SET friends_model_id=excluded.friends_model_id,
+                friends_thinking_depth=excluded.friends_thinking_depth,updated_at=excluded.updated_at")
+                    .bind(&reader.id).bind(model).bind(choice.thinking_depth).bind(now()).execute(&mut *tx).await?;
+            }
+            Audience::Personal => {
+                let mut c = personal(&mut tx, &reader.id)
+                    .await?
+                    .ok_or(Error::Disconnected)?;
+                c.model_id = model.into();
+                let info = c.model()?;
+                sqlx::query("UPDATE companion_connections SET model_id=?,thinking_depth=?,supports_vision=?,supports_thinking_depth=?,updated_at=? WHERE id=?")
+                    .bind(model).bind(choice.thinking_depth).bind(info.supports_vision).bind(info.supports_thinking_depth).bind(now()).bind(&c.id).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn status(&self, reader: &Reader) -> Result<Value> {
+        let mut tx = self.store.begin(reader, false).await?;
+        let personal = personal(&mut tx, &reader.id).await?;
+        let shared = shared(&mut tx, &reader.id).await?;
+        let own = personal.as_ref().map(Connection::model).transpose()?;
+        let friend = shared.as_ref().map(Connection::model).transpose()?;
+        let mut status = json!({"canAsk":personal.is_some()||shared.is_some(),
+            "source":if personal.is_some(){"personal"}else if shared.is_some(){"shared"}else{"none"},
+            "supportsVision":own.as_ref().or(friend.as_ref()).is_some_and(|m|m.supports_vision),
+            "personal":{"connected":false},"sharedByOwner":{"enabled":false}});
+        if let (Some(c), Some(m)) = (personal, own) {
+            status["personal"] = json!({"connected":true,"provider":c.provider_kind,"modelId":m.id,
+                "thinkingDepth":c.thinking_depth,"supportsVision":m.supports_vision,"supportsThinkingDepth":m.supports_thinking_depth});
+        }
+        if let Some(m) = friend {
+            status["sharedByOwner"] = json!({"enabled":true,"supportsVision":m.supports_vision,
+            "retainsHistoryNote":"The service may keep questions and answers. Its account holder may see them."});
+        }
+        if reader.owner {
+            let settings:Option<(Option<String>,Depth,bool)>=sqlx::query_as("SELECT friends_model_id,friends_thinking_depth,share_with_new_friends FROM companion_owner_settings WHERE owner_account_id=?")
+                .bind(&reader.id).fetch_optional(&mut *tx).await?;
+            let (model, depth, auto) = settings.unwrap_or((None, Depth::Short, false));
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM companion_friend_grants WHERE owner_account_id=? AND enabled=1")
+                .bind(&reader.id).fetch_one(&mut *tx).await?;
+            status["ownerSharing"] = json!({"friendsModelId":model,"friendsThinkingDepth":depth,"shareWithNewFriends":auto,"sharedFriendCount":count});
+        }
+        Ok(status)
+    }
+
+    pub async fn friends(&self, reader: &Reader) -> Result<Value> {
+        if !reader.owner {
+            return Err(Error::Forbidden);
+        }
+        let mut tx = self.store.begin(reader, false).await?;
+        let rows=sqlx::query("SELECT a.id,a.display_name,coalesce(g.enabled,0) AS enabled,coalesce(sum(u.question_count),0) AS questions
+            FROM accounts a LEFT JOIN companion_friend_grants g ON g.friend_account_id=a.id AND g.owner_account_id=?
+            LEFT JOIN companion_usage_counters u ON u.account_id=a.id
+            WHERE a.role='friend' AND a.revoked_at IS NULL GROUP BY a.id ORDER BY a.display_name,a.id")
+            .bind(&reader.id).fetch_all(&mut *tx).await?;
+        let friends:Vec<_>=rows.into_iter().map(|row|json!({"accountId":row.get::<String,_>("id"),
+            "displayName":row.get::<String,_>("display_name"),"enabled":row.get::<bool,_>("enabled"),
+            "questionCount":row.get::<i64,_>("questions")})).collect();
+        Ok(json!({"friends":friends}))
+    }
+
+    pub async fn sharing(
+        &self,
+        reader: &Reader,
+        friend: Option<&str>,
+        enabled: bool,
+    ) -> Result<()> {
+        if !reader.owner {
+            return Err(Error::Forbidden);
+        }
+        let mut tx = self.store.begin(reader, true).await?;
+        if let Some(id) = friend {
+            let result=sqlx::query("INSERT INTO companion_friend_grants SELECT ?,id,?,? FROM accounts WHERE id=? AND role='friend' AND revoked_at IS NULL
+                ON CONFLICT(owner_account_id,friend_account_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at")
+                .bind(&reader.id).bind(enabled).bind(now()).bind(id).execute(&mut *tx).await?;
+            if result.rows_affected() == 0 {
+                return Err(Error::Invalid);
+            }
+        } else {
+            sqlx::query("INSERT INTO companion_owner_settings(owner_account_id,share_with_new_friends,updated_at) VALUES(?,?,?)
+              ON CONFLICT(owner_account_id) DO UPDATE SET share_with_new_friends=excluded.share_with_new_friends,updated_at=excluded.updated_at")
+                .bind(&reader.id).bind(enabled).bind(now()).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn start_answer(
+        &self,
+        reader: &Reader,
+        prompt: &crate::prompt::Prompt,
+    ) -> Result<crate::providers::Deltas> {
+        let mut tx = self.store.begin(reader, false).await?;
+        let (c, shared_use) = match personal(&mut tx, &reader.id).await? {
+            Some(c) => (c, false),
+            None => (
+                shared(&mut tx, &reader.id)
+                    .await?
+                    .ok_or(Error::Disconnected)?,
+                true,
+            ),
+        };
+        tx.commit().await?;
+        let model = c.model()?;
+        if prompt.image.is_some() && !model.supports_vision {
+            return Err(Error::Vision);
+        }
+        let key = self.access_token(reader, &c).await?;
+        let provider = HttpProvider::new(
+            c.provider_kind,
+            &c.base_url,
+            key,
+            c.managed || c.provider_kind.device(),
+        )
+        .await?;
+        // Check the grant again after network lookup or refresh. Never charge a personal question
+        // to the shared connection or include it in the owner's counts.
+        let mut tx = self.store.begin(reader, shared_use).await?;
+        let current = match personal(&mut tx, &reader.id).await? {
+            None if shared_use => shared(&mut tx, &reader.id).await?,
+            own => own,
+        };
+        if !current.is_some_and(|row| {
+            row.id == c.id && row.model_id == c.model_id && row.thinking_depth == c.thinking_depth
+        }) {
+            return Err(Error::Disconnected);
+        }
+        if shared_use {
+            sqlx::query("INSERT INTO companion_usage_counters VALUES(?,date('now'),1) ON CONFLICT(account_id,day_utc) DO UPDATE SET question_count=question_count+1")
+                .bind(&reader.id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        provider
+            .stream(&model, c.thinking_depth, Some(prompt))
+            .await
+    }
+
+    pub fn ask(self: Arc<Self>, reader: Reader, ask: Ask) -> Result<BoxStream<'static, Value>> {
+        let prompt = ask.build()?;
+        Ok(Box::pin(async_stream::stream! {
+            let allowed=prompt.scope==SpoilerScope::SpoilersAllowed;
+            yield json!({"type":"scope","scope":prompt.scope,"reason":if allowed{"reader_opt_in"}else{"reader_limit"}});
+            let mut stream=match self.start_answer(&reader,&prompt).await {
+                Ok(s)=>s,Err(e)=>{yield error_event(e);return}
+            };
+            let mut answer=Answer::default();
+            while let Some(chunk)=stream.next().await {
+                match chunk.and_then(|s|answer.push(&s)) {
+                    Ok(Some(text))=>yield json!({"type":"delta","text":text}),
+                    Ok(None)=>(),
+                    Err(e)=>{yield error_event(e);return}
+                }
+            }
+            yield answer.finish(&prompt).unwrap_or_else(error_event);
+        }))
+    }
+}
+
+fn error_event(e: Error) -> Value {
+    let code = match e {
+        Error::Disconnected => "not_connected",
+        Error::Vision => "vision_unavailable",
+        Error::Forbidden => "forbidden",
+        Error::SignIn => "sign_in",
+        _ => "provider_error",
+    };
+    json!({"type":"error","code":code,"message":e.to_string()})
+}
+
+async fn personal(db: &mut SqliteConnection, account: &str) -> Result<Option<Connection>> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM companion_connections WHERE account_id=? AND audience='personal'",
+    )
+    .bind(account)
+    .fetch_optional(db)
+    .await?)
+}
+
+async fn shared(db: &mut SqliteConnection, account: &str) -> Result<Option<Connection>> {
+    // Device plans and operator-only personal hubs never become shared credentials.
+    let row:Option<(String,String,Depth)>=sqlx::query_as("SELECT c.id,s.friends_model_id,s.friends_thinking_depth
+        FROM companion_friend_grants g JOIN accounts owner ON owner.id=g.owner_account_id
+        JOIN accounts friend ON friend.id=g.friend_account_id
+        JOIN companion_owner_settings s ON s.owner_account_id=owner.id
+        JOIN companion_connections c ON c.account_id=owner.id
+        WHERE friend.id=? AND friend.role='friend' AND g.enabled=1 AND owner.role='owner' AND owner.revoked_at IS NULL
+        AND s.friends_model_id IS NOT NULL AND (c.audience='friends' OR (c.managed=0 AND c.provider_kind IN ('local','messages_api','responses_api')))
+        ORDER BY c.audience='friends' DESC,owner.created_at,owner.id LIMIT 1")
+        .bind(account).fetch_optional(&mut *db).await?;
+    let Some((id, model, depth)) = row else {
+        return Ok(None);
+    };
+    let mut c: Connection = sqlx::query_as("SELECT * FROM companion_connections WHERE id=?")
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+    c.model_id = model;
+    c.thinking_depth = depth;
+    Ok(Some(c))
+}

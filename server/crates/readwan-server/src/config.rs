@@ -51,6 +51,8 @@ pub enum Mode {
 
 #[derive(Clone, Args)]
 pub struct Settings {
+    #[command(flatten)]
+    pub companion: CompanionSettings,
     /// Address to listen on.
     #[arg(long, env = "READWAN_BIND", default_value = DEFAULT_BIND)]
     pub bind: SocketAddr,
@@ -142,4 +144,91 @@ impl Settings {
 
 pub(crate) fn absolute(path: &Path) -> std::io::Result<PathBuf> {
     path.canonicalize().or_else(|_| std::path::absolute(path))
+}
+
+#[derive(Clone, Args)]
+pub struct CompanionSettings {
+    #[arg(long = "companion-enabled", env = "READWAN_COMPANION_ENABLED", num_args = 0..=1, require_equals = true, action = ArgAction::Set,
+          default_value = "true", default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub enabled: bool,
+    #[arg(long, env = "READWAN_ASK_URL")]
+    pub ask_url: Option<String>,
+    #[arg(long, env = "READWAN_ASK_KEY_FILE")]
+    pub ask_key_file: Option<PathBuf>,
+    #[arg(long, env = "READWAN_ASK_PROVIDER")]
+    pub ask_provider: Option<String>,
+    #[arg(long, env = "READWAN_ASK_MODEL")]
+    pub ask_model: Option<String>,
+    #[arg(long, env = "READWAN_ASK_DEPTH")]
+    pub ask_depth: Option<String>,
+    #[arg(long, env = "READWAN_ASK_FRIENDS_URL")]
+    pub ask_friends_url: Option<String>,
+    #[arg(long, env = "READWAN_ASK_FRIENDS_KEY_FILE")]
+    pub ask_friends_key_file: Option<PathBuf>,
+    #[arg(long, env = "READWAN_ASK_FRIENDS_PROVIDER")]
+    pub ask_friends_provider: Option<String>,
+    #[arg(long, env = "READWAN_ASK_FRIENDS_MODEL")]
+    pub ask_friends_model: Option<String>,
+    #[arg(long, env = "READWAN_ASK_FRIENDS_DEPTH")]
+    pub ask_friends_depth: Option<String>,
+    /// Public client registration for a browser-code sign-in.
+    #[arg(long, env = "READWAN_ASK_PKCE_CLIENT_ID")]
+    pub ask_pkce_client_id: Option<String>,
+    /// Optional loopback runtime exposing /oauth/authorize, /oauth/token and /v1/messages.
+    #[arg(long, env = "READWAN_ASK_PKCE_RUNTIME_URL")]
+    pub ask_pkce_runtime_url: Option<Url>,
+}
+
+impl CompanionSettings {
+    pub(crate) fn presets(&self) -> Result<readwan_companion::Presets, StartError> {
+        fn preset(
+            url: &Option<String>,
+            key_file: &Option<PathBuf>,
+            provider: &Option<String>,
+            model: &Option<String>,
+            depth: &Option<String>,
+        ) -> Result<Option<readwan_companion::Connect>, StartError> {
+            if url.is_none() && key_file.is_none() && provider.is_none() && model.is_none() && depth.is_none() {
+                return Ok(None);
+            }
+            let key = key_file.as_ref().map(std::fs::read_to_string).transpose()?.unwrap_or_default();
+            let kind = provider.as_deref().unwrap_or("responses_api");
+            Ok(Some(readwan_companion::Connect {
+                base_url: url.clone(),
+                key: key.trim().to_owned(),
+                model_id: model.clone(),
+                provider: serde_json::from_value(kind.into()).map_err(|_| "Unknown reading service.")?,
+                thinking_depth: serde_json::from_value(serde_json::json!(depth))
+                    .map_err(|_| "Invalid thinking depth.")?,
+            }))
+        }
+        let mut endpoints = readwan_companion::device_auth::Endpoints {
+            pkce_client_id: self.ask_pkce_client_id.clone(),
+            ..Default::default()
+        };
+        if let Some(url) = &self.ask_pkce_runtime_url {
+            let local = match url.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                Some(url::Host::Domain(host)) => host == "localhost",
+                None => false,
+            };
+            if !local || !matches!(url.scheme(), "http" | "https") || !url.username().is_empty()
+                || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+                return Err("The sign-in runtime must use a loopback address.".into());
+            }
+            let root = url.as_str().trim_end_matches('/');
+            endpoints.authorize_url = format!("{root}/oauth/authorize");
+            endpoints.token_url = format!("{root}/oauth/token");
+            endpoints.redirect_uri = format!("{root}/oauth/code/callback");
+            endpoints.messages_base = format!("{root}/v1");
+            endpoints.pkce_client_id.get_or_insert_with(|| "readwan".into());
+        }
+        Ok(readwan_companion::Presets {
+            personal: preset(&self.ask_url, &self.ask_key_file, &self.ask_provider, &self.ask_model, &self.ask_depth)?,
+            friends: preset(&self.ask_friends_url, &self.ask_friends_key_file, &self.ask_friends_provider,
+                &self.ask_friends_model, &self.ask_friends_depth)?,
+            endpoints,
+        })
+    }
 }

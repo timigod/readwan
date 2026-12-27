@@ -138,7 +138,7 @@ impl Instance {
     }
 
     /// Open an invite link with a real passkey ceremony, made by a software key.
-    async fn join(&self, link: &IssuedLink, name: &str) -> Member {
+    pub async fn join(&self, link: &IssuedLink, name: &str) -> Member {
         let auth = &self.server.auth;
         let token = link.url.split_once('#').unwrap().1;
         let mut challenge = auth.begin_link(token, Some(name)).await.unwrap();

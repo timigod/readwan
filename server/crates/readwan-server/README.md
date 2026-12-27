@@ -62,3 +62,60 @@ is called `webtoons`, `manhwa` or `comics`, or the file says otherwise.
 `POST` with JSON: `event` (`request.created` or `request.updated`), `deliveryId`, `instanceName`, `request`. With a
 secret set, `X-Readwan-Signature-256` is `sha256=` and the hex HMAC-SHA256 of the body. Any 2xx answer counts as
 received. Failures are tried again for about two days with the same `X-Readwan-Delivery`.
+
+## Reading questions and private Margin sync
+
+The routes are on by default. Set `READWAN_COMPANION_ENABLED=false` to turn them off.
+They require a signed-in reader. App passwords cannot use them.
+
+### Connections
+
+`GET /api/account/companion/status` reports the active source. A reader's personal connection
+takes priority. `POST /api/account/companion/connect` accepts `provider` (`local`, `responses_api`
+or `messages_api`), `baseUrl`, `key`, `modelId` and `thinkingDepth`. The last two are optional.
+A local service runs on the server's loopback interface. The default is `http://127.0.0.1:11434`.
+A hosted service uses an HTTPS base such as `https://example.org/v1`.
+
+For device sign-in, send `provider` to `POST /api/account/companion/device/start`. Show the
+prerequisite and verification URL. Poll `GET /api/account/companion/device/poll/{sessionId}`
+at the returned interval. For a browser code, send `sessionId` and `code` to
+`POST /api/account/companion/device/complete`. The browser flow needs an eligible public
+client registration (`READWAN_ASK_PKCE_CLIENT_ID`) or a compatible loopback runtime
+(`READWAN_ASK_PKCE_RUNTIME_URL`) that handles authorization, code exchange, models and messages.
+Signing in for identity alone does not give permission to ask questions.
+
+`PUT /api/account/companion/model` takes `audience`, `modelId` and `thinkingDepth`.
+Only owners can set `audience` to `friends`. Device subscriptions stay personal.
+`DELETE /api/account/companion/connection` disconnects the reader and keeps their notes.
+
+To provision the first owner at startup, set `READWAN_ASK_PROVIDER`, `READWAN_ASK_MODEL`,
+`READWAN_ASK_DEPTH`, `READWAN_ASK_URL` and `READWAN_ASK_KEY_FILE`. Use the corresponding
+`READWAN_ASK_FRIENDS_*` variables for a separate shared connection. Operator settings are
+applied again on restart. Keep key files outside the library and web folders.
+
+Owners can list friends and shared question counts with `GET /api/owner/companion/friends`.
+Send `enabled` to `PUT /api/owner/companion/friends/{accountId}` to change one grant.
+Send `shareWithNewFriends` to `PUT /api/owner/companion/sharing` to change future grants.
+
+### Questions and saved notes
+
+`POST /api/companion/ask` takes a `CompanionAskRequest` up to 2 MiB and streams
+`CompanionAskEvent` objects as server-sent events. The types live in
+`packages/core/companion-contract.ts`. Asking does not save a conversation.
+
+`GET /api/companion/state?since_revision=0` returns `revision` and `threads`, including removals.
+Keep the revision from that read for the next pull. `POST /api/companion/ops` accepts an
+`ops` array. Every operation needs an `opId`, unique per reader and stable across retries.
+
+| Change | Additional fields |
+| --- | --- |
+| Save | `expectedHead` (0 for a new thread) and `thread`, a `CompanionThreadRecord` |
+| Append | `expectedHead`, `threadId` and `turn`, a `CompanionTurnRecord` |
+| Remove | `kind: "delete"` and `threadId` |
+
+An accepted write advances the thread head by one. A stale head returns HTTP 409 and rolls
+back the batch. Fetch the latest state before retrying. Removal wins permanently for that ID.
+
+Back up `companion.key` securely alongside the account database. Losing it makes encrypted
+credentials and notes unreadable. Readwan has no owner route to read someone else's notes.
+The server handles plaintext during use, and the answering service may retain requests.

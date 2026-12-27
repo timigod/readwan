@@ -1,13 +1,12 @@
 import { openApp } from './host.mjs';
-import { frameStats, percentile } from './stats.ts';
+import { frameStats, machineCoped, percentile } from './stats.ts';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TURNS = 20;
 const BOUNDARIES = 5;
-const GESTURE_MS = 1000;
+/** Long enough for 100 or more frames: with fewer, p95 is decided by two or three unlucky ones. */
+const GESTURE_MS = 2000;
 const PATIENCE_MS = 20000;
-const FRAME_LIMITS = { missedFrameRatio: 0.02, frameIntervalP95Ratio: 1.1 };
-const LATENCY_LIMIT = 50;
 
 /** Waits for everything, or with 'complete' only for what is on screen and a page turn away. */
 const settle = (page, what) => page.evaluate((what) => window.__bench.settled(what), what);
@@ -22,6 +21,37 @@ async function frames(page, during) {
   await page.evaluate(() => window.__bench.startFrames());
   await during();
   return page.evaluate(() => window.__bench.stopFrames());
+}
+
+/**
+ * Runs a scroll and returns how long each input took to reach the screen, from Chromium's own trace. A page hears
+ * about native scrolling only after it is on screen, so its own clock runs about a frame late. WebKit has no such
+ * trace; there this returns null and that late clock is used.
+ */
+async function screenLatencies(page, during) {
+  const browser = page.context().browser();
+  if (browser.browserType().name() !== 'chromium') {
+    await during();
+    return null;
+  }
+  await browser.startTracing(page, { categories: ['cc', 'benchmark', 'input', 'input.scrolling'] });
+  await during();
+  await sleep(100);
+  const { traceEvents } = JSON.parse(await browser.stopTracing());
+  const begun = new Map();
+  const byType = { scroll: [], wheel: [] };
+  for (const e of traceEvents) {
+    if (e.name !== 'EventLatency') continue;
+    const id = e.id2.local;
+    if (e.ph === 'b') begun.set(id, e);
+    const start = begun.get(id);
+    if (e.ph !== 'e' || !start) continue;
+    const type = start.args.event_latency?.event_type ?? '';
+    if (type.endsWith('GESTURE_SCROLL_UPDATE')) byType.scroll.push((e.ts - start.ts) / 1000);
+    if (type === 'MOUSE_WHEEL') byType.wheel.push((e.ts - start.ts) / 1000);
+  }
+  // Native scrolling shows up as scroll updates; a page that scrolls itself only as wheel events.
+  return byType.scroll.length ? byType.scroll : byType.wheel;
 }
 
 async function forMs(ms, step) {
@@ -100,34 +130,34 @@ const removeControl = (page) =>
 
 async function control(page, kind, size, refreshMs) {
   await addControl(page, kind);
-  const intervals = await frames(page, () => (kind === 'scroll' ? wheel(page) : drag(page, size)));
+  let traced = null;
+  const intervals = await frames(page, async () => {
+    if (kind === 'scroll') traced = await screenLatencies(page, () => wheel(page));
+    else await drag(page, size);
+  });
   await sleep(50);
-  const latencies = checkClock(await removeControl(page), 'control input');
-  return { ...frameStats(intervals, refreshMs), latencyP95: percentile(latencies, 0.95), worstFrame: Math.max(...intervals) };
+  const inPage = await removeControl(page);
+  const latencies = checkClock(traced ?? inPage, 'control input');
+  return { ...frameStats(intervals, refreshMs), latencyP95: percentile(latencies, 0.95) };
 }
-
-const machineCoped = (c) =>
-  c.missedFrameRatio <= FRAME_LIMITS.missedFrameRatio &&
-  c.frameIntervalP95Ratio <= FRAME_LIMITS.frameIntervalP95Ratio &&
-  c.latencyP95 <= LATENCY_LIMIT;
 
 /**
  * Runs a trial between two controls. While the machine is too busy for the control to pass, waits rather than
  * starting. Goes again only if a control failed, whatever the trial itself gave. Out of time, it runs regardless and
  * the failed controls go on record.
  */
-async function controlled(runControl, trial, patienceMs) {
+async function controlled(limits, runControl, trial, patienceMs) {
   const deadline = performance.now() + patienceMs;
   for (;;) {
     const before = await runControl();
     const outOfTime = performance.now() > deadline;
-    if (!machineCoped(before) && !outOfTime) {
+    if (!machineCoped(before, limits) && !outOfTime) {
       await sleep(500);
       continue;
     }
     const value = await trial();
     const controls = [before, await runControl()];
-    if (controls.every(machineCoped) || outOfTime) return { value, controls };
+    if (controls.every((c) => machineCoped(c, limits)) || outOfTime) return { value, controls };
   }
 }
 
@@ -166,7 +196,10 @@ async function stripTrial(page, engine, refreshMs, backend) {
   await settle(page);
   await page.mouse.move(100, 200);
   await page.evaluate(() => window.__readwanProbe.resetTimings());
-  const intervals = await frames(page, () => wheel(page));
+  let traced = null;
+  const intervals = await frames(page, async () => {
+    traced = await screenLatencies(page, () => wheel(page));
+  });
   await sleep(60);
   const scroll = await page.evaluate(() => {
     const p = window.__readwanProbe;
@@ -203,14 +236,14 @@ async function stripTrial(page, engine, refreshMs, backend) {
     ...frameStats(intervals, refreshMs),
     ...scroll,
     inputs: undefined,
-    inputP95: percentile(checkClock(scroll.inputs, 'scroll input'), 0.95),
+    inputP95: percentile(checkClock(traced ?? scroll.inputs, 'scroll input'), 0.95),
     boundaryP95: percentile(stalls, 0.95),
     flingBlankFrameRatio: flingBlanks,
   };
 }
 
 /** Times one browser at one viewport. Runs at 1x pixel density: without a GPU, more only times the emulator. */
-export async function timeCell(browser, browserName, url, viewport) {
+export async function timeCell(browser, browserName, url, viewport, limits) {
   const started = performance.now();
   const { page, problems } = await openApp(browser, url, viewport, { dpr: 1, hasTouch: false });
   const size = page.viewportSize();
@@ -225,16 +258,19 @@ export async function timeCell(browser, browserName, url, viewport) {
   await page.evaluate(() => window.__spike.close());
 
   const manga = await controlled(
+    limits,
     () => control(page, backend, size, refreshMs),
     () => mangaTrial(page, size, refreshMs, backend),
     PATIENCE_MS,
   );
   const strip = await controlled(
+    limits,
     () => control(page, 'scroll', size, refreshMs),
     () => stripTrial(page, 'strip', refreshMs, backend),
     PATIENCE_MS,
   );
   const canvas = await controlled(
+    limits,
     () => control(page, backend, size, refreshMs),
     () => stripTrial(page, 'strip-canvas', refreshMs, backend),
     PATIENCE_MS / 2,
@@ -243,17 +279,17 @@ export async function timeCell(browser, browserName, url, viewport) {
   if (problems.length) throw new Error(`${cell}: ${problems.join('; ')}`);
 
   const trials = [];
-  const add = (metric, where, run, value, pick) =>
-    trials.push({ metric: `browser.${metric}`, cell: `${cell} ${where}`, value: run.value[value], controls: run.controls.map((c) => c[pick]) });
+  const add = (metric, where, { value, controls }, key) =>
+    trials.push({ metric: `browser.${metric}`, cell: `${cell} ${where}`, value: value[key], controls });
   for (const [where, run] of [
     ['manga', manga],
     ['webtoon', strip],
   ]) {
-    add('missedFrameRatio', where, run, 'missedFrameRatio', 'missedFrameRatio');
-    add('frameIntervalP95Ratio', where, run, 'frameIntervalP95Ratio', 'frameIntervalP95Ratio');
-    add('inputToVisibleP95Ms', where, run, 'inputP95', 'latencyP95');
+    add('missedFrameRatio', where, run, 'missedFrameRatio');
+    add('frameIntervalP95Ratio', where, run, 'frameIntervalP95Ratio');
+    add('inputToVisibleP95Ms', where, run, 'inputP95');
   }
-  add('cachedPageTurnP95Ms', 'manga', manga, 'turnP95', 'latencyP95');
-  add('cachedChapterBoundaryP95Ms', 'webtoon', strip, 'boundaryP95', 'worstFrame');
+  add('cachedPageTurnP95Ms', 'manga', manga, 'turnP95');
+  add('cachedChapterBoundaryP95Ms', 'webtoon', strip, 'boundaryP95');
   return { cell, seconds: (performance.now() - started) / 1000, refreshMs, trials, manga, strip, canvas };
 }

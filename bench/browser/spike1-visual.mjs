@@ -8,7 +8,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { BROWSERS, VIEWPORTS, launch, startHost } from './lib/host.mjs';
 import { integrityJobs, runIntegrityJob } from './lib/integrity.mjs';
-import { mergeTrials } from './lib/stats.ts';
+import { machineCoped, mergeTrials } from './lib/stats.ts';
 import { timeCell } from './lib/timing.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
@@ -21,26 +21,25 @@ const REPORT = path.join(ROOT, `bench/reports/spike1-visual${part}.json`);
 const DETAILS = path.join(ROOT, `bench/reports/spike1-visual${part}-details.json`);
 const viewports = Object.keys(VIEWPORTS).filter((v) => !args.viewport || v === args.viewport);
 const browsers = BROWSERS.filter((b) => !args.browser || b === args.browser);
+const scorecard = JSON.parse(fs.readFileSync(path.join(ROOT, 'bench/baselines/scorecard.json'), 'utf8'));
+const limits = Object.fromEntries(Object.entries(scorecard.metrics).map(([k, m]) => [k, m.hardLimit]));
 const started = performance.now();
 const host = await startHost();
 const loadBefore = os.loadavg()[0];
 const cells = [];
 const integrity = [];
 
-// Timing runs before the heavy jobs. The browsers share the machine: that can only slow them down, never flatter
-// them, and a slowdown big enough to matter also fails the controls.
+// Timing runs first and one page at a time: anything else running would be measured too.
 if (args.only !== 'integrity') {
-  await Promise.all(
-    browsers.map(async (name) => {
-      const browser = await launch(name);
-      for (const viewport of viewports) {
-        const cell = await timeCell(browser, name, host.url, viewport);
-        cells.push(cell);
-        console.log(`timed ${cell.cell} in ${cell.seconds.toFixed(0)} s`);
-      }
-      await browser.close();
-    }),
-  );
+  for (const name of browsers) {
+    const browser = await launch(name);
+    for (const viewport of viewports) {
+      const cell = await timeCell(browser, name, host.url, viewport, limits);
+      cells.push(cell);
+      console.log(`timed ${cell.cell} in ${cell.seconds.toFixed(0)} s`);
+    }
+    await browser.close();
+  }
 }
 const timed = performance.now();
 if (args.only !== 'timing') {
@@ -64,8 +63,6 @@ if (args.only !== 'timing') {
 }
 await host.close();
 
-const scorecard = JSON.parse(fs.readFileSync(path.join(ROOT, 'bench/baselines/scorecard.json'), 'utf8'));
-const limits = Object.fromEntries(Object.entries(scorecard.metrics).map(([k, m]) => [k, m.hardLimit]));
 const trials = [...cells.flatMap((c) => c.trials), ...integrity.flatMap((r) => r.trials)];
 const checks = integrity.flatMap((r) => r.checks);
 const { report, excluded, unmeasured } = mergeTrials(trials, limits);
@@ -89,7 +86,7 @@ if (cells.length) {
           ['native', c.strip],
           ['canvas', c.canvas],
         ].map(([engine, { value: v, controls }]) => {
-          const shaky = controls.some((k) => k.missedFrameRatio > 0.02 || k.frameIntervalP95Ratio > 1.1) ? '*' : '';
+          const shaky = controls.every((k) => machineCoped(k, limits)) ? '' : '*';
           return [
             `${c.cell} ${engine}`,
             {
@@ -112,9 +109,11 @@ console.log(`Checks: ${checks.length - failed.length} of ${checks.length} passed
 for (const { cell, what } of failed) console.log(`  FAILED  ${cell}: ${what}`);
 for (const note of integrity.flatMap((r) => r.notes)) console.log(`  ${note}`);
 if (excluded.length) {
-  console.log('Not counted, because the same page without the reader also broke the limit on this machine:');
-  for (const t of excluded) {
-    console.log(`  ${t.cell}: ${t.metric} read ${f(t.value, 3)}, control ${t.controls.map((c) => f(c, 3)).join(' and ')}`);
+  console.log('Not counted, because a plain page without the reader also broke the limits on this machine:');
+  for (const cell of new Set(excluded.map((t) => t.cell))) {
+    const mine = excluded.filter((t) => t.cell === cell);
+    const plain = mine[0].controls.map((c) => `${pct(c.missedFrameRatio)} missed, ${f(c.latencyP95, 0)} ms`).join(' then ');
+    console.log(`  ${cell}, plain page: ${plain}. Reader: ${mine.map((t) => `${t.metric.slice(8)} ${f(t.value, 2)}`).join(', ')}`);
   }
 }
 if (unmeasured.length) console.log(`NOT MEASURED ON THIS MACHINE: ${unmeasured.join(', ')}`);

@@ -19,37 +19,49 @@ export function frameStats(intervals: readonly number[], refreshMs: number): Fra
   };
 }
 
-/** One measured value with the same measurement made, before and after, on a page without the engine. */
+/** What the same input gave on a page without the reader. */
+export interface Control extends FrameStats {
+  latencyP95: number;
+}
+
+export type Limits = Readonly<Record<string, number>>;
+
+/** Whether the machine kept up: a plain page held its frame rate and answered input within the scorecard's limits. */
+export function machineCoped(control: Control, limits: Limits): boolean {
+  const within = (value: number, metric: string) => value <= (limits[metric] as number);
+  return (
+    within(control.missedFrameRatio, 'browser.missedFrameRatio') &&
+    within(control.frameIntervalP95Ratio, 'browser.frameIntervalP95Ratio') &&
+    within(control.latencyP95, 'browser.inputToVisibleP95Ms')
+  );
+}
+
+/** One measured value, with controls from just before and after it if it is a timing. */
 export interface Trial {
   metric: string;
   cell: string;
   value: number;
-  controls: number[];
-}
-
-/**
- * A trial counts only if the machine itself can meet the limit: every control must pass.
- * The engine's own value plays no part in the decision, so a bad result can never be excused by it.
- */
-export function isAdmissible(trial: Trial, hardLimit: number): boolean {
-  return trial.controls.every((c) => c <= hardLimit);
+  controls: Control[];
 }
 
 export interface Merged {
-  /** Worst admissible value of each metric: what the gate checks. */
+  /** Worst counted value of each metric: what the gate checks. */
   report: Record<string, number>;
   excluded: Trial[];
-  /** Metrics that were tried but have no admissible value at all. */
+  /** Metrics that were tried but have no counted value at all. */
   unmeasured: string[];
 }
 
-export function mergeTrials(trials: readonly Trial[], limits: Readonly<Record<string, number>>): Merged {
+/**
+ * A timing counts only if the machine coped in every control around it. The reader's own value plays no part in the
+ * decision, so a bad result can never be excused by it.
+ */
+export function mergeTrials(trials: readonly Trial[], limits: Limits): Merged {
   const report: Record<string, number> = {};
   const excluded: Trial[] = [];
   for (const trial of trials) {
-    const limit = limits[trial.metric];
-    if (limit === undefined) throw new Error(`No limit for ${trial.metric}`);
-    if (!isAdmissible(trial, limit)) excluded.push(trial);
+    if (limits[trial.metric] === undefined) throw new Error(`No limit for ${trial.metric}`);
+    if (!trial.controls.every((c) => machineCoped(c, limits))) excluded.push(trial);
     else report[trial.metric] = Math.max(report[trial.metric] ?? -Infinity, trial.value);
   }
   const unmeasured = [...new Set(excluded.map((t) => t.metric))].filter((m) => !(m in report));

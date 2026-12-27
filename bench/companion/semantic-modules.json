@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "modules": {
+    "dictionary-lemmas": {
+      "source": "web/app/src/dictionary/lemmatize.ts",
+      "tests": ["web/app/test/dictionary-lemmas.test.ts"],
+      "runner": "node"
+    },
+    "dictionary-lookup": {
+      "source": "web/app/src/dictionary/lookup.ts",
+      "tests": ["web/app/test/dictionary-lookup.test.ts"],
+      "runner": "node"
+    },
+    "companion-slice": {
+      "source": "web/app/src/companion/slice.ts",
+      "tests": ["web/app/test/companion-slice.test.ts"],
+      "runner": "node"
+    },
+    "companion-request": {
+      "source": "web/app/src/companion/request.ts",
+      "tests": ["web/app/test/companion-request.test.ts"],
+      "runner": "node"
+    },
+    "companion-sync": {
+      "source": "web/app/src/companion/sync.ts",
+      "tests": ["web/app/test/companion-sync.test.ts"],
+      "runner": "node"
+    }
+  }
+}

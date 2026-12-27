@@ -194,7 +194,7 @@ export async function runPdf(name, { library }) {
       for (let i = 0; i < 5; i += 1) {
         if (i > 0) await openBook(page, 'mixed');
         if (i % 2 === 0) await settle(renderer);
-        else await goTo(renderer, 1 + i * 2);
+        else await goTo(renderer, PAGES - i);
         await page.evaluate(() => globalThis.readwan.closeBook());
         const left = await renderer.evaluate(() => {
           const { canvases, canvasBytes, runningTasks, loadedPages, textLayers } = globalThis.readwanRenderer.statsAfterClose;

@@ -64,6 +64,7 @@ interface PageSlot {
 class ReaderTransport extends PDFDataRangeTransport {
   #source: PdfSource;
   #onError: (error: Error) => void;
+  #closed = false;
   constructor(source: PdfSource, onError: (error: Error) => void) {
     super(source.size, null);
     this.#source = source;
@@ -71,9 +72,14 @@ class ReaderTransport extends PDFDataRangeTransport {
   }
   override requestDataRange(begin: number, end: number): void {
     this.#source.read(begin, end).then((bytes) => {
+      // whoever asked is gone once the document is closing
+      if (this.#closed) return;
       if (bytes) this.onDataRange(begin, new Uint8Array(bytes));
       else this.#onError(new Error('The document could not be read'));
     }, this.#onError);
+  }
+  close(): void {
+    this.#closed = true;
   }
 }
 
@@ -87,6 +93,7 @@ export class PdfViewer {
   #assets: string;
   #onMove: (page: number, offset: number, fraction: number) => void;
   #task: PDFDocumentLoadingTask | null = null;
+  #transport: ReaderTransport | null = null;
   #document: PDFDocumentProxy | null = null;
   #pages: PageSlot[] = [];
   #zoom = 1;
@@ -126,8 +133,9 @@ export class PdfViewer {
   async open(source: PdfSource): Promise<{ pages: number; title: string | null }> {
     const failed = Promise.withResolvers<never>();
     failed.promise.catch(() => {});
+    this.#transport = new ReaderTransport(source, failed.reject);
     this.#task = getDocument({
-      range: new ReaderTransport(source, failed.reject),
+      range: this.#transport,
       rangeChunkSize: 1 << 18,
       disableAutoFetch: true,
       disableStream: true,
@@ -514,6 +522,7 @@ export class PdfViewer {
   async destroy(): Promise<void> {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#transport?.close();
     clearTimeout(this.#settleTimer);
     this.#resizeObserver.disconnect();
     this.#scroller.removeEventListener('scroll', this.#onScroll);

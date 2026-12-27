@@ -68,6 +68,12 @@ test('an empty page, or one that is full to the edges, is not cropped', () => {
   assert.deepEqual(findInkBox(image(100, 100, (x, y) => x > 1 && x < 98 && y > 1 && y < 98)), FULL);
 });
 
+test('a hairline alone is not enough to know what to crop', () => {
+  // the row is full, but no column has enough; and the other way around
+  assert.deepEqual(findInkBox(image(50, 1000, (_, y) => y === 500)), FULL);
+  assert.deepEqual(findInkBox(image(1000, 50, (x) => x === 500)), FULL);
+});
+
 test('one generous margin is enough to crop', () => {
   assert.equal(round(findInkBox(image(100, 100, (x, y) => x >= 20 && y > 0))).w, 0.815);
   assert.equal(round(findInkBox(image(100, 100, (x, y) => x > 0 && y >= 20))).h, 0.815);

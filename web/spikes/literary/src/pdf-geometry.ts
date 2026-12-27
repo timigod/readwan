@@ -78,5 +78,6 @@ export function findInkBox({ data, width, height }: { data: ArrayLike<number>; w
   const top = Math.max(0, y[0] - MARGIN);
   const w = Math.min(1, x[1] + MARGIN) - left;
   const h = Math.min(1, y[1] + MARGIN) - top;
+  // Stryker disable next-line EqualityOperator: previews are at most 512 px, and no size up to 1,000 px lands exactly on the limit
   return 1 - w < MIN_GAIN && 1 - h < MIN_GAIN ? FULL_PAGE : { x: left, y: top, w, h };
 }

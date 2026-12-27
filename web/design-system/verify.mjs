@@ -1,5 +1,5 @@
 // Checks every screen of the showcase in real browsers. Run: npm run verify  (Node 22.18 or later)
-// While designing, one engine is quicker: node verify.mjs chromium
+// While designing, one engine is quicker: node verify.mjs chromium. So is one family of screens: node verify.mjs chromium margin
 //
 // Every state x 4 sizes x Chromium and WebKit: script errors, sideways overflow, clipped labels, 44px touch
 // targets, banned words, and measured text contrast in all 4 themes. Then the behaviour: gestures against
@@ -13,10 +13,11 @@ import { chromium, webkit } from 'playwright'
 import { checkFriendCopyForBannedJargon, resolveFitPolicy, resolveGesture, resolveNightInkMode } from '../../packages/core/interaction-contract.ts'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
-const shots = `${here}screenshots/`
+const shots = `${here}screenshots/`, family = process.argv[3]
 const THEMES = ['paper', 'warm', 'sepia', 'oled-dark']
 const SIZES = [['phone', 390, 844], ['tablet-portrait', 768, 1024], ['tablet-landscape', 1024, 768], ['desktop', 1440, 900]]
 const reader = (format, state = '', extra = '') => [`${extra ? 'demo-' : ''}${format}${state ? `-${state}` : ''}`, `reader.html?format=${format}${state ? `&state=${state}` : ''}${extra}`]
+const MARGIN = ['', 'word', 'word-ask', 'name', 'passage', 'ask', 'waiting', 'thread', 'saved', 'reopen', 'offline', 'failed', 'panel', 'panel-ask', 'sound', 'panel-saved', 'page', 'comic', 'webtoon', 'return', 'contents', 'so-far', 'ahead', 'margin', 'margin-manga', 'unset', 'account', 'shared', 'connect', 'signin', 'key', 'local', 'owner', 'friends']
 const STATES = [
   ['index', 'index.html'],
   ['home', 'home.html'], ['home-manga', 'home.html?filter=manga'], ['home-offline', 'home.html?offline=1'], ['home-empty', 'home.html?empty=1'],
@@ -27,6 +28,7 @@ const STATES = [
   reader('manga', 'controls', '&demo=1'), reader('manga', 'drop', '&demo=1'), reader('manga', 'dropped', '&demo=1'), reader('manga', 'refused', '&demo=1'), reader('manga', 'qr', '&demo=1'),
   ['signin', 'signin.html'], ['signin-waiting', 'signin.html?state=waiting'], ['signin-failed', 'signin.html?state=failed'],
   ['invite', 'invite.html'], ['invite-created', 'invite.html?state=created'], ['invite-expired', 'invite.html?state=expired'],
+  ...MARGIN.map(id => [`margin-${id || 'index'}`, `companion.html?${id ? `go=${id}&` : ''}bare=1`]),
   ['connect', 'connect.html'], ...['kindle', 'kobo', 'apple-books', 'app', 'computer'].map(id => [`connect-${id}`, `connect.html?device=${id}`])
 ]
 
@@ -127,6 +129,7 @@ async function load(page, url) {
   await page.goto(base + url)
   await page.evaluate(() => document.fonts.ready)
   if (url.startsWith('reader')) await page.waitForSelector('body[data-ready]')
+  if (url.startsWith('companion')) await page.waitForSelector('body[data-companion]')
 }
 
 async function everyScreen(browser, engine) {
@@ -135,7 +138,7 @@ async function everyScreen(browser, engine) {
     // Reduced motion: every state is final as soon as it is drawn, so nothing has to wait.
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, reducedMotion: 'reduce' })
     const pages = []
-    await pool(STATES.filter(([id]) => !id.endsWith('-qr') || width >= 1000).map(([id, url]) => async worker => {
+    await pool(STATES.filter(([id]) => !family || id.startsWith(family)).filter(([id]) => !id.endsWith('-qr') || width >= 1000).map(([id, url]) => async worker => {
       const seat = pages[worker] ??= { page: await context.newPage() }, { page } = seat
       if (!seat.where) {
         page.on('pageerror', error => fail(seat.where, `script error: ${error.message}`))
@@ -203,11 +206,13 @@ async function textures(browser, engine) {
 // Every tap, swipe and key the showcase answers must be what the shared contract says.
 async function gestures(browser, engine) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
-  const cases = [['book', 'epub', 'paged', 'ltr'], ['manga', 'manga', 'paged', 'rtl'], ['comic', 'comic', 'paged', 'ltr'], ['webtoon', 'webtoon', 'scroll', 'ltr'], ['manga-guided', 'manga', 'guided', 'rtl'], ['comic-guided', 'comic', 'guided', 'ltr']]
+  const cases = [['book', 'epub', 'paged', 'ltr'], ['manga', 'manga', 'paged', 'rtl'], ['comic', 'comic', 'paged', 'ltr'], ['webtoon', 'webtoon', 'scroll', 'ltr'], ['manga-guided', 'manga', 'guided', 'rtl'], ['comic-guided', 'comic', 'guided', 'ltr'],
+    ['book-margin', 'epub', 'paged', 'ltr'], ['manga-margin', 'manga', 'paged', 'rtl'], ['comic-margin', 'comic', 'paged', 'ltr'], ['webtoon-margin', 'webtoon', 'scroll', 'ltr']]
   const taps = [['left', 80], ['center', 195], ['right', 310], ['left', 8, true], ['right', 383, true]]
   await pool(cases.map(([id, format, mode, direction]) => async () => {
-    const [showcase, guided] = id.split('-'), where = `${engine} gestures ${id}`
-    const page = await visit(context, where, `reader.html?format=${showcase}${guided ? '&state=guided' : ''}`)
+    const [showcase, extra] = id.split('-'), guided = extra === 'guided', where = `${engine} gestures ${id}`
+    const page = await visit(context, where, extra === 'margin' ? `companion.html?go=${{ book: 'saved', manga: 'panel-saved' }[showcase] ?? showcase}&bare=1` : `reader.html?format=${showcase}${guided ? '&state=guided' : ''}`)
+    if (extra === 'margin') await page.evaluate(() => closeSlip())
     const ctx = { format, mode, direction, deviceClass: 'phone', isZoomed: false, isFlinging: false, hasTextSelection: false, footnoteOpen: false, hasConfidentPanels: Boolean(guided) }
     const read = () => page.evaluate('({ at, focus, on: document.body.classList.contains("controls") })')
     const check = async (label, gesture, act) => {
@@ -365,6 +370,140 @@ async function behaviour(browser, engine) {
   }
 }
 
+// The margin: holding, asking, the mark it leaves, and finding it again. Page turns must not notice any of it.
+async function companion(browser, engine) {
+  const where = `${engine} margin`
+  const expect = (ok, what) => { if (!ok) fail(where, what) }
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  const open = id => visit(context, where, `companion.html?go=${id}&theme=paper&bare=1`)
+  const hold = async (page, x, y, ms = 600) => { await page.mouse.move(x, y); await page.mouse.down(); await page.waitForTimeout(ms); await page.mouse.up() }
+  const answered = page => page.waitForFunction(() => document.querySelector('.turn .a') && !document.querySelector('.looking'))
+  await pool([
+    async () => { // A word: the meaning, then the question, then the mark.
+      const page = await open('word')
+      expect((await page.innerText('#pop')).includes('Convincing'), 'no meaning on the word card')
+      await page.click('[data-first]')
+      await answered(page)
+      expect(await page.locator('.turn').count() === 1, 'the question on the card was not asked')
+      await page.click('[data-do="unslip"]')
+      expect(await page.locator('.brace.kept').count() === 1, 'no brace beside the word')
+      await page.close()
+    },
+    async () => { // A passage: ask, keep a note, close, open again, follow a page and come back.
+      const page = await open('passage')
+      await page.click('[data-do="ask"]')
+      expect(await page.locator('.brace.kept').count() === 0, 'a brace before anything was written')
+      await page.click('[data-ask="Is he being serious?"]')
+      await answered(page)
+      await page.fill('#line', '<b>mine</b>')
+      await page.click('[data-do="jot"]')
+      expect(await page.innerText('.turn.own') === '<b>mine</b>', 'the note is not shown as typed')
+      await page.mouse.click(195, 30)
+      expect(await page.locator('#slip').isHidden() && await page.evaluate('at') === 112 && !await page.evaluate(() => document.body.classList.contains('controls')), 'a tap on the page did more than put the slip away')
+      await page.click('mark')
+      expect(await page.locator('.turn').count() === 2, 'the conversation was not kept')
+      await page.click('.cite')
+      expect(await page.evaluate('at') === 111 && await page.locator('#slip').isHidden(), 'the page link did not open page 111')
+      await page.click('.chip[data-do="back"]')
+      expect(await page.evaluate('at') === 112 && await page.locator('#slip').isVisible(), 'the way back did not return to the conversation')
+      await page.click('[data-do="discard"]')
+      expect(await page.locator('mark').count() === 0 && await page.locator('.brace.kept').count() === 0, 'Remove left something behind')
+      await page.close()
+    },
+    async () => { // Changing your mind leaves the page clean.
+      const page = await open('passage')
+      await page.click('[data-do="ask"]')
+      await page.click('[data-do="unslip"]')
+      expect(await page.locator('mark').count() === 0, 'an unused question left a highlight')
+      await page.close()
+    },
+    async () => { // Holding a panel, and everything that must not count as holding.
+      const page = await open('panel-saved')
+      const state = () => page.evaluate('({ at, pick: Boolean(pick), slip: !slip.hidden, on: document.body.classList.contains("controls") })')
+      await page.evaluate("Object.assign(window, { was: at }); entries.length = 0; drawBraces()")
+      await hold(page, 80, 420)
+      let now = await state()
+      expect(now.pick && now.at === 48 && !now.on, 'holding a side panel turned the page or did nothing')
+      await page.mouse.click(300, 420)
+      now = await state()
+      expect(now.pick && now.at === 48 && await page.evaluate('pick.box[0]') > 0.4, 'a tap did not move to the next panel')
+      await page.mouse.move(209, 322); await page.mouse.down(); await page.mouse.move(150, 300, { steps: 4 }); await page.mouse.up()
+      expect(await page.evaluate('pick.box[0]') < 0.45, 'a corner did not move')
+      await page.keyboard.press('Escape')
+      expect(!(await state()).pick, 'Escape did not let go of the panel')
+      await hold(page, 8, 420)
+      expect(!(await state()).pick, 'a hold in the edge gutter chose a panel')
+      // Sent in one go, so a busy machine cannot stretch the moment between the press and the move.
+      await page.evaluate(() => { for (const [type, clientX] of [['pointerdown', 80], ['pointermove', 110]]) document.querySelector('.leaf').dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, clientY: 420, pointerType: 'touch' })) })
+      await page.waitForTimeout(600)
+      expect(!(await state()).pick, 'a moving finger chose a panel')
+      await page.close()
+    },
+    async () => { // A saved panel still turns pages; holding it opens what was kept.
+      const page = await open('panel-saved')
+      expect(await page.locator('.brace.kept').count() === 2, 'expected two braces on the manga page')
+      await page.mouse.click(80, 230)
+      expect(await page.evaluate('at') === 49, 'a tap on a saved panel did not turn the page')
+      await page.mouse.click(310, 230)
+      await hold(page, 310, 420)
+      expect((await page.innerText('.slip .talk')).includes('other ear'), 'holding a saved panel did not open it')
+      await page.close()
+    },
+    async () => { // Without holding.
+      const page = await open('page')
+      await page.click('.chip.ask')
+      await page.mouse.click(300, 420)
+      await page.click('[data-do="ask"]')
+      expect(await page.locator('[data-ask="What happened to its other ear?"]').count() === 1, 'the chip does not lead to a panel')
+      await page.close()
+    },
+    async () => { // Offline keeps words and notes and offers no question.
+      const page = await open('offline')
+      expect(await page.locator('.turn').count() === 2 && await page.locator('[data-ask]').count() === 0, 'offline does not match what it can do')
+      await page.fill('#line', 'Later')
+      expect(await page.locator('.send button').count() === 1, 'offline offers Ask')
+      await page.click('[data-do="jot"]')
+      expect(await page.locator('.turn.own').count() === 1, 'a note was lost offline')
+      await page.close()
+    },
+    async () => { // No answer: the question survives and can be sent again.
+      const page = await open('failed')
+      await page.waitForSelector('[data-do="again"]')
+      await page.click('[data-do="again"]')
+      await answered(page)
+      expect((await page.innerText('.talk')).includes('Linnæus'), 'Try again did not')
+      await page.close()
+    },
+    async () => { // The margin list opens the place it names.
+      const page = await open('margin')
+      await page.click('[data-open="k2"]')
+      expect(await page.evaluate('at') === 104 && (await page.innerText('.slip .quote')).includes('Reality'), 'the margin list opened the wrong place')
+      expect((await page.innerText('.slip header')).includes('No spoilers past page 112'), 'looking back moved the spoiler limit')
+      await page.close()
+    },
+    async () => { // A webtoon still scrolls, and a kept panel is found again from the list.
+      const page = await open('webtoon')
+      await page.click('[data-do="unslip"]')
+      await page.evaluate('strip.scrollTop = 2200')
+      await page.evaluate('showMargin()')
+      await page.click('.kept-list button')
+      expect(await page.evaluate(() => { const r = document.querySelector('.pick').getBoundingClientRect(); return r.top >= 0 && r.bottom <= document.querySelector('#slip').getBoundingClientRect().top + 1 }), 'the kept webtoon panel is out of sight')
+      await page.close()
+    },
+    async () => { // Signing in, and sharing.
+      const page = await open('signin')
+      await page.click('#open')
+      await page.waitForURL(/go=owner/)
+      await page.click('text=Shared with')
+      await page.waitForURL(/go=friends/)
+      await page.click('[aria-labelledby="f2"]')
+      expect(await page.getAttribute('[aria-labelledby="f2"]', 'aria-checked') === 'true', 'sharing with a friend did not switch on')
+      await page.close()
+    }
+  ], 5)
+  await context.close()
+}
+
 const started = Date.now()
 const engines = [['chromium', chromium], ['webkit', webkit]].filter(([name]) => !process.argv[2] || name === process.argv[2])
 await Promise.all(engines.map(async ([engine, type]) => {
@@ -372,7 +511,7 @@ await Promise.all(engines.map(async ([engine, type]) => {
   mkdirSync(shots + engine, { recursive: true })
   const browser = await type.launch()
   try {
-    await Promise.all([everyScreen, textures, gestures, behaviour].map(check => check(browser, engine).catch(error => fail(`${engine} ${check.name}`, `stopped: ${error.message.split('\n')[0]}`))))
+    await Promise.all([everyScreen, textures, gestures, behaviour, companion].map(check => check(browser, engine).catch(error => fail(`${engine} ${check.name}`, `stopped: ${error.message.split('\n')[0]}`))))
   } finally { await browser.close() }
 }))
 server.close()

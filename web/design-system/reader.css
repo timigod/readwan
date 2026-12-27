@@ -28,7 +28,8 @@ mark[data-hl="sage"] { background: var(--hl-sage); }
 mark[data-hl="slate"] { background: var(--hl-slate); }
 mark[data-hl="rose"] { background: var(--hl-rose); }
 mark.noted { border-bottom: 2px solid var(--ink); }
-::selection { color: var(--ink); background: var(--hl-slate); }
+/* Not quite opaque: WebKit fades a solid selection colour until it cannot be seen on black. */
+::selection { color: var(--ink); background: color-mix(in srgb, var(--hl-slate) 99%, transparent); }
 
 /* Manga and comics */
 .spread { position: absolute; inset: var(--safe-t) 0 var(--safe-b); display: flex; align-items: center; justify-content: center; transition: transform var(--settle) var(--ease); transform-origin: 0 0; }

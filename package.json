@@ -10,6 +10,7 @@
     "test:bench": "node --import tsx --test bench/test/*.test.ts",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit",
     "bench:gate": "node --import tsx bench/gate.mjs",
+    "check:attribution": "node scripts/quality/check-no-attribution.mjs",
     "verify:task": "node scripts/quality/verify.mjs",
     "coverage:task": "node scripts/quality/semantic.mjs coverage",
     "mutation:task": "node scripts/quality/semantic.mjs mutation"

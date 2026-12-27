@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MSG_FILE="${1:?commit message file required}"
+
+# Strip git comment lines before scanning.
+CLEAN_MSG="$(grep -v '^#' "$MSG_FILE" || true)"
+
+# Zero-tolerance guard: no AI, model, provider, or agent attribution in commits.
+if printf '%s\n' "$CLEAN_MSG" | grep -Eiq \
+  '(co-authored-by|signed-off-by|authored-by|committed-by|reviewed-by|helped-by)[[:space:]]*:.*(claude|anthropic|noreply@anthropic\.com|codex|openai|chatgpt|gemini|antigravity|deepmind|cursor|copilot|opencode|grok|composer|x\.?ai|coding[[:space:]]+agent|ai[[:space:]]+assistant|\[bot\]|@bots\.)'; then
+  echo "ERROR: Commit rejected. AI/agent attribution trailers (Co-Authored-By, etc.) are strictly forbidden." >&2
+  echo "Remove all agent/model/provider credit lines and retry." >&2
+  exit 1
+fi
+
+if printf '%s\n' "$CLEAN_MSG" | grep -Eiq \
+  '(noreply@anthropic\.com|claude@anthropic\.com|codex@openai\.com|noreply@openai\.com|copilot@github\.com|generated[[:space:]]+(with|by)[[:space:]].*(claude|anthropic|codex|openai|chatgpt|gemini|antigravity|cursor|copilot|opencode|grok|composer|ai|agent)|done[[:space:]]+end[[:space:]]+to[[:space:]]+end[[:space:]]+by[[:space:]]+timi.?s[[:space:]]+coding[[:space:]]+agents|🤖[[:space:]]*generated)'; then
+  echo "ERROR: Commit rejected. AI/agent self-attribution text is strictly forbidden." >&2
+  echo "Remove all agent/model/provider credit lines and retry." >&2
+  exit 1
+fi
+
+exit 0

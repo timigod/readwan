@@ -15,6 +15,16 @@
       "source": "packages/core/scorecard.ts",
       "tests": ["packages/core/test/scorecard.test.ts"],
       "runner": "node"
+    },
+    "capabilities-contract": {
+      "source": "packages/core/capabilities-contract.ts",
+      "tests": ["packages/core/test/capabilities-contract.test.ts"],
+      "runner": "node"
+    },
+    "access-policy": {
+      "source": "packages/core/access-policy.ts",
+      "tests": ["packages/core/test/access-policy.test.ts"],
+      "runner": "node"
     }
   }
 }

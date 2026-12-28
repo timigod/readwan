@@ -60,19 +60,14 @@ const KEYS: [string, string][] = [
   ['gemini_api', 'Gemini'],
   ['custom', 'Custom server'],
 ];
-const DEPTHS: [ThinkingDepth, string][] = [
-  ['short', 'Short'],
-  ['medium', 'Medium'],
-  ['long', 'Long'],
-];
 /** What the service calls it, while that is known. */
 const modelName = (id: string, models?: CompanionModelInfo[]) =>
   models?.find((one) => one.id === id)?.label || id;
-const depthName = (depth?: ThinkingDepth) => DEPTHS.find(([key]) => key === depth)?.[1] ?? '';
+const levelName = (depth?: ThinkingDepth) => (depth ?? '').trim();
 export function friendsModelSummary(shared: CompanionAccountStatus['ownerSharing']) {
   if (!shared?.friendsModelId) return 'Not chosen';
   const name = modelName(shared.friendsModelId, shared.friendsModels);
-  const time = shared.friendsSupportsThinkingDepth ? depthName(shared.friendsThinkingDepth) : '';
+  const time = shared.friendsSupportsThinkingDepth ? levelName(shared.friendsThinkingDepth) : '';
   return [name, time].filter(Boolean).join(' · ');
 }
 const LOCAL = 'http://127.0.0.1:11434';
@@ -151,7 +146,7 @@ export async function askingScreens(
   }
   function myModel() {
     const { modelId, thinkingDepth, supportsThinkingDepth } = status().personal;
-    const time = supportsThinkingDepth ? depthName(thinkingDepth) : '';
+    const time = supportsThinkingDepth ? levelName(thinkingDepth) : '';
     return [modelName(modelId ?? '', status().models), time].filter(Boolean).join(' · ');
   }
   function connected() {
@@ -364,8 +359,7 @@ export async function askingScreens(
     const { personal: mine, ownerSharing: shared } = status();
     const theirs = audience === 'friends';
     const now = theirs ? (shared?.friendsModelId ?? '') : (mine.modelId ?? '');
-    const depth =
-      (theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth) ?? (theirs ? 'short' : 'medium');
+    let selectedLevel = (theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth) ?? '';
     const listed = (theirs ? shared?.friendsModels : status().models) ?? [];
     // A typed name may be absent from the service's list.
     const models: CompanionModelInfo[] =
@@ -376,10 +370,16 @@ export async function askingScreens(
               label: now,
               supportsVision: theirs ? !!shared?.friendsSupportsVision : !!mine.supportsVision,
               supportsThinkingDepth: theirs ? !!shared?.friendsSupportsThinkingDepth : !!mine.supportsThinkingDepth,
+              thinkingLevels: selectedLevel ? [selectedLevel] : [],
             },
             ...listed,
           ]
         : listed;
+    const levelsOf = (info?: CompanionModelInfo): string[] => {
+      if (!info) return [];
+      if (info.thinkingLevels?.length) return info.thinkingLevels;
+      return info.supportsThinkingDepth ? ['low', 'medium', 'high'] : [];
+    };
     const choice = (id: string, name: string, words: string, on: boolean) =>
       `<label class="choice"><input type="radio" name="model" value="${esc(id)}" ${on ? 'checked' : ''} required><span><b>${esc(name)}</b>${words && `<span class="quiet">${esc(words)}</span>`}</span></label>`;
     const typed = !models.length;
@@ -400,34 +400,60 @@ export async function askingScreens(
         )
         .join(
           '',
-        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', typed ? 'required' : '')}</div><fieldset id="time"><legend>Time to think</legend><div class="seg">${DEPTHS.map(([key, name]) => `<button type="button" value="${key}" aria-pressed="${key === depth}">${name}</button>`).join('')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
+        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', typed ? 'required' : '')}</div><fieldset id="time"><legend>Thinking level</legend><div class="seg" id="levels"></div><div id="custom-level" hidden>${field('level', 'Level (optional)', 'placeholder="e.g. low, medium, high, xhigh"')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
       from,
       back,
     );
     const form = $<HTMLFormElement>('#choose', root),
       named = $('#named', form),
-      time = $('#time', form);
+      time = $('#time', form),
+      levelsBox = $('#levels', form),
+      customLevel = $('#custom-level', form),
+      customLevelInput = $<HTMLInputElement>('input', customLevel);
     const chosen = () => String(new FormData(form).get('model') ?? '');
+    const drawLevels = (levels: string[]) => {
+      const current = levels.includes(selectedLevel)
+        ? selectedLevel
+        : (models.find((one) => one.id === chosen())?.defaultThinkingLevel ?? levels[0] ?? '');
+      if (current) selectedLevel = current;
+      levelsBox.innerHTML = levels
+        .map((lvl) => `<button type="button" value="${esc(lvl)}" aria-pressed="${lvl === current}">${esc(lvl)}</button>`)
+        .join('');
+      levelsBox.querySelectorAll<HTMLButtonElement>('button').forEach((el) => {
+        el.onclick = () => {
+          selectedLevel = el.value;
+          levelsBox.querySelectorAll('button').forEach((one) => (one.ariaPressed = String(one === el)));
+        };
+      });
+    };
     const look = () => {
       const other = !!form.querySelector('[name=model][value=""]:checked');
       named.hidden = !other;
       $('input', named).toggleAttribute('required', other);
-      time.hidden = !other && !models.find((one) => one.id === chosen())?.supportsThinkingDepth;
+      if (other) {
+        time.hidden = false;
+        levelsBox.hidden = true;
+        customLevel.hidden = false;
+        if (!customLevelInput.value && selectedLevel) customLevelInput.value = selectedLevel;
+        return;
+      }
+      customLevel.hidden = true;
+      const levels = levelsOf(models.find((one) => one.id === chosen()));
+      time.hidden = !levels.length;
+      levelsBox.hidden = !levels.length;
+      if (levels.length) drawLevels(levels);
     };
     look();
     form.onchange = look;
-    form
-      .querySelectorAll<HTMLButtonElement>('.seg button')
-      .forEach(
-        (el) =>
-          (el.onclick = () =>
-            form.querySelectorAll('.seg button').forEach((one) => (one.ariaPressed = String(one === el)))),
-      );
     form.onsubmit = action(async () => {
+      const other = !!form.querySelector('[name=model][value=""]:checked');
+      const level = other
+        ? customLevelInput.value.trim()
+        : (levelsBox.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.value ?? '');
       const work = updateCompanionModel({
         audience,
         modelId: chosen() || $<HTMLInputElement>('input', named).value.trim(),
-        thinkingDepth: $<HTMLButtonElement>('.seg [aria-pressed=true]', form).value as ThinkingDepth,
+        thinkingDepth: level,
       });
       if (!(await explained(work))) return;
       await learn({ status: await work });

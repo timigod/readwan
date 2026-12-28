@@ -255,7 +255,7 @@ export async function settings(
     (canManage ? link('friends', 'friends', 'Friends & invites') : '') +
     // Asking for a title in words is for a server that cannot look for it.
     (ui.showAcquire
-      ? link('arrivals', 'request', 'Requests &amp; following')
+      ? link('arrivals', 'request', 'On the way &amp; tracked series')
       : ui.showRequests
         ? link('requests', 'request', 'Requests')
         : '') +
@@ -544,7 +544,7 @@ export async function settings(
   }
   async function coming() {
     const { requestsScreen } = await import('./arrivals');
-    await requestsScreen(root, host!, (body) => open('Requests &amp; following', body), current);
+    await requestsScreen(root, host!, (body) => open('On the way &amp; tracked series', body), current);
   }
   async function requests() {
     const { requests: items } = await api<{ requests: RequestRow[] }>('requests');

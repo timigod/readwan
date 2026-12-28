@@ -115,7 +115,7 @@ async fn mock() -> (Endpoints, Arc<Server>) {
         }))
         .route("/v1/models",get(|headers:HeaderMap|async move {
             assert!(headers.contains_key("authorization"));
-            Json(json!({"models":[{"slug":"test-model","input_modalities":["image","text"],"supported_reasoning_levels":["short"]}]}))
+            Json(json!({"models":[{"slug":"test-model","input_modalities":["image","text"],"supported_reasoning_levels":["low","medium","high","xhigh"]}]}))
         }))
         .route("/v1/responses",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["authorization"]=="Bearer fixture-new" && headers["chatgpt-account-id"]=="test-account");

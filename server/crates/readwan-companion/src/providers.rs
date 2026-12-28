@@ -1,5 +1,5 @@
 //! HTTP adapters share discovery, request limits and a cancellation-safe streaming decoder.
-use crate::{Depth, Error, ProviderKind as Kind, Result, prompt::Prompt, rules::ModelInfo};
+use crate::{Error, ProviderKind as Kind, Result, prompt::Prompt, rules::ModelInfo};
 use crate::{device_auth::Access, wire::Turn};
 use futures_util::{StreamExt, stream::BoxStream};
 use nanocode_backend_antigravity_client as google;
@@ -19,7 +19,7 @@ pub(crate) trait CompanionProvider {
     async fn stream(
         &self,
         model: &ModelInfo,
-        depth: Depth,
+        depth: &str,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas>;
 }
@@ -192,51 +192,134 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
                 "claude-", "gemini-",
             ])
         });
-    let thinking = info["supportsThinkingDepth"]
-        .as_bool()
-        .or(info["supports_thinking_depth"].as_bool())
-        .or_else(|| {
-            info["supported_reasoning_levels"]
-                .as_array()
-                .map(|v| !v.is_empty())
-        })
-        .or_else(|| {
-            info["thinking"]["values"].as_array().map(|values| {
-                values
-                    .iter()
-                    .any(|value| value == true || value.is_string())
-            })
-        })
-        .or_else(|| capability("thinking").or_else(|| capability("reasoning")))
-        .or_else(|| info["thinking"].as_bool())
-        .or_else(|| info["reasoning"].as_bool())
-        .or_else(|| {
-            info["capabilities"].as_array().and_then(|items| {
-                items
-                    .iter()
-                    .any(|v| v == "thinking" || v == "reasoning")
-                    .then_some(true)
-            })
-        })
-        .unwrap_or_else(|| match kind {
-            Kind::Local if base.ends_with("/api") => false,
-            Kind::ResponsesApi
-                if Some(base.trim_end_matches('/'))
-                    != crate::connections::default_base(kind).ok() =>
-            {
-                true
+    let mut advertised_levels = Vec::new();
+    let push_level = |out: &mut Vec<String>, raw: &str| {
+        if let Ok(clean) = crate::normalize_thinking_level(raw)
+            && !clean.is_empty()
+            && !out.iter().any(|existing| existing == &clean)
+        {
+            out.push(clean);
+        }
+    };
+    for key in [
+        "reasoningEfforts",
+        "reasoning_efforts",
+        "supported_reasoning_levels",
+        "supportedReasoningLevels",
+        "thinkingLevels",
+        "thinking_levels",
+        "effortLevels",
+        "effort_levels",
+    ] {
+        if let Some(items) = info[key].as_array() {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    push_level(&mut advertised_levels, s);
+                } else if let Some(s) = item["effort"]
+                    .as_str()
+                    .or_else(|| item["id"].as_str())
+                    .or_else(|| item["level"].as_str())
+                {
+                    push_level(&mut advertised_levels, s);
+                }
             }
-            Kind::DeviceGoogle | Kind::GeminiApi => has(&["gemini-2.5", "gemini-3", "gemini-4"]),
-            Kind::DeviceAnthropic | Kind::MessagesApi => has(&[
-                "opus-4-6",
-                "opus-4-7",
-                "sonnet-4-6",
-                "opus-5",
-                "sonnet-5",
-                "fable-5",
-            ]),
-            _ => has(&["gpt-5", "gpt-6", "o3", "o4"]),
-        });
+            if !advertised_levels.is_empty() {
+                break;
+            }
+        }
+    }
+    if advertised_levels.is_empty()
+        && let Some(values) = info["thinking"]["values"].as_array()
+    {
+        for value in values {
+            if let Some(s) = value.as_str() {
+                push_level(&mut advertised_levels, s);
+            }
+        }
+    }
+    let default_thinking_level = info["defaultReasoningEffort"]
+        .as_str()
+        .or_else(|| info["default_reasoning_effort"].as_str())
+        .or_else(|| info["default_reasoning_level"].as_str())
+        .or_else(|| info["defaultThinkingLevel"].as_str())
+        .or_else(|| info["default_thinking_level"].as_str())
+        .and_then(|s| crate::normalize_thinking_level(s).ok())
+        .filter(|s| !s.is_empty());
+    let thinking = if !advertised_levels.is_empty() {
+        true
+    } else {
+        info["supportsThinkingDepth"]
+            .as_bool()
+            .or(info["supports_thinking_depth"].as_bool())
+            .or_else(|| {
+                info["thinking"]["values"].as_array().map(|values| {
+                    values
+                        .iter()
+                        .any(|value| value == true || value.is_string())
+                })
+            })
+            .or_else(|| capability("thinking").or_else(|| capability("reasoning")))
+            .or_else(|| info["thinking"].as_bool())
+            .or_else(|| info["reasoning"].as_bool())
+            .or_else(|| {
+                info["capabilities"].as_array().and_then(|items| {
+                    items
+                        .iter()
+                        .any(|v| v == "thinking" || v == "reasoning")
+                        .then_some(true)
+                })
+            })
+            .unwrap_or_else(|| match kind {
+                Kind::Local if base.ends_with("/api") => false,
+                Kind::ResponsesApi
+                    if Some(base.trim_end_matches('/'))
+                        != crate::connections::default_base(kind).ok() =>
+                {
+                    true
+                }
+                Kind::DeviceGoogle | Kind::GeminiApi => has(&["gemini-2.5", "gemini-3", "gemini-4"]),
+                Kind::DeviceAnthropic | Kind::MessagesApi => has(&[
+                    "opus-4-6",
+                    "opus-4-7",
+                    "sonnet-4-6",
+                    "opus-5",
+                    "sonnet-5",
+                    "fable-5",
+                ]),
+                _ => has(&["gpt-5", "gpt-6", "o3", "o4"]),
+            })
+    };
+    let thinking_levels = if !advertised_levels.is_empty() {
+        advertised_levels
+    } else if thinking {
+        match kind {
+            Kind::Local if base.ends_with("/api") => vec!["off".into(), "on".into()],
+            Kind::DeviceAnthropic | Kind::MessagesApi => vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into(),
+                "max".into(),
+            ],
+            Kind::DeviceGoogle | Kind::GeminiApi => {
+                if name.starts_with("gemini-2") {
+                    vec!["low".into(), "medium".into(), "high".into()]
+                } else if name.starts_with("gemini-3-pro") {
+                    vec!["LOW".into(), "HIGH".into()]
+                } else {
+                    vec!["LOW".into(), "MEDIUM".into(), "HIGH".into()]
+                }
+            }
+            _ => vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into(),
+            ],
+        }
+    } else {
+        Vec::new()
+    };
     ModelInfo {
         id: id.into(),
         label: info["display_name"]
@@ -245,7 +328,9 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
             .unwrap_or(id)
             .into(),
         supports_vision: vision,
-        supports_thinking_depth: thinking,
+        supports_thinking_depth: !thinking_levels.is_empty(),
+        thinking_levels,
+        default_thinking_level,
         tier_note: None,
     }
 }
@@ -354,7 +439,7 @@ impl HttpProvider {
         self.models().await
     }
 
-    pub async fn check(&self, model: &ModelInfo, depth: Depth) -> Result<()> {
+    pub async fn check(&self, model: &ModelInfo, depth: &str) -> Result<()> {
         let mut stream = self.stream(model, depth, None).await?;
         let mut received = false;
         while let Some(chunk) = stream.next().await {
@@ -462,7 +547,7 @@ impl CompanionProvider for HttpProvider {
     async fn stream(
         &self,
         model: &ModelInfo,
-        depth: Depth,
+        depth: &str,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas> {
         let turn = Turn::new(model, depth, prompt)?;
@@ -651,7 +736,7 @@ mod tests {
                 assert_eq!(body["stream"],true);
                 if body["max_output_tokens"].is_null() {
                     assert_eq!(body["input"][0]["content"][1]["image_url"],"data:image/png;base64,AA==");
-                    assert_eq!(body["reasoning"]["effort"],"high");
+                    assert_eq!(body["reasoning"]["effort"],"xhigh");
                 }
                 "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"text\"}\r\n\r\ndata: [DONE]\r\n\r\n"
             }))
@@ -697,9 +782,9 @@ mod tests {
             let models = service.discover().await.unwrap();
             let model = &models[0];
             assert!(model.supports_vision);
-            service.check(model, Depth::Short).await.unwrap();
+            service.check(model, "low").await.unwrap();
             let deltas = service
-                .stream(model, Depth::Long, Some(&prompt))
+                .stream(model, "xhigh", Some(&prompt))
                 .await
                 .unwrap();
             assert_eq!(deltas.try_collect::<Vec<_>>().await.unwrap(), ["text"]);
@@ -708,7 +793,7 @@ mod tests {
                     HttpProvider::new(kind, &format!("{origin}/broken"), "fixture".into(), true)
                         .await
                         .unwrap();
-                assert!(broken.check(model, Depth::Medium).await.is_err());
+                assert!(broken.check(model, "medium").await.is_err());
             }
         }
         let service = HttpProvider::new(
@@ -778,7 +863,7 @@ mod cancellation {
         assert_eq!(models[0].id, "gemini-3-flash");
         assert_eq!(models[0].label, "Flash");
         assert!(models[0].supports_vision && models[0].supports_thinking_depth);
-        let mut response = http.stream(&models[0], Depth::Medium, None).await.unwrap();
+        let mut response = http.stream(&models[0], "MEDIUM", None).await.unwrap();
         let timeout = Duration::from_secs(5);
         assert_eq!(
             tokio::time::timeout(timeout, response.next())
@@ -793,7 +878,7 @@ mod cancellation {
             .await
             .unwrap();
         let truncated = model_info("truncated", http.kind, &http.base, &Value::Null);
-        assert!(http.check(&truncated, Depth::Short).await.is_err());
+        assert!(http.check(&truncated, "LOW").await.is_err());
         for id in [
             "../token",
             "bad?key=redirect",
@@ -802,7 +887,7 @@ mod cancellation {
         ] {
             let invalid = model_info(id, http.kind, &http.base, &Value::Null);
             assert!(matches!(
-                http.stream(&invalid, Depth::Short, None).await,
+                http.stream(&invalid, "LOW", None).await,
                 Err(Error::Invalid)
             ));
         }
@@ -827,7 +912,7 @@ mod cancellation {
             .await
             .unwrap();
         let model = model_info("m", http.kind, &http.base, &Value::Null);
-        let mut response = http.stream(&model, Depth::Medium, None).await.unwrap();
+        let mut response = http.stream(&model, "medium", None).await.unwrap();
         assert_eq!(response.next().await.unwrap().unwrap(), "first");
         drop(response);
         tokio::time::timeout(Duration::from_secs(5), closed.notified())

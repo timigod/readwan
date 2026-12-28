@@ -422,10 +422,10 @@ pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>
         {
             urls.extend(books.search(row).await?);
         }
-        if round == 1 {
+        if round == 1 && (!service.local_catalogue || mirror.is_some()) {
             for row in &rows {
                 if (row.provider == Provider::Metron
-                    || row.provider == Provider::Gcd && comic_run(row) && lookup.is_none() && !service.local_catalogue)
+                    || (row.provider == Provider::Gcd && comic_run(row) && lookup.is_none()))
                     && row.cover_url.is_none()
                     && let Ok(Ok(d)) = tokio::time::timeout(
                         Duration::from_secs(4),

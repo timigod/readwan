@@ -305,7 +305,7 @@ async function runBrowser(browser) {
     await sheet.getByText('On the way').waitFor();
     await p.keyboard.press('Escape');
     await p.locator('nav').getByText('Library', { exact: true }).click();
-    await p.locator('#shelf').getByText('Middlemarch').waitFor();
+    await p.locator('#shelf strong').getByText('Middlemarch').waitFor();
     await p.locator('nav .badge').waitFor();
     holdSearch();
     holdSearch = undefined;

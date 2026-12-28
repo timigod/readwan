@@ -375,19 +375,19 @@ export async function requestsScreen(
     ].filter(Boolean);
     return `<li class="setting arrival"${of(book)}>${place(r, book)}<div><strong>${label(r.title)}</strong><small>${[about(r) || FAMILIES[r.formatFamily], who && 'Asked by ' + label(who)].filter(Boolean).join(' · ')}</small>${r.canApprove ? '' : stage(r) + (reasonOf(r) ? `<p class="why">${label(reasonOf(r))}</p>` : '') + progress(r)}</div>${controls.length ? `<div class="answers">${controls.join('')}</div>` : ''}</li>`;
   }
-  const part = (title: string, items: string[]) => {
+  const part = (title: string, items: string[], hint = '') => {
     if (!items.length) return '';
     const shown = long.has(title) ? items : items.slice(0, LONG);
-    return `<section><h2 class="heading">${title}</h2><div class="card"><ul class="rows">${shown.join('')}</ul>${shown.length < items.length ? `<footer>${button('all ' + title, `Show all ${items.length}`)}</footer>` : ''}</div></section>`;
+    return `<section><h2 class="heading">${title}</h2>${hint ? `<p class="quiet hint">${hint}</p>` : ''}<div class="card"><ul class="rows">${shown.join('')}</ul>${shown.length < items.length ? `<footer>${button('all ' + title, `Show all ${items.length}`)}</footer>` : ''}</div></section>`;
   };
   function fill() {
     const { asking, coming, earlier } = arrange(arrivals, Date.now());
     const held = (document.activeElement as HTMLElement | null)?.dataset.key;
     box.innerHTML =
-      part('Waiting for your answer', asking.map(line)) +
-        part('On the way', coming.map(line)) +
+      part('Waiting for your answer', asking.map(line), 'Books friends asked to add to this library.') +
+        part('On the way', coming.map(line), 'Books and issues Readwan is getting for you right now.') +
         part(
-          'Following',
+          'Tracked series',
           follows.map(
             (f, i) =>
               `<li class="setting arrival followed"><div><strong>${label(f.title)}</strong><small>${FAMILIES[f.formatFamily]}${f.paused ? ' · Paused' : ''}</small></div><div class="answers">${chooser(
@@ -397,9 +397,10 @@ export async function requestsScreen(
                 'policy' + i,
               )}${button('pause ' + f.id, f.paused ? 'Resume' : 'Pause')}${button('stop ' + f.id, 'Stop following')}</div></li>`,
           ),
+          'Ongoing series where Readwan automatically fetches the next volume or new releases.',
         ) +
         part('Earlier', earlier.map(line)) ||
-      `<section class="empty"><h2 class="heading">Nothing on the way</h2><p>What you ask for shows here until it is on your shelf.</p>${button('find', 'Find books', 'button')}</section>`;
+      `<section class="empty"><h2 class="heading">Nothing on the way</h2><p>Books you add and series you track show here while Readwan gets them for your shelf.</p>${button('find', 'Find books', 'button')}</section>`;
     follows.forEach((f, i) => {
       const select = $<HTMLSelectElement>('#policy' + i, box);
       // Past the first dozen they are not drawn yet.

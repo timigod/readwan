@@ -64,12 +64,66 @@ choice!(ProviderKind {
     GeminiApi,
     Local
 });
-choice!(Depth {
-    Short,
-    Medium,
-    Long
-});
 choice!(Audience { Personal, Friends });
+
+/// Validate a provider-native thinking/reasoning level string.
+/// Accepts legacy "short"/"long" only for smooth migration of older saved rows/env vars.
+pub fn normalize_thinking_level(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 40
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(match trimmed {
+        "short" | "Short" => "low".into(),
+        "long" | "Long" => "high".into(),
+        other => other.into(),
+    })
+}
+
+/// Normalize a stored thinking level from SQLite without failing on legacy values.
+pub(crate) fn stored_thinking_level(raw: &str) -> String {
+    normalize_thinking_level(raw).unwrap_or_default()
+}
+
+pub(crate) fn default_thinking_level(model: &rules::ModelInfo, friends: bool) -> String {
+    if model.thinking_levels.is_empty() {
+        return if model.supports_thinking_depth {
+            if friends { "low" } else { "medium" }.into()
+        } else {
+            String::new()
+        };
+    }
+    if friends {
+        if let Some(found) = model
+            .thinking_levels
+            .iter()
+            .find(|v| v.eq_ignore_ascii_case("low") || v.eq_ignore_ascii_case("minimal"))
+        {
+            return found.clone();
+        }
+        return model.thinking_levels[0].clone();
+    }
+    if let Some(def) = &model.default_thinking_level
+        && model.thinking_levels.iter().any(|v| v == def)
+    {
+        return def.clone();
+    }
+    if let Some(found) = model
+        .thinking_levels
+        .iter()
+        .find(|v| v.eq_ignore_ascii_case("medium"))
+    {
+        return found.clone();
+    }
+    model.thinking_levels[0].clone()
+}
 
 impl ProviderKind {
     pub fn device(self) -> bool {

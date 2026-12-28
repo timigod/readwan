@@ -809,6 +809,11 @@ ol.senses.one {
 }
 .fields .seg {
   margin-top: 6px;
+  flex-wrap: wrap;
+}
+.fields .seg button {
+  flex: 1 1 auto;
+  min-width: 68px;
 }
 .fields legend {
   padding: 0;

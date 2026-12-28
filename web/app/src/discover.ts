@@ -215,7 +215,19 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     rest();
     held = undefined;
     count();
-    box.innerHTML = `${recent.length ? `<section class="recent"><header><h2 class="heading">Recent</h2>${button('forget', 'Clear', 'text-button')}</header><div class="pills">${recent.map((words) => `<button type="button" value="${esc(words)}">${label(words)}</button>`).join('')}</div></section>` : `<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i><i></i></div><h2 class="heading">What would you like to read?</h2></section>`}${asks ? button('requests', 'Requests &amp; following', 'button line') : ''}`;
+    const hasActivity = arrivals.length > 0;
+    box.innerHTML = `${recent.length ? `<section class="recent"><header><h2 class="heading">Recent</h2>${button('forget', 'Clear', 'text-button')}</header><div class="pills">${recent.map((words) => `<button type="button" value="${esc(words)}">${label(words)}</button>`).join('')}</div></section>` : `<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i><i></i></div><h2 class="heading">What would you like to read?</h2></section>`}${asks && hasActivity ? button('requests', 'On the way &amp; tracked series', 'button line') : ''}`;
+    if (asks && !hasActivity) {
+      void api<{ follows: Follow[] }>('acquire/follows')
+        .then(({ follows }) => {
+          if (!box.isConnected || held || (!follows.length && !arrivals.length)) return;
+          if (!box.querySelector('[data-key=requests]')) {
+            box.insertAdjacentHTML('beforeend', button('requests', 'On the way &amp; tracked series', 'button line'));
+            bind(box, 'requests', host.requests);
+          }
+        })
+        .catch(() => {});
+    }
     bind(box, 'requests', host.requests);
     bind(box, 'forget', () => {
       recent = [];

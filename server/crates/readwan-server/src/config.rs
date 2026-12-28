@@ -168,7 +168,9 @@ pub struct CompanionSettings {
     pub ask_provider: Option<String>,
     #[arg(long, env = "READWAN_ASK_MODEL")]
     pub ask_model: Option<String>,
-    #[arg(long, env = "READWAN_ASK_DEPTH")]
+    #[arg(long = "ask-effort", alias = "ask-depth", env = "READWAN_ASK_EFFORT")]
+    pub ask_effort: Option<String>,
+    #[arg(long = "ask-depth-legacy", env = "READWAN_ASK_DEPTH", hide = true)]
     pub ask_depth: Option<String>,
     #[arg(long, env = "READWAN_ASK_FRIENDS_URL")]
     pub ask_friends_url: Option<String>,
@@ -178,7 +180,9 @@ pub struct CompanionSettings {
     pub ask_friends_provider: Option<String>,
     #[arg(long, env = "READWAN_ASK_FRIENDS_MODEL")]
     pub ask_friends_model: Option<String>,
-    #[arg(long, env = "READWAN_ASK_FRIENDS_DEPTH")]
+    #[arg(long = "ask-friends-effort", alias = "ask-friends-depth", env = "READWAN_ASK_FRIENDS_EFFORT")]
+    pub ask_friends_effort: Option<String>,
+    #[arg(long = "ask-friends-depth-legacy", env = "READWAN_ASK_FRIENDS_DEPTH", hide = true)]
     pub ask_friends_depth: Option<String>,
     /// Public client registration for a browser-code sign-in.
     #[arg(long, env = "READWAN_ASK_PKCE_CLIENT_ID")]
@@ -208,8 +212,11 @@ impl CompanionSettings {
                 key: key.trim().to_owned(),
                 model_id: model.clone(),
                 provider: serde_json::from_value(kind.into()).map_err(|_| "Unknown reading service.")?,
-                thinking_depth: serde_json::from_value(serde_json::json!(depth))
-                    .map_err(|_| "Invalid thinking depth.")?,
+                thinking_depth: depth
+                    .as_deref()
+                    .map(readwan_companion::normalize_thinking_level)
+                    .transpose()
+                    .map_err(|_| "Invalid thinking level.")?,
             }))
         }
         let mut endpoints = readwan_companion::device_auth::Endpoints {
@@ -234,10 +241,12 @@ impl CompanionSettings {
             endpoints.messages_base = format!("{root}/v1");
             endpoints.pkce_client_id.get_or_insert_with(|| "readwan".into());
         }
+        let personal_effort = self.ask_effort.clone().or_else(|| self.ask_depth.clone());
+        let friends_effort = self.ask_friends_effort.clone().or_else(|| self.ask_friends_depth.clone());
         Ok(readwan_companion::Presets {
-            personal: preset(&self.ask_url, &self.ask_key_file, &self.ask_provider, &self.ask_model, &self.ask_depth)?,
+            personal: preset(&self.ask_url, &self.ask_key_file, &self.ask_provider, &self.ask_model, &personal_effort)?,
             friends: preset(&self.ask_friends_url, &self.ask_friends_key_file, &self.ask_friends_provider,
-                &self.ask_friends_model, &self.ask_friends_depth)?,
+                &self.ask_friends_model, &friends_effort)?,
             endpoints,
         })
     }

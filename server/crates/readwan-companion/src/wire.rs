@@ -1,6 +1,6 @@
 //! Use the provider codecs with the same spoiler-filtered prompt and guarded HTTP client.
 use crate::{
-    Depth, Error, ProviderKind as Kind, Result,
+    Error, ProviderKind as Kind, Result,
     client_host::{GoogleHttp, headers},
     device_auth::Access,
     prompt::Prompt,
@@ -10,7 +10,7 @@ use crate::{
 use nanocode_backend_antigravity_client as google;
 use nanocode_backend_claude_client as claude;
 use nanocode_backend_codex_client::{
-    ContentItem, MessageRole, ResponseItem, Thinking, transport::host::HostConnectRequest,
+    ContentItem, MessageRole, ResponseItem, transport::host::HostConnectRequest,
 };
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
@@ -22,12 +22,12 @@ pub(crate) struct Turn<'a> {
     system: &'a str,
     text: &'a str,
     image: Option<&'a str>,
-    effort: Thinking,
+    level: &'a str,
     probe: bool,
 }
 
 impl<'a> Turn<'a> {
-    pub fn new(model: &'a ModelInfo, depth: Depth, prompt: Option<&'a Prompt>) -> Result<Self> {
+    pub fn new(model: &'a ModelInfo, level: &'a str, prompt: Option<&'a Prompt>) -> Result<Self> {
         let image = prompt.and_then(|p| p.image.as_deref());
         if image.is_some() && !model.supports_vision {
             return Err(Error::Vision);
@@ -37,13 +37,17 @@ impl<'a> Turn<'a> {
             system: prompt.map_or("Reply with OK.", |p| p.system.as_str()),
             text: prompt.map_or("Ready?", |p| p.text.as_str()),
             image,
-            effort: match depth {
-                Depth::Short => Thinking::Low,
-                Depth::Medium => Thinking::Medium,
-                Depth::Long => Thinking::High,
-            },
+            level: level.trim(),
             probe: prompt.is_none(),
         })
+    }
+
+    fn thinking_off(&self) -> bool {
+        self.level.is_empty()
+            || matches!(
+                self.level.to_ascii_lowercase().as_str(),
+                "off" | "none" | "disabled"
+            )
     }
 
     pub fn ollama(&self) -> Result<Value> {
@@ -57,10 +61,12 @@ impl<'a> Turn<'a> {
             "options": {"num_predict": if self.probe { 5 } else { 1024 }}
         });
         if self.model.supports_thinking_depth && !self.probe {
-            let (think, budget) = match self.effort {
-                Thinking::Low => (false, 512),
-                Thinking::High => (true, 2048),
-                _ => (true, 1024),
+            let off = self.thinking_off();
+            let (think, budget) = match self.level.to_ascii_lowercase().as_str() {
+                "off" | "none" | "disabled" => (false, 512),
+                "low" | "minimal" => (true, 512),
+                "high" | "xhigh" | "max" | "ultra" => (true, 2048),
+                _ => (!off, 1024),
             };
             body["think"] = json!(think);
             body["options"]["num_predict"] = json!(budget);
@@ -100,8 +106,8 @@ impl<'a> Turn<'a> {
         if self.probe && kind != Kind::DeviceOpenai {
             body["max_output_tokens"] = json!(if kind == Kind::Local { 5 } else { 256 });
         }
-        if self.model.supports_thinking_depth {
-            body["reasoning"] = json!({"effort":self.effort.request_value()});
+        if self.model.supports_thinking_depth && !self.thinking_off() {
+            body["reasoning"] = json!({"effort": self.level});
         }
         Ok(req.json(&body))
     }
@@ -115,7 +121,14 @@ impl<'a> Turn<'a> {
                 extra: Default::default(),
             });
         }
-        let thinking = self.model.supports_thinking_depth && !self.probe;
+        let thinking = self.model.supports_thinking_depth && !self.probe && !self.thinking_off();
+        let effort = match self.level.to_ascii_lowercase().as_str() {
+            "low" | "minimal" => claude::Effort::Low,
+            "high" => claude::Effort::High,
+            "xhigh" => claude::Effort::Xhigh,
+            "max" | "ultra" => claude::Effort::Max,
+            _ => claude::Effort::Medium,
+        };
         let request = claude::MessagesRequest {
             model: self.model.id.clone(),
             max_tokens: if self.probe {
@@ -129,11 +142,7 @@ impl<'a> Turn<'a> {
             messages: vec![message],
             thinking: thinking.then(|| json!({"type":"adaptive"})),
             output_config: thinking.then_some(claude::OutputConfig {
-                effort: Some(match self.effort {
-                    Thinking::Low => claude::Effort::Low,
-                    Thinking::High => claude::Effort::High,
-                    _ => claude::Effort::Medium,
-                }),
+                effort: Some(effort),
                 format: None,
             }),
             cache_control: None,
@@ -196,16 +205,18 @@ impl<'a> Turn<'a> {
         }
         let mut body = json!({"systemInstruction":{"parts":[{"text":self.system}]},
             "contents":[google::Content::user(parts)]});
-        if self.model.supports_thinking_depth && !self.probe {
+        if self.model.supports_thinking_depth && !self.probe && !self.thinking_off() {
+            let lower = self.level.to_ascii_lowercase();
             let config = if model.starts_with("gemini-2") {
-                json!({"thinkingBudget":match self.effort {Thinking::Low=>1024,Thinking::High=>8192,_=>4096}})
-            } else {
-                let level = match self.effort {
-                    Thinking::Low => "LOW",
-                    Thinking::Medium if !model.starts_with("gemini-3-pro") => "MEDIUM",
-                    _ => "HIGH",
+                let budget = match lower.as_str() {
+                    "low" | "minimal" => 1024,
+                    "high" | "xhigh" | "max" | "ultra" => 8192,
+                    _ => 4096,
                 };
-                json!({"thinkingLevel":level})
+                json!({"thinkingBudget": budget})
+            } else {
+                let level = self.level.to_ascii_uppercase();
+                json!({"thinkingLevel": level})
             };
             body["generationConfig"] = json!({"thinkingConfig":config});
         }

@@ -10,7 +10,7 @@ export type CompanionProviderKind =
   | 'messages_api'
   | 'gemini_api'
   | 'local';
-export type ThinkingDepth = 'short' | 'medium' | 'long';
+export type ThinkingDepth = string;
 export type SpoilerScope = 'through_here' | 'spoilers_allowed';
 export type SpoilerDirective = 'allow' | 'keep_safe' | 'none';
 export type CompanionFocusKind = 'word' | 'passage' | 'panel' | 'region' | 'page' | 'book';
@@ -21,6 +21,8 @@ export interface CompanionModelInfo {
   label: string;
   supportsVision: boolean;
   supportsThinkingDepth: boolean;
+  thinkingLevels?: string[];
+  defaultThinkingLevel?: string;
   tierNote?: string;
 }
 

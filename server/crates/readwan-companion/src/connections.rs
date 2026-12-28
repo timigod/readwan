@@ -1,10 +1,12 @@
 use crate::{
-    Audience, Depth, Error, ProviderKind as Kind, Reader, Result,
+    Audience, Error, ProviderKind as Kind, Reader, Result, default_thinking_level,
     device_auth::{Access, Devices, Endpoints, Tokens},
+    normalize_thinking_level,
     prompt::{Answer, Ask},
     providers::{CompanionProvider, HttpProvider, configured_url, model_info},
     rules::{ModelInfo, SpoilerScope, default_friends_model},
     store::{Store, now},
+    stored_thinking_level,
 };
 use futures_util::{StreamExt, stream::BoxStream};
 use serde::Deserialize;
@@ -22,7 +24,8 @@ pub struct Connect {
     #[serde(default, alias = "secretKey", alias = "apiKey")]
     pub key: String,
     pub model_id: Option<String>,
-    pub thinking_depth: Option<Depth>,
+    #[serde(default, alias = "thinkingLevel", alias = "reasoningEffort")]
+    pub thinking_depth: Option<String>,
 }
 
 #[derive(Default)]
@@ -37,7 +40,8 @@ pub struct Presets {
 pub struct ModelChoice {
     pub audience: Audience,
     pub model_id: String,
-    pub thinking_depth: Depth,
+    #[serde(default, alias = "thinkingLevel", alias = "reasoningEffort")]
+    pub thinking_depth: String,
 }
 
 pub struct Companion {
@@ -56,7 +60,7 @@ pub(crate) struct Connection {
     pub refresh_token_blob: Option<Vec<u8>>,
     pub token_expires_at: Option<i64>,
     pub model_id: String,
-    pub thinking_depth: Depth,
+    pub thinking_depth: String,
     pub catalog_json: String,
     pub managed: bool,
 }
@@ -140,7 +144,7 @@ pub(crate) struct Selection<'a> {
     pub tokens: Tokens,
     pub models: &'a [ModelInfo],
     pub chosen: &'a ModelInfo,
-    pub depth: Depth,
+    pub depth: &'a str,
     pub audience: Audience,
     pub managed: bool,
 }
@@ -190,13 +194,11 @@ impl Companion {
             if let Some(config) = config {
                 let url = configured_url(base(config, true)?, config.provider)?;
                 let name = model_id(config.model_id.as_deref().ok_or(Error::Invalid)?)?;
-                let depth = config
+                let configured_depth = config
                     .thinking_depth
-                    .unwrap_or(if audience == Audience::Friends {
-                        Depth::Short
-                    } else {
-                        Depth::Medium
-                    });
+                    .as_deref()
+                    .map(normalize_thinking_level)
+                    .transpose()?;
                 let mut base = url.as_str().trim_end_matches('/').to_owned();
                 if config.provider == Kind::Local && url.path() == "/" {
                     base.push_str("/api")
@@ -208,7 +210,7 @@ impl Companion {
                     true,
                 )
                 .await;
-                seeds.push((audience, Some((config, base, name, depth, models))));
+                seeds.push((audience, Some((config, base, name, configured_depth, models))));
             } else {
                 seeds.push((audience, None));
             }
@@ -220,9 +222,11 @@ impl Companion {
             return Ok(());
         }
         for (audience, seed) in seeds {
-            if let Some((config, base, name, depth, models)) = seed {
+            if let Some((config, base, name, configured_depth, models)) = seed {
                 let fallback = model_info(name, config.provider, &base, &Value::Null);
                 let chosen = models.iter().find(|m| m.id == name).unwrap_or(&fallback);
+                let depth = configured_depth
+                    .unwrap_or_else(|| default_thinking_level(chosen, audience == Audience::Friends));
                 self.save(
                     &mut tx,
                     &id,
@@ -232,7 +236,7 @@ impl Companion {
                         tokens: Tokens::key(&config.key),
                         models: &models,
                         chosen,
-                        depth,
+                        depth: &depth,
                         audience,
                         managed: true,
                     },
@@ -291,12 +295,20 @@ impl Companion {
         } else {
             default_friends_model(models, &chosen.id)
         };
+        let friends_model = default
+            .and_then(|id| models.iter().find(|m| m.id == id))
+            .unwrap_or(chosen);
+        let friends_depth = if friends {
+            depth.to_owned()
+        } else {
+            default_thinking_level(friends_model, true)
+        };
         sqlx::query("INSERT INTO companion_owner_settings(owner_account_id,friends_model_id,friends_thinking_depth,updated_at)
             SELECT id,?,?,? FROM accounts WHERE id=? AND role='owner' AND revoked_at IS NULL
             ON CONFLICT(owner_account_id) DO UPDATE SET friends_model_id=excluded.friends_model_id,
             friends_thinking_depth=excluded.friends_thinking_depth,updated_at=excluded.updated_at
             WHERE ? OR companion_owner_settings.friends_model_id IS NULL")
-            .bind(default).bind(if friends {depth}else{Depth::Short}).bind(now()).bind(account).bind(friends).execute(db).await?;
+            .bind(default).bind(&friends_depth).bind(now()).bind(account).bind(friends).execute(db).await?;
         Ok(())
     }
 
@@ -325,8 +337,11 @@ impl Companion {
         // catalog for the shared default, even when the reader types an unlisted model.
         let custom = model_info(&selected, config.provider, &provider.base, &Value::Null);
         let chosen = models.iter().find(|m| m.id == selected).unwrap_or(&custom);
-        let depth = config.thinking_depth.unwrap_or(Depth::Medium);
-        provider.check(chosen, depth).await?;
+        let depth = match config.thinking_depth.as_deref() {
+            Some(raw) => normalize_thinking_level(raw)?,
+            None => default_thinking_level(chosen, false),
+        };
+        provider.check(chosen, &depth).await?;
         let _guard = self.devices.lock(&reader.id).await;
         self.devices.cancel(&reader.id).await;
         let mut tx = self.store.begin(reader, true).await?;
@@ -339,7 +354,7 @@ impl Companion {
                 tokens: Tokens::key(&config.key),
                 models: &models,
                 chosen,
-                depth,
+                depth: &depth,
                 audience: Audience::Personal,
                 managed: false,
             },
@@ -401,19 +416,20 @@ impl Companion {
                 .execute(&mut *tx)
                 .await?;
         }
+        let chosen_depth = normalize_thinking_level(&choice.thinking_depth)?;
         match choice.audience {
             Audience::Friends => {
                 sqlx::query("INSERT INTO companion_owner_settings(owner_account_id,friends_model_id,friends_thinking_depth,updated_at)
                 VALUES(?,?,?,?) ON CONFLICT(owner_account_id) DO UPDATE SET friends_model_id=excluded.friends_model_id,
                 friends_thinking_depth=excluded.friends_thinking_depth,updated_at=excluded.updated_at")
-                    .bind(&reader.id).bind(model).bind(choice.thinking_depth).bind(now()).execute(&mut *tx).await?;
+                    .bind(&reader.id).bind(model).bind(&chosen_depth).bind(now()).execute(&mut *tx).await?;
             }
             Audience::Personal => {
                 let mut c = current.ok_or(Error::Disconnected)?;
                 c.model_id = model.into();
                 let info = c.model()?;
                 sqlx::query("UPDATE companion_connections SET model_id=?,thinking_depth=?,supports_vision=?,supports_thinking_depth=?,updated_at=? WHERE id=?")
-                    .bind(model).bind(choice.thinking_depth).bind(info.supports_vision).bind(info.supports_thinking_depth).bind(now()).bind(&c.id).execute(&mut *tx).await?;
+                    .bind(model).bind(&chosen_depth).bind(info.supports_vision).bind(info.supports_thinking_depth).bind(now()).bind(&c.id).execute(&mut *tx).await?;
             }
         }
         tx.commit().await?;
@@ -443,17 +459,19 @@ impl Companion {
                     .unseal(&c.context("key"), &c.secret_ciphertext_or_blob)?
                     .trim()
                     .is_empty();
+            let depth = stored_thinking_level(&c.thinking_depth);
             status["personal"] = json!({"connected":true,"managed":c.managed,"hasKey":has_key,"provider":c.provider_kind,"modelId":m.id,
-                "thinkingDepth":c.thinking_depth,"supportsVision":m.supports_vision,"supportsThinkingDepth":m.supports_thinking_depth});
+                "thinkingDepth":depth,"supportsVision":m.supports_vision,"supportsThinkingDepth":m.supports_thinking_depth});
         }
         if let Some(m) = friend {
             status["sharedByOwner"] = json!({"enabled":true,"supportsVision":m.supports_vision,
             "retainsHistoryNote":"The service may keep questions and answers. Its account holder may see them."});
         }
         if reader.owner {
-            let settings:Option<(Option<String>,Depth,bool)>=sqlx::query_as("SELECT friends_model_id,friends_thinking_depth,share_with_new_friends FROM companion_owner_settings WHERE owner_account_id=?")
+            let settings:Option<(Option<String>,String,bool)>=sqlx::query_as("SELECT friends_model_id,friends_thinking_depth,share_with_new_friends FROM companion_owner_settings WHERE owner_account_id=?")
                 .bind(&reader.id).fetch_optional(&mut *tx).await?;
-            let (model, depth, auto) = settings.unwrap_or((None, Depth::Short, false));
+            let (model, raw_depth, auto) = settings.unwrap_or((None, "low".into(), false));
+            let depth = stored_thinking_level(&raw_depth);
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM companion_friend_grants g
                 JOIN accounts a ON a.id=g.friend_account_id
                 WHERE g.owner_account_id=? AND g.enabled=1 AND a.role!='owner' AND a.revoked_at IS NULL")
@@ -565,8 +583,9 @@ impl Companion {
                 .bind(&reader.id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        let depth = stored_thinking_level(&c.thinking_depth);
         provider
-            .stream(&model, c.thinking_depth, Some(prompt))
+            .stream(&model, &depth, Some(prompt))
             .await
     }
 

@@ -1,9 +1,10 @@
 //! Device codes and PKCE verifiers are short-lived, single-use and bound to the
 //! initiating account and sign-in epoch. Only encrypted credentials survive a restart.
 use crate::{
-    Audience, Companion, Depth, Error, ProviderKind as Kind, Reader, Result,
+    Audience, Companion, Error, ProviderKind as Kind, Reader, Result,
     client_host::{self, GoogleHttp, Poll, SessionHost},
     connections::{Connection, Selection},
+    default_thinking_level,
     providers::{HttpProvider, read_json},
     store::now,
 };
@@ -533,6 +534,7 @@ impl Companion {
         let mut http = HttpProvider::with_access(provider, base, access, true).await?;
         let models = http.discover().await?;
         let chosen = models.first().ok_or(Error::SignIn)?;
+        let depth = default_thinking_level(chosen, false);
         let mut tx = self.store.begin(reader, true).await?;
         self.save(
             &mut tx,
@@ -543,7 +545,7 @@ impl Companion {
                 tokens,
                 models: &models,
                 chosen,
-                depth: Depth::Medium,
+                depth: &depth,
                 audience: Audience::Personal,
                 managed: false,
             },

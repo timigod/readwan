@@ -2726,7 +2726,7 @@ const walks = {
         const [ix, iy] = await steady(where);
         // Single tap on an image does not hijack with a modal; double tap opens zoom.
         await press(p, ix, iy, touch);
-        await p.waitForTimeout(80);
+        await p.waitForTimeout(20);
         await press(p, ix, iy, touch);
         await dialog.waitFor();
         await p.waitForTimeout(400);

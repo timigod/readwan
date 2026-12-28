@@ -410,15 +410,15 @@ const walks = {
     await panel(other);
     const row = other.locator('.asking [data-key=friends-model] small');
     const original = await row.elementHandle();
-    assert.equal(await row.textContent(), 'Harbour Vision · Short');
-    const save = async (key, label, long = false) => {
+    assert.equal(await row.textContent(), 'Harbour Vision · low');
+    const save = async (key, label, high = false) => {
       await p.locator('[data-key=' + key + ']').click();
       await p.locator('#choose').getByText(label, { exact: true }).click();
-      if (long) await p.locator('#time [value=long]').click();
+      if (high) await p.locator('#time [value=xhigh]').click();
       await p.locator('#choose button.button').click();
       await p
         .locator('[data-key=' + key + ']')
-        .getByText(label + (long ? ' · Long' : ''), { exact: true })
+        .getByText(label + (high ? ' · xhigh' : ''), { exact: true })
         .waitFor();
     };
     await save('friends-model', 'Harbour Small');
@@ -433,7 +433,7 @@ const walks = {
     await save('friends-model', 'Harbour Pro', true);
     await save('model', 'Harbour Pro', true);
     await refresh('pageshow');
-    assert.equal(await row.textContent(), 'Harbour Pro · Long');
+    assert.equal(await row.textContent(), 'Harbour Pro · xhigh');
     assert.equal(
       await other
         .locator('.asking')
@@ -441,7 +441,7 @@ const walks = {
         .isVisible(),
       false,
     );
-    assert.equal(await other.locator('[data-key=model] small').textContent(), 'Harbour Pro · Long');
+    assert.equal(await other.locator('[data-key=model] small').textContent(), 'Harbour Pro · xhigh');
     assert(await original.evaluate((el) => el.isConnected));
     await clean(other, engine + '-asking-refresh');
     for (let i = 0; i < 2; i++) {
@@ -483,18 +483,18 @@ const walks = {
       await p.locator('[data-key=asking]').click();
       await p
         .locator('[data-key=friends-model]')
-        .getByText(MODELS[0].display_name + ' · Short')
+        .getByText(MODELS[0].display_name + ' · low')
         .waitFor();
     };
     await panel();
     await p
       .locator('[data-key=model]')
-      .getByText(MODELS[0].display_name + ' · Medium')
+      .getByText(MODELS[0].display_name + ' · medium')
       .click();
     await p.locator('#time [value=medium][aria-pressed=true]').waitFor();
-    await p.locator('#time [value=long]').click();
+    await p.locator('#time [value=xhigh]').click();
     await p.locator('#choose button.button').click();
-    const mine = p.locator('[data-key=model]').getByText(MODELS[0].display_name + ' · Long');
+    const mine = p.locator('[data-key=model]').getByText(MODELS[0].display_name + ' · xhigh');
     await mine.waitFor();
     const engine = p.context().browser().browserType().name();
     for (const [width, height] of [
@@ -509,7 +509,7 @@ const walks = {
       await mine.waitFor();
       await clean(p, engine + '-depth-summary');
       await mine.click();
-      await p.locator('#time [value=long][aria-pressed=true]').waitFor();
+      await p.locator('#time [value=xhigh][aria-pressed=true]').waitFor();
       await clean(p, engine + '-depth');
     }
     await p.locator('nav').getByText('Library', { exact: true }).click();
@@ -518,7 +518,7 @@ const walks = {
     await p.locator('#ask').click();
     await p.locator('.suggest').first().click();
     await answered(p);
-    assert.equal(up.asked.at(-1).effort, 'high');
+    assert.equal(up.asked.at(-1).effort, 'xhigh');
   },
 
   async savedDictionary({ p, server, context }) {
@@ -1310,16 +1310,16 @@ const walks = {
     await p.getByText('Harbour Small', { exact: true }).click();
     await time.waitFor({ state: 'hidden' });
     await p.getByText('Harbour Vision', { exact: true }).click();
-    await time.getByText('Long', { exact: true }).click();
+    await time.getByText('high', { exact: true }).click();
     let saved = answer(p, 'account/companion/model', 'PUT');
     await p.getByRole('button', { name: 'Save', exact: true }).click();
     assert.deepEqual((await saved).request().postDataJSON(), {
       audience: 'personal',
       modelId: MODELS[0].id,
-      thinkingDepth: 'long',
+      thinkingDepth: 'high',
     });
     assert.equal((await saved).status(), 200);
-    await p.locator('[data-key=model]').getByText('Harbour Vision · Long', { exact: true }).waitFor();
+    await p.locator('[data-key=model]').getByText('Harbour Vision · high', { exact: true }).waitFor();
     await clean(p, '6-connected');
     // The model for friends is a separate choice.
     await p.locator('[data-key=friends-model]').click();
@@ -1483,19 +1483,19 @@ async function modelSwitches(owner, friend, up, body, engine) {
   ]) {
     const row = owner.locator('[data-key=' + key + ']');
     for (const [id, label, depth] of [
-      [pro, 'Harbour Pro', 'long'],
+      [pro, 'Harbour Pro', 'xhigh'],
       ['harbour-small', 'Harbour Small', null],
-      [pro, 'Harbour Pro', key === 'model' ? 'medium' : 'long'],
+      [pro, 'Harbour Pro', key === 'model' ? 'medium' : 'xhigh'],
     ]) {
       await row.click();
       await owner.getByText('Another model', { exact: true }).click();
       await owner.locator('#named input').fill(id);
       await owner.locator('#time').waitFor();
-      if (depth) await owner.locator('#time [value=' + depth + ']').click();
+      await owner.locator('#custom-level input').fill(depth ?? '');
       await owner.locator('#choose button.button').click();
       for (const reload of [false, true]) {
         if (reload) await panel();
-        const suffix = depth ? (depth === 'long' ? ' · Long' : ' · Medium') : '';
+        const suffix = depth ? ' · ' + depth : '';
         await row.getByText(label + suffix, { exact: true }).waitFor();
         await row.click();
         const selected = owner.locator('#choose .choice:has(input:checked)');
@@ -1506,7 +1506,7 @@ async function modelSwitches(owner, friend, up, body, engine) {
         if (reload && screens) await clean(owner, engine + '-' + key + '-' + id);
         await owner.locator('[data-key=back]').click();
       }
-      await wire(reader, id, depth ? (depth === 'long' ? 'high' : 'medium') : undefined);
+      await wire(reader, id, depth ?? undefined);
       if (key === 'model') await wire(other, MODELS[0].id, 'low');
       else await wire(other, pro, 'medium');
     }
@@ -1518,12 +1518,12 @@ async function modelSwitches(owner, friend, up, body, engine) {
   const compare = async (expected) => {
     const summary = await asking.textContent();
     assert.equal(summary, expected);
-    if (screens && expected === 'Harbour Pro · Long') await clean(owner, engine + '-asking-summary');
+    if (screens && expected === 'Harbour Pro · xhigh') await clean(owner, engine + '-asking-summary');
     await owner.locator('.asking [data-key=friends]').click();
     assert.equal(await friends.locator('small').textContent(), summary);
-    if (screens && expected === 'Harbour Pro · Long') await clean(owner, engine + '-friends-summary');
+    if (screens && expected === 'Harbour Pro · xhigh') await clean(owner, engine + '-friends-summary');
   };
-  await compare('Harbour Pro · Long');
+  await compare('Harbour Pro · xhigh');
   const save = async (label, depth, expected) => {
     await friends.click();
     await owner.locator('#choose').getByText(label, { exact: true }).click();
@@ -1535,7 +1535,7 @@ async function modelSwitches(owner, friend, up, body, engine) {
     await owner.locator('[data-key=asking]').click();
     await compare(expected);
   };
-  await save('Harbour Pro', 'short', 'Harbour Pro · Short');
+  await save('Harbour Pro', 'low', 'Harbour Pro · low');
   await save('Harbour Small', null, 'Harbour Small');
 
   // A second window has cached the depthless choice before the owner changes it.
@@ -1545,10 +1545,10 @@ async function modelSwitches(owner, friend, up, body, engine) {
   await toLibrary(other);
   await account(other);
   await other.locator('[data-key=asking] small').waitFor();
-  await save('Harbour Pro', 'long', 'Harbour Pro · Long');
+  await save('Harbour Pro', 'xhigh', 'Harbour Pro · xhigh');
   await other.locator('[data-key=friends]').click();
   const model = other.locator('#askers [data-key=friends-model] small');
-  assert.equal(await model.textContent(), 'Harbour Pro · Long');
+  assert.equal(await model.textContent(), 'Harbour Pro · xhigh');
   const draft = other.locator('form.ask input');
   await draft.fill('Test draft friend');
   const input = await draft.elementHandle();
@@ -1571,7 +1571,7 @@ async function modelSwitches(owner, friend, up, body, engine) {
   await other.close();
   await sharing.click();
   await owner.locator('#askers [data-key=new-friends][aria-checked=' + before + ']').waitFor();
-  await save('Harbour Pro', 'long', 'Harbour Pro · Long');
+  await save('Harbour Pro', 'xhigh', 'Harbour Pro · xhigh');
 }
 
 async function localDepth(owner, friend, up) {
@@ -1611,19 +1611,18 @@ async function localDepth(owner, friend, up) {
     ['friends-model', friend, owner],
   ]) {
     for (const [depth, think, budget] of [
-      ['short', false, 512],
-      ['medium', true, 1024],
-      ['long', true, 2048],
+      ['off', false, 512],
+      ['on', true, 1024],
     ]) {
       await owner.locator('[data-key=' + key + ']').click();
       await owner.locator('#time [value=' + depth + ']').click();
       await owner.locator('#choose button.button').click();
       await owner
         .locator('[data-key=' + key + ']')
-        .getByText(new RegExp(depth, 'i'))
+        .getByText(new RegExp('\\b' + depth + '\\b', 'i'))
         .waitFor();
       await check(reader, think, budget);
-      await check(other, key === 'friends-model', key === 'model' ? 512 : 2048);
+      await check(other, key === 'friends-model', key === 'model' ? 512 : 1024);
     }
   }
   await owner.locator('[data-key=model]').click();

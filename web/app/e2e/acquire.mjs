@@ -313,7 +313,7 @@ async function walk(browser, viewport) {
     await switched(true);
     await f.keyboard.press('Escape');
     await f.requests();
-    const followed = f.entry('Night Ferry', 'Following');
+    const followed = f.entry('Night Ferry', 'Tracked series');
     await followed.locator('select').selectOption('ongoing_only');
     await f.waitForFunction(() => document.querySelector('.followed select')?.value === 'ongoing_only');
     await f.press('Pause', followed);

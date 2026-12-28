@@ -155,6 +155,16 @@
       "source": "web/app/src/companion/sync.ts",
       "tests": ["web/app/test/companion-sync.test.ts"],
       "runner": "node"
+    },
+    "measured-gate": {
+      "source": "bench/lib/measured-gate.ts",
+      "tests": ["bench/test/measured-gate.test.ts"],
+      "runner": "node"
+    },
+    "companion-verdict": {
+      "source": "bench/companion/verdict.mjs",
+      "tests": ["bench/companion/verdict.test.mjs"],
+      "runner": "node"
     }
   }
 }

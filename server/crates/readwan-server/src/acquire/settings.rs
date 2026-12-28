@@ -179,9 +179,11 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
         Some(url) => OpenLibrary::at(at(address(&url)?))?,
         None => OpenLibrary::new(clock.clone())?,
     }));
-    providers.push(Box::new(AniList::at(at(address(
-        file.anilist_url.as_deref().unwrap_or("https://graphql.anilist.co"),
-    )?))?));
+    if !custom_catalogue || file.anilist_url.is_some() {
+        providers.push(Box::new(AniList::at(at(address(
+            file.anilist_url.as_deref().unwrap_or("https://graphql.anilist.co"),
+        )?))?));
+    }
     providers.push(Box::new(match file.mangaupdates_url {
         Some(url) => MangaUpdates::at(at(address(&url)?))?,
         None => MangaUpdates::new(clock)?,

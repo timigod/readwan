@@ -121,7 +121,7 @@ export function observeChapter(doc: Document, onToggle: (open: boolean) => void)
         timer: window.setTimeout(() => {
           pending = undefined;
           if (!viewer && img.isConnected && doc.getSelection()?.type !== 'Range') single();
-        }, 300),
+        }, 380),
       };
     }
     return true;

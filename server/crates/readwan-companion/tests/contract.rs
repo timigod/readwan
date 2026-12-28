@@ -80,6 +80,8 @@ fn reader_policy_matches_typescript() {
                     label: "test".into(),
                     supports_vision: mask & (1 << i) != 0,
                     supports_thinking_depth: false,
+                    thinking_levels: vec![],
+                    default_thinking_level: None,
                     tier_note: None,
                 })
                 .collect();

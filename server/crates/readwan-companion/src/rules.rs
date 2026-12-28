@@ -39,6 +39,10 @@ pub struct ModelInfo {
     pub label: String,
     pub supports_vision: bool,
     pub supports_thinking_depth: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking_level: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier_note: Option<String>,
 }

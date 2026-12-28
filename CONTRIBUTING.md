@@ -11,7 +11,7 @@ Readwan is dual-licensed under **MIT OR Apache-2.0**.
 ```bash
 npm run typecheck
 npm run verify:task
-npm run bench:gate
+npm run bench:ci
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```

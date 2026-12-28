@@ -45,6 +45,7 @@ async function read(engine, type, [view, width, height]) {
       if (on) await page.locator('.hud.top .aa').waitFor();
     };
     const choose = async (format) => {
+      await controls(true);
       await page.locator('.demo button').nth(books.findIndex((book) => book.format === format)).click();
       await wait(`.demo button:nth-child(${books.findIndex((book) => book.format === format) + 1})[aria-pressed=true]`);
       await wait('#stage[data-ready]');
@@ -101,17 +102,24 @@ async function read(engine, type, [view, width, height]) {
     await wait('.paged');
     await wait('#stage[data-guided=true][data-page="0"][data-panel="0"]');
     await wait('.shades.on');
-    await page.getByRole('button', { name: 'Panel by panel · Show full page', exact: true }).waitFor();
+    await controls(false);
+    await page.waitForFunction(() => {
+      const bar = document.querySelector('.demo');
+      if (!bar) return true;
+      const r = bar.getBoundingClientRect();
+      return r.bottom <= 1 || getComputedStyle(bar).opacity === '0';
+    });
     await drawn('comic first panel');
     await picture('comic-first');
     // The whole page is one press away, and so is the way back.
     await controls(true);
-    assert.match(await page.locator('.scrub-label span').first().textContent(), /^p\. 1 · Panel 1 of \d+$/, where);
-    await page.locator('.views').getByText('Full page', { exact: true }).click();
+    assert.match(await page.locator('.scrub-label span').first().textContent(), /^Page 1 of \d+ · Panel 1 of \d+$/, where);
+    const guided = page.locator('[role=switch][aria-label="Guided view"]');
+    await guided.click();
     await wait('#stage[data-guided=false][data-panel=null]');
-    assert.equal(await page.locator('.scrub-label span').first().textContent(), 'p. 1', where);
+    assert.match(await page.locator('.scrub-label span').first().textContent(), /^Page 1 of \d+$/, where);
     await drawn('comic whole page');
-    await page.locator('.views').getByText('Panel by panel', { exact: true }).click();
+    await guided.click();
     await wait('#stage[data-guided=true][data-panel="0"]');
     await page.evaluate(() => document.activeElement?.blur()); // arrow keys belong to a focused button
     await controls(false);
@@ -163,7 +171,7 @@ async function read(engine, type, [view, width, height]) {
       await page.waitForTimeout(500);
     }
     await mark.click();
-    await page.frameLocator('#stage iframe').locator('#note-scrim').waitFor();
+    await page.frameLocator('#stage iframe').locator('#note.shown').waitFor();
     for (let tries = 0; ; tries++) {
       const notes = await Promise.all(page.frames().map((frame) => frame.locator('body').innerText({ timeout: 1000 }).catch(() => '')));
       if (notes.some((words) => words.length < 400 && words.includes('Ancient Mariner'))) break;

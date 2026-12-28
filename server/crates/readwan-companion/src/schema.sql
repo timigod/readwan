@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS companion_owner_settings (
   owner_account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
   share_with_new_friends INTEGER NOT NULL DEFAULT 0,
   friends_model_id TEXT,
-  friends_thinking_depth TEXT NOT NULL DEFAULT 'short',
+  friends_thinking_depth TEXT NOT NULL DEFAULT 'low',
   updated_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS companion_friend_grants (

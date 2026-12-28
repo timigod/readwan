@@ -13,33 +13,36 @@
   --font-ui: "Inter", system-ui, sans-serif;
   --font-display: "Newsreader", "Iowan Old Style", Georgia, serif;
 
-  --text-xs: 0.8125rem;   /* 13: the smallest size anywhere */
-  --text-sm: 0.875rem;    /* 14 */
-  --text-md: 1rem;        /* 16: also the floor for inputs, so iOS never zooms the page */
-  --text-lg: 1.1875rem;   /* 19 */
-  --text-xl: 1.5rem;      /* 24 */
-  --text-2xl: 2.125rem;   /* 34 */
+  --text-xs: 0.75rem;     /* 12: the smallest size anywhere */
+  --text-sm: 0.8125rem;   /* 13 */
+  --text-md: 0.9375rem;   /* 15 */
+  --text-lg: 1.03125rem;  /* 16.5 */
+  --text-xl: 1.25rem;     /* 20 */
+  --text-2xl: 1.5625rem;  /* 25 */
+  --text-field: 1rem;     /* What someone types is never smaller, so iOS does not zoom the page. */
 
-  /* Space: a 4px step */
+  /* Space */
   --s1: 4px;
-  --s2: 8px;
-  --s3: 12px;
-  --s4: 16px;
-  --s5: 24px;
-  --s6: 32px;
-  --s7: 48px;
-  --s8: 72px;
+  --s2: 6px;
+  --s3: 10px;
+  --s4: 14px;
+  --s5: 20px;
+  --s6: 28px;
+  --s7: 36px;
+  --s8: 56px;
 
   /* Shape. Paper has square corners; only things you press are eased. */
   --radius-control: 6px;
   --radius-sheet: 10px;
   --radius-cover: 2px;
 
-  /* Size */
+  /* Size. A control is drawn small, and --touch is what a finger gets around it. */
   --touch: 44px;
-  --spine: 84px;
-  --nav: 58px;
-  --gutter: 20px;         /* page margin, and the inert edge gutter in the reader */
+  --control: 38px;
+  --field: 40px;
+  --spine: 72px;
+  --nav: 50px;
+  --gutter: 16px;         /* page margin, and the inert edge gutter in the reader */
 
   /* Motion */
   --quick: 140ms;
@@ -61,6 +64,21 @@
   --weave:
     repeating-linear-gradient(0deg, rgb(255 255 255 / 0.045) 0 1px, transparent 1px 3px),
     repeating-linear-gradient(90deg, rgb(0 0 0 / 0.14) 0 1px, transparent 1px 3px);
+}
+
+/*
+ * Printed jackets, for books without a picture. One warm matte paper for each kind of book, with its
+ * title in foil. At least 12:1 in every theme.
+ */
+:root {
+  --jacket-book: #2c211b;
+  --foil-book: #efe9dd;
+  --jacket-manga: #2b1e26;
+  --foil-manga: #efe7ea;
+  --jacket-webtoon: #222920;
+  --foil-webtoon: #ebeae0;
+  --jacket-comic: #1d2430;
+  --foil-comic: #eaecef;
 }
 
 /* Paper: uncoated white stock in daylight. */
@@ -150,6 +168,10 @@
   --line: #3a3d3a;
   --leaf: #55534c;
   --ribbon: #ea4c72;
+  --jacket-book: #221915;
+  --jacket-manga: #21171d;
+  --jacket-webtoon: #1a2018;
+  --jacket-comic: #161c26;
   --cloth: #131d1b;
   --on-cloth: #d6d3ca;
   --label: #dcd9d0;
@@ -162,6 +184,13 @@
   --hl-sage: #263d27;
   --hl-slate: #223749;
   --hl-rose: #50242f;
+}
+
+@media (min-width: 700px) {
+  :root {
+    --gutter: 28px;
+    --text-2xl: 2rem;       /* 32 */
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

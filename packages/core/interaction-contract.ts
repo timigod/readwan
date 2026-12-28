@@ -62,6 +62,36 @@ const BANNED_FRIEND_JARGON: ReadonlyArray<{ term: string; pattern: RegExp }> = [
   { term: 'WebPub', pattern: /\bwebpub\b/i },
   { term: 'API key', pattern: /\bapi[\s-]?key\b/i },
   { term: 'manifest', pattern: /\bmanifest\b/i },
+  // How a copy is bound, in the shorthand of shops and collectors.
+  { term: 'TPB', pattern: /\btpb\b/i },
+  { term: 'HC', pattern: /\bHC\b/ },
+  { term: 'Trade Paperback', pattern: /\btrade paperback\b/i },
+  { term: 'tankobon', pattern: /\btank[o\u014d]bon\b/i },
+  { term: 'doujinshi', pattern: /\bdoujinshi\b/i },
+  // Where records and files come from.
+  { term: 'GCD', pattern: /\bgcd\b/i },
+  { term: 'ISBN', pattern: /\bisbn(?:-?1[03])?\b/i },
+  { term: 'ASIN', pattern: /\basin\b/i },
+  // Not again where the key above was found.
+  { term: 'API', pattern: /\bapi\b(?![\s-]key)/i },
+  { term: 'Newznab', pattern: /\bnewznab\b/i },
+  { term: 'Torznab', pattern: /\btorznab\b/i },
+  { term: 'NZB', pattern: /\bnzb\b/i },
+  { term: 'Usenet', pattern: /\busenet\b/i },
+  { term: 'indexer', pattern: /\bindexer\b/i },
+  { term: 'Prowlarr', pattern: /\bprowlarr\b/i },
+  // Names of fields and choices that belong between the app and its server.
+  { term: 'provider', pattern: /\bprovider\b/i },
+  { term: 'externalId', pattern: /\bexternal_?id\b/i },
+  { term: 'workId', pattern: /\bwork_?id\b/i },
+  { term: 'editionId', pattern: /\bedition_?id\b/i },
+  { term: 'binding', pattern: /\bbinding\b/i },
+  { term: 'edition_kind', pattern: /\bedition_kind\b/i },
+  { term: 'unit_kind', pattern: /\bunit_kind\b/i },
+  { term: 'format_family', pattern: /\bformat_family\b/i },
+  { term: 'pilot_rolling', pattern: /\bpilot_rolling\b/i },
+  { term: 'all_released', pattern: /\ball_released\b/i },
+  { term: 'ongoing_only', pattern: /\bongoing_only\b/i },
 ];
 
 function forwardOrBack(ctx: InteractionContext, isNext: boolean): InteractionAction {

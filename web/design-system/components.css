@@ -15,23 +15,35 @@ ul, ol { list-style: none; }
 img, svg { display: block; }
 a { color: inherit; }
 button, input { font: inherit; color: inherit; }
+input, textarea, select { font-size: var(--text-field); }
 button { border: 0; background: none; padding: 0; cursor: pointer; touch-action: manipulation; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 2px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 .display { font: 400 var(--text-2xl)/1.08 var(--font-display); letter-spacing: -0.018em; text-wrap: balance; }
 .heading { font: 500 var(--text-xl)/1.15 var(--font-display); letter-spacing: -0.01em; }
 .quiet { color: var(--ink-2); font-size: var(--text-sm); }
 .num { font-variant-numeric: tabular-nums; }
-.wordmark { font: 500 1.625rem/1 var(--font-display); letter-spacing: -0.035em; text-decoration: none; }
+.wordmark { font: 500 1.5rem/1 var(--font-display); letter-spacing: -0.035em; text-decoration: none; }
 a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch); min-height: var(--touch); }
+
+/*
+ * Drawn small, pressed large. What a finger can hit reaches past the edges of a small control until it
+ * is 44px each way. The space around a control has to leave room for that.
+ */
+:is(.button, .icon-button, .text-button, .seg button, .filters button, .pills button, .clear, .stepper button, .faces button, .notice button, button.chip) { position: relative; }
+:is(.button, .icon-button, .text-button, .seg button, .filters button, .pills button, .clear, .stepper button, .faces button, .notice button, button.chip)::after {
+  content: ""; position: absolute;
+  inset-block: min(0px, calc((100% - var(--touch)) / 2));
+  inset-inline: min(0px, calc((100% - var(--touch)) / 2));
+}
 
 /* Buttons are ink on paper. There is one filled button per screen. */
 .button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
-  min-height: 48px; padding: 0 var(--s5);
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 40px; padding: 0 18px;
   border-radius: var(--radius-control);
   color: var(--page); background: var(--ink);
   font-weight: 600; text-decoration: none; white-space: nowrap;
@@ -39,10 +51,11 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 }
 .button:active { transform: scale(0.98); }
 .button.line { color: var(--ink); background: transparent; box-shadow: inset 0 0 0 1px var(--rule-strong); }
-.button.small { min-height: var(--touch); padding: 0 var(--s4); font-size: var(--text-sm); }
+.button.small { min-height: 34px; padding: 0 var(--s4); font-size: var(--text-sm); }
+.button.small .icon { width: 18px; height: 18px; }
 .button[aria-busy="true"] { cursor: progress; }
-.icon-button { display: inline-grid; place-items: center; width: var(--touch); height: var(--touch); border-radius: var(--radius-control); flex: none; }
-.text-button { min-height: var(--touch); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.icon-button { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius-control); flex: none; }
+.text-button { min-height: 34px; font-size: var(--text-sm); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 @media (hover: hover) {
   .button:hover { opacity: 0.88; }
   .icon-button:hover { background: var(--well); }
@@ -53,19 +66,22 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
  * your place. --at is 0 to 1. dir="rtl" puts the first page on the right.
  */
 .edge {
-  position: relative; display: block; height: 12px;
+  position: relative; display: block; height: 8px;
   background: repeating-linear-gradient(90deg, var(--leaf) 0 1px, transparent 1px 3px);
   border-block: 1px solid var(--leaf);
 }
 .edge > i { position: absolute; inset-block: 0; inset-inline-start: 0; width: calc(var(--at) * 100%); background: repeating-linear-gradient(90deg, var(--ink-2) 0 1px, transparent 1px 3px); }
 .edge > b {
   position: absolute; top: -3px; inset-inline-start: calc(var(--at) * (100% - 6px));
-  width: 6px; height: 27px; background: var(--ribbon);
+  width: 6px; height: 17px; background: var(--ribbon);
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 4px), 0 100%);
 }
 
 /* Covers keep their own proportions and stand on a shared shelf line. */
-.cover { position: relative; display: block; }
+.cover { position: relative; display: block; --jacket: var(--jacket-book); --foil: var(--foil-book); }
+.cover[data-format="manga"] { --jacket: var(--jacket-manga); --foil: var(--foil-manga); }
+.cover[data-format="webtoon"] { --jacket: var(--jacket-webtoon); --foil: var(--foil-webtoon); }
+.cover[data-format="comic"] { --jacket: var(--jacket-comic); --foil: var(--foil-comic); }
 .cover img { width: 100%; height: auto; border-radius: var(--radius-cover); box-shadow: var(--shadow); background: var(--well); }
 .cover::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-cover); pointer-events: none;
   background: linear-gradient(90deg, rgb(255 255 255 / 0.2) 0 1px, rgb(0 0 0 / 0.1) 2px 3px, transparent 6px); }
@@ -78,16 +94,18 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 .shell > .scroll { overflow: hidden auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .shell > nav { display: grid; grid-template-columns: repeat(3, 1fr); padding: 0 var(--safe-r) var(--safe-b) var(--safe-l); background: var(--sheet); border-top: 1px solid var(--rule); }
 .shell > nav .wordmark { display: none; }
-.tab { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: var(--nav); color: var(--ink-2); font-size: var(--text-xs); font-weight: 500; text-decoration: none; }
+.tab { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; height: var(--nav); color: var(--ink-2); font-size: var(--text-xs); line-height: 1.3; font-weight: 500; text-decoration: none; }
 .tab[aria-current] { color: var(--ink); font-weight: 650; }
 .tab[aria-current]::before { content: ""; position: absolute; top: -1px; width: 24px; height: 2px; border-radius: 0 0 2px 2px; background: var(--ink); }
 .tab .icon { transition: transform var(--quick) var(--ease); }
 .tab:active .icon { transform: scale(0.92); }
-.wrap { max-width: 1160px; margin: 0 auto; padding: calc(var(--safe-t) + var(--s4)) calc(var(--gutter) + var(--safe-r)) var(--s7) calc(var(--gutter) + var(--safe-l)); }
-.masthead { display: flex; align-items: center; justify-content: space-between; min-height: var(--touch); margin-bottom: var(--s4); }
+.wrap { max-width: 1160px; margin: 0 auto; padding: calc(var(--safe-t) + 8px) calc(var(--gutter) + var(--safe-r)) var(--s7) calc(var(--gutter) + var(--safe-l)); }
+/* One line: where you are, and the way to open a file from this device. */
+.masthead { display: flex; align-items: center; gap: 12px; min-height: var(--touch); margin-bottom: var(--s2); }
+.masthead .display { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+.masthead:not(:has(h1, .stamp, .wordmark)) { display: none; }
 
 @media (min-width: 700px) {
-  :root { --gutter: 40px; --text-2xl: 2.75rem; }
   /* The sidebar is the spine of the book you are inside, with its title running down it. */
   .shell { grid-template: minmax(0, 1fr) / calc(var(--spine) + var(--safe-l)) minmax(0, 1fr); }
   .shell > nav {
@@ -98,115 +116,151 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
   }
   /* The title runs down the spine, above the two bands a binder tools under it. */
   .shell > nav .wordmark {
-    display: inline-flex; align-self: stretch; writing-mode: vertical-rl; font-size: 2rem; margin-bottom: auto; padding-bottom: var(--s5); color: var(--on-cloth);
+    display: inline-flex; align-self: stretch; writing-mode: vertical-rl; font-size: 1.625rem; margin-bottom: auto; padding-bottom: var(--s5); color: var(--on-cloth);
     background: linear-gradient(0deg, currentColor 1px, transparent 1px 5px, currentColor 5px 6px, transparent 6px) bottom / 100% 6px no-repeat;
   }
-  .tab { width: 68px; height: 62px; color: var(--on-cloth); }
+  .tab { width: 62px; height: 54px; color: var(--on-cloth); }
   /* The current tab is a paper label pasted on the cloth. */
   .tab[aria-current] { color: var(--on-label); background: var(--label); border-radius: 2px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), inset 0 0 0 1px rgb(0 0 0 / 0.06); }
   .tab { border-radius: 2px; }
   .tab[aria-current]::before { display: none; }
+  /* On the cloth a count is a small label, and on the label it is the other way round. */
+  .tab .badge { color: var(--on-label); background: var(--label); }
+  .tab[aria-current] .badge { color: var(--label); background: var(--on-label); }
   .shell > nav :focus-visible { outline-color: var(--on-cloth); }
-  .wrap { padding-top: calc(var(--safe-t) + var(--s6)); }
+  .wrap { padding-top: calc(var(--safe-t) + var(--s5)); }
+  .masthead { margin-bottom: var(--s3); }
   .masthead .wordmark { display: none; }
-  .masthead:not(:has(.stamp)) { display: none; }
+  .masthead:not(:has(h1, .stamp)) { display: none; }
 }
 
-.stamp { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border-radius: 16px; background: var(--well); font-size: var(--text-xs); font-weight: 600; }
+.stamp { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 10px; border-radius: 14px; background: var(--well); font-size: var(--text-xs); font-weight: 600; }
 .stamp .icon { width: 16px; height: 16px; }
 
-/* Currently reading */
-.now { display: grid; gap: var(--s6); margin: var(--s4) 0 var(--s7); }
-.hero { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--s5); align-items: end; }
-.hero > a { text-decoration: none; }
-.hero .title { font: 500 1.75rem/1.05 var(--font-display); letter-spacing: -0.02em; text-wrap: balance; }
+/* How many are on their way to the shelf, beside its name. */
+.badge { position: absolute; top: 4px; left: calc(50% + 7px); display: grid; place-items: center; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; color: var(--page); background: var(--ink); font-size: 0.6875rem; font-weight: 700; line-height: 1; }
+
+/* Currently reading: the cover, and beside it all it takes to go on. */
+.now { display: grid; gap: var(--s4); margin: var(--s2) 0 var(--s5); }
+.hero { display: grid; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; column-gap: var(--s4); row-gap: var(--s2); }
+.hero > a { grid-row: 1 / span 2; text-decoration: none; }
+/* Every cover stands in the same place, so a page never moves when one comes in. */
+.hero .cover img, .also .cover img, .shelf .cover img { aspect-ratio: 2 / 3; object-fit: cover; object-position: top center; }
+.hero .title { font: 500 1.25rem/1.15 var(--font-display); letter-spacing: -0.012em; text-wrap: balance; }
 /* A long title ends in dots. The whole of it is in the reader and wherever the book is managed. */
 .hero .title, .also strong, .shelf .cap strong { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.hero .title { -webkit-line-clamp: 4; }
-.also strong { -webkit-line-clamp: 2; }
-.shelf .cap strong { -webkit-line-clamp: 3; }
-.hero .by { margin-top: var(--s2); font-size: 0.9375rem; }
-.hero .where { margin-top: var(--s4); }
-.hero .place { grid-column: 1 / -1; }
-.place .edge { margin-bottom: 22px; }
-.place .row { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
-.place .far { font-size: var(--text-sm); font-weight: 500; line-height: 1.4; }
+.hero .title { -webkit-line-clamp: 2; }
+.also strong { -webkit-line-clamp: 1; }
+.shelf .cap strong { -webkit-line-clamp: 2; }
+.hero .by { margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.place .edge { margin-bottom: 14px; }
+.place .row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.place .far { min-width: 0; font-size: var(--text-sm); font-weight: 500; line-height: 1.35; }
 .place .far .quiet { font-weight: 400; }
-.place .button { min-width: 132px; }
+.place .button { min-width: 96px; }
+.before > .heading { margin-bottom: var(--s2); }
+.before > .heading, .coming-head .heading { font-size: var(--text-lg); }
 .also { display: grid; }
-.also a { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: var(--s4); align-items: center; padding: 14px 0; text-decoration: none; border-top: 1px solid var(--rule); }
-.also li:last-child a { border-bottom: 1px solid var(--rule); }
-.also strong { font: 500 var(--text-lg)/1.2 var(--font-display); }
-.also .edge { height: 7px; margin: 9px 0 6px; }
-.also .edge > b { width: 4px; height: 15px; }
+.also a { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: var(--s4); align-items: center; padding: 7px 0; text-decoration: none; border-top: 1px solid var(--rule); }
+.also strong { font: 500 var(--text-md)/1.25 var(--font-display); }
+.also .edge { height: 4px; margin: 5px 0 4px; }
+.also .edge > b { top: -2px; width: 4px; height: 9px; }
+.also .quiet { font-size: var(--text-xs); }
 
 /* Filters */
-.shelf-head { display: grid; gap: var(--s2); }
-.filters { display: flex; justify-content: space-between; max-width: 420px; gap: var(--s2); }
-.filters button { min-width: var(--touch); min-height: var(--touch); color: var(--ink-2); font-size: 0.9375rem; font-weight: 500; text-align: left; }
+.shelf-head { display: grid; gap: 9px; }
+.filters { display: flex; gap: var(--s5); overflow: visible; }
+.filters button { min-height: 34px; color: var(--ink-2); font-size: var(--text-sm); font-weight: 550; text-align: left; white-space: nowrap; }
 @media (hover: hover) { .filters button:hover { color: var(--ink); } }
-/* The first word is shorter than a fingertip. Its spare room is shared with the gap after it. */
-.filters button:first-child { margin-right: -14px; }
-.filters button[aria-pressed="true"] { color: var(--ink); font-weight: 650; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 10px; }
-.search { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 var(--s4); border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--sheet); box-shadow: inset 0 1px 2px rgb(40 34 20 / 0.05); }
-.search .icon { width: 20px; height: 20px; color: var(--ink-2); }
-.search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; font-size: var(--text-md); }
+.filters button[aria-pressed="true"] { color: var(--ink); font-weight: 650; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 7px; }
+/* A row of small choices that can run past the edge of the page. */
+.pills { display: flex; gap: 8px; padding: 5px 0; }
+.pills.rail { overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; scroll-padding: 0 24px; margin-inline: calc(var(--gutter) * -1); padding-inline: var(--gutter); }
+.pills.rail::-webkit-scrollbar { display: none; }
+.pills button { flex: none; min-width: var(--touch); min-height: 34px; padding: 0 13px; border-radius: 17px; background: var(--well); font-size: var(--text-sm); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pills [aria-pressed="true"] { color: var(--page); background: var(--ink); }
+.search { position: relative; display: flex; align-items: center; gap: 9px; height: var(--field); padding: 0 0 0 11px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--sheet); box-shadow: inset 0 1px 2px rgb(40 34 20 / 0.05); cursor: text; }
+.search .icon { width: 18px; height: 18px; color: var(--ink-2); }
+.search input { flex: 1; min-width: 0; height: var(--touch); margin-block: -3px; padding: 0; border: 0; outline: 0; background: none; font-size: var(--text-field); text-overflow: ellipsis; }
 .search input::placeholder { color: var(--ink-2); opacity: 1; }
-.search input::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; width: 28px; height: 28px; margin-right: -8px; cursor: pointer;
-  background: linear-gradient(45deg, transparent calc(50% - 0.9px), currentColor calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.9px)) center / 14px 14px no-repeat,
-    linear-gradient(-45deg, transparent calc(50% - 0.9px), currentColor calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.9px)) center / 14px 14px no-repeat; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search .clear { display: grid; place-items: center; width: 38px; height: 38px; border-radius: var(--radius-control); }
+.search .clear .icon { width: 16px; height: 16px; color: var(--ink); }
+.search kbd { display: none; margin-right: 9px; padding: 2px 7px; border-radius: 4px; color: var(--ink-2); background: var(--well); font: 600 var(--text-xs)/1.4 var(--font-ui); }
+@media (hover: hover) and (min-width: 700px) { .search:not(:focus-within) input:placeholder-shown + kbd { display: block; } }
 .search:focus-within { outline: 2px solid var(--ink); outline-offset: -1px; }
+/* The field, and beside it how the shelf is ordered and what of it is shown. */
+.shelf-head:has(#picks) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+.shelf-head:has(#picks) .halves, .shelf-head:has(#picks) .filters { grid-column: 1 / -1; }
+.shelf-head:has(#picks) .filters { grid-row: 3; }
+.shelf-head:not(:has(.halves)) .filters { grid-row: 2; }
+#picks { display: flex; gap: 8px; }
+.sift { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px; width: 42px; height: var(--field); border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--sheet); }
+.sift b { display: none; font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
+.sift b::before { content: attr(data-name); }
+.sift .icon { width: 18px; height: 18px; }
+.sift select { position: absolute; inset: calc((var(--field) - var(--touch)) / 2) -2px; width: calc(100% + 4px); height: var(--touch); margin: 0; border: 0; opacity: 0; font-size: var(--text-field); cursor: pointer; }
+.sift:focus-within { outline: 2px solid var(--ink); outline-offset: 1px; }
+.sift[data-on] { color: var(--page); background: var(--ink); border-color: var(--ink); }
 
-/* The shelf. Each row's covers stand on one line; captions hang below it. */
-.shelf { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--s4); row-gap: var(--s5); margin-top: var(--s4); }
-.shelf li { display: grid; grid-template-rows: subgrid; grid-row: span 2; row-gap: 0; }
-.shelf a { display: grid; grid-template-rows: subgrid; grid-area: 1 / 1 / span 2; text-decoration: none; }
-.shelf .cover { align-self: end; }
-.shelf .cap { position: relative; padding-top: 13px; }
-.shelf .cap::before { content: ""; position: absolute; top: 0; left: calc(var(--s4) * -0.5); right: calc(var(--s4) * -0.5); height: 6px; background: linear-gradient(var(--rule-strong) 1px, color-mix(in srgb, var(--ink) 7%, transparent) 1px, transparent); }
-.shelf .cover { transition: transform var(--settle) var(--ease); transform-origin: 50% 100%; }
-.shelf a:active .cover { transform: scale(0.985); }
-@media (hover: hover) { .shelf a[href]:hover .cover { transform: translateY(-3px); } }
-.shelf .cap strong { font: 500 1.0625rem/1.18 var(--font-display); letter-spacing: -0.005em; }
-.shelf .cap span { display: flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--ink-2); font-size: var(--text-xs); }
-.shelf .cap .icon { width: 15px; height: 15px; }
-/* In the gap beside the first line of the title, so the title keeps its whole width. */
-.manage { position: relative; grid-area: 2 / 1; align-self: start; justify-self: end; margin: -2px -16px 0 0; color: var(--ink-2); }
-.manage .icon { translate: 12px 0; }
-.manage:hover { color: var(--ink); background: none; }
+/* The shelf. Covers stand in even rows, and captions hang below them. */
+.shelf { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--s4); row-gap: 22px; margin-top: 18px; }
+.shelf li { position: relative; display: grid; align-self: start; min-width: 0; }
+.shelf a { display: grid; grid-template-rows: subgrid; grid-area: 1 / 1 / span 2; min-width: 0; text-decoration: none; }
+.pile { position: relative; display: block; transition: transform var(--settle) var(--ease); transform-origin: 50% 100%; }
+.shelf .cap { position: relative; min-width: 0; padding-top: 8px; }
+.shelf a:active .pile { transform: scale(0.985); }
+@media (hover: hover) { .shelf a[href]:hover .pile { transform: translateY(-3px); } }
+.shelf .cap strong { font: 500 var(--text-md)/1.2 var(--font-display); letter-spacing: -0.005em; }
+.shelf .cap > span { display: block; min-height: 20px; margin-top: 3px; padding-right: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; color: var(--ink-2); font-size: var(--text-xs); }
+.shelf .cap .icon { display: inline-block; width: 14px; height: 14px; margin-left: 4px; vertical-align: -2px; }
+/* At the end of the last line, under the title, so the title keeps its whole width. */
+.manage { grid-area: 2 / 1; place-self: end; width: 28px; height: 28px; margin: 0 -5px -4px 0; color: var(--ink-2); }
+.manage .icon { width: 18px; height: 18px; }
+.manage:hover { color: var(--ink); }
+/* A series is a small pile: the edges of the volumes behind show past the one in front. */
+.stack .pile::before, .stack .pile::after { content: ""; position: absolute; z-index: -1; border-radius: var(--radius-cover); background: var(--sheet); box-shadow: 0 0 0 1px var(--rule-strong), 0 1px 3px rgb(0 0 0 / 0.2); }
+.stack .pile::before { inset: -4px 4px auto; height: 14px; }
+.stack .pile::after { inset: -8px 9px auto; height: 14px; z-index: -2; }
+.stack .pile { isolation: isolate; }
+.count { position: absolute; top: 6px; right: 6px; z-index: 1; display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; color: var(--page); background: var(--ink); box-shadow: 0 0 0 1.5px var(--page); font-size: var(--text-xs); font-weight: 700; line-height: 1; }
+/* How far someone is in the volume in front. */
+.under { position: absolute; z-index: 1; inset: auto 0 0; height: 4px; background: rgb(0 0 0 / 0.55); border-radius: 0 0 var(--radius-cover) var(--radius-cover); overflow: hidden; }
+.under::after { content: ""; position: absolute; inset: 0 auto 0 0; width: calc(var(--at) * 100%); background: var(--ribbon); }
+
+/* Something on its way. Without a number the bar moves and claims nothing. */
+.meter { position: relative; display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 16%, transparent); overflow: hidden; }
+.meter i { position: absolute; inset: 0 auto 0 0; width: calc(var(--at, 0) * 100%); min-width: 4px; border-radius: 2px; background: var(--ink); transition: width 900ms linear; }
+.meter:not([aria-valuenow]) i { width: 30%; animation: pass 1.7s var(--ease) infinite; }
+@keyframes pass { from { translate: -110% 0; } to { translate: 350% 0; } }
+@media (prefers-reduced-motion: reduce) { .meter i { transition: none; } .meter:not([aria-valuenow]) i { animation: none; width: 100%; opacity: 0.45; } }
 .away .cover img { filter: grayscale(1); opacity: 0.45; box-shadow: none; }
-.empty { max-width: 30rem; padding: var(--s7) 0; }
+.empty { max-width: 30rem; padding: var(--s6) 0; }
 .empty p { margin-top: var(--s3); }
 .empty .button { margin-top: var(--s5); }
 .empty .button + p { margin-top: var(--s4); }
 /* Where the first books will stand. */
-.gaps { display: flex; align-items: flex-end; gap: var(--s4); width: min(336px, 100%); margin-bottom: var(--s6); padding: 0 var(--s4); border-bottom: 1px solid var(--rule-strong); }
-/* Bound in cloth and not yet lettered. Each a little paler than the one before, like a set fading into the shelf. */
-.gaps i { --tone: 100%; flex: 1; aspect-ratio: 2 / 3; border-radius: var(--radius-cover) var(--radius-cover) 0 0; box-shadow: var(--shadow);
-  background: linear-gradient(90deg, rgb(255 255 255 / 0.16) 0 1px, rgb(0 0 0 / 0.16) 2px 3px, transparent 7px), var(--weave), color-mix(in srgb, var(--cloth) var(--tone), var(--well)); }
-.gaps i:nth-child(2) { --tone: 52%; aspect-ratio: 2 / 2.7; }
-.gaps i:nth-child(3) { --tone: 20%; aspect-ratio: 2 / 2.85; }
+.gaps { display: flex; align-items: flex-end; gap: var(--s4); width: min(280px, 100%); margin-bottom: var(--s5); padding: 0 var(--s4); border-bottom: 1px solid var(--rule-strong); }
+/* One blank jacket for each kind of book. */
+.gaps i { flex: 1; aspect-ratio: 2 / 3; border-radius: var(--radius-cover) var(--radius-cover) 0 0; box-shadow: var(--shadow); background: linear-gradient(90deg, rgb(255 255 255 / 0.12) 0 1px, transparent 2px 5%, rgb(0 0 0 / 0.24) 6%, transparent 9%) var(--jacket-book); }
+.gaps i:nth-child(2) { background-color: var(--jacket-manga); aspect-ratio: 2 / 2.75; }
+.gaps i:nth-child(3) { background-color: var(--jacket-webtoon); aspect-ratio: 2 / 2.9; }
+.gaps i:nth-child(4) { background-color: var(--jacket-comic); aspect-ratio: 2 / 2.7; }
 
 @media (min-width: 700px) {
-  .shelf { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: var(--s6); row-gap: var(--s6); }
-  .shelf .cap::before { left: calc(var(--s6) * -0.5); right: calc(var(--s6) * -0.5); }
-  .hero { grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: var(--s5) var(--s6); }
-  .hero > a { grid-row: 1 / span 2; }
-  .hero .place { grid-column: 2; }
-  .hero .title { font-size: 2.5rem; }
-  .shelf-head { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
-  .shelf-head .search { width: 320px; }
-  .shelf-head .search + .filters { grid-column: 1 / -1; }
-  .filters { gap: var(--s5); }
-  .filters button:first-child { margin-right: -20px; }
+  .shelf { grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: var(--s5); row-gap: var(--s6); }
+  .hero { grid-template-columns: 132px minmax(0, 1fr); column-gap: var(--s5); max-width: 560px; }
+  .hero .title { font-size: 1.625rem; -webkit-line-clamp: 3; }
+  .shelf-head { row-gap: var(--s3); }
+  .filters { gap: var(--s6); }
+  .sift { width: auto; padding: 0 12px; }
+  .sift b { display: block; }
 }
-@media (min-width: 1000px) {
-  .now { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: var(--s7); }
-  /* Three places the height of the book beside them, however many are filled. */
-  .also { grid-template-rows: repeat(3, minmax(0, 1fr)); }
-  .also a { height: 100%; grid-template-columns: 64px minmax(0, 1fr); gap: var(--s5); }
-  .shelf { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (min-width: 900px) {
+  .now { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); column-gap: var(--s7); align-items: start; }
 }
+@media (min-width: 1000px) { .shelf { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+@media (min-width: 1180px) { .shelf { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
 
 /* Sheets, popovers and toasts are the only raised paper. */
 .sheet { color: var(--ink); background: var(--sheet); border-radius: var(--radius-sheet); box-shadow: var(--shadow-sheet); }
@@ -217,4 +271,4 @@ dialog::backdrop { background: rgb(20 18 12 / 0.45); }
 .copy { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s3); margin-top: var(--s3); padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: var(--radius-control); background: var(--well); }
 .copy small { display: block; color: var(--ink-2); font-size: var(--text-xs); }
 .copy b { display: block; font-weight: 600; overflow-wrap: anywhere; }
-.copy .button { min-width: 84px; }
+.copy .button { min-width: 76px; }

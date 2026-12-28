@@ -2,6 +2,7 @@ use crate::{common::*, fixtures};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+use std::fs;
 
 async fn db(app: &Instance) -> SqlitePool {
     SqlitePool::connect_with(
@@ -50,6 +51,15 @@ async fn shelf_management_is_private_and_series_delete_is_revision_checked() {
     for hidden in [true, false] {
         assert_eq!(app.send("POST", &hide, &other.who(), Some(json!({"hidden":hidden}))).await.status, StatusCode::OK);
         assert_eq!(app.json("/api/library", &other.who()).await["total"], if hidden { 1 } else { 2 });
+        let visible = app.json("/api/library", &other.who()).await;
+        assert_eq!(visible["hiddenCount"], u64::from(hidden));
+        assert_eq!(app.json("/api/library", &owner.who()).await["hiddenCount"], 0);
+        for query in ["include_hidden=1", "include_hidden=true", "status=hidden"] {
+            let result = app.json(&format!("/api/library?{query}"), &other.who()).await;
+            let items = result["items"].as_array().unwrap();
+            assert_eq!(items.len(), if query == "status=hidden" { usize::from(hidden) } else { 2 });
+            assert_eq!(items.iter().any(|e| e["editionId"] == one && e["hidden"] == true), hidden);
+        }
         assert_eq!(app.json("/api/library", &owner.who()).await["total"], 2);
     }
     let mark = format!("/api/editions/{one}/completion");
@@ -118,4 +128,35 @@ async fn crash_after_visibility_commit_replays_cleanup_and_preserves_changed_fil
     assert_eq!(std::fs::read(&files[1]).unwrap(), b"different file");
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM server_operations").fetch_one(&db).await.unwrap(), 0);
     assert_eq!(app.json("/api/library", &[]).await["items"], Value::Array(vec![]));
+}
+
+#[tokio::test]
+async fn stale_mutations_leave_the_shelf_cover_and_requests_untouched() {
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let id = app.add("story.epub", &fixtures::epub("Story", "en", "ltr")).await;
+    let url = format!("/api/library/editions/{id}");
+    let cover = app.dir.path().join(format!("data/covers/{id}.jpg"));
+    fs::create_dir_all(cover.parent().unwrap()).unwrap();
+    fs::write(&cover, b"untouched").unwrap();
+    let current = app.send("PATCH", &url, &[("if-match", "\"1\"")], Some(json!({"title":"Edited"}))).await;
+    assert_eq!(current.status, StatusCode::OK, "{}", current.text());
+    let before = app.json("/api/library", &[]).await;
+    assert_eq!(before["items"][0]["manifestRevision"], 2);
+    for (method, suffix, body, headers) in [
+        ("PATCH", "", Some(json!({"title":"Old","expectedRevision":1,"refetchCover":true})), vec![]),
+        ("PATCH", "", Some(json!({"manifestRevision":1})), vec![]),
+        ("DELETE", "?expected_revision=1", None, vec![]),
+        ("DELETE", "", Some(json!({"expectedRevision":1})), vec![]),
+        ("DELETE", "", None, vec![("if-match", "1")]),
+        ("POST", "/replace", Some(json!({"expectedRevision":1})), vec![]),
+        ("POST", "/replace", None, vec![("if-match", "\"1\"")]),
+    ] {
+        let response = app.send(method, &format!("{url}{suffix}"), &headers, body).await;
+        assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text());
+        assert_eq!(response.json()["manifestRevision"], 2);
+    }
+    assert_eq!(app.json("/api/library", &[]).await, before);
+    assert_eq!(app.json("/api/acquire/requests", &[]).await["requests"], json!([]));
+    assert_eq!(fs::read(cover).unwrap(), b"untouched");
+    assert_eq!(app.get(&format!("/api/editions/{id}/file"), &[]).await.status, StatusCode::OK);
 }

@@ -46,6 +46,10 @@ async fn listen(router: Router) -> String {
 fn write_settings(dir: &Path, config: Value) -> String {
     let path = dir.join("settings.json");
     fs::write(dir.join("key"), KEY).unwrap();
+    let mut config = config;
+    if !config["mangaupdates_url"].is_null() && config["anilist_url"].is_null() {
+        config["anilist_url"] = config["mangaupdates_url"].clone();
+    }
     fs::write(&path, config.to_string()).unwrap();
     path.to_str().unwrap().to_owned()
 }
@@ -461,7 +465,9 @@ async fn restart_resumes_the_existing_transfer_and_recovers_interrupted_search_o
                     json!({"queue":{"slots":[{"nzo_id":"job1","status":"Downloading","mb":"8","mbleft":"6","bytespersec":1048576,"timeleft":"0:00:06"}]}})
                 }
                 "queue" => json!({"queue":{"slots":[]}}),
-                "history" => json!({"history":{"slots":[{"nzo_id":"job1","status":"Completed","storage":file}]}}),
+                "history" => {
+                    json!({"history":{"slots":[{"nzo_id":"job1","status":"Completed","storage":file}]}})
+                }
                 _ => unreachable!(),
             })
         }
@@ -670,7 +676,10 @@ async fn all_catalogues(mirror: Router) -> Instance {
     let base = listen(mirror).await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("acquire.toml");
-    let config = format!("gcd_url = '{base}/api'\nopen_library_url = '{base}'\nmangaupdates_url = '{base}'");
+    let ani = listen(Router::new().route("/", post(|| async { Json(json!({"data":{"Page":{"media":[]}}})) }))).await;
+    let config = format!(
+        "anilist_url = '{ani}'\ngcd_url = '{base}/api'\nopen_library_url = '{base}'\nmangaupdates_url = '{base}'"
+    );
     fs::write(&path, config).unwrap();
     Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await
 }
@@ -730,7 +739,7 @@ async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first
     assert_eq!(first["latestUnit"], 3.);
     assert_eq!(first["unitCount"], 3);
     let families: Vec<_> = works.iter().map(|r| r["formatFamily"].as_str().unwrap()).collect();
-    assert_eq!(families, ["comic", "manga", "book", "comic", "webtoon"]);
+    assert_eq!(families, ["comic", "comic", "manga", "webtoon"]);
     // The same clean query hits the cache. Reorder the answer for this reader.
     let issues = tokio::time::timeout(
         Duration::from_secs(3),
@@ -1411,6 +1420,18 @@ async fn replacement_waits_for_verified_bytes_and_delete_reconciles_both_databas
     safe(&list);
     let alternatives = list["candidates"].as_array().unwrap();
     assert_eq!(alternatives.len(), 3);
+    for row in alternatives.iter().filter(|c| c["eligible"] == false) {
+        assert_eq!(row["reason"].is_null(), row["current"] == true);
+        let denied = app
+            .send(
+                "POST",
+                &format!("{url}/grab"),
+                &[],
+                Some(json!({"candidateId":row["candidateId"],"revision":list["revision"]})),
+            )
+            .await;
+        assert_eq!(denied.status, StatusCode::CONFLICT);
+    }
     let other = alternatives.iter().find(|r| r["eligible"] == true).unwrap();
     assert_eq!(
         app.send("POST", &format!("{url}/grab"), &[], Some(json!({"candidateId":other["candidateId"],"revision":-1})))
@@ -1815,4 +1836,183 @@ async fn next_unowned_respects_chapter_counts_issue_gaps_and_collected_contents(
         .unwrap();
     let list = app.json("/api/library?q=11", &[]).await;
     assert!(find(&list, &issue).get("nextUnowned").is_none());
+}
+
+// Public search responses captured 2026-12-28. Only the relevant rows and fields
+// are retained. Series data from the Grand Comics Database, CC BY-SA 4.0.
+#[tokio::test]
+async fn frozen_catalogues_rank_all_eight_titles_and_coalesce_the_cold_requests() {
+    use axum::extract::Path as Route;
+    macro_rules! fixture {
+        ($name:literal) => {
+            serde_json::from_str::<Value>(include_str!(concat!("catalogues/", $name, ".json"))).unwrap()
+        };
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mirror = Router::new()
+        .route(
+            "/search.json",
+            get(|Query(p): Query<HashMap<String, String>>| async move {
+                assert!(p["fields"].contains("edition_count"));
+                Json(match p["q"].as_str() {
+                    "Xenocide" => fixture!("xen"),
+                    "Project Hail Mary" => fixture!("hail"),
+                    "Absolute Batman" => fixture!("batbook"),
+                    _ => json!({"docs":[]}),
+                })
+            }),
+        )
+        .route(
+            "/api/series/name/{name}/",
+            get(|Route(name): Route<String>, Query(p): Query<HashMap<String, String>>| async move {
+                Json(match name.as_str() {
+                    "Ultimate Spider-Man" if p.contains_key("page") => fixture!("spider2"),
+                    "Ultimate Spider-Man" => fixture!("spider"),
+                    "Absolute Batman" => fixture!("bat"),
+                    "Solo Leveling" => fixture!("print"),
+                    _ => json!([]),
+                })
+            }),
+        )
+        .route(
+            "/api/series/{id}/",
+            get(|Route(id): Route<String>| async move {
+                Json(
+                    fixture!("bat")["results"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|r| r["api_url"].as_str().unwrap().contains(&format!("/{id}/")))
+                        .unwrap()
+                        .clone(),
+                )
+            }),
+        )
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route(
+            "/graphql",
+            post(move |Json(body): Json<Value>| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let v = &body["variables"];
+                    if v["id"] == 105398 {
+                        return Json(json!({"data":{"Media":fixture!("solo")["data"]["Page"]["media"][0]}}));
+                    }
+                    Json(match v["search"].as_str().unwrap() {
+                        "Solo Leveling" => fixture!("solo"),
+                        "One Piece" => fixture!("piece"),
+                        "Berserk" => fixture!("berserk"),
+                        "Omniscient Reader" => fixture!("reader"),
+                        _ => json!({"data":{"Page":{"media":[]}}}),
+                    })
+                }
+            }),
+        );
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base,"mangaupdates_url":base,"gcd_url":format!("{base}/api"),"anilist_url":format!("{base}/graphql")}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    for (title, family, year) in [
+        ("Solo Leveling", "webtoon", 2018),
+        ("Xenocide", "book", 1991),
+        ("Project Hail Mary", "book", 2021),
+        ("Berserk", "manga", 1989),
+        ("One Piece", "manga", 1997),
+        ("Omniscient Reader", "webtoon", 2020),
+        ("Ultimate Spider-Man", "comic", 2000),
+        ("Absolute Batman", "comic", 2024),
+    ] {
+        let url = format!("/api/acquire/search?q={}&lang=en", title.replace(' ', "+"));
+        let (result, duplicate) = tokio::join!(app.json(&url, &[]), app.json(&url, &[]));
+        assert_eq!(duplicate, result);
+        assert_eq!(result["failedFamilies"], json!([]), "{title}");
+        let works = result["works"].as_array().unwrap();
+        let first = &works[0];
+        assert_eq!(first["title"], title);
+        assert_eq!(first["formatFamily"], family);
+        assert_eq!(first["firstYear"], year, "{title}");
+        assert_eq!(first["coverPresent"], family != "comic", "{title}");
+        assert_eq!(first["coverUrl"].is_null(), family == "comic");
+        if family == "webtoon" || family == "manga" {
+            assert!(!first["creators"].as_array().unwrap().is_empty())
+        }
+        match title {
+            "Solo Leveling" => {
+                assert_eq!(first["secondaryFormats"], json!(["comic"]));
+                assert_eq!(first["counts"]["chapters"], 201);
+                assert_eq!(first["counts"]["volumes"], 15);
+                assert_eq!(works.iter().filter(|r| r["title"] == title).count(), 1);
+            }
+            "Absolute Batman" => {
+                assert_eq!(works.len(), 1, "{works:?}");
+                let key = first["workKey"].as_str().unwrap();
+                let detail = app.json(&format!("/api/acquire/canonical/{key}"), &[]).await;
+                assert_eq!(detail["sections"], json!(["volume", "issue"]));
+                let units = detail["editions"].as_array().unwrap();
+                assert!(units.iter().any(|e| e["unitKind"] == "issue" && e["number"] == 25.));
+                assert!(units.iter().any(|e| e["unitKind"] == "volume" && e["number"] == 1.));
+            }
+            "Ultimate Spider-Man" => {
+                assert!(works.iter().any(|r| r["firstYear"] == 2024 && r["workKey"] != first["workKey"]))
+            }
+            "Xenocide" => {
+                assert_eq!(works.len(), 2);
+                assert_eq!(first["creators"][0], "Orson Scott Card");
+                assert_eq!(works[1]["creators"][0], "BookCaps Study Guides Staff");
+                assert_eq!(works[1]["alreadyOwned"], false);
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
+}
+
+#[tokio::test]
+async fn solo_sheet_add_and_follow_share_the_search_record_and_reader_language() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mirror = Router::new().route("/series/search", post(|| async { Json(json!({"results":[]})) })).route(
+        "/graphql",
+        post(move |Json(body): Json<Value>| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(body["variables"]["search"], "Solo Leveling");
+                Json(serde_json::from_str::<Value>(include_str!("catalogues/solo.json")).unwrap())
+            }
+        }),
+    );
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"mangaupdates_url":base,"anilist_url":format!("{base}/graphql")}));
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let found = app.json("/api/acquire/search?q=Solo+Leveling&format=webtoon", &[]).await;
+    let key = found["works"][0]["workKey"].as_str().unwrap();
+    let detail = app.json(&format!("/api/acquire/canonical/{key}"), &[]).await;
+    assert_eq!(detail["sections"], json!(["chapter", "volume"]));
+    let volume = detail["editions"].as_array().unwrap().iter().find(|e| e["unitKind"] == "volume").unwrap();
+    let add = app
+        .send(
+            "POST",
+            REQUESTS,
+            &[],
+            Some(json!({"workKey":key,"workId":volume["workId"],
+        "unitKind":"volume","editionId":volume["id"],"language":"en"})),
+        )
+        .await;
+    assert_eq!(add.status, StatusCode::CREATED);
+    let follow = app
+        .send("POST", FOLLOWS, &[], Some(json!({"workKey":key,"unitKind":"chapter","language":"en","paused":true})))
+        .await;
+    assert_eq!(follow.status, StatusCode::CREATED);
+    assert_eq!(follow.json()["language"], "en");
+    let db = database(&app).await;
+    let intent: (String, f64, String) =
+        sqlx::query_as("SELECT unit_kind,number_start,language FROM acquisition_intents").fetch_one(&db).await.unwrap();
+    assert_eq!(intent, ("volume".into(), 1., "en".into()));
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT language FROM follows").fetch_one(&db).await.unwrap(), "en");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

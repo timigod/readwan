@@ -4,6 +4,10 @@ use super::{
     Priority,
     sab_policy::{failure, reserve, valid_id},
 };
+use crate::rules::{
+    pack::{select_pack_member, supported},
+    scoring::Wanted,
+};
 use crate::{Error, Result, metadata::Secret, transport, verifier::Stage};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
@@ -132,15 +136,38 @@ impl Client {
     }
 
     pub async fn collect(&self, storage: &Path, spool: &Path, stage: &Stage) -> Result<PathBuf> {
+        self.collect_for(storage, spool, stage, None).await
+    }
+    pub async fn collect_for(
+        &self,
+        storage: &Path,
+        spool: &Path,
+        stage: &Stage,
+        wanted: Option<&Wanted>,
+    ) -> Result<PathBuf> {
         let (storage, spool) = (storage.to_owned(), spool.to_owned());
-        let file = tokio::task::spawn_blocking(move || completed_file(&storage, &spool))
+        let files = tokio::task::spawn_blocking(move || completed_files(&storage, &spool))
             .await
             .map_err(|_| Error::Storage)??;
-        stage.copy_from(&file).await
+        let file = match files.as_slice() {
+            [] => return Err(Error::Failed),
+            [one] => one,
+            many => {
+                let wanted = wanted.ok_or(Error::Failed)?;
+                let names: Vec<_> = many
+                    .iter()
+                    .map(|p| p.to_str().unwrap_or_default())
+                    .collect();
+                let index = select_pack_member(wanted, &names).ok_or(Error::AmbiguousPack)?;
+                stage.single_unit().await?;
+                &many[index]
+            }
+        };
+        stage.copy_from(file).await
     }
 }
 
-fn completed_file(storage: &Path, spool: &Path) -> Result<PathBuf> {
+fn completed_files(storage: &Path, spool: &Path) -> Result<Vec<PathBuf>> {
     let root = spool.canonicalize()?;
     if storage.symlink_metadata()?.is_symlink() {
         return Err(Error::UnsafePath);
@@ -150,15 +177,15 @@ fn completed_file(storage: &Path, spool: &Path) -> Result<PathBuf> {
         return Err(Error::UnsafePath);
     }
     if !path.is_dir() {
-        return Ok(path);
+        return Ok(vec![path]);
     }
-    let mut book = None;
-    collect_one(&path, &root, 4, &mut book)?;
-    book.ok_or(Error::Failed)
+    let mut book = Vec::new();
+    collect_files(&path, &root, 4, &mut book)?;
+    Ok(book)
 }
 
 // Refuse the entire job if a subtree cannot be checked for a second book.
-fn collect_one(dir: &Path, root: &Path, remaining: u8, book: &mut Option<PathBuf>) -> Result<()> {
+fn collect_files(dir: &Path, root: &Path, remaining: u8, book: &mut Vec<PathBuf>) -> Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         let metadata = path.symlink_metadata()?;
@@ -170,22 +197,14 @@ fn collect_one(dir: &Path, root: &Path, remaining: u8, book: &mut Option<PathBuf
             return Err(Error::UnsafePath);
         }
         if metadata.is_dir() {
-            collect_one(
+            collect_files(
                 &path,
                 root,
                 remaining.checked_sub(1).ok_or(Error::Failed)?,
                 book,
             )?;
-        } else if metadata.is_file()
-            && path.extension().is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().to_str(),
-                    Some("epub" | "zip" | "cbz" | "pdf")
-                )
-            })
-            && book.replace(path).is_some()
-        {
-            return Err(Error::Failed);
+        } else if metadata.is_file() && supported(path.to_str().ok_or(Error::UnsafePath)?) {
+            book.push(path);
         }
     }
     Ok(())

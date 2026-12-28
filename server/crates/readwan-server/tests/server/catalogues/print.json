@@ -1,0 +1,242 @@
+{
+ "results": [
+  {
+   "api_url": "https://www.comics.org/api/series/161714/?format=json",
+   "name": "Solo Leveling",
+   "country": "de",
+   "language": "de",
+   "active_issues": [
+    "https://www.comics.org/api/issue/2125498/?format=json",
+    "https://www.comics.org/api/issue/2157303/?format=json",
+    "https://www.comics.org/api/issue/2185179/?format=json",
+    "https://www.comics.org/api/issue/2224255/?format=json",
+    "https://www.comics.org/api/issue/2287611/?format=json",
+    "https://www.comics.org/api/issue/2404072/?format=json",
+    "https://www.comics.org/api/issue/2440667/?format=json",
+    "https://www.comics.org/api/issue/2520843/?format=json",
+    "https://www.comics.org/api/issue/2564729/?format=json",
+    "https://www.comics.org/api/issue/2565556/?format=json",
+    "https://www.comics.org/api/issue/2597619/?format=json",
+    "https://www.comics.org/api/issue/2636116/?format=json",
+    "https://www.comics.org/api/issue/2681562/?format=json",
+    "https://www.comics.org/api/issue/2684392/?format=json",
+    "https://www.comics.org/api/issue/2711371/?format=json",
+    "https://www.comics.org/api/issue/2733042/?format=json",
+    "https://www.comics.org/api/issue/2783637/?format=json",
+    "https://www.comics.org/api/issue/2783652/?format=json",
+    "https://www.comics.org/api/issue/2818784/?format=json"
+   ],
+   "issue_descriptors": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "5 [Collectors Edition]",
+    "6",
+    "7",
+    "8",
+    "8 [Collectors Edition]",
+    "9",
+    "10",
+    "11",
+    "11 [Collectors Edition]",
+    "12",
+    "13",
+    "14",
+    "14 [Collectors Edition]",
+    "15"
+   ],
+   "binding": "Softcover",
+   "publishing_format": "",
+   "year_began": 2020,
+   "year_ended": 2026,
+   "publisher": "https://www.comics.org/api/publisher/12921/?format=json"
+  },
+  {
+   "api_url": "https://www.comics.org/api/series/201801/?format=json",
+   "name": "Solo Leveling",
+   "country": "br",
+   "language": "pt",
+   "active_issues": [
+    "https://www.comics.org/api/issue/2552450/?format=json",
+    "https://www.comics.org/api/issue/2552451/?format=json",
+    "https://www.comics.org/api/issue/2552452/?format=json",
+    "https://www.comics.org/api/issue/2552453/?format=json",
+    "https://www.comics.org/api/issue/2552454/?format=json"
+   ],
+   "issue_descriptors": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5"
+   ],
+   "binding": "lombada quadrada",
+   "publishing_format": "s\u00e9rie cont\u00ednua",
+   "year_began": 2020,
+   "year_ended": null,
+   "publisher": "https://www.comics.org/api/publisher/15146/?format=json"
+  },
+  {
+   "api_url": "https://www.comics.org/api/series/170046/?format=json",
+   "name": "Solo Leveling",
+   "country": "us",
+   "language": "en",
+   "active_issues": [
+    "https://www.comics.org/api/issue/2207217/?format=json",
+    "https://www.comics.org/api/issue/2246176/?format=json",
+    "https://www.comics.org/api/issue/2278349/?format=json",
+    "https://www.comics.org/api/issue/2401369/?format=json",
+    "https://www.comics.org/api/issue/2435766/?format=json",
+    "https://www.comics.org/api/issue/2435754/?format=json",
+    "https://www.comics.org/api/issue/2567936/?format=json",
+    "https://www.comics.org/api/issue/2610174/?format=json",
+    "https://www.comics.org/api/issue/2682727/?format=json",
+    "https://www.comics.org/api/issue/2682728/?format=json",
+    "https://www.comics.org/api/issue/2788662/?format=json",
+    "https://www.comics.org/api/issue/2788663/?format=json",
+    "https://www.comics.org/api/issue/2788664/?format=json",
+    "https://www.comics.org/api/issue/2801563/?format=json",
+    "https://www.comics.org/api/issue/2823290/?format=json"
+   ],
+   "issue_descriptors": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+    "11",
+    "12",
+    "13",
+    "14",
+    "15"
+   ],
+   "binding": "paperback",
+   "publishing_format": "was ongoing series",
+   "year_began": 2021,
+   "year_ended": 2026,
+   "publisher": "https://www.comics.org/api/publisher/4593/?format=json"
+  },
+  {
+   "api_url": "https://www.comics.org/api/series/174939/?format=json",
+   "name": "Solo Leveling",
+   "country": "us",
+   "language": "en",
+   "active_issues": [
+    "https://www.comics.org/api/issue/2253713/?format=json"
+   ],
+   "issue_descriptors": [
+    ""
+   ],
+   "binding": "saddle-stitched",
+   "publishing_format": "giveaway",
+   "year_began": 2021,
+   "year_ended": 2021,
+   "publisher": "https://www.comics.org/api/publisher/4593/?format=json"
+  },
+  {
+   "api_url": "https://www.comics.org/api/series/185202/?format=json",
+   "name": "Solo Leveling",
+   "country": "de",
+   "language": "de",
+   "active_issues": [
+    "https://www.comics.org/api/issue/2401853/?format=json"
+   ],
+   "issue_descriptors": [
+    ""
+   ],
+   "binding": "geheftet",
+   "publishing_format": "",
+   "year_began": 2022,
+   "year_ended": 2022,
+   "publisher": "https://www.comics.org/api/publisher/12921/?format=json"
+  },
+  {
+   "api_url": "https://www.comics.org/api/series/186458/?format=json",
+   "name": "Solo Leveling",
+   "country": "se",
+   "language": "sv",
+   "active_issues": [
+    "https://www.comics.org/api/issue/2570280/?format=json",
+    "https://www.comics.org/api/issue/2570281/?format=json",
+    "https://www.comics.org/api/issue/2570282/?format=json",
+    "https://www.comics.org/api/issue/2570283/?format=json",
+    "https://www.comics.org/api/issue/2570284/?format=json",
+    "https://www.comics.org/api/issue/2617992/?format=json",
+    "https://www.comics.org/api/issue/2617993/?format=json",
+    "https://www.comics.org/api/issue/2617994/?format=json",
+    "https://www.comics.org/api/issue/2617995/?format=json",
+    "https://www.comics.org/api/issue/2617996/?format=json",
+    "https://www.comics.org/api/issue/2617997/?format=json",
+    "https://www.comics.org/api/issue/2617998/?format=json",
+    "https://www.comics.org/api/issue/2810091/?format=json"
+   ],
+   "issue_descriptors": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+    "11",
+    "12",
+    "13"
+   ],
+   "binding": "limmad",
+   "publishing_format": "p\u00e5g\u00e5ende",
+   "year_began": 2022,
+   "year_ended": null,
+   "publisher": "https://www.comics.org/api/publisher/11422/?format=json"
+  },
+  {
+   "api_url": "https://www.comics.org/api/series/218997/?format=json",
+   "name": "Solo Leveling",
+   "country": "hu",
+   "language": "hu",
+   "active_issues": [
+    "https://www.comics.org/api/issue/2691010/?format=json",
+    "https://www.comics.org/api/issue/2691011/?format=json",
+    "https://www.comics.org/api/issue/2699851/?format=json",
+    "https://www.comics.org/api/issue/2722262/?format=json",
+    "https://www.comics.org/api/issue/2747159/?format=json",
+    "https://www.comics.org/api/issue/2763348/?format=json",
+    "https://www.comics.org/api/issue/2780707/?format=json",
+    "https://www.comics.org/api/issue/2807057/?format=json",
+    "https://www.comics.org/api/issue/2837879/?format=json",
+    "https://www.comics.org/api/issue/2842279/?format=json",
+    "https://www.comics.org/api/issue/2867261/?format=json",
+    "https://www.comics.org/api/issue/2890485/?format=json"
+   ],
+   "issue_descriptors": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+    "11",
+    "12"
+   ],
+   "binding": "puhak\u00f6t\u00e9s\u0171",
+   "publishing_format": "jelenleg is fut\u00f3 sorozat",
+   "year_began": 2024,
+   "year_ended": null,
+   "publisher": "https://www.comics.org/api/publisher/18472/?format=json"
+  }
+ ],
+ "next": null
+}

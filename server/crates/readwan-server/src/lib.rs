@@ -154,7 +154,9 @@ pub async fn open_library(settings: &Settings) -> Result<Library, StartError> {
 }
 
 async fn push_key(auth: &Auth, wanted: Option<&str>) -> Result<Option<String>, StartError> {
-    let Some(wanted) = wanted else { return Ok(None) };
+    let Some(wanted) = wanted else {
+        return Ok(None);
+    };
     let key = auth.push_public_key().await?;
     // Browsers tie a subscription to one key. Messages are signed with this instance's own, so
     // offering any other would accept subscriptions that can never be delivered to.
@@ -306,6 +308,7 @@ impl App {
             .route("/api/library/series/{id}", get(catalog::series))
             .route("/api/editions/{id}/completion", post(manage::completion))
             .route("/api/editions/{id}/hide", post(manage::hide))
+            .route("/api/library/editions/{id}", patch(manage::edit).delete(manage::remove))
             .route("/api/owner/editions/{id}", patch(manage::edit).delete(manage::remove))
             .route("/api/owner/series/{id}", axum::routing::delete(manage::remove_series))
             .route("/api/editions/{id}/manifest", get(catalog::manifest))

@@ -150,6 +150,12 @@ impl Stage {
     pub fn directory(&self) -> &Path {
         &self.dir
     }
+    // Narrow the recorded pack span before exposing the selected file to restart recovery.
+    pub(crate) async fn single_unit(&self) -> Result<()> {
+        tokio::fs::write(self.dir.join("single-unit"), []).await?;
+        Ok(())
+    }
+
     pub fn file(&self) -> PathBuf {
         self.dir.join("download")
     }

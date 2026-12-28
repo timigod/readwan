@@ -3,6 +3,7 @@
 
 pub mod containment;
 pub mod discover;
+pub mod pack;
 pub mod prefetch;
 pub mod quality;
 pub mod release;

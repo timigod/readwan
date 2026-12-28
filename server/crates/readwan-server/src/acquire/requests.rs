@@ -81,7 +81,9 @@ impl Acquisition {
         };
         let valid = match work.format_family {
             FormatFamily::Book => span == Span::BOOK,
-            FormatFamily::Manga | FormatFamily::Webtoon => matches!(span.kind(), UnitKind::Volume | UnitKind::Chapter),
+            FormatFamily::Manga | FormatFamily::Webtoon => {
+                matches!(span.kind(), UnitKind::Volume | UnitKind::Chapter)
+            }
             FormatFamily::Comic => matches!(span.kind(), UnitKind::Volume | UnitKind::Issue),
         };
         if !valid
@@ -129,7 +131,7 @@ impl Acquisition {
         let admin = manager(person.role);
         let rows: Vec<RequestRow> = sqlx::query_as(
             "SELECT i.id, i.account_id, i.work_id, w.canonical_title, w.format_family,
-                    i.unit_kind, i.number_start, i.number_end, i.state, i.created_at, i.updated_at, s.shelf_id,i.language,
+                    i.unit_kind, i.number_start, i.number_end, i.state, i.note, i.created_at, i.updated_at, s.shelf_id,i.language,
                     (SELECT work_key FROM canonical_members WHERE work_id=i.work_id LIMIT 1) work_key,
                     (SELECT quality_tier FROM editions WHERE owned_library_edition_id=s.shelf_id LIMIT 1) quality_tier,
                     p.sample,p.sampled_at,p.advanced_at
@@ -163,6 +165,7 @@ struct RequestRow {
     number_start: f64,
     number_end: f64,
     state: Stage,
+    note: Option<String>,
     created_at: i64,
     updated_at: i64,
     shelf_id: Option<String>,
@@ -201,6 +204,7 @@ impl RequestRow {
             && (sample["stalled"] == true
                 || now - self.sampled_at.unwrap_or(self.updated_at) > 6000
                 || now - self.advanced_at.unwrap_or(self.updated_at) > 60000);
+        row["reason"] = json!(readwan_acquire::rules::stages::reason(stage, self.note.as_deref()));
         row["phase"] = json!(phase);
         row["language"] = json!(self.language);
         row["workKey"] = json!(self.work_key);
@@ -276,9 +280,13 @@ pub(super) async fn create(
         .await?
     {
         Admission::CapReached { .. } => return Err(cap_reached()),
-        Admission::AlreadyOwned => return Err(ApiError::Refused(StatusCode::CONFLICT, "Already in the library.")),
+        Admission::AlreadyOwned => {
+            return Err(ApiError::Refused(StatusCode::CONFLICT, "Already in the library."));
+        }
         Admission::AlreadyActive(i) if i.account_id == person.account_id || manager(person.role) => (StatusCode::OK, i),
-        Admission::AlreadyActive(_) => return Err(ApiError::Refused(StatusCode::CONFLICT, "Already requested.")),
+        Admission::AlreadyActive(_) => {
+            return Err(ApiError::Refused(StatusCode::CONFLICT, "Already requested."));
+        }
         Admission::Created(i) => (StatusCode::CREATED, i),
     };
     Ok((code, Json(service.view(&intent.id, &person).await?)))
@@ -452,10 +460,37 @@ pub(super) async fn candidates(State(app): State<App>, Person(person): Person, P
     }
     let service = app.acquire();
     let intent = service.store.intent(&id).await?;
-    let rows:Vec<(i64,String)>=sqlx::query_as("SELECT revision,snapshot FROM candidate_snapshots WHERE intent_id=? ORDER BY json_extract(snapshot,'$.eligible') DESC,json_extract(snapshot,'$.tier') DESC,json_extract(snapshot,'$.score') DESC,candidate_id").bind(id).fetch_all(&service.db).await?;
+    let rows:Vec<(i64,String,bool,bool)>=sqlx::query_as(
+        "SELECT c.revision,c.snapshot,
+          EXISTS(SELECT 1 FROM editions e WHERE e.work_id=i.work_id AND e.candidate_id=c.candidate_id AND e.owned_library_edition_id IS NOT NULL),
+          EXISTS(SELECT 1 FROM blocked_candidates b WHERE b.work_id=i.work_id AND b.candidate_id=c.candidate_id)
+         FROM candidate_snapshots c JOIN acquisition_intents i ON c.intent_id=i.id
+         WHERE c.intent_id=? ORDER BY json_extract(snapshot,'$.eligible') DESC,json_extract(snapshot,'$.tier') DESC,json_extract(snapshot,'$.score') DESC,candidate_id")
+        .bind(id).fetch_all(&service.db).await?;
     let revision = rows.first().map_or(intent.generation, |r| r.0);
-    let candidates =
-        rows.iter().map(|r| serde_json::from_str::<Value>(&r.1)).collect::<serde_json::Result<Vec<_>>>()?;
+    let mut candidates = Vec::new();
+    for (_, raw, current, blocked) in rows {
+        let mut c: Value = serde_json::from_str(&raw)?;
+        let blocked = blocked || c["blocked"] == true;
+        let eligible = c["eligible"] == true && !blocked && !current;
+        c["eligible"] = json!(eligible);
+        c["current"] = json!(current);
+        c["blocked"] = json!(blocked);
+        let reject = c["rejectReason"].take();
+        c.as_object_mut().ok_or_else(conflict)?.remove("rejectReason");
+        if !eligible && !current {
+            c["reason"] = json!(if blocked {
+                "This copy is unavailable."
+            } else {
+                match reject.as_str() {
+                    Some("it is in another language") => "This copy is in a different language.",
+                    Some("Readwan cannot open this kind of file") => "This file format is unsupported.",
+                    _ => "This copy does not match your request.",
+                }
+            });
+        }
+        candidates.push(c);
+    }
     Ok(Json(json!({"revision":revision,"candidates":candidates})))
 }
 
@@ -464,10 +499,13 @@ async fn replacement(
     person: &Identity,
     edition: &str,
     blacklist: bool,
+    expected: Option<i64>,
     chosen: Option<(&str, i64, &str)>,
 ) -> Reply {
     let service = app.acquire();
     let _lock = service.handoff.lock().await;
+    // Serialize against edits until the replacement intent has been committed.
+    let library = app.library.db.begin().await?;
     let shelf = crate::catalog::edition(
         app,
         &readwan_auth::Principal::Person(person.clone()),
@@ -475,6 +513,7 @@ async fn replacement(
         edition,
     )
     .await?;
+    crate::manage::check_revision(expected, shelf.manifest_revision)?;
     // A manually imported book may never have gone through Discover.
     if chosen.is_none()
         && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM editions WHERE owned_library_edition_id=?)")
@@ -530,7 +569,9 @@ async fn replacement(
     }
     let mut tx = service.db.begin_with("BEGIN IMMEDIATE").await?;
     if let Some((source, revision, key)) = chosen {
-        let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM candidate_snapshots c JOIN server_imports s USING(intent_id) WHERE c.intent_id=? AND c.revision=? AND c.candidate_id=? AND s.shelf_id=? AND json_extract(snapshot,'$.eligible') AND NOT json_extract(snapshot,'$.blocked'))").bind(source).bind(revision).bind(key).bind(edition).fetch_one(&mut *tx).await?;
+        let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM candidate_snapshots c JOIN server_imports s USING(intent_id) WHERE c.intent_id=? AND c.revision=? AND c.candidate_id=? AND s.shelf_id=? AND json_extract(snapshot,'$.eligible') AND NOT json_extract(snapshot,'$.blocked')
+        AND NOT EXISTS(SELECT 1 FROM acquisition_intents i JOIN blocked_candidates b ON b.work_id=i.work_id WHERE i.id=c.intent_id AND b.candidate_id=c.candidate_id)
+        AND NOT EXISTS(SELECT 1 FROM acquisition_intents i JOIN editions e ON e.work_id=i.work_id WHERE i.id=c.intent_id AND e.candidate_id=c.candidate_id AND e.owned_library_edition_id IS NOT NULL))").bind(source).bind(revision).bind(key).bind(edition).fetch_one(&mut *tx).await?;
         if !ok {
             return Err(conflict());
         }
@@ -546,11 +587,13 @@ async fn replacement(
         sqlx::query("INSERT OR IGNORE INTO blocked_candidates SELECT i.work_id,json_extract(j.transfer_ref,'$.key') FROM server_imports s JOIN acquisition_jobs j USING(intent_id) JOIN acquisition_intents i ON i.id=s.intent_id WHERE s.shelf_id=? AND j.outcome='imported' AND json_valid(j.transfer_ref)").bind(edition).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    library.commit().await?;
     service.store.notify_phase_change();
     service.wake.notify_one();
     Ok(Json(json!({"ok":true,"requestId":id,"request":service.view(&id,person).await?})))
 }
 pub(super) async fn replace(
+    headers: axum::http::HeaderMap,
     State(app): State<App>,
     Person(person): Person,
     Path(id): Path<String>,
@@ -560,7 +603,15 @@ pub(super) async fn replace(
         return Err(ApiError::FORBIDDEN);
     }
     let input: Value = if body.is_empty() { json!({}) } else { from_json(&body)? };
-    replacement(&app, &person, &id, input["blacklistCurrent"] == true, None).await
+    replacement(
+        &app,
+        &person,
+        &id,
+        input["blacklistCurrent"] == true,
+        crate::manage::expected(&headers, &input, None)?,
+        None,
+    )
+    .await
 }
 pub(super) async fn grab(State(app): State<App>, Person(person): Person, Path(id): Path<String>, body: Bytes) -> Reply {
     if !manager(person.role) {
@@ -581,13 +632,15 @@ pub(super) async fn grab(State(app): State<App>, Person(person): Person, Path(id
             .fetch_optional(&service.db)
             .await?
             .ok_or_else(conflict)?;
-        return replacement(&app, &person, &edition, false, Some((&id, revision, &candidate_id))).await;
+        return replacement(&app, &person, &edition, false, None, Some((&id, revision, &candidate_id))).await;
     }
     if !retryable(intent.state) {
         return Err(conflict());
     }
     let mut tx = service.db.begin_with("BEGIN IMMEDIATE").await?;
-    let updated=sqlx::query("UPDATE acquisition_intents SET selected_candidate=?1,generation=generation+1 WHERE id=?2 AND generation=?3 AND state IN ('needs_manual','quarantined','failed_retryable') AND EXISTS(SELECT 1 FROM candidate_snapshots WHERE intent_id=?2 AND candidate_id=?1 AND revision=?4 AND json_extract(snapshot,'$.eligible') AND NOT json_extract(snapshot,'$.blocked')) AND NOT EXISTS(SELECT 1 FROM server_retries WHERE intent_id=?2 AND generation=?3)").bind(&candidate_id).bind(&id).bind(intent.generation).bind(revision).execute(&mut *tx).await?;
+    let updated=sqlx::query("UPDATE acquisition_intents SET selected_candidate=?1,generation=generation+1 WHERE id=?2 AND generation=?3 AND state IN ('needs_manual','quarantined','failed_retryable') AND EXISTS(SELECT 1 FROM candidate_snapshots c WHERE intent_id=?2 AND candidate_id=?1 AND revision=?4 AND json_extract(snapshot,'$.eligible') AND NOT json_extract(snapshot,'$.blocked')
+        AND NOT EXISTS(SELECT 1 FROM blocked_candidates b WHERE b.work_id=acquisition_intents.work_id AND b.candidate_id=c.candidate_id)
+        AND NOT EXISTS(SELECT 1 FROM editions e WHERE e.work_id=acquisition_intents.work_id AND e.candidate_id=c.candidate_id AND e.owned_library_edition_id IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM server_retries WHERE intent_id=?2 AND generation=?3)").bind(&candidate_id).bind(&id).bind(intent.generation).bind(revision).execute(&mut *tx).await?;
     if updated.rows_affected() != 1 {
         return Err(conflict());
     }

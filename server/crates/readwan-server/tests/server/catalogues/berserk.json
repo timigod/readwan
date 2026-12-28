@@ -1,0 +1,231 @@
+{
+ "data": {
+  "Page": {
+   "media": [
+    {
+     "id": 30002,
+     "format": "MANGA",
+     "countryOfOrigin": "JP",
+     "startDate": {
+      "year": 1989
+     },
+     "status": "RELEASING",
+     "chapters": null,
+     "volumes": null,
+     "popularity": 252048,
+     "title": {
+      "english": "Berserk",
+      "romaji": "Berserk",
+      "native": "\u30d9\u30eb\u30bb\u30eb\u30af"
+     },
+     "synonyms": [
+      "\u0628\u064a\u0631\u0633\u064a\u0631\u0643",
+      "Beruseruku",
+      "\u0411\u0435\u0440\u0441\u0435\u0440\u043a",
+      "\u05d1\u05e8\u05d6\u05e8\u05e7",
+      "\u0628\u0631\u0632\u0631\u06a9",
+      "\u0e40\u0e1a\u0e2d\u0e23\u0e4c\u0e40\u0e0b\u0e34\u0e23\u0e4c\u0e01",
+      "\u70d9\u5370\u52c7\u58eb",
+      "\u70d9\u5370\u6218\u58eb",
+      "\ubca0\ub974\uc138\ub974\ud06c",
+      "Berserk Max",
+      "\u70d9\u5370\u6230\u58eb"
+     ],
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/bx30002-Cul4OeN7bYtn.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/bx30002-Cul4OeN7bYtn.jpg"
+     },
+     "siteUrl": "https://anilist.co/manga/30002",
+     "staff": {
+      "edges": [
+       {
+        "role": "Story & Art (vols 1-41)",
+        "node": {
+         "name": {
+          "full": "Kentarou Miura"
+         }
+        }
+       },
+       {
+        "role": "Supervisor (vols 41- )",
+        "node": {
+         "name": {
+          "full": "Kouji Mori"
+         }
+        }
+       },
+       {
+        "role": "Story & Art (vols 41- )",
+        "node": {
+         "name": {
+          "full": "Studio Gaga"
+         }
+        }
+       },
+       {
+        "role": "Translator (Spanish)",
+        "node": {
+         "name": {
+          "full": "Marc Bernab\u00e9"
+         }
+        }
+       },
+       {
+        "role": "Translator (Polish)",
+        "node": {
+         "name": {
+          "full": "Pawe\u0142 Dyba\u0142a"
+         }
+        }
+       },
+       {
+        "role": "Translator (Portuguese)",
+        "node": {
+         "name": {
+          "full": "Drik Sada"
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 101625,
+     "format": "MANGA",
+     "countryOfOrigin": "JP",
+     "startDate": {
+      "year": 2018
+     },
+     "status": "RELEASING",
+     "chapters": null,
+     "volumes": null,
+     "popularity": 21048,
+     "title": {
+      "english": "Berserk of Gluttony",
+      "romaji": "Boushoku no Berserk: Ore Dake Level to Iu Gainen wo Toppa Suru THE COMIC",
+      "native": "\u66b4\u98df\u306e\u30d9\u30eb\u30bb\u30eb\u30af\uff5e\u4ffa\u3060\u3051\u30ec\u30d9\u30eb\u3068\u3044\u3046\u6982\u5ff5\u3092\u7a81\u7834\u3059\u308b\uff5e THE COMIC"
+     },
+     "synonyms": [
+      "Berserk of Gluttony: The One That Exceeds The Concept Of Levels",
+      "Boushoku no Berserk",
+      "\u0e08\u0e2d\u0e21\u0e15\u0e30\u0e01\u0e25\u0e30\u0e14\u0e32\u0e1a\u0e04\u0e25\u0e31\u0e48\u0e07 -\u0e02\u0e49\u0e32\u0e19\u0e35\u0e48\u0e41\u0e2b\u0e25\u0e30\u0e08\u0e30\u0e17\u0e30\u0e25\u0e27\u0e07\u0e41\u0e19\u0e27\u0e04\u0e27\u0e32\u0e21\u0e04\u0e34\u0e14\u0e17\u0e35\u0e48\u0e40\u0e23\u0e35\u0e22\u0e01\u0e27\u0e48\u0e32\u0e40\u0e25\u0e40\u0e27\u0e25\u0e40\u0e2d\u0e07- The comic",
+      "\u0411\u0435\u0440\u0441\u0435\u0440\u043a \u041d\u0435\u043d\u0430\u0436\u0435\u0440\u043b\u0438\u0432\u043e\u0441\u0442\u0456",
+      "Berserk of Gluttony",
+      "\u66b4\u98df\u72c2\u6230\u58eb \u552f\u6709\u6211\u7a81\u7834\u4e86\u6240\u8b02\u300c\u7b49\u7d1a\u300d\u7684\u6982\u5ff5"
+     ],
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/nx101625-kmxzdK6xnkUU.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/nx101625-kmxzdK6xnkUU.jpg"
+     },
+     "siteUrl": "https://anilist.co/manga/101625",
+     "staff": {
+      "edges": [
+       {
+        "role": "Story & Art",
+        "node": {
+         "name": {
+          "full": "Daisuke Takino"
+         }
+        }
+       },
+       {
+        "role": "Original Story",
+        "node": {
+         "name": {
+          "full": "Ichika Isshiki"
+         }
+        }
+       },
+       {
+        "role": "Character Design",
+        "node": {
+         "name": {
+          "full": "Fame"
+         }
+        }
+       },
+       {
+        "role": "Translator (English, vols 1-8)",
+        "node": {
+         "name": {
+          "full": "Amanda Haley"
+         }
+        }
+       },
+       {
+        "role": "Touch-up Art & Lettering (English)",
+        "node": {
+         "name": {
+          "full": "Arbash Mughal"
+         }
+        }
+       },
+       {
+        "role": "Translator (English, vols 8-)",
+        "node": {
+         "name": {
+          "full": "M. Jean"
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 100687,
+     "format": "NOVEL",
+     "countryOfOrigin": "JP",
+     "startDate": {
+      "year": 2017
+     },
+     "status": "FINISHED",
+     "chapters": 239,
+     "volumes": 8,
+     "popularity": 3162,
+     "title": {
+      "english": "Berserk of Gluttony",
+      "romaji": "Boushoku no Berserk: Ore dake Level to Iu Gainen wo Toppa Suru",
+      "native": "\u66b4\u98df\u306e\u30d9\u30eb\u30bb\u30eb\u30af\u3000\uff5e\u4ffa\u3060\u3051\u30ec\u30d9\u30eb\u3068\u3044\u3046\u6982\u5ff5\u3092\u7a81\u7834\u3059\u308b\uff5e"
+     },
+     "synonyms": [
+      "Glutton Berserk: The One That Exceeds The Concept Of Levels",
+      "\u0e08\u0e2d\u0e21\u0e15\u0e30\u0e01\u0e25\u0e30\u0e14\u0e32\u0e1a\u0e04\u0e25\u0e31\u0e48\u0e07: \u0e02\u0e49\u0e32\u0e19\u0e35\u0e48\u0e41\u0e2b\u0e25\u0e30\u0e08\u0e30\u0e17\u0e30\u0e25\u0e27\u0e07\u0e41\u0e19\u0e27\u0e04\u0e27\u0e32\u0e21\u0e04\u0e34\u0e14\u0e17\u0e35\u0e48\u0e40\u0e23\u0e35\u0e22\u0e01\u0e27\u0e48\u0e32\u0e40\u0e25\u0e40\u0e27\u0e25\u0e40\u0e2d\u0e07"
+     ],
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/nx100687-P42ISaAwGVw7.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/nx100687-P42ISaAwGVw7.jpg"
+     },
+     "siteUrl": "https://anilist.co/manga/100687",
+     "staff": {
+      "edges": [
+       {
+        "role": "Story",
+        "node": {
+         "name": {
+          "full": "Ichika Isshiki"
+         }
+        }
+       },
+       {
+        "role": "Illustration",
+        "node": {
+         "name": {
+          "full": "Fame"
+         }
+        }
+       },
+       {
+        "role": "Translator (English)",
+        "node": {
+         "name": {
+          "full": "Hengtee Lim"
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

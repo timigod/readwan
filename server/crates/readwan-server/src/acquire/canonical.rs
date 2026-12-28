@@ -20,6 +20,7 @@ pub(super) fn source(r: &WorkRecord) -> Value {
     let name = match r.provider {
         Provider::OpenLibrary => "Open Library",
         Provider::MangaUpdates => "MangaUpdates",
+        Provider::AniList => "AniList",
         Provider::Gcd => "Grand Comics Database",
         Provider::Metron => "Metron",
         Provider::Hardcover => "Hardcover",
@@ -36,8 +37,8 @@ pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord]) {
     let mut art = false;
     for r in rows {
         art |= r.cover_url.as_deref().and_then(super::covers::allowed).is_some()
-            || r.provider == Provider::Gcd
-            || !r.evidence.isbns.is_empty();
+            || r.provider == Provider::Metron && r.cover_url.is_none() && r.unit_count.is_some_and(|n| n > 0)
+            || r.evidence.isbns.iter().any(|n| readwan_acquire::rules::discover::isbn(n).is_some());
         let n = r.unit_count.or_else(|| r.latest_unit.map(|n| n as usize));
         for (field, count) in [
             ("volumes", r.evidence.volumes.or(if r.unit_kind == Some(UnitKind::Volume) { n } else { None })),
@@ -45,7 +46,7 @@ pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord]) {
             ("chapters", r.evidence.chapters.or(if r.unit_kind == Some(UnitKind::Chapter) { n } else { None })),
         ] {
             if let Some(k) = count
-                && counts[field].is_null()
+                && counts[field].as_u64().is_none_or(|old| old < k as u64)
             {
                 counts[field] = json!(k)
             }
@@ -63,13 +64,195 @@ pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord]) {
                 && counts["issues"].is_null()
                 && (counts["chapters"].is_null() || first.family == FormatFamily::Manga && counts["chapters"] == 1))
     );
+    if first.family == FormatFamily::Book {
+        card["firstYear"] = json!(rows.iter().filter_map(|r| r.first_year).min());
+    }
+    card["secondaryFormats"] = json!(
+        rows.iter()
+            .filter(|r| r.family != first.family && r.family != FormatFamily::Book)
+            .map(|r| r.family)
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+    card["coverPresent"] = json!(art);
     card["counts"] = counts;
     card["coverUrl"] = if art { json!(format!("/api/discover/cover/{key}")) } else { Value::Null };
 }
 
+use readwan_acquire::rules::discover::presentation::Card;
+use std::collections::{HashMap, HashSet};
+
+#[derive(sqlx::FromRow)]
+struct Stored {
+    work_key: String,
+    record: String,
+    work_id: Option<String>,
+    owned: bool,
+    active: bool,
+    conflict: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SavedCard {
+    pub rows: Vec<WorkRecord>,
+    pub ids: HashMap<(Provider, String), String>,
+    pub owned: bool,
+    pub active: bool,
+}
+
 impl Acquisition {
+    // New and unchanged rows take constant round trips. Only a changed observation
+    // needs the full prior-evidence and redirect checks.
+    pub(super) async fn remember_batch(&self, cards: &[Card]) -> Result<(Vec<(String, SavedCard)>, bool)> {
+        if cards.is_empty() {
+            return Ok((vec![], false));
+        }
+        let rows: Vec<_> = cards.iter().flatten().flatten().collect();
+        // Encode and fingerprint outside the writer transaction. Keep the input
+        // objects for the common case where the stored bytes are identical.
+        let mut encoded = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            encoded.insert((row.provider, row.external_id.as_str()), serde_json::to_string(row)?);
+        }
+        let proposed: HashMap<_, _> = cards
+            .iter()
+            .flatten()
+            .map(|track| {
+                let r = &track[0];
+                ((r.provider, r.external_id.as_str()), work_key(r))
+            })
+            .collect();
+        let refs = serde_json::to_string(&rows.iter().map(|r| (r.provider, &r.external_id)).collect::<Vec<_>>())?;
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let prior: Vec<(Provider, String, String, String)> = sqlx::query_as(
+            "SELECT m.provider,m.external_id,m.work_key,m.record FROM json_each(?) j
+             JOIN canonical_members m ON m.provider=j.value->>0 AND m.external_id=j.value->>1",
+        )
+        .bind(refs)
+        .fetch_all(&mut *tx)
+        .await?;
+        let known: HashMap<_, _> = prior.into_iter().map(|(p, id, k, r)| ((p, id), (k, r))).collect();
+        let mut fresh = vec![];
+        let mut links = vec![];
+        let mut keys = vec![];
+        let mut partial = false;
+        for card in cards {
+            let mut primary: Option<String> = None;
+            for track in card {
+                let old = |r: &WorkRecord| known.get(&(r.provider, r.external_id.clone()));
+                let key = if track.iter().all(|r| old(r).is_none()) {
+                    let key = proposed[&(track[0].provider, track[0].external_id.as_str())].clone();
+                    for r in track {
+                        fresh.push((
+                            key.clone(),
+                            r.provider,
+                            &r.external_id,
+                            &encoded[&(r.provider, r.external_id.as_str())],
+                        ));
+                    }
+                    key
+                } else if let Some((key, _)) = old(&track[0])
+                    && track.iter().all(|r| {
+                        old(r).is_some_and(|(k, s)| k == key && &encoded[&(r.provider, r.external_id.as_str())] == s)
+                    })
+                {
+                    key.clone()
+                } else {
+                    match self.observe(&mut tx, track).await {
+                        Ok(k) => k,
+                        Err(ApiError::Refused(axum::http::StatusCode::CONFLICT, _)) => {
+                            partial = true;
+                            break;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                };
+                if let Some(main) = &primary {
+                    if *main != key {
+                        links.push((main.clone(), key))
+                    }
+                } else {
+                    keys.push(key.clone());
+                    primary = Some(key)
+                }
+            }
+        }
+        if !fresh.is_empty() {
+            let fresh_keys = serde_json::to_string(&fresh.iter().map(|r| &r.0).collect::<Vec<_>>())?;
+            sqlx::query("INSERT OR IGNORE INTO canonical_works SELECT value FROM json_each(?)")
+                .bind(fresh_keys)
+                .execute(&mut *tx)
+                .await?;
+            let mut insert = sqlx::QueryBuilder::<sqlx::Sqlite>::new("WITH fresh(k,p,id,record) AS (");
+            insert.push_values(fresh, |mut b, (key, p, id, record)| {
+                b.push_bind(key).push_bind(p).push_bind(id).push_bind(record);
+            });
+            insert.push(
+                ") INSERT INTO canonical_members(work_key,provider,external_id,record,work_id)
+                SELECT f.k,f.p,f.id,f.record,r.work_id FROM fresh f
+                LEFT JOIN work_external_refs r ON r.provider=f.p AND r.external_id=f.id",
+            );
+            insert.build().execute(&mut *tx).await?;
+        }
+        if !links.is_empty() {
+            sqlx::query("INSERT OR IGNORE INTO display_tracks SELECT value->>0,value->>1 FROM json_each(?)")
+                .bind(serde_json::to_string(&links)?)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        let input: HashMap<_, _> =
+            rows.into_iter().map(|r| (encoded[&(r.provider, r.external_id.as_str())].as_str(), r)).collect();
+        let stored:Vec<Stored>=sqlx::query_as(
+            "WITH cards AS (SELECT DISTINCT value AS k FROM json_each(?)),
+             tracks AS (SELECT k,k AS track FROM cards UNION SELECT k,track_key FROM cards JOIN display_tracks ON work_key=k)
+             SELECT k AS work_key,m.record,m.work_id,
+             EXISTS(SELECT 1 FROM editions e JOIN works w ON w.id=e.work_id WHERE e.work_id=m.work_id
+                AND e.owned_library_edition_id IS NOT NULL AND (w.binding IS NULL OR w.binding='issue' OR e.edition_kind IN ('volume',w.binding))) AS owned,
+             EXISTS(SELECT 1 FROM acquisition_intents i WHERE i.work_id=m.work_id AND state NOT IN ('imported','cancelled')) AS active,
+             EXISTS(SELECT 1 FROM canonical_conflicts WHERE work_key=track) AS conflict
+             FROM tracks JOIN canonical_members m ON m.work_key=track ORDER BY k,track!=k,m.provider,m.external_id")
+            .bind(serde_json::to_string(&keys)?).fetch_all(&self.db).await?;
+        let mut saved = HashMap::<String, SavedCard>::new();
+        let mut bad = HashSet::new();
+        for s in stored {
+            if s.conflict {
+                bad.insert(s.work_key);
+                partial = true;
+                continue;
+            }
+            let r = match input.get(s.record.as_str()) {
+                Some(original) => (*original).clone(),
+                None => serde_json::from_str(&s.record)?,
+            };
+            if !self.metadata.enabled(r.provider) {
+                continue;
+            }
+            let card = saved.entry(s.work_key).or_default();
+            if let Some(id) = s.work_id {
+                card.ids.insert((r.provider, r.external_id.clone()), id);
+            }
+            card.rows.push(r);
+            card.owned |= s.owned;
+            card.active |= s.active;
+        }
+        Ok((
+            keys.into_iter()
+                .filter(|k| !bad.contains(k))
+                .filter_map(|k| Some((k.clone(), saved.remove(&k)?)))
+                .collect(),
+            partial,
+        ))
+    }
     pub(super) async fn remember(&self, rows: &[WorkRecord]) -> Result<String> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let result = self.observe(&mut tx, rows).await;
+        if result.is_ok() || matches!(&result, Err(ApiError::Refused(axum::http::StatusCode::CONFLICT, _))) {
+            tx.commit().await?;
+        }
+        result
+    }
+
+    async fn observe(&self, tx: &mut sqlx::SqliteConnection, rows: &[WorkRecord]) -> Result<String> {
         let mut key = work_key(&rows[0]);
         for (i, r) in rows.iter().enumerate() {
             let previous: Option<String> =
@@ -124,7 +307,7 @@ impl Acquisition {
                         .bind(old)
                         .execute(&mut *tx)
                         .await?;
-                    tx.commit().await?;
+
                     return Err(super::conflict());
                 }
             }
@@ -139,7 +322,7 @@ impl Acquisition {
                 .await?
             {
                 sqlx::query("INSERT OR IGNORE INTO canonical_conflicts VALUES(?)").bind(&key).execute(&mut *tx).await?;
-                tx.commit().await?;
+
                 return Err(super::conflict());
             }
             if let Some(old) = previous
@@ -151,7 +334,7 @@ impl Acquisition {
                         .bind(&old)
                         .execute(&mut *tx)
                         .await?;
-                    tx.commit().await?;
+
                     return Err(super::conflict());
                 }
                 sqlx::query("UPDATE canonical_members SET work_key=? WHERE work_key=?")
@@ -172,8 +355,20 @@ impl Acquisition {
             }
             sqlx::query("INSERT INTO canonical_members(provider,external_id,work_key,record,work_id) VALUES(?1,?2,?3,?4,(SELECT work_id FROM work_external_refs WHERE provider=?1 AND external_id=?2)) ON CONFLICT(provider,external_id) DO UPDATE SET record=excluded.record,work_id=coalesce(excluded.work_id,canonical_members.work_id)").bind(r.provider).bind(&r.external_id).bind(&key).bind(serde_json::to_string(&enriched)?).execute(&mut *tx).await?;
         }
-        tx.commit().await?;
+
         Ok(key)
+    }
+    pub(super) async fn display_members(&self, key: &str) -> Result<Vec<WorkRecord>> {
+        let mut rows = self.members(key).await?;
+        let extra:Vec<String>=sqlx::query_scalar("SELECT m.record FROM display_tracks d JOIN canonical_members m ON m.work_key=d.track_key WHERE d.work_key=coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?1),?1) AND NOT EXISTS(SELECT 1 FROM canonical_conflicts c WHERE c.work_key=d.track_key) ORDER BY m.provider,m.external_id")
+            .bind(key).fetch_all(&self.db).await?;
+        for raw in extra {
+            let row: WorkRecord = serde_json::from_str(&raw)?;
+            if self.metadata.enabled(row.provider) {
+                rows.push(row)
+            }
+        }
+        Ok(rows)
     }
     pub(super) async fn members(&self, key: &str) -> Result<Vec<WorkRecord>> {
         let ambiguous:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM canonical_conflicts WHERE work_key=coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?1),?1))").bind(key).fetch_one(&self.db).await?;
@@ -204,13 +399,16 @@ pub(super) async fn details(
     .bind(&key)
     .fetch_one(&service.db)
     .await?;
-    let rows = service.members(&key).await?;
+    let mut rows = service.display_members(&key).await?;
+    let family = rows[0].family;
+    let sources: Vec<_> = rows.iter().map(source).collect();
+    rows.retain(|r| family == FormatFamily::Book || r.family != FormatFamily::Book);
     let mut tracks = Vec::new();
     let mut collected = Vec::new();
     let mut choices = Vec::new();
     let mut units = Vec::new();
     let mut follow = Value::Null;
-    let mut sources = Vec::new();
+
     let requests = service.views(&person, None).await?;
     // Preserve preference order while independent providers fetch the tracks.
     let calls: Vec<_> = rows.iter().map(|r| discover::track(&app, &person, r.provider, &r.external_id)).collect();
@@ -249,7 +447,7 @@ pub(super) async fn details(
         if record.creators.is_empty() {
             record.creators.clone_from(&r.creators);
         }
-        sources.push(source(&record));
+
         let mut editions = track["editions"].take().as_array().cloned().unwrap_or_default();
         for (kind, count) in
             [(UnitKind::Volume, record.evidence.volumes), (UnitKind::Chapter, record.evidence.chapters)]
@@ -355,7 +553,9 @@ pub(super) async fn details(
         }
     }
     enrich(&mut result, &key, &records);
-    if let Some(run) = records.iter().find(|r| r.unit_kind == Some(UnitKind::Issue)) {
+    if family == FormatFamily::Comic
+        && let Some(run) = records.iter().find(|r| r.unit_kind == Some(UnitKind::Issue))
+    {
         result["firstYear"] = json!(run.first_year)
     }
     let mut sections: Vec<_> =
@@ -369,4 +569,87 @@ pub(super) async fn details(
     result["sources"] = json!(sources);
     result["follow"] = follow;
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Cli, Command};
+    use axum::{
+        body::Body,
+        extract::ConnectInfo,
+        http::{Request, StatusCode},
+    };
+    use clap::Parser;
+    use readwan_acquire::db::NewWork;
+    use std::time::Instant;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn fifty_cold_cards_and_a_concurrent_add() {
+        let dir = tempfile::tempdir().unwrap();
+        let Command::Serve(settings) =
+            Cli::try_parse_from(["readwan", "serve", "--data-dir", dir.path().to_str().unwrap(), "--acquire-enabled"])
+                .unwrap()
+                .command
+        else {
+            unreachable!()
+        };
+        let origin = "http://localhost:8080";
+        let server = crate::Server::open(&settings, origin).await.unwrap();
+        let service = server.app.acquire();
+        let work = service.store.add_work(&NewWork::new(FormatFamily::Book, "Incoming")).await.unwrap();
+        let cards: Vec<Card> = (1..=50)
+            .map(|i| {
+                vec![vec![WorkRecord {
+                    provider: Provider::OpenLibrary,
+                    external_id: format!("OL{i}W"),
+                    title: format!("Story {i}"),
+                    first_year: Some(2025),
+                    family: FormatFamily::Book,
+                    binding: None,
+                    unit_kind: None,
+                    evidence: Default::default(),
+                    publisher: None,
+                    creators: vec!["Writer".into()],
+                    aliases: vec![],
+                    cover_url: None,
+                    series_volume: None,
+                    latest_unit: None,
+                    unit_count: None,
+                    status: WorkStatus::Completed,
+                    attribution_url: format!("https://openlibrary.org/works/OL{i}W"),
+                    credits: vec![],
+                    description: None,
+                }]]
+            })
+            .collect();
+        let mut request = Request::post("/api/acquire/requests")
+            .header("host", "localhost:8080")
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"workId":work.id,"language":"en"}).to_string()))
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 50000))));
+        let web = server.router();
+        let start = Instant::now();
+        let batch = async {
+            let (saved, partial) = service.remember_batch(&cards).await.unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(saved.len(), 50);
+            assert!(!partial);
+            elapsed
+        };
+        let (elapsed, response) = tokio::join!(batch, web.oneshot(request));
+        assert_eq!(response.unwrap().status(), StatusCode::CREATED);
+        eprintln!("50 cold cards {elapsed:?}, both operations {:?}", start.elapsed());
+        assert_eq!(service.remember_batch(&cards).await.unwrap().0.len(), 50);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM canonical_members")
+                .fetch_one(&service.db)
+                .await
+                .unwrap(),
+            50
+        );
+    }
 }

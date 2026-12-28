@@ -1,0 +1,195 @@
+{
+ "data": {
+  "Page": {
+   "media": [
+    {
+     "id": 30013,
+     "format": "MANGA",
+     "countryOfOrigin": "JP",
+     "startDate": {
+      "year": 1997
+     },
+     "status": "RELEASING",
+     "chapters": null,
+     "volumes": null,
+     "popularity": 240179,
+     "title": {
+      "english": "One Piece",
+      "romaji": "ONE PIECE",
+      "native": "ONE PIECE"
+     },
+     "synonyms": [
+      "\uc6d0\ud53c\uc2a4",
+      "\u05d5\u05d5\u05d0\u05df \u05e4\u05d9\u05e1 ",
+      "One Piece - \u0411\u043e\u043b\u044c\u0448\u043e\u0439 \u043a\u0443\u0448",
+      "\u30ef\u30f3\u30d4\u30fc\u30b9",
+      "ONE PIECE\uff5e\u822a\u6d77\u738b\uff5e",
+      "\u0e27\u0e31\u0e19\u0e1e\u0e35\u0e0b"
+     ],
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/bx30013-BeslEMqiPhlk.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/bx30013-BeslEMqiPhlk.jpg"
+     },
+     "siteUrl": "https://anilist.co/manga/30013",
+     "staff": {
+      "edges": [
+       {
+        "role": "Story & Art",
+        "node": {
+         "name": {
+          "full": "Eiichirou Oda"
+         }
+        }
+       },
+       {
+        "role": "Assistant (former)",
+        "node": {
+         "name": {
+          "full": "Tatsuma Eijiri"
+         }
+        }
+       },
+       {
+        "role": "Assistant (Former)",
+        "node": {
+         "name": {
+          "full": "Shinya Suzuki"
+         }
+        }
+       },
+       {
+        "role": "Assistant",
+        "node": {
+         "name": {
+          "full": "Mikio Itou"
+         }
+        }
+       },
+       {
+        "role": "Assistant (former)",
+        "node": {
+         "name": {
+          "full": "Katsunori Matsui"
+         }
+        }
+       },
+       {
+        "role": "Assistant (former)",
+        "node": {
+         "name": {
+          "full": "Yuusaku Shibata"
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 95552,
+     "format": "MANGA",
+     "countryOfOrigin": "JP",
+     "startDate": {
+      "year": 2015
+     },
+     "status": "FINISHED",
+     "chapters": 1,
+     "volumes": null,
+     "popularity": 225,
+     "title": {
+      "english": null,
+      "romaji": "Wan Piece",
+      "native": "\u308f\u3093\u3074\u3044\u3059"
+     },
+     "synonyms": [
+      "One Piece",
+      "The dogs bark, but the caravan goes on."
+     ],
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/bx95552-UbNjuCvgmBBM.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/bx95552-UbNjuCvgmBBM.jpg"
+     },
+     "siteUrl": "https://anilist.co/manga/95552",
+     "staff": {
+      "edges": [
+       {
+        "role": "Story & Art",
+        "node": {
+         "name": {
+          "full": "Quzilax"
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": 102533,
+     "format": "MANGA",
+     "countryOfOrigin": "JP",
+     "startDate": {
+      "year": 2014
+     },
+     "status": "FINISHED",
+     "chapters": 34,
+     "volumes": 7,
+     "popularity": 1500,
+     "title": {
+      "english": null,
+      "romaji": "One Piece Party",
+      "native": "\u30ef\u30f3\u30d4\u30fc\u30b9 \u30d1\u30fc\u30c6\u30a3\u30fc"
+     },
+     "synonyms": [],
+     "coverImage": {
+      "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/large/nx102533-YLT9eI1BH2a1.jpg",
+      "large": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/medium/nx102533-YLT9eI1BH2a1.jpg"
+     },
+     "siteUrl": "https://anilist.co/manga/102533",
+     "staff": {
+      "edges": [
+       {
+        "role": "Original Creator",
+        "node": {
+         "name": {
+          "full": "Eiichirou Oda"
+         }
+        }
+       },
+       {
+        "role": "Story & Art",
+        "node": {
+         "name": {
+          "full": "Ei Andou"
+         }
+        }
+       },
+       {
+        "role": "Translator (German)",
+        "node": {
+         "name": {
+          "full": "Antje Bockel"
+         }
+        }
+       },
+       {
+        "role": "Translator (French)",
+        "node": {
+         "name": {
+          "full": "Djamel Rabahi"
+         }
+        }
+       },
+       {
+        "role": "Lettering (French)",
+        "node": {
+         "name": {
+          "full": "Bakayaro!"
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

@@ -19,7 +19,8 @@ use crate::{
 
 const PROVIDER: Provider = Provider::OpenLibrary;
 const SITE: &str = "https://openlibrary.org";
-const FIELDS: &str = "key,title,subtitle,author_name,first_publish_year,cover_i,isbn";
+const FIELDS: &str =
+    "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,edition_count,language,subject";
 /// Merged works point to the one they became. Two in a row is already rare.
 const MAX_MERGES: u32 = 3;
 
@@ -42,6 +43,11 @@ struct Doc {
     cover_i: Option<i64>,
     #[serde(default)]
     isbn: Vec<String>,
+    edition_count: Option<usize>,
+    #[serde(default)]
+    language: Vec<String>,
+    #[serde(default)]
+    subject: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +108,13 @@ impl Doc {
         Some(WorkRecord {
             evidence: crate::rules::discover::Evidence {
                 isbns: self.isbn,
+                popularity: self.edition_count.unwrap_or_default(),
+                subjects: self.subject,
+                languages: self
+                    .language
+                    .iter()
+                    .map(|l| language(l).unwrap_or(l).to_owned())
+                    .collect(),
                 ..Default::default()
             },
             provider: PROVIDER,

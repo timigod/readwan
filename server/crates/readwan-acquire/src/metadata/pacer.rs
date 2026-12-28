@@ -125,6 +125,9 @@ impl Pacer {
             .fetch_max(self.clock.now() + time.as_millis() as i64, Ordering::SeqCst);
     }
 
+    pub(crate) fn closed(&self) -> bool {
+        self.closed_until.load(Ordering::SeqCst) > self.clock.now()
+    }
     pub fn patience(&self) -> Duration {
         self.patience
     }

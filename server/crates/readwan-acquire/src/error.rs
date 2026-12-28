@@ -22,6 +22,8 @@ pub enum Error {
     Encrypted,
     #[error("the transfer failed or is incomplete")]
     Failed,
+    #[error("Found a multi-book pack without a clear single volume.")]
+    AmbiguousPack,
     #[error("unsafe staging path")]
     UnsafePath,
     #[error("the local file could not be read or written")]

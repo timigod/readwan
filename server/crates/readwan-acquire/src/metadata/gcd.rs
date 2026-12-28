@@ -98,7 +98,7 @@ fn edition_kind(format: &str) -> EditionKind {
     {
         EditionKind::Hardcover
     } else if [
-        "trade paperback",
+        "paperback",
         "softcover",
         "tpb",
         "collected edition",
@@ -336,7 +336,11 @@ impl Gcd {
 
     pub fn at(connection: Connection) -> Result<Self> {
         let limits = [
-            Limit::spaced(1, Duration::from_secs(1)),
+            Limit {
+                requests: 3,
+                window: Duration::from_secs(1),
+                burst: 2,
+            },
             Limit {
                 requests: 60,
                 window: Duration::from_secs(3600),
@@ -369,7 +373,9 @@ impl Gcd {
         self.api.json_once("gcd", request).await
     }
 
-    async fn find(&self, query: &SearchQuery) -> Result<Vec<WorkRecord>> {
+    async fn find(&self, query: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
+        let deadline = tokio::time::Instant::now() + budget;
+        let mut partial = false;
         let name = query.text.trim();
         let response = if let Some(year) = query.year {
             self.get(&["series", "name", name, "year", &year.to_string(), ""])
@@ -390,10 +396,9 @@ impl Gcd {
                 if let Some((user, password)) = &self.credentials {
                     request = request.basic_auth(user.expose(), Some(password.expose()));
                 }
-                if let Ok(SearchResponse::Page { results: more, .. }) =
-                    self.api.json_once("gcd", request).await
-                {
-                    results.extend(more)
+                match tokio::time::timeout_at(deadline, self.api.json_once("gcd", request)).await {
+                    Ok(Ok(SearchResponse::Page { results: more, .. })) => results.extend(more),
+                    _ => partial = true,
                 }
                 results
             }
@@ -427,7 +432,7 @@ impl Gcd {
                 selected.push(run);
             }
         }
-        Ok(selected.into_iter().map(|r| r.work).collect())
+        Ok((selected.into_iter().map(|r| r.work).collect(), partial))
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -453,7 +458,14 @@ impl MetadataProvider for Gcd {
         &[FormatFamily::Comic]
     }
     fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(self.find(query))
+        Box::pin(async move { Ok(self.find(query, Duration::from_secs(7)).await?.0) })
+    }
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(self.find(q, budget))
     }
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {
         Box::pin(self.details(external_id))

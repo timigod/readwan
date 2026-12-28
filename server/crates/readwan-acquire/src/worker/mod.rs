@@ -42,7 +42,7 @@ impl Drop for Running<'_> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Attempt {
     key: String,
     #[serde(default)]
@@ -105,7 +105,7 @@ impl Worker {
                 .wanted(&intent.work_id, intent.span, intent.language.as_deref())
                 .await?
         };
-        let title = &wanted.titles[0];
+
         let mut history = self.store.jobs_of(&intent.id).await?;
         let mut rejected: HashSet<_> = history
             .iter()
@@ -140,7 +140,7 @@ impl Worker {
                 rejected.insert(a.key.clone());
             }
             intent = self
-                .resume(intent, &stage, attempt.as_ref(), title, wanted.family)
+                .resume(intent, &stage, attempt.as_ref(), &wanted)
                 .await?;
             if !matches!(intent.state, Quarantined | FailedRetryable) {
                 return Ok(intent);
@@ -272,9 +272,7 @@ impl Worker {
                     .await?;
                 continue;
             }
-            intent = self
-                .resume(intent, &stage, Some(&attempt), title, wanted.family)
-                .await?;
+            intent = self.resume(intent, &stage, Some(&attempt), &wanted).await?;
             if !matches!(intent.state, Quarantined | FailedRetryable) {
                 return Ok(intent);
             }
@@ -301,15 +299,15 @@ impl Worker {
             let stage = Stage::new(&self.root, &job.id)?;
             stage.copy_from(&saved.file()).await?;
             intent = self.step(&intent, Move::to(Downloading)).await?;
-            return self
-                .resume(intent, &stage, Some(&attempt), title, wanted.family)
-                .await;
+            return self.resume(intent, &stage, Some(&attempt), &wanted).await;
         }
-        self.step(
-            &intent,
-            Move::to(NeedsManual).because("No more matching copies."),
-        )
-        .await
+        let reason = if inspected > 0 {
+            crate::rules::stages::INCOMPLETE
+        } else {
+            crate::rules::stages::no_match(&wanted, &all)
+        };
+        self.step(&intent, Move::to(NeedsManual).because(reason))
+            .await
     }
 
     // Only a fully checked copy can enter the reserve. Do not override an explicit pick.
@@ -340,10 +338,11 @@ impl Worker {
         mut intent: Intent,
         stage: &Stage,
         attempt: Option<&Attempt>,
-        title: &str,
-        family: crate::types::FormatFamily,
+        wanted: &crate::rules::scoring::Wanted,
     ) -> Result<Intent> {
         use State::*;
+        let title = &wanted.titles[0];
+        let family = wanted.family;
         let claim = attempt.and_then(|a| a.claim);
         // Rename may have completed just before the SQLite commit was interrupted.
         let published = if intent.interruptions > 0 && !stage.file().exists() {
@@ -361,8 +360,16 @@ impl Worker {
                     )
                     .await;
             };
-            match self.sources.collect(ticket, stage).await {
+            match self.sources.collect(ticket, stage, wanted).await {
                 Ok(true) => (),
+                Err(Error::AmbiguousPack) => {
+                    return self
+                        .step(
+                            &intent,
+                            Move::to(NeedsManual).because(crate::rules::stages::PACK),
+                        )
+                        .await;
+                }
                 Err(Error::NotFound("transfer"))
                     if self.store.now() - intent.updated_at < 30000 =>
                 {
@@ -386,7 +393,20 @@ impl Worker {
                 }
             }
         }
-        intent = self.step(&intent, Move::to(Verifying)).await?;
+        let mut selected;
+        let attempt = if let Some(a) = attempt
+            && stage.directory().join("single-unit").try_exists()?
+        {
+            selected = a.clone();
+            selected.coverage = Some(wanted.unit.clone());
+            Some(&selected)
+        } else {
+            attempt
+        };
+        let updated = attempt.map(serde_json::to_string).transpose()?;
+        let mut verifying = Move::to(Verifying);
+        verifying.transfer_ref = updated.as_deref();
+        intent = self.step(&intent, verifying).await?;
         let copy = stage.clone();
         let mut checked = tokio::task::spawn_blocking(move || {
             copy.check(published.unwrap_or_else(|| copy.file()), family, claim)

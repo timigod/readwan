@@ -27,8 +27,11 @@ pub(super) fn allowed(raw: &str) -> Option<Url> {
         "covers.openlibrary.org" if u.path().starts_with("/b/id/") || u.path().starts_with("/b/isbn/") => {
             u.set_query(Some("default=false"))
         }
-        "cdn.mangaupdates.com" if u.path().starts_with("/image/") => (),
-        "assets.hardcover.app" | "static.metron.cloud" | "comicvine.gamespot.com" => (),
+        "s4.anilist.co" if u.path().starts_with("/file/anilistcdn/media/manga/cover/") => {}
+        "files1.comics.org" | "files2.comics.org" | "files3.comics.org" | "files4.comics.org" | "www.comics.org"
+            if u.path().starts_with("/img/gcd/covers/") => {}
+        "cdn.mangaupdates.com" if u.path().starts_with("/image/") => {}
+        "assets.hardcover.app" | "static.metron.cloud" | "comicvine.gamespot.com" => {}
         _ => return None,
     }
     Some(u)
@@ -57,15 +60,21 @@ fn archive_target(from: &Url, target: &Url) -> bool {
     {
         return false;
     }
-    let Some(host) = target.host_str() else { return false };
+    let Some(host) = target.host_str() else {
+        return false;
+    };
     if from.host_str() == Some("covers.openlibrary.org") {
         let parts: Vec<_> = target.path().split('/').collect();
         return host == "archive.org"
             && target.query().is_none()
             && matches!(parts.as_slice(),["","download",dir,zip,file] if dir.starts_with("l_covers_") && zip.starts_with(dir) && zip.ends_with(".zip") && file.ends_with("-L.jpg") && file.trim_end_matches("-L.jpg").bytes().all(|c|c.is_ascii_digit()));
     }
-    let Some(prefix) = host.strip_suffix(".us.archive.org").and_then(|h| h.strip_prefix("ia")) else { return false };
-    let Some((zip, file)) = from.path().trim_start_matches("/download/").rsplit_once('/') else { return false };
+    let Some(prefix) = host.strip_suffix(".us.archive.org").and_then(|h| h.strip_prefix("ia")) else {
+        return false;
+    };
+    let Some((zip, file)) = from.path().trim_start_matches("/download/").rsplit_once('/') else {
+        return false;
+    };
     let pairs: Vec<_> = target.query_pairs().collect();
     from.host_str() == Some("archive.org")
         && !prefix.is_empty()
@@ -161,42 +170,68 @@ pub(crate) async fn load(app: &App, key: &str) -> Option<Vec<u8>> {
 }
 pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>> {
     let service = app.acquire();
-    let rows = service.members(key).await.ok()?;
     let stripe = key.bytes().fold(0usize, |n, c| (n * 31 + c as usize) % LOCKS.len());
     let _lock = LOCKS[stripe].lock().await;
+    let mut rows = service.display_members(key).await.ok()?;
     let path = app.library.cover_path(&format!("discover/{key}"));
     if !refresh && let Some(bytes) = cached(&path).await {
         return Some(bytes);
     }
-    let _slot = FETCH.acquire().await.ok()?;
-    for row in rows {
-        let mut urls: Vec<_> = row.cover_url.as_deref().and_then(allowed).into_iter().collect();
-        let mut numbers = row.evidence.isbns;
-        if row.provider == Provider::Gcd
-            && let Ok(d) = service.metadata.fetch(row.provider, &row.external_id).await
-        {
-            numbers.extend(d.editions.into_iter().filter_map(|e| e.isbn));
+    rows.sort_by_key(|r| match r.provider {
+        Provider::AniList | Provider::Hardcover | Provider::ComicVine | Provider::Metron => 0,
+        Provider::MangaUpdates => 1,
+        _ => 2,
+    });
+    let mut urls = vec![];
+    let mut numbers = vec![];
+    for row in &rows {
+        urls.extend(row.cover_url.as_deref().and_then(allowed));
+        numbers.extend(row.evidence.isbns.iter().filter_map(|n| isbn(n)));
+    }
+    let signature = format!("{urls:?}{numbers:?}");
+    {
+        let mut misses = service.cover_misses.lock().await;
+        misses.retain(|_, (_, when)| when.elapsed() < Duration::from_secs(900));
+        if !refresh && misses.get(key).is_some_and(|(old, _)| old == &signature) {
+            return None;
         }
-        if urls.is_empty()
-            && let Some(id) = numbers.iter().find_map(|n| isbn(n))
-        {
-            if let Ok(Some(cover)) =
-                tokio::time::timeout(Duration::from_secs(3), service.metadata.isbn_cover(&id)).await
-            {
-                urls.extend(allowed(&cover))
+    }
+    let mut tried = std::collections::HashSet::new();
+    for round in 0..2 {
+        if round == 1 {
+            for row in &rows {
+                if row.provider == Provider::Metron
+                    && row.cover_url.is_none()
+                    && let Ok(Ok(d)) = tokio::time::timeout(
+                        Duration::from_secs(4),
+                        service.metadata.fetch(row.provider, &row.external_id),
+                    )
+                    .await
+                {
+                    urls.extend(d.work.cover_url.as_deref().and_then(allowed));
+                    numbers.extend(d.editions.iter().filter_map(|e| isbn(e.isbn.as_deref()?)));
+                }
             }
-            urls.extend(allowed(&format!("https://covers.openlibrary.org/b/isbn/{id}-L.jpg")));
+            for number in &numbers {
+                urls.extend(allowed(&format!("https://covers.openlibrary.org/b/isbn/{number}-L.jpg")));
+            }
         }
-        for url in urls {
+        for url in urls.drain(..) {
+            if !tried.insert(url.clone()) {
+                continue;
+            }
+            let _slot = FETCH.acquire().await.ok()?;
             if let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_secs(7), image(url)).await {
                 let temp = path.with_extension(uuid::Uuid::new_v4().to_string());
                 tokio::fs::create_dir_all(path.parent()?).await.ok()?;
                 tokio::fs::write(&temp, &bytes).await.ok()?;
                 tokio::fs::rename(temp, &path).await.ok()?;
+                service.cover_misses.lock().await.remove(key);
                 return Some(bytes);
             }
         }
     }
+    service.cover_misses.lock().await.insert(key.to_owned(), (signature, std::time::Instant::now()));
     None
 }
 pub(super) async fn get(State(app): State<App>, _: Person, Path(key): Path<String>) -> Result<Response> {

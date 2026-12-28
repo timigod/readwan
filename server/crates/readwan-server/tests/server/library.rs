@@ -66,7 +66,9 @@ async fn a_comic_goes_from_folder_to_page() {
     assert_eq!(whole.body, fixtures::page(400, 600, 41));
     assert_eq!(whole.header("content-type"), "image/png");
     assert_eq!(whole.header("content-length"), whole.body.len().to_string());
-    assert!(whole.header("cache-control").starts_with("private") && whole.header("cache-control").contains("immutable"));
+    assert!(
+        whole.header("cache-control").starts_with("private") && whole.header("cache-control").contains("immutable")
+    );
     let again = app.get(&page, &[("if-none-match", whole.header("etag"))]).await;
     assert_eq!((again.status, again.body.len()), (StatusCode::NOT_MODIFIED, 0));
 
@@ -99,8 +101,12 @@ async fn split_spreads_and_webtoons_are_recognised() {
     app.add("Webtoons/short.cbz", &fixtures::comic(1, 5, None)).await;
     app.add("comics/saga.cbz", &fixtures::comic(1, 6, None)).await;
     let list = app.json("/api/library", &[]).await;
-    let found: Vec<_> = list["items"].as_array().unwrap().iter().map(|i| [&i["title"], &i["format"], &i["defaultDirection"]]).collect();
-    assert_eq!(json!(found), json!([["saga", "comic", "ltr"], ["short", "webtoon", "ltr"], ["tower", "webtoon", "ltr"]]));
+    let found: Vec<_> =
+        list["items"].as_array().unwrap().iter().map(|i| [&i["title"], &i["format"], &i["defaultDirection"]]).collect();
+    assert_eq!(
+        json!(found),
+        json!([["saga", "comic", "ltr"], ["short", "webtoon", "ltr"], ["tower", "webtoon", "ltr"]])
+    );
 
     // One wide drawing cut down the middle, after a cover.
     let wide = image::GrayImage::from_fn(1600, 1200, |x, y| {
@@ -112,11 +118,15 @@ async fn split_spreads_and_webtoons_are_recognised() {
     let cover = fixtures::page(800, 1200, 10);
     let info = b"<ComicInfo><Manga>No</Manga></ComicInfo>";
     let id = app
-        .add("spread.cbz", &fixtures::zip(&[("1.png", &cover), ("2.png", &left), ("3.png", &right), ("ComicInfo.xml", info)]))
+        .add(
+            "spread.cbz",
+            &fixtures::zip(&[("1.png", &cover), ("2.png", &left), ("3.png", &right), ("ComicInfo.xml", info)]),
+        )
         .await;
     let manifest = app.json(&format!("/api/editions/{id}/manifest"), &[]).await;
     assert_valid(&manifest);
-    let paired: Vec<_> = manifest["chapters"][0]["pages"].as_array().unwrap().iter().map(|p| p["pairedWithNext"] == true).collect();
+    let paired: Vec<_> =
+        manifest["chapters"][0]["pages"].as_array().unwrap().iter().map(|p| p["pairedWithNext"] == true).collect();
     assert_eq!(paired, [false, true, false]);
 }
 
@@ -161,7 +171,9 @@ async fn whole_files_answer_ranges() {
     assert!(whole.body == bytes);
     let etag = whole.header("etag").to_owned();
 
-    for (range, from, to) in [("bytes=0-99", 0, 99), ("bytes=150000-", 150_000, total - 1), ("bytes=-7", total - 7, total - 1)] {
+    for (range, from, to) in
+        [("bytes=0-99", 0, 99), ("bytes=150000-", 150_000, total - 1), ("bytes=-7", total - 7, total - 1)]
+    {
         let part = app.get(&path, &[("range", range)]).await;
         assert_eq!(part.status, StatusCode::PARTIAL_CONTENT, "{range}");
         assert_eq!(part.header("content-range"), format!("bytes {from}-{to}/{total}"));
@@ -234,7 +246,8 @@ async fn incoming_files_are_imported_or_quarantined() {
     let names = |list: &[readwan_server::incoming::Problem]| list.iter().map(|p| p.file.clone()).collect::<Vec<_>>();
     assert_eq!(report.imported.iter().map(|i| i.file.as_str()).collect::<Vec<_>>(), ["good.cbz"]);
     assert_eq!(report.already_known.iter().map(|i| i.file.as_str()).collect::<Vec<_>>(), ["same.cbz"]);
-    let bad = ["bomb.cbz", "broken/bad.cbz", "cut.pdf", "empty.epub", "escape.cbz", "link.pdf", "renamed.cbz", "song.mp3"];
+    let bad =
+        ["bomb.cbz", "broken/bad.cbz", "cut.pdf", "empty.epub", "escape.cbz", "link.pdf", "renamed.cbz", "song.mp3"];
     assert_eq!(names(&report.quarantined), bad);
     assert!(report.postponed.is_empty(), "{report:?}");
 
@@ -361,13 +374,20 @@ async fn pdf_import_counts_pages_cleans_filename_and_caches_rendered_cover() {
     assert_eq!(cover.body, fs::read(app.dir.path().join(format!("data/covers/{id}.jpg"))).unwrap());
     assert_eq!(app.get(&url, &[("if-none-match", cover.header("etag"))]).await.status, StatusCode::NOT_MODIFIED);
 
-    let db = sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(app.dir.path().join("data/library.db"))).await.unwrap();
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(app.dir.path().join("data/library.db")),
+    )
+    .await
+    .unwrap();
     sqlx::query("UPDATE server_editions SET display_version=0, title='Old name', has_cover=0, page_count=NULL")
-        .execute(&db).await.unwrap();
+        .execute(&db)
+        .await
+        .unwrap();
     app.server.app.scan_library().await.unwrap();
     let mut refreshed = app.json("/api/library", &[]).await["items"][0].clone();
     assert_eq!(refreshed["coverRevision"], item["coverRevision"].as_i64().unwrap() + 1);
+    assert_eq!(refreshed["manifestRevision"], refreshed["coverRevision"]);
+    refreshed["manifestRevision"] = item["manifestRevision"].clone();
     refreshed["coverRevision"] = item["coverRevision"].clone();
     assert_eq!(refreshed, *item);
 }
@@ -376,14 +396,23 @@ async fn pdf_import_counts_pages_cleans_filename_and_caches_rendered_cover() {
 async fn svg_cover_print_page_list_and_comic_front_cover_are_respected() {
     let app = Instance::local(&[]).await;
     let epub = fixtures::zip(&[
-        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
-        ("book.opf", br#"<package><metadata><title>Unknown</title><creator>Unknown Author</creator></metadata>
+        (
+            "META-INF/container.xml",
+            br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#,
+        ),
+        (
+            "book.opf",
+            br#"<package><metadata><title>Unknown</title><creator>Unknown Author</creator></metadata>
             <manifest><item id="front" properties="cover-image" href="front.svg" media-type="image/svg+xml"/>
             <item id="body" properties="nav" href="body.xhtml" media-type="application/xhtml+xml"/></manifest>
-            <spine><itemref idref="body"/></spine></package>"#),
+            <spine><itemref idref="body"/></spine></package>"#,
+        ),
         ("body.xhtml", br#"<html><nav type="page-list"><a>1</a><a>2</a><a>3</a></nav></html>"#),
-        ("front.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="160">
-            <rect width="100" height="160" fill="blue"/></svg>"#),
+        (
+            "front.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="160">
+            <rect width="100" height="160" fill="blue"/></svg>"#,
+        ),
     ]);
     let id = app.add("Ada Lake - Winter_Stars (2020, Books) [Retail].epub", &epub).await;
     let item = &app.json("/api/library", &[]).await["items"][0];
@@ -396,8 +425,11 @@ async fn svg_cover_print_page_list_and_comic_front_cover_are_respected() {
     let comic = fixtures::zip(&[
         ("1.png", &fixtures::page(100, 200, 15)),
         ("2.png", &fixtures::page(220, 330, 20)),
-        ("ComicInfo.xml", br#"<ComicInfo><Series>North</Series><Number>2</Number><Author>Ada</Author>
-            <Pages><Page Type="FrontCover" Image="1"/></Pages></ComicInfo>"#),
+        (
+            "ComicInfo.xml",
+            br#"<ComicInfo><Series>North</Series><Number>2</Number><Author>Ada</Author>
+            <Pages><Page Type="FrontCover" Image="1"/></Pages></ComicInfo>"#,
+        ),
     ]);
     let id = app.add("scan.cbz", &comic).await;
     let item = &app.json("/api/library?format=manga", &[]).await["items"][0];
@@ -411,11 +443,17 @@ async fn svg_cover_print_page_list_and_comic_front_cover_are_respected() {
 async fn epub_two_uses_the_ncx_print_pages_instead_of_the_spine_length() {
     let app = Instance::local(&[]).await;
     let epub = fixtures::zip(&[
-        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
-        ("book.opf", br#"<package><metadata><title>Sunrise</title><creator>Ada</creator></metadata>
+        (
+            "META-INF/container.xml",
+            br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#,
+        ),
+        (
+            "book.opf",
+            br#"<package><metadata><title>Sunrise</title><creator>Ada</creator></metadata>
             <manifest><item id="toc" href="book.ncx" media-type="application/x-dtbncx+xml"/>
             <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/></manifest>
-            <spine toc="toc"><itemref idref="body"/></spine></package>"#),
+            <spine toc="toc"><itemref idref="body"/></spine></package>"#,
+        ),
         ("body.xhtml", br#"<html><body>Text</body></html>"#),
         ("book.ncx", br#"<ncx><pageList><pageTarget value="1"/><pageTarget value="2"/></pageList></ncx>"#),
     ]);

@@ -25,6 +25,9 @@ impl Acquisition {
         if ends.is_empty() {
             return Ok(());
         }
+        // A newly listed edition can be between the library commit and the ownership commit.
+        // Wait for that handoff before deciding which unit is missing.
+        let _handoff = self.handoff.lock().await;
         let rows: Vec<Next> = sqlx::query_as(
             "WITH shelf AS (
                 SELECT value ->> 0 AS position, value ->> 1 AS id, value ->> 2 AS work_key,
@@ -33,7 +36,7 @@ impl Acquisition {
              ), current_unit AS (
                 SELECT s.position, m.work_key, e.work_id, e.unit_kind, e.number_end AS last,
                        CAST(e.number_end AS INTEGER)+1 AS successor,
-                       CASE WHEN m.provider='mangaupdates' THEN
+                       CASE WHEN m.provider IN ('mangaupdates','anilist') THEN
                            CASE e.unit_kind
                                WHEN 'volume' THEN json_extract(m.record,'$.evidence.volumes')
                                WHEN 'chapter' THEN json_extract(m.record,'$.evidence.chapters')

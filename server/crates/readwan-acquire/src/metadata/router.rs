@@ -1,4 +1,9 @@
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+type Flight = tokio::sync::OnceCell<Result<(Vec<WorkRecord>, bool)>>;
 
 use super::{MetadataError, MetadataProvider, Result, SearchQuery, WorkDetails, WorkRecord};
 use crate::{
@@ -17,7 +22,7 @@ const MAX_RESULTS: u32 = 25;
 pub struct MetadataRouter {
     store: Store,
     providers: Vec<Box<dyn MetadataProvider>>,
-    shared: [tokio::sync::Mutex<()>; 32],
+    shared: Mutex<HashMap<(Provider, String), Weak<Flight>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +59,14 @@ impl MetadataRouter {
         self.providers.iter().any(|p| p.provider() == name)
     }
     pub async fn search(&self, query: &SearchQuery) -> Result<Search> {
+        self.search_with_budget(query, Duration::from_millis(7500))
+            .await
+    }
+    pub async fn search_with_budget(
+        &self,
+        query: &SearchQuery,
+        budget: Duration,
+    ) -> Result<Search> {
         let query = SearchQuery {
             limit: query.limit.clamp(1, MAX_RESULTS),
             text: query.text.trim().into(),
@@ -72,18 +85,19 @@ impl MetadataRouter {
                 let query = &query;
                 async move {
                     let name = p.provider();
-                    let result = tokio::time::timeout(
-                        Duration::from_millis(4800),
-                        self.search_one(p.as_ref(), query),
-                    )
-                    .await
-                    .unwrap_or(Err(MetadataError::Unreachable(name)));
+                    let result =
+                        tokio::time::timeout(budget, self.search_one(p.as_ref(), query, budget))
+                            .await
+                            .unwrap_or(Err(MetadataError::Unreachable(name)));
                     (name, result)
                 }
             });
         for (name, result) in futures_util::future::join_all(lookups).await {
             match result {
-                Ok(rows) => {
+                Ok((rows, partial)) => {
+                    if partial {
+                        search.failed.push((name, MetadataError::Unreachable(name)));
+                    }
                     answered = true;
                     search.works.extend(
                         rows.into_iter()
@@ -105,15 +119,16 @@ impl MetadataRouter {
         &self,
         provider: &dyn MetadataProvider,
         query: &SearchQuery,
-    ) -> Result<Vec<WorkRecord>> {
+        budget: Duration,
+    ) -> Result<(Vec<WorkRecord>, bool)> {
         let name = provider.provider();
         let words = words(&query.text).join(" ");
         if words.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], false));
         }
         let asked = format!(
             "{}|{}|{}|{words}",
-            if name == Provider::MangaUpdates {
+            if matches!(name, Provider::MangaUpdates | Provider::AniList) {
                 "strips"
             } else {
                 query.family.as_str()
@@ -121,41 +136,50 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        // Earlier searches discarded overlapping collections before caching the list.
-        let asked = if name == Provider::Gcd {
-            format!("bindings|{asked}")
-        } else {
-            asked
+        let asked = format!("v3|{asked}");
+        let flight = {
+            let mut shared = self.shared.lock().unwrap();
+            shared.retain(|_, v| v.strong_count() > 0);
+            let slot = shared.entry((name, asked.clone())).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let cell = Arc::new(Flight::new());
+                *slot = Arc::downgrade(&cell);
+                cell
+            })
         };
-        // Coalesce the two strip families without serializing unrelated lookups.
-        let _guard = if name == Provider::MangaUpdates {
-            let slot = asked
-                .bytes()
-                .fold(0usize, |a, b| (a * 31 + b as usize) % self.shared.len());
-            Some(self.shared[slot].lock().await)
-        } else {
-            None
-        };
-        let kept = self.store.cached_search(name, &asked).await?;
-        // Records an older version wrote may be unreadable now. Then the provider is asked again.
-        if let Some(works) = kept.and_then(|refs| refs.iter().map(|r| Some(read(r)?.0)).collect()) {
-            return Ok(works);
-        }
-        let mut works = provider.observations(query).await?;
-        // The run that began in the year asked for goes first. The rest keep their order.
-        if let Some(year) = query.year {
-            works.sort_by_key(|work| work.first_year != Some(year.into()));
-        }
-        let refs: Vec<_> = works
-            .iter()
-            .map(|work| new_ref(work, None, SEARCH_TTL))
-            .collect::<Result<_>>()?;
-        self.store.cache_refs(&refs).await?;
-        let ids: Vec<_> = works.iter().map(|work| work.external_id.clone()).collect();
-        self.store
-            .cache_search(name, &asked, &ids, SEARCH_TTL)
-            .await?;
-        Ok(works)
+        flight
+            .get_or_init(|| async {
+                let kept = self.store.cached_search(name, &asked).await?;
+                // Records an older version wrote may be unreadable now. Then the provider is asked again.
+                if let Some(works) =
+                    kept.and_then(|refs| refs.iter().map(|r| Some(read(r)?.0)).collect())
+                {
+                    return Ok((works, false));
+                }
+                let (mut works, partial) = provider
+                    .page(query, budget.saturating_sub(Duration::from_millis(350)))
+                    .await?;
+                // A truncated page should never replace a complete result in the cache.
+                if partial {
+                    return Ok((works, true));
+                }
+                // The run that began in the year asked for goes first. The rest keep their order.
+                if let Some(year) = query.year {
+                    works.sort_by_key(|work| work.first_year != Some(year.into()));
+                }
+                let refs: Vec<_> = works
+                    .iter()
+                    .map(|work| new_ref(work, None, SEARCH_TTL))
+                    .collect::<Result<_>>()?;
+                self.store.cache_refs(&refs).await?;
+                let ids: Vec<_> = works.iter().map(|work| work.external_id.clone()).collect();
+                self.store
+                    .cache_search(name, &asked, &ids, SEARCH_TTL)
+                    .await?;
+                Ok((works, false))
+            })
+            .await
+            .clone()
     }
 
     pub async fn isbn_cover(&self, number: &str) -> Option<String> {
@@ -169,9 +193,10 @@ impl MetadataRouter {
             year: None,
             limit: 3,
         };
-        self.search_one(provider.as_ref(), &q)
+        self.search_one(provider.as_ref(), &q, Duration::from_secs(3))
             .await
             .ok()?
+            .0
             .into_iter()
             .find(|r| {
                 r.evidence
@@ -260,13 +285,18 @@ fn read(kept: &ExternalRef) -> Option<Payload> {
 }
 
 fn new_ref(work: &WorkRecord, details: Option<&WorkDetails>, ttl: Duration) -> Result<NewRef> {
-    let payload = serde_json::to_string(&(work, details.map(|details| &details.editions)));
+    // AniList search already includes every detail field. Mark its count-only
+    // record complete for the search TTL so opening a sheet needs no second call.
+    let editions = details
+        .map(|d| d.editions.as_slice())
+        .or_else(|| (work.provider == Provider::AniList).then_some([].as_slice()));
+    let payload = serde_json::to_string(&(work, editions));
     Ok(NewRef {
         provider: work.provider,
         external_id: work.external_id.clone(),
         attribution_url: work.attribution_url.clone(),
         payload_json: payload.map_err(|error| MetadataError::Cache(error.to_string()))?,
-        has_editions: details.is_some(),
+        has_editions: editions.is_some(),
         ttl,
     })
 }

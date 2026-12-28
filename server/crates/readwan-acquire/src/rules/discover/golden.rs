@@ -8,7 +8,7 @@ use crate::types::{
     WorkStatus,
 };
 
-fn row(id: u64, title: &str, year: i64, kind: EditionKind) -> WorkRecord {
+pub(super) fn row(id: u64, title: &str, year: i64, kind: EditionKind) -> WorkRecord {
     WorkRecord {
         provider: Provider::Gcd,
         external_id: id.to_string(),
@@ -435,4 +435,30 @@ fn namespace_numbers_and_binding_order_are_stable() {
             Alternative::Display
         );
     }
+}
+
+#[test]
+fn linked_issue_records_keep_the_print_bindings_and_separate_eras() {
+    let mut run = row(1, "Ultimate Spider-Man", 2024, Issue);
+    run.publisher = Some("Marvel".into());
+    let mut metron = run.clone();
+    metron.provider = Provider::Metron;
+    metron.evidence.language = None;
+    metron.evidence.country = None;
+    let mut vine = metron.clone();
+    vine.provider = Provider::ComicVine;
+    link(&mut metron, &vine);
+    link(&mut metron, &run);
+    let mut trade = row(2, &run.title, 2025, Tpb);
+    trade.publisher = Some("Marvel Comics".into());
+    let mut old = run.clone();
+    old.first_year = Some(2000);
+    old.external_id = "3".into();
+    let unrelated = row(4, "Spider-Man Annual", 2025, Tpb);
+    check(
+        101,
+        vec![metron, vine, run, trade, old, unrelated],
+        &[4, 1, 1],
+    );
+    assert_eq!(publisher_key("Marvel Comics"), "marvel");
 }

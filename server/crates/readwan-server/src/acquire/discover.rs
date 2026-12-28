@@ -11,7 +11,7 @@ use readwan_acquire::{
     rules::{
         containment::{Span, satisfied},
         release::{Names, read_as},
-        title::{Identity, key, same_work},
+        title::{Identity, same_work},
     },
     types::{EditionKind, FormatFamily, Provider, UnitKind},
 };
@@ -30,6 +30,7 @@ use crate::{
 pub(super) struct Search {
     q: String,
     format: Option<String>,
+    lang: Option<String>,
 }
 
 // Keep qualifiers out of the catalogue query and out of the cache key. Different
@@ -103,19 +104,6 @@ impl<'a> SeriesQuery<'a> {
             query.title = prefix;
         }
         query
-    }
-
-    fn rank(&self, records: &mut [WorkRecord]) {
-        let title = key(self.title);
-        // Stable ties retain catalogue order, independent of which search finished first.
-        records.sort_by_cached_key(|record| {
-            (
-                self.family.is_some_and(|family| family != record.family),
-                self.unit.is_some_and(|unit| Some(unit) != record.unit_kind),
-                key(&record.title) != title,
-                self.binding.is_some_and(|kind| Some(kind) != record.binding),
-            )
-        });
     }
 }
 
@@ -258,7 +246,13 @@ impl Acquisition {
 
     // Also check a request made from an older search after a manual import.
     pub(super) async fn link_shelf(&self, app: &App, work: &Work) -> Result<()> {
-        if work.creators.0.is_empty() {
+        if work.creators.0.is_empty()
+            || readwan_acquire::rules::discover::presentation::guide(
+                &work.canonical_title,
+                &work.creators.0,
+                &work.aliases.0,
+            )
+        {
             return Ok(());
         }
         let identity =
@@ -353,113 +347,92 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         .unwrap_or((text, None));
     let series = SeriesQuery::parse(title);
     let all = families.len() > 1;
+    let lang = input.lang.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    let lang = match lang.as_str() {
+        "" => Some("en"),
+        "any" | "all" => None,
+        v => Some(readwan_acquire::rules::release::language(v).unwrap_or(v)),
+    };
+    let requested = if all { series.family } else { families.first().copied() };
+    let mut failed_families = vec![];
+    let asked = families.clone();
     let searches = families.into_iter().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
         let query = SearchQuery { family, text: title.to_owned(), year, limit: 25 };
-        let lookup = service.metadata.search(&query);
-        // A stalled catalogue should not hold up the other answers for its full retry cycle.
-        let result = if all {
-            tokio::time::timeout(Duration::from_secs(5), lookup).await.map_err(|_| {
-                ApiError::Refused(axum::http::StatusCode::GATEWAY_TIMEOUT, "The catalogue took too long to respond.")
-            })?
-        } else {
-            lookup.await
-        };
-        result.map_err(ApiError::from)
+        service
+            .metadata
+            .search_with_budget(&query, Duration::from_millis(if all { 6500 } else { 7500 }))
+            .await
+            .map_err(ApiError::from)
     });
     let mut records = Vec::new();
     let mut partial = false;
     let mut failed = None;
     let mut answered = false;
-    for result in join_all(searches).await {
+    for (family, result) in asked.into_iter().zip(join_all(searches).await) {
         match result {
             Ok(found) => {
-                partial |= !found.failed.is_empty();
+                if !found.failed.is_empty() {
+                    partial = true;
+                    failed_families.push(family)
+                }
                 answered = true;
                 records.extend(found.works);
             }
-            Err(error) => failed = Some(error),
+            Err(error) => {
+                failed_families.push(family);
+                failed = Some(error)
+            }
         }
     }
     if !answered && let Some(error) = failed {
         return Err(error);
     }
-    if all || series.unit.is_some() {
-        series.rank(&mut records);
-    }
     let shelf = local(&app).await?;
     let mut works = vec![];
     let mut providers = std::collections::BTreeMap::new();
-    let order: std::collections::HashMap<_, _> =
-        records.iter().enumerate().map(|(i, r)| ((r.provider, r.external_id.clone()), i)).collect();
-    let mut groups = readwan_acquire::rules::discover::group(records);
-    groups.sort_by_key(|g| {
-        (
-            g[0].evidence.doujinshi,
-            year.is_some_and(|y| Some(y as i64) != g[0].first_year),
-            g.iter().map(|r| order[&(r.provider, r.external_id.clone())]).min(),
-        )
-    });
-    let mut emitted = std::collections::HashSet::new();
-    for group in groups {
-        let key = match service.remember(&group).await {
-            Ok(key) => key,
-            Err(ApiError::Refused(axum::http::StatusCode::CONFLICT, _)) => {
-                partial = true;
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        if !emitted.insert(key.clone()) {
-            continue;
-        }
-        let group = match service.members(&key).await {
-            Ok(rows) => rows,
-            Err(ApiError::Refused(axum::http::StatusCode::CONFLICT, _)) => {
-                partial = true;
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
+    let groups = readwan_acquire::rules::discover::presentation::present(
+        records,
+        series.title,
+        lang,
+        year.map(i64::from),
+        requested,
+        series.unit,
+    );
+    let (cards, conflicts) = service.remember_batch(&groups).await?;
+    partial |= conflicts;
+    for (key, saved) in cards {
+        let group = saved.rows;
         let record = group
             .iter()
             .min_by_key(|r| {
                 (
+                    r.family != group[0].family,
                     series.unit.is_some_and(|u| r.unit_kind != Some(u)),
                     series.binding.is_some_and(|b| r.binding != Some(b)),
                     readwan_acquire::rules::discover::preference(r),
                 )
             })
             .unwrap();
-        let mut chosen = None;
-        let (mut owned, mut active) = (false, false);
+        let chosen = saved.ids.get(&(record.provider, record.external_id.clone()));
+        let mut owned = saved.owned;
         for r in &group {
             providers.insert(r.provider, super::canonical::source(r));
-            if let Some(id) = sqlx::query_scalar::<_, String>(
-                "SELECT work_id FROM canonical_members WHERE provider=? AND external_id=? AND work_id IS NOT NULL",
-            )
-            .bind(r.provider)
-            .bind(&r.external_id)
-            .fetch_optional(&service.db)
-            .await?
-            {
-                owned |= !service.store.held(&id).await?.is_empty();
-                active |= !service.store.on_the_way(&id).await?.is_empty();
-                if r == record {
-                    chosen = Some(id)
-                }
-            }
             let identity = Identity { title: &r.title, creators: &r.creators, first_year: r.first_year };
-            owned |= !r.creators.is_empty() && shelf.iter().any(|b| b.matches(r.family, r.binding, identity).is_some());
+            owned |= !readwan_acquire::rules::discover::presentation::guide(&r.title, &r.creators, &r.aliases)
+                && !r.creators.is_empty()
+                && shelf.iter().any(|b| b.matches(r.family, r.binding, identity).is_some());
         }
-        let mut card = summary(record, chosen.as_deref(), owned, active);
-        let run = group.iter().find(|r| r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
+        let mut card = summary(record, chosen.map(String::as_str), owned, saved.active);
+        let run =
+            group.iter().find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
         card["firstYear"] = json!(run.first_year);
         super::canonical::enrich(&mut card, &key, &group);
+        card["sources"] = json!(group.iter().map(super::canonical::source).collect::<Vec<_>>());
         works.push(card);
     }
     Ok(Json(
-        json!({"works":works,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial||failed.is_some()}),
+        json!({"works":works,"failedFamilies":failed_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial||failed.is_some()}),
     ))
 }
 
@@ -600,55 +573,5 @@ mod tests {
         ] {
             assert_eq!(SeriesQuery::parse(title), SeriesQuery { title, unit: None, binding: None, family: None });
         }
-    }
-
-    #[test]
-    fn ranking_prefers_requested_series_and_keeps_the_order_of_ties() {
-        let record = |id: &str, title: &str, family: FormatFamily, unit_kind: Option<UnitKind>| WorkRecord {
-            evidence: Default::default(),
-            provider: Provider::Gcd,
-            external_id: id.into(),
-            family,
-            unit_kind,
-            title: title.into(),
-            binding: match id {
-                "trade" => Some(EditionKind::Tpb),
-                "hardcover" => Some(EditionKind::Hardcover),
-                _ => None,
-            },
-            creators: vec![],
-            aliases: vec![],
-            status: readwan_acquire::types::WorkStatus::Unknown,
-            first_year: None,
-            series_volume: None,
-            latest_unit: None,
-            unit_count: None,
-            publisher: None,
-            cover_url: None,
-            description: None,
-            attribution_url: String::new(),
-            credits: vec![],
-        };
-        use FormatFamily::{Book, Comic, Manga};
-        use UnitKind::{Issue, Volume};
-        let works = [
-            record("book", "Absolute Batman", Book, None),
-            record("other", "Absolute Batman Annual", Manga, Some(Volume)),
-            record("run", "Absolute Batman", Comic, Some(Issue)),
-            record("trade", "Absolute Batman", Comic, Some(Volume)),
-            record("hardcover", "Absolute Batman", Comic, Some(Volume)),
-        ];
-        let ranked = |q| {
-            let mut result = works.clone();
-            SeriesQuery::parse(q).rank(&mut result);
-            result.map(|r| r.external_id)
-        };
-        assert_eq!(ranked("Absolute Batman HC")[0], "hardcover");
-        assert_eq!(ranked("Absolute Batman TPB")[0], "trade");
-        assert_eq!(ranked("Absolute Batman volumes"), ["trade", "hardcover", "other", "book", "run"]);
-        assert_eq!(ranked("Absolute Batman issue 1"), ["run", "book", "trade", "hardcover", "other"]);
-        assert_eq!(ranked("Absolute Batman comics"), ["run", "trade", "hardcover", "book", "other"]);
-        assert_eq!(ranked("Absolute Batman manga"), ["other", "book", "run", "trade", "hardcover"]);
-        assert_eq!(ranked("Absolute Batman"), ["book", "run", "trade", "hardcover", "other"]);
     }
 }

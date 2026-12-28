@@ -1,0 +1,295 @@
+use super::*;
+use crate::{rules::discover::golden::row, types::EditionKind::Issue};
+
+fn named(id: u64, family: FormatFamily, name: &str) -> WorkRecord {
+    let mut r = row(id, name, 2000, Issue);
+    r.family = family;
+    r.provider = match family {
+        Book => Provider::OpenLibrary,
+        Comic => Provider::Gcd,
+        _ => Provider::AniList,
+    };
+    r.creators = vec!["A Writer".into()];
+    r
+}
+
+fn cards(rows: Vec<WorkRecord>) -> Vec<Card> {
+    present(rows, "Tide", Some("en"), None, None, None)
+}
+
+#[test]
+fn reprints_preserve_tracks_and_companions_stay_apart() {
+    let a = named(1, Book, "Tide");
+    let mut b = named(2, Book, "The Tide");
+    b.first_year = Some(2011);
+    b.creators = vec!["Writer, A".into()];
+    let mut other = named(3, Book, "Tide");
+    other.creators = vec!["B Author".into()];
+    let mut stub = named(4, Book, "Tide");
+    stub.creators.clear();
+    let mut companion = a.clone();
+    companion.external_id = "5".into();
+    companion.aliases = vec!["Summary & Analysis".into()];
+    companion.evidence.popularity = 500;
+    companion
+        .evidence
+        .links
+        .push((a.provider, a.external_id.clone()));
+    assert_eq!(group(vec![a.clone(), companion.clone()]).len(), 2);
+    let out = cards(vec![
+        a.clone(),
+        b.clone(),
+        other,
+        stub.clone(),
+        companion.clone(),
+    ]);
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[0].len(), 2);
+    assert_eq!(out[2][0][0], companion);
+    stub.cover_url = Some("cover".into());
+    assert_eq!(cards(vec![a.clone(), stub]).len(), 2);
+    b.evidence.subjects.push("Graphic novels".into());
+    assert_eq!(cards(vec![a, b]).len(), 2);
+    for marker in [
+        "BookCaps",
+        "Study Guide",
+        "SuperSummary",
+        "SparkNotes",
+        "CliffsNotes",
+        "QuickRead",
+        "Instaread",
+        "BrightSummaries",
+    ] {
+        assert!(guide("", &[marker.into()], &[]));
+    }
+    assert!(!guide("A Study in Scarlet", &[], &[]));
+}
+
+#[test]
+fn print_evidence_is_separate_from_prose_and_other_runs() {
+    let mut a = named(1, Webtoon, "Tide");
+    a.evidence.popularity = 200;
+    a.aliases.push("Wave".into());
+    let mut print = named(2, Comic, "Wave");
+    print.creators.clear();
+    let mut b = named(3, Manga, "Tide");
+    b.provider = Provider::MangaUpdates;
+    let mut prose = named(4, Book, "Tide");
+    assert_eq!(cards(vec![a.clone(), prose.clone()]).len(), 1);
+    prose.evidence.isbns = vec!["9780306406157".into()];
+    assert_eq!(cards(vec![a.clone(), prose.clone()]).len(), 1);
+    prose.evidence.popularity = 100;
+    let out = cards(vec![a.clone(), print.clone(), b.clone(), prose.clone()]);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].len(), 3);
+    assert_eq!(out[1][0][0], prose);
+    prose.evidence.subjects.push("Comics".into());
+    assert_eq!(cards(vec![a.clone(), prose.clone()])[0].len(), 2);
+    print.first_year = Some(1999);
+    assert!(!matches(&a, &print));
+    print.first_year = Some(2001);
+    print.creators = vec!["Other".into()];
+    assert!(!matches(&a, &print));
+    print.creators = a.creators.clone();
+    assert!(matches(&a, &print));
+    assert!(!matches(&print, &a));
+    b.creators.clear();
+    assert!(matches(&a, &b));
+    b.first_year = None;
+    assert!(!matches(&a, &b));
+    a.first_year = None;
+    assert!(!matches(&a, &b));
+    b.creators = a.creators.clone();
+    assert!(matches(&a, &b));
+    b.provider = a.provider;
+    assert!(!matches(&a, &b));
+    b.title = "Another".into();
+    assert!(!matches(&a, &b));
+    a.title.clear();
+    b.title.clear();
+    assert!(!matches(&a, &b));
+}
+
+#[test]
+fn publisher_and_year_are_required_for_unlinked_issue_runs() {
+    let mut a = named(1, Comic, "Tide");
+    let mut b = named(2, Comic, "Tide");
+    assert!(!matches(&a, &b));
+    b.provider = Provider::Metron;
+    b.publisher = Some("DC".into());
+    assert!(matches(&a, &b));
+    b.evidence.links = vec![(Provider::ComicVine, "3".into())];
+    assert!(matches(&a, &b));
+    b.evidence.links.push((a.provider, a.external_id.clone()));
+    assert!(matches(&a, &b));
+    b.evidence.links[1].1 = "wrong".into();
+    assert!(!matches(&a, &b));
+    assert!(!matches(&b, &a));
+    b.evidence.links.clear();
+    b.publisher = Some("Marvel".into());
+    assert!(!matches(&a, &b));
+    b.publisher = a.publisher.clone();
+    b.first_year = Some(2024);
+    assert!(!matches(&a, &b));
+    a.first_year = None;
+    b.first_year = None;
+    assert!(!matches(&a, &b));
+    a.first_year = Some(2000);
+    b.first_year = a.first_year;
+    a.series_volume = Some(1);
+    b.series_volume = Some(2);
+    assert!(!matches(&a, &b));
+    b.series_volume = Some(1);
+    assert!(matches(&a, &b));
+    b.unit_kind = Some(UnitKind::Volume);
+    assert!(!matches(&a, &b));
+    assert!(!matches(&b, &a));
+    let mut book = named(3, Book, "Tide");
+    assert_eq!(cards(vec![a.clone(), book.clone()]).len(), 1);
+    book.evidence.subjects.push("Fiction".into());
+    assert_eq!(cards(vec![a.clone(), book.clone()]).len(), 2);
+    book.provider = Provider::Hardcover;
+    book.evidence.subjects.clear();
+    assert_eq!(cards(vec![a.clone(), book.clone()]).len(), 2);
+    book.evidence.subjects.push("Manga".into());
+    assert_eq!(cards(vec![a, book]).len(), 1);
+}
+
+#[test]
+fn language_and_rank_use_evidence_across_the_card() {
+    let mut a = named(1, Comic, "Tide");
+    let mut b = named(2, Comic, "Tide");
+    b.evidence.language = Some("fr".into());
+    assert_eq!(cards(vec![a.clone(), b.clone()]).len(), 1);
+    assert_eq!(cards(vec![b.clone()]).len(), 1);
+    assert_eq!(
+        present(vec![a.clone(), b.clone()], "Tide", None, None, None, None).len(),
+        2
+    );
+    b.title = "Tide Bleue".into();
+    assert!(cards(vec![b.clone()]).is_empty());
+    b.evidence.language = None;
+    assert_eq!(cards(vec![b.clone()]).len(), 1);
+    b.provider = Provider::ComicVine;
+    b.evidence.language = Some("fr".into());
+    assert_eq!(cards(vec![b.clone()]).len(), 1);
+    b.evidence.languages = vec!["en".into()];
+    assert!(language(&b, "en"));
+    assert!(!language(&b, "ja"));
+    b.title = "Blue Tide".into();
+    b.evidence.popularity = 900;
+    let mut prefix = named(3, Comic, "Tide two");
+    prefix.creators.clear();
+    let mut guide = named(4, Manga, "Tide");
+    guide.evidence.doujinshi = true;
+    let out = cards(vec![b.clone(), a.clone(), prefix.clone(), guide]);
+    assert_eq!(
+        out.iter()
+            .map(|c| c[0][0].external_id.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "3", "2", "4"]
+    );
+    b.aliases.push("Tide".into());
+    assert_eq!(cards(vec![b.clone(), prefix])[0][0][0], b);
+    b.aliases.clear();
+    b.title = "Tide".into();
+    b.provider = Provider::Gcd;
+    b.first_year = Some(2010);
+    b.unit_kind = Some(UnitKind::Volume);
+    assert_eq!(
+        present(
+            vec![a.clone(), b.clone()],
+            "Tide",
+            None,
+            Some(2000),
+            Some(Comic),
+            Some(UnitKind::Issue)
+        )[0][0][0],
+        a
+    );
+    assert_eq!(
+        present(
+            vec![a.clone(), b.clone()],
+            "Tide",
+            None,
+            None,
+            None,
+            Some(UnitKind::Issue)
+        )[0][0][0],
+        a
+    );
+    a.cover_url = Some("cover".into());
+    assert_eq!(cards(vec![b.clone(), a.clone()])[0][0][0], a);
+    b.cover_url = a.cover_url.clone();
+    assert_eq!(cards(vec![a.clone(), b.clone()])[0][0][0], b);
+    b.creators.clear();
+    assert_eq!(cards(vec![a.clone(), b])[0][0][0], a);
+}
+
+#[test]
+fn namesakes_and_explicit_reader_preferences() {
+    let mut a = named(1, Book, "A Sea");
+    a.aliases.push("Tide".into());
+    let b = named(2, Book, "Tide");
+    assert!(!strip(&a));
+    assert!(!matches(&a, &b));
+    a.family = Manga;
+    let mut c = named(3, Comic, "An Ocean");
+    assert!(!matches(&a, &c));
+    c.title = "Tide".into();
+    assert!(matches(&a, &c));
+    let mut d = c.clone();
+    d.external_id = "4".into();
+    d.evidence.doujinshi = true;
+    d.evidence.links.push((c.provider, c.external_id.clone()));
+    assert_eq!(group(vec![c.clone(), d]).len(), 2);
+    let mut alt = c.clone();
+    alt.provider = Provider::ComicVine;
+    alt.first_year = Some(2002);
+    alt.evidence.language = Some("de".into());
+    alt.evidence.popularity = 30;
+    assert_eq!(cards(vec![c.clone(), alt.clone()])[0][0][0], c);
+    assert_eq!(
+        present(vec![alt, c.clone()], "Tide", None, Some(2000), None, None)[0][0][0],
+        c
+    );
+    let mut manga = named(5, Manga, "Tide");
+    manga.first_year = Some(2010);
+    assert_eq!(
+        present(
+            vec![manga.clone(), c.clone()],
+            "Tide",
+            None,
+            None,
+            Some(Comic),
+            None
+        )[0][0][0],
+        c
+    );
+    assert_eq!(
+        present(
+            vec![manga.clone(), c.clone()],
+            "Tide",
+            None,
+            None,
+            Some(Manga),
+            None
+        )[0][0][0],
+        manga
+    );
+    let mut stub = b.clone();
+    stub.external_id = "6".into();
+    stub.creators.clear();
+    let mut another = stub.clone();
+    another.external_id = "7".into();
+    assert_eq!(cards(vec![stub.clone(), another]).len(), 2);
+    let mut other = b.clone();
+    other.title = "Other".into();
+    assert_eq!(cards(vec![other.clone(), stub.clone()]).len(), 2);
+    other.title = "Tide".into();
+    other.creators = vec!["QuickRead".into()];
+    assert_eq!(cards(vec![other, stub.clone()]).len(), 2);
+    stub.evidence.popularity = 5;
+    stub.cover_url = Some("art".into());
+    assert_eq!(cards(vec![manga, stub]).len(), 1);
+}

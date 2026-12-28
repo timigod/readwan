@@ -40,6 +40,9 @@ names!(
         #[serde(rename = "mangaupdates")]
         #[sqlx(rename = "mangaupdates")]
         MangaUpdates = "mangaupdates",
+        #[serde(rename = "anilist")]
+        #[sqlx(rename = "anilist")]
+        AniList = "anilist",
         Metron = "metron",
         ComicVine = "comic_vine",
         Gcd = "gcd",

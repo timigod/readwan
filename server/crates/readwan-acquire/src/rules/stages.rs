@@ -2,11 +2,50 @@
 
 use crate::types::State;
 
+use super::scoring::{Candidate, Rejection, Wanted, judge};
+pub const PACK: &str = "Found a multi-book pack without a clear single volume.";
+pub const INCOMPLETE: &str = "The downloaded file could not be verified as a complete book.";
+const LANGUAGE: &str = "Found copies were in a different language.";
+const UNSUPPORTED: &str = "Only unsupported formats (such as CBR) were found.";
+const MISSING: &str = "No matching copy was found yet.";
+
+pub fn no_match(wanted: &Wanted, all: &[Candidate]) -> &'static str {
+    let rejected: Vec<_> = all.iter().map(|c| judge(wanted, c).err()).collect();
+    if rejected.is_empty() {
+        MISSING
+    } else if rejected.iter().all(|r| *r == Some(Rejection::Unreadable)) {
+        UNSUPPORTED
+    } else if rejected
+        .iter()
+        .all(|r| *r == Some(Rejection::WrongLanguage))
+    {
+        LANGUAGE
+    } else {
+        MISSING
+    }
+}
+
+// Never expose free-form job notes to readers.
+pub fn reason(state: State, note: Option<&str>) -> Option<&'static str> {
+    match state {
+        State::NeedsManual => Some(match note {
+            Some(PACK) => PACK,
+            Some(INCOMPLETE) => INCOMPLETE,
+            Some(LANGUAGE) => LANGUAGE,
+            Some(UNSUPPORTED) => UNSUPPORTED,
+            _ => MISSING,
+        }),
+        State::Quarantined => Some(INCOMPLETE),
+        State::FailedRetryable => Some("Download sources are temporarily busy."),
+        _ => None,
+    }
+}
+
 pub fn label(state: State) -> &'static str {
     match state {
         State::Requested => "Requested",
-        // A failed try is followed by another one, so for the reader the search goes on.
-        State::Approved | State::Searching | State::FailedRetryable => "Looking for a copy",
+        State::FailedRetryable => "Trying again shortly",
+        State::Approved | State::Searching => "Looking for a copy",
         State::Queued | State::Downloading => "Downloading",
         State::Verifying => "Checking file",
         State::Imported => "Ready to read",
@@ -48,7 +87,7 @@ mod tests {
                 "Checking file",
                 "Ready to read",
                 "Could not use this copy",
-                "Looking for a copy",
+                "Trying again shortly",
                 "Needs attention",
                 "Cancelled",
             ]

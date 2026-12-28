@@ -418,7 +418,8 @@ fn epub(
     let mut body = 0;
     let meta = child("metadata").ok();
     let book = super::opf::credits(meta, stem);
-    let mut substantive = 0;
+    let mut words = 0;
+    let mut front_matter = false;
     let mut pictures = std::collections::HashSet::new();
     let mut first_image = None;
 
@@ -456,7 +457,7 @@ fn epub(
             },
         )
         .map_err(|_| Failure::Package)?;
-        let before = body;
+
         for node in section.descendants() {
             if node.is_text()
                 && node.ancestors().any(|n| n.has_tag_name("body"))
@@ -467,24 +468,41 @@ fn epub(
                     )
                 })
             {
-                if node.text().is_some_and(|t| {
-                    let t = t.trim();
-                    t.eq_ignore_ascii_case(&book.title)
-                        || book
-                            .author
-                            .as_ref()
-                            .is_some_and(|a| t.eq_ignore_ascii_case(a))
-                        || t.starts_with('©')
-                        || t.to_ascii_lowercase().starts_with("copyright ")
-                }) {
+                let text = node.text().unwrap_or_default().trim();
+                let lower = text.to_ascii_lowercase();
+                if text.eq_ignore_ascii_case(&book.title)
+                    || book
+                        .author
+                        .as_ref()
+                        .is_some_and(|a| text.eq_ignore_ascii_case(a))
+                    || lower == "title"
+                    || lower == "title page"
+                {
                     continue;
                 }
-                body += node
-                    .text()
-                    .unwrap_or_default()
-                    .chars()
-                    .filter(|c| c.is_alphanumeric())
+                if text.contains('©')
+                    || [
+                        "copyright",
+                        "all rights reserved",
+                        "published by",
+                        "imprint",
+                        "isbn",
+                        "no part of this",
+                        "first published",
+                        "printed in",
+                        "edition published",
+                    ]
+                    .iter()
+                    .any(|s| lower.starts_with(s))
+                {
+                    front_matter = true;
+                    continue;
+                }
+                words += text
+                    .split_whitespace()
+                    .filter(|w| w.chars().any(char::is_alphabetic))
                     .count();
+                body += text.chars().filter(|c| c.is_alphabetic()).count();
             }
             if let Some(href) = super::opf::image_href(node)
                 && let Ok(res) = resource(&name, href)
@@ -496,12 +514,15 @@ fn epub(
                 }
             }
         }
-        if body > before {
-            substantive += 1;
-        }
+
         count += 1;
     }
-    if count == 0 || strict && body < 10 && pictures.len() < 2 && substantive < 2 {
+    // A short standalone story can have only one paragraph. When the book
+    // includes publishing boilerplate require sustained prose beyond it.
+    let short = body < 10 || words < 2 && body < 250;
+    if count == 0
+        || strict && pictures.len() < 2 && (short || front_matter && words < 250 && body < 1000)
+    {
         return Err(Failure::Package);
     }
 

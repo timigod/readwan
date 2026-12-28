@@ -87,15 +87,58 @@ pub async fn hide(State(app): State<App>, Person(person): Person, Path(id): Path
     Ok(Json(json!({"ok":true,"hidden":hidden})))
 }
 
-pub async fn edit(State(app): State<App>, Person(person): Person, Path(id): Path<String>, body: Bytes) -> Reply {
+pub(crate) fn expected(headers: &axum::http::HeaderMap, body: &Value, query: Option<i64>) -> Result<Option<i64>> {
+    let bad = || ApiError::bad("Invalid edition revision.");
+    let mut expected = query;
+    let header = headers
+        .get("if-match")
+        .map(|v| v.to_str().map_err(|_| bad())?.trim_matches('"').parse::<i64>().map_err(|_| bad()))
+        .transpose()?;
+    for value in [
+        header,
+        body.get("expectedRevision").map(|n| n.as_i64().ok_or_else(bad)).transpose()?,
+        body.get("manifestRevision").map(|n| n.as_i64().ok_or_else(bad)).transpose()?,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if expected.replace(value).is_some_and(|v| v != value) {
+            return Err(bad());
+        }
+    }
+    Ok(expected)
+}
+pub(crate) fn check_revision(expected: Option<i64>, current: i64) -> Result<()> {
+    if expected.is_some_and(|v| v != current) {
+        return Err(ApiError::StaleEdition(current));
+    }
+    Ok(())
+}
+async fn check_live(db: &mut SqliteConnection, id: &str, expected: Option<i64>) -> Result<()> {
+    live(db, id).await?;
+    let current =
+        sqlx::query_scalar("SELECT manifest_revision FROM server_editions WHERE id=?").bind(id).fetch_one(db).await?;
+    check_revision(expected, current)
+}
+
+pub async fn edit(
+    State(app): State<App>,
+    Person(person): Person,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Reply {
     require(&person)?;
     let patch: Value = from_json(&body)?;
     let mut e =
         crate::catalog::edition(&app, &readwan_auth::Principal::Person(person), readwan_auth::Scope::Browse, &id)
             .await?;
+    check_revision(expected(&headers, &patch, None)?, e.manifest_revision)?;
     let invalid = || ApiError::bad("Check the book details.");
     let field = |key: &str, old: Option<String>| -> Result<Option<String>> {
-        let Some(v) = patch.get(key) else { return Ok(old) };
+        let Some(v) = patch.get(key) else {
+            return Ok(old);
+        };
         if v.is_null() {
             return Ok(None);
         }
@@ -134,7 +177,7 @@ pub async fn edit(State(app): State<App>, Person(person): Person, Path(id): Path
         None
     };
     let mut tx = app.library.db.begin().await?;
-    live(&mut tx, &id).await?;
+    check_live(&mut tx, &id, Some(e.manifest_revision)).await?;
     let search = format!(
         "{}\n{}\n{}",
         e.title,
@@ -280,14 +323,20 @@ pub(crate) async fn recover(app: &App) -> Result<()> {
 pub struct Delete {
     reset_progress: bool,
     preview: bool,
+    #[serde(alias = "expected_revision")]
+    expected_revision: Option<i64>,
 }
 pub async fn remove(
     State(app): State<App>,
     Person(person): Person,
     Path(id): Path<String>,
     Query(q): Query<Delete>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
 ) -> Reply {
     require(&person)?;
+    let input = if body.is_empty() { json!({}) } else { from_json(&body)? };
+    let revision = expected(&headers, &input, q.expected_revision)?;
     let _scan = app.importing.lock().await;
     let _worker = match &app.acquisition {
         Some(s) => Some(s.handoff.lock().await),
@@ -295,7 +344,7 @@ pub async fn remove(
     };
     let op = uuid::Uuid::now_v7().to_string();
     let mut tx = app.library.db.begin().await?;
-    live(&mut tx, &id).await?;
+    check_live(&mut tx, &id, revision).await?;
     if q.reset_progress {
         mark(&mut tx, &person.account_id, &id, Completion { completed: false, reset_progress: true }).await?;
     }

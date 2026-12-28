@@ -31,7 +31,7 @@ const SEARCH: &str = r#"query Search($text: String!, $limit: Int!) {
 
 const BOOK: &str = r#"query Book($id: Int!) {
   books(where: {id: {_eq: $id}}, limit: 1) {
-    id slug title subtitle description release_year
+    id slug title subtitle description release_year users_count
     image { url }
     contributions(where: {contributor_role: {slug: {_eq: "author"}}}) { author { name } }
     editions(order_by: {users_count: desc}, limit: 50) {
@@ -96,6 +96,7 @@ struct Document {
     #[serde(default)]
     author_names: Vec<String>,
     isbns: Option<Vec<String>>,
+    users_count: Option<usize>,
     image: Option<Image>,
 }
 
@@ -151,6 +152,7 @@ impl Document {
         Some(WorkRecord {
             evidence: crate::rules::discover::Evidence {
                 isbns: self.isbns.unwrap_or_default(),
+                popularity: self.users_count.unwrap_or_default(),
                 ..Default::default()
             },
             provider: PROVIDER,

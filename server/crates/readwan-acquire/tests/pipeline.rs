@@ -50,10 +50,17 @@ async fn discovery_streaming_backoff_and_redaction() {
         "sample".into(),
         server.base.clone(),
         Secret::new(KEY),
-        clock,
+        clock.clone(),
         Limit::spaced(2, Duration::from_secs(1)),
     )
     .unwrap();
+    assert!(matches!(client.caps().await, Err(Error::Busy)));
+    assert!(matches!(client.caps().await, Err(Error::Busy)));
+    assert_eq!(server.seen().len(), 1);
+    assert_eq!(clock.elapsed(), 0);
+    clock.advance(4000);
+    assert!(matches!(client.caps().await, Err(Error::Busy)));
+    clock.advance(2000);
     let caps = client.caps().await.unwrap();
     assert!(caps.search && !caps.book_search);
     assert_eq!(caps.categories, [7000, 7060]);
@@ -871,7 +878,8 @@ async fn restart_polls_the_saved_sab_job_without_resubmitting() {
     let dir = spool.join("job");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("island.zip"), epub()).unwrap();
-    let server = Server::start(&clock, move |r, i| match (r.param("mode"), i) {
+    let server = Server::start(&clock, move |r, i| match (r.param("mode"), i.saturating_sub(1)) {
+        (None,_) if r.param("t")==Some("caps")=>Reply::ok("<caps/>"),
         (None, 0) => Reply::ok("<rss><channel><item><title>Island.epub</title><guid>1</guid><link>https://example.test/file</link></item></channel></rss>"),
         (Some("queue"), 1) => Reply::ok(json!({"queue":{"diskspace1":"200"}})),
         (Some("addurl"), 2) => Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
@@ -900,8 +908,8 @@ async fn restart_polls_the_saved_sab_job_without_resubmitting() {
     let result = worker.run(pending).await.unwrap();
     assert_eq!(result.state, Imported);
     assert_eq!(store.jobs_of(&result.id).await.unwrap().len(), 1);
-    assert_eq!(server.seen().len(), 6);
-    assert_eq!(server.seen()[5].param("nzo_ids"), Some("one"));
+    assert_eq!(server.seen().len(), 7);
+    assert_eq!(server.seen()[6].param("nzo_ids"), Some("one"));
 }
 
 #[tokio::test]
@@ -1076,6 +1084,7 @@ async fn targeted_index_queries_find_older_volumes_behind_recent_single_issues()
     fs::create_dir_all(job.join("books")).unwrap();
     fs::write(job.join("books/book.cbz"), comic()).unwrap();
     let server = Server::start(&clock, move |r, _| match r.param("mode") {
+        None if r.param("t")==Some("caps")=>Reply::ok("<caps/>"),
         None => {
             let item = |id:&str, name:&str| format!("<item><guid>{id}</guid><title>{name}</title><link>https://example.test/{id}</link></item>");
             let items = match r.param("q").unwrap() {
@@ -1221,7 +1230,10 @@ async fn only_three_distinct_accepted_issue_hits_suppress_the_fallback() {
         );
         let seen = server.seen();
         let queries: Vec<_> = seen.iter().filter_map(|r| r.param("q")).collect();
-        let mut expected = vec!["Ultimate Spider-Man 001", "Ultimate Spider-Man 1"];
+        let mut expected = vec!["Ultimate Spider-Man 001"];
+        if count < 3 {
+            expected.push("Ultimate Spider-Man 1");
+        }
         if count < 3 {
             expected.push("Ultimate Spider-Man");
         }
@@ -1246,6 +1258,8 @@ fn title_stubs_and_broken_spines_are_rejected_but_illustrated_stories_retain_art
         "<html><body><h1>A Rather Long Book Title</h1></body></html>",
         "<html><body><p>A Rather Long Book Title</p></body></html>",
         "<html><body><p>Broken</body></html>",
+        "<html><body><p>Title</p><p>Copyright 2026. All rights reserved.</p></body></html>",
+        "<html><body><p>A Rather Long Book Title</p><p>Copyright 2026.</p><p>All rights reserved.</p><p>Another short imprint line</p></body></html>",
     ] {
         assert!(inspect("", stub, "").is_err())
     }
@@ -1378,4 +1392,122 @@ async fn keep_a_verified_lower_grade_when_two_better_predictions_fail() {
         fs::read(edition.owned_library_edition_id.unwrap()).unwrap(),
         epub()
     );
+}
+
+#[tokio::test]
+async fn a_single_verified_volume_is_copied_and_an_ambiguous_pack_is_refused() {
+    let root = tempdir().unwrap();
+    let store = common::store(root.path(), &ManualClock::new()).await;
+    let work = store
+        .add_work(&NewWork::new(Webtoon, "Solo Leveling"))
+        .await
+        .unwrap();
+    let unit = Span::one(UnitKind::Volume, 1.).unwrap();
+    let wanted = store.wanted(&work.id, unit, Some("en")).await.unwrap();
+    let client = Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
+    let spool = root.path().join("spool");
+    let job = spool.join("Solo Leveling Vol 1-14");
+    fs::create_dir_all(&job).unwrap();
+    let check = async |id: &str| {
+        let stage = Stage::new(root.path(), id).unwrap();
+        let result = client
+            .collect_for(&job, &spool, &stage, Some(&wanted))
+            .await;
+        (stage, result)
+    };
+    fs::write(job.join("Solo Leveling Vol. 02.cbz"), b"two").unwrap();
+    fs::write(job.join("Solo Leveling Vol. 03.cbz"), b"three").unwrap();
+    assert!(matches!(
+        check("missing").await.1,
+        Err(Error::AmbiguousPack)
+    ));
+    fs::write(job.join("Solo Leveling Vol. 01.cbz"), comic()).unwrap();
+    let (stage, result) = check("exact").await;
+    assert_eq!(fs::read(result.unwrap()).unwrap(), comic());
+    assert_eq!(stage.verify(Webtoon, None).unwrap(), Ok(Format::Cbz));
+    fs::write(job.join("Solo Leveling v01.cbz"), b"duplicate").unwrap();
+    let (stage, result) = check("ambiguous").await;
+    assert!(matches!(result, Err(Error::AmbiguousPack)));
+    assert!(!stage.file().exists());
+}
+
+#[tokio::test]
+async fn caps_and_rate_limits_are_local_to_each_indexer() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let good = Server::start(&clock, |r, _| match r.param("t") {
+        Some("caps") => Reply::ok(r#"<caps><category id="5000"/></caps>"#),
+        _ => Reply::ok("<rss><channel/></rss>"),
+    })
+    .await;
+    let books = Server::start(&clock, |r, _| match r.param("t") {
+        Some("caps") => Reply::ok(
+            r#"<caps><category id="7000"><subcat id="7020"/><subcat id="7030"/></category></caps>"#,
+        ),
+        _ => Reply::ok("<rss><channel/></rss>"),
+    })
+    .await;
+    let busy = Server::start(&clock, |_, _| {
+        Reply::status(429, "").with("retry-after", 600)
+    })
+    .await;
+    let indexers = [&good, &books, &busy]
+        .iter()
+        .enumerate()
+        .map(|(n, server)| {
+            Indexer::paced(
+                n.to_string(),
+                server.base.clone(),
+                Secret::new(KEY),
+                clock.clone(),
+                Limit::spaced(1, Duration::from_secs(1)),
+            )
+            .unwrap()
+        })
+        .collect();
+    let (worker, _) = Worker::start(
+        store.clone(),
+        root.path(),
+        Sources {
+            indexers,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for (family, name, span, expected) in [
+        (Book, "Island", Span::BOOK, "7020,7000"),
+        (
+            Comic,
+            "Harbour",
+            Span::one(UnitKind::Issue, 1.).unwrap(),
+            "7030,7000",
+        ),
+    ] {
+        let work = store.add_work(&NewWork::new(family, name)).await.unwrap();
+        let result = worker
+            .run(request(&store, &work.id, span).await)
+            .await
+            .unwrap();
+        assert_eq!(result.state, NeedsManual);
+        assert_eq!(
+            result.note.as_deref(),
+            Some("No matching copy was found yet.")
+        );
+        assert_eq!(books.seen().last().unwrap().param("cat"), Some(expected));
+        store
+            .transition(&result.id, result.generation, &Move::to(Cancelled))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        good.seen()
+            .iter()
+            .filter(|r| r.param("t") == Some("caps"))
+            .count(),
+        1
+    );
+    assert!(good.seen().iter().all(|r| r.param("cat").is_none()));
+    assert_eq!(busy.seen().len(), 1);
 }

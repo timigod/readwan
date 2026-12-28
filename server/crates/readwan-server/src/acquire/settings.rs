@@ -10,9 +10,8 @@ use readwan_acquire::{
     SystemClock,
     feeds::Indexer,
     metadata::{
-        Connection, MetadataProvider, Secret, comic_vine::ComicVine, gcd::Gcd, hardcover::Hardcover,
-        mangaupdates::MangaUpdates,
-        metron::Metron, open_library::OpenLibrary,
+        Connection, MetadataProvider, Secret, anilist::AniList, comic_vine::ComicVine, gcd::Gcd, hardcover::Hardcover,
+        mangaupdates::MangaUpdates, metron::Metron, open_library::OpenLibrary,
     },
     source_provider,
     transfers::{sabnzbd, torbox},
@@ -30,6 +29,7 @@ struct FileSettings {
     gcd_url: Option<String>,
     gcd: Option<GcdCredentials>,
     mangaupdates_url: Option<String>,
+    anilist_url: Option<String>,
     hardcover: Option<Endpoint>,
     metron: Option<Endpoint>,
     comicvine: Option<Endpoint>,
@@ -148,11 +148,8 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
         None => Gcd::new(clock.clone())?,
     };
     if let Some(credentials) = file.gcd {
-        let source = Endpoint {
-            key_file: credentials.password_file,
-            key_env: credentials.password_env,
-            ..Endpoint::default()
-        };
+        let source =
+            Endpoint { key_file: credentials.password_file, key_env: credentials.password_env, ..Endpoint::default() };
         gcd = gcd.with_basic_auth(Secret::new(credentials.username), source.key(base)?)?;
     }
     providers.push(Box::new(gcd));
@@ -160,6 +157,9 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
         Some(url) => OpenLibrary::at(at(address(&url)?))?,
         None => OpenLibrary::new(clock.clone())?,
     }));
+    providers.push(Box::new(AniList::at(at(address(
+        file.anilist_url.as_deref().unwrap_or("https://graphql.anilist.co"),
+    )?))?));
     providers.push(Box::new(match file.mangaupdates_url {
         Some(url) => MangaUpdates::at(at(address(&url)?))?,
         None => MangaUpdates::new(clock)?,

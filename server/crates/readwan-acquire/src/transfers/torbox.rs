@@ -57,7 +57,7 @@ impl Client {
         transport::endpoint(&self.base, &["torrents", method])
     }
 
-    pub async fn submit(&self, input: &str) -> Result<Transfer> {
+    fn hash(input: &str) -> Result<String> {
         let hash = if input.starts_with("magnet:") {
             let url = Url::parse(input).map_err(|_| Error::Address)?;
             url.query_pairs()
@@ -75,6 +75,43 @@ impl Client {
         if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::Address);
         }
+        Ok(hash)
+    }
+    pub(crate) async fn cached(
+        &self,
+        inputs: &[&str],
+    ) -> Result<std::collections::HashSet<String>> {
+        let mut hits = std::collections::HashSet::new();
+        for batch in inputs.chunks(50) {
+            let hashes: Vec<_> = batch
+                .iter()
+                .filter_map(|input| Some((Self::hash(input).ok()?, *input)))
+                .collect();
+            if hashes.is_empty() {
+                continue;
+            }
+            let query = hashes
+                .iter()
+                .map(|(hash, _)| hash.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let cached: Value = data(
+                self.http
+                    .get(self.endpoint("checkcached")?)
+                    .bearer_auth(self.token.expose())
+                    .query(&[("hash", query.as_str()), ("format", "object")]),
+            )
+            .await?;
+            for (hash, input) in hashes {
+                if cached[hash].is_object() {
+                    hits.insert(input.to_owned());
+                }
+            }
+        }
+        Ok(hits)
+    }
+    pub async fn submit(&self, input: &str) -> Result<Transfer> {
+        let hash = Self::hash(input)?;
         let token = self.token.expose();
         let cached: Value = data(
             self.http

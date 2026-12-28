@@ -1,4 +1,5 @@
 //! Display identity is separate from a provider's acquisition track.
+pub mod presentation;
 use crate::{
     metadata::WorkRecord,
     types::{EditionKind, FormatFamily, Provider, UnitKind},
@@ -9,6 +10,9 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Evidence {
+    pub popularity: usize,
+    pub subjects: Vec<String>,
+    pub languages: Vec<String>,
     pub language: Option<String>,
     pub country: Option<String>,
     pub publisher_id: Option<u64>,
@@ -76,6 +80,7 @@ fn norm(s: &str) -> String {
 fn publisher_key(s: &str) -> String {
     match norm(s).as_str() {
         "dc comics" => "dc".to_owned(),
+        "marvel comics" => "marvel".to_owned(),
         n => n.to_owned(),
     }
 }
@@ -110,6 +115,9 @@ fn direct(a: &WorkRecord, b: &WorkRecord) -> bool {
 }
 fn compatible(a: &WorkRecord, b: &WorkRecord) -> bool {
     if a.family != b.family
+        || a.evidence.doujinshi != b.evidence.doujinshi
+        || presentation::guide(&a.title, &a.creators, &a.aliases)
+            != presentation::guide(&b.title, &b.creators, &b.aliases)
         || a.series_volume
             .zip(b.series_volume)
             .is_some_and(|(x, y)| x != y)
@@ -194,7 +202,13 @@ pub fn group(mut rows: Vec<WorkRecord>) -> Vec<Vec<WorkRecord>> {
         if !seen.insert((row.provider, row.external_id.clone())) {
             continue;
         }
-        let mut matches = groups.iter_mut().filter(|g| compatible(&g[0], &row));
+        // Linked issue catalogues can carry different evidence. A collection must
+        // fit the run directly, never through another collection.
+        let mut matches = groups.iter_mut().filter(|g| {
+            compatible(&g[0], &row)
+                || row.unit_kind == Some(UnitKind::Volume)
+                    && g.iter().skip(1).any(|r| anchor(r) && compatible(r, &row))
+        });
         if let Some(g) = matches.next()
             && matches.next().is_none()
         {

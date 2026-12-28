@@ -32,6 +32,26 @@ sign-in a page can only ask `/api/auth/capabilities`.
 
 An app password's `library_ids` are formats: `manga`, `webtoon`, `comic`, `epub`, `pdf`.
 
+## Shelf visibility and edits
+
+A passwordless local instance trusts only connections from the server's own
+loopback interface. A connection through a container port can arrive from a
+different address. Set a password or use friends mode for network access.
+
+`GET /api/library` omits hidden editions and reports the signed-in account's
+`hiddenCount` within its allowed libraries. Use `include_hidden=1` or
+`include_hidden=true` for both, or `status=hidden` for hidden editions alone.
+Send `{"hidden":false}` to `POST /api/editions/{id}/hide` to restore an edition.
+
+Each item has `manifestRevision` and `coverRevision`. Send the manifest revision
+as `expectedRevision` in JSON or as a numeric `If-Match` header when using
+`PATCH /api/library/editions/{id}`, `DELETE /api/library/editions/{id}` or
+`POST /api/library/editions/{id}/replace`. DELETE also accepts
+`?expected_revision=...`. A stale revision returns 409 with the current
+`manifestRevision`. Reload the item before retrying. Deleting an edition can
+remove its original files. Keep backups and mount an existing collection
+read-only if Readwan should never write to it. Managed imports need a writable library.
+
 ## Sync
 
 ```json
@@ -68,8 +88,14 @@ An older library refreshes its metadata on the next scan without losing reading 
 ## Discover and acquire books
 
 These features are off until a provider or configuration file is supplied.
-`readwan serve --acquire-enabled` enables Open Library and MangaUpdates without keys.
-A download needs a signed source or an indexer with a transfer service. Without a
+`readwan serve --acquire-enabled` searches Open Library for books, AniList and
+MangaUpdates for manga and webtoons, and the Grand Comics Database (GCD) for
+comics without keys. Hardcover adds books. Metron and Comic Vine add comic
+records and art. These three optional catalogues require credentials.
+AniList lookups use the non-commercial API on demand with expiring cache entries.
+Use `anilist_url` to override the GraphQL endpoint in a test configuration.
+
+Metadata alone cannot supply books. A download needs a signed source or an indexer with a transfer service. Without a
 matching copy, the request needs attention. The request webhook is independent.
 
 | Environment variable | Command line | Meaning |
@@ -139,10 +165,24 @@ data directory. Restarting resumes pending transfers and unfinished imports.
 Check `discoverEnabled` and `acquireEnabled` in `GET /api/capabilities`. Disabled routes
 return 404. Sign in as a person. App passwords receive 403.
 
-* `GET /api/discover?q=...&format=...` returns `works`. Omit the format to search all
-  configured families or use `book`, `manga`, `webtoon` or `comic`. Each result has
-  `provider`, `externalId`, `formatFamily`, `title`, `creators`, `coverUrl`, `alreadyOwned`
-  and `onTheWay`. Display the `attributionUrl` and every entry in `credits` with the result.
+* `GET /api/acquire/search?q=...&format=...&lang=en` (also `/api/discover`)
+  returns ranked `works`, `providers`, `partial` and `failedFamilies`. Omit the
+  format for all catalogues or use `book`, `manga`, `webtoon` or `comic`.
+  English is the default. Use `any` or `all` for all languages. Keep the server
+  order. One card can represent several printings and catalogues. Use
+  `secondaryFormats` for other formats and show the linked source credits.
+  A missing cover has `coverPresent: false` and a null `coverUrl`.
+* `GET /api/acquire/canonical/{workKey}` returns the combined title sheet.
+  Follow its `sections` and use the selected unit's `workId` and `editionId`
+  when available. Separate bindings and runs keep their own ownership.
+  The signed-in cover proxy is also available at `/api/acquire/covers/{workKey}`.
+* Both requests and follows accept an optional `language`, for example `"en"`.
+  This controls copy selection and verification independently of search.
+* `GET /api/acquire/requests/events` streams a snapshot and subsequent changes.
+  Requests needing attention include a reader-facing `reason`. Managers can
+  inspect `GET /api/acquire/requests/{id}/candidates` and send `candidateId`
+  and `revision` to `POST /api/acquire/requests/{id}/grab`. Only offer
+  `eligible` copies. Mark `current` as owned. Stale or unavailable picks return 409.
 * `GET /api/discover/work/{provider}/{externalId}` returns the work, `workId`, `editions`
   and the signed-in reader's `follow`. Each edition has a `span` with `kind`, `start`
   and `end`. Ownership includes parts held in collections. Count-only catalogues
@@ -178,6 +218,10 @@ received. Failures are tried again for about two days with the same `X-Readwan-D
 
 The routes are on by default. Set `READWAN_COMPANION_ENABLED=false` to turn them off.
 They require a signed-in reader. App passwords cannot use them.
+No answering service is funded or configured by default. Ask needs a personal
+connection or access to an owner's shared connection. The reader sends the
+selected text or images and permitted context with the question. The service
+may receive those materials even when the conversation is never saved.
 
 ### Connections
 
@@ -191,8 +235,8 @@ HTTPS. Use a base ending in `/v1` for Responses or Messages, or `/v1beta` for Ge
 The server also accepts full Responses and Messages URLs. `modelId` and `thinkingDepth`
 are optional. A model with vision can read an image attached to a question.
 
-For `local`, the service must run on the Readwan server's loopback interface. The default
-is Ollama at `http://127.0.0.1:11434`. For LM Studio, use its local Responses base, such
+For `local`, the service must run on the Readwan server's loopback interface. In Docker this means
+the Readwan container itself. The default is Ollama at `http://127.0.0.1:11434`. For LM Studio, use its local Responses base, such
 as `http://localhost:1234/v1`. A key is optional.
 
 For a subscription, send `provider` to `POST /api/account/companion/device/start`.

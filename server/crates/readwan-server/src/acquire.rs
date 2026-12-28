@@ -49,6 +49,7 @@ pub(super) struct Acquisition {
     cap: u32,
     auto_approve: bool,
     catalogue: Mutex<()>,
+    cover_misses: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
     pub(crate) handoff: Mutex<()>,
     running: Mutex<()>,
 }
@@ -135,6 +136,7 @@ impl Acquisition {
             auto_approve: args.auto_approve_friends,
             wake: Notify::new(),
             catalogue: Mutex::new(()),
+            cover_misses: Default::default(),
             handoff: Mutex::new(()),
             running: Mutex::new(()),
         })))
@@ -150,9 +152,18 @@ impl Acquisition {
 
     async fn resolve(&self, app: &App, target: Target) -> Result<Work> {
         if let Some(key) = target.work_key {
-            let rows = self.members(&key).await?;
+            let rows = self.display_members(&key).await?;
             if let Some(id) = target.work_id {
-                let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM canonical_members WHERE work_id=? AND work_key=coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?2),?2))").bind(&id).bind(&key).fetch_one(&self.db).await?;
+                let valid: bool = sqlx::query_scalar(
+                    "WITH card(k) AS (SELECT coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?2),?2))
+                     SELECT EXISTS(SELECT 1 FROM canonical_members m WHERE work_id=?1 AND work_key IN
+                     (SELECT k FROM card UNION SELECT track_key FROM display_tracks JOIN card ON work_key=k)
+                     AND NOT EXISTS(SELECT 1 FROM canonical_conflicts WHERE work_key=m.work_key))",
+                )
+                .bind(&id)
+                .bind(&key)
+                .fetch_one(&self.db)
+                .await?;
                 if !valid {
                     return Err(conflict());
                 }
@@ -163,7 +174,7 @@ impl Acquisition {
                 .find(|r| {
                     target.unit_kind.is_none()
                         || target.unit_kind == r.unit_kind
-                        || r.provider == Provider::MangaUpdates
+                        || matches!(r.provider, Provider::MangaUpdates | Provider::AniList)
                             && matches!(
                                 target.unit_kind,
                                 Some(
@@ -234,6 +245,10 @@ impl App {
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .route("/api/acquire/search", get(discover::search))
+        .route("/api/acquire/canonical/{work_key}", get(canonical::details))
+        .route("/api/acquire/covers/{work_key}", get(covers::get))
+        .route("/api/library/editions/{id}/replace", post(requests::replace))
         .route("/api/discover", get(discover::search))
         .route("/api/discover/work/{work_key}", get(canonical::details))
         .route("/api/discover/cover/{work_key}", get(covers::get))

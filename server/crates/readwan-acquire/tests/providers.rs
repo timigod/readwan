@@ -25,6 +25,7 @@ fn make(provider: Provider, server: &Server) -> Box<dyn MetadataProvider> {
     match provider {
         Provider::OpenLibrary => Box::new(OpenLibrary::at(to).unwrap()),
         Provider::Hardcover => Box::new(Hardcover::at(to, &secret).unwrap()),
+        Provider::AniList => Box::new(readwan_acquire::metadata::anilist::AniList::at(to).unwrap()),
         Provider::MangaUpdates => Box::new(MangaUpdates::at(to).unwrap()),
         Provider::Metron => Box::new(Metron::at(to, &secret).unwrap()),
         Provider::Gcd => Box::new(Gcd::at(to).unwrap()),
@@ -51,6 +52,7 @@ fn nothing(provider: Provider) -> Value {
     match provider {
         Provider::OpenLibrary => json!({ "docs": [] }),
         Provider::Hardcover => json!({ "data": { "search": { "results": { "hits": [] } } } }),
+        Provider::AniList => json!({"data":{"Page":{"media":[]}}}),
         Provider::MangaUpdates => json!({ "results": [] }),
         Provider::Metron => json!({ "count": 0, "next": null, "results": [] }),
         Provider::Gcd => json!({"results":[]}),
@@ -650,7 +652,7 @@ async fn a_429_is_waited_out_for_as_long_as_it_says() {
         })
         .await;
         let client = make(*provider, &server);
-        if *provider == Provider::Gcd {
+        if matches!(provider, Provider::Gcd | Provider::AniList) {
             assert_eq!(
                 client.search(&any_query(&*client)).await,
                 Err(MetadataError::Busy {
@@ -712,7 +714,7 @@ async fn a_503_obeys_each_providers_retry_budget() {
         let server = Server::start(&clock, |_, _| Reply::status(503, "<html>down</html>")).await;
         let client = make(*provider, &server);
         let answer = client.search(&any_query(&*client)).await;
-        if *provider == Provider::Gcd {
+        if matches!(provider, Provider::Gcd | Provider::AniList) {
             assert_eq!(
                 answer,
                 Err(MetadataError::Busy {
@@ -860,9 +862,9 @@ async fn unusable_keys_are_refused_without_being_repeated() {
 async fn nobody_is_asked_faster_than_they_allow() {
     for provider in Provider::ALL {
         let (most, window) = match provider {
-            Provider::OpenLibrary | Provider::ComicVine | Provider::Gcd => (1, 1000),
-            Provider::MangaUpdates => (2, 1000),
-            Provider::Hardcover => (60, 60_000),
+            Provider::OpenLibrary | Provider::ComicVine => (1, 1000),
+            Provider::MangaUpdates | Provider::Gcd => (2, 1000),
+            Provider::AniList | Provider::Hardcover => (60, 60_000),
             Provider::Metron => (20, 60_000),
         };
         let clock = ManualClock::new();
@@ -1435,7 +1437,7 @@ async fn gcd_collects_volume_subtitles_and_enriches_only_the_first() {
     let seen = server.seen();
     assert_eq!(seen.len(), 2);
     assert!(seen.iter().all(|s| s.param("format") == Some("json")));
-    assert_eq!(seen[1].at - seen[0].at, 1000);
+    assert_eq!(seen[1].at - seen[0].at, 0);
 }
 
 #[tokio::test]
@@ -1484,7 +1486,7 @@ async fn gcd_uses_primary_descriptors_and_keeps_every_number_on_a_cover_throttle
         client.fetch("44").await,
         Err(MetadataError::NotFound(Provider::Gcd))
     );
-    assert_eq!(server.seen()[2].at, 8000);
+    assert_eq!(server.seen()[2].at - server.seen()[1].at, 7000);
 }
 
 #[tokio::test]
@@ -1581,4 +1583,30 @@ async fn gcd_numbered_omnibuses_are_requestable_as_their_own_volumes() {
     assert!(matches(2).is_ok());
     assert!(matches(1).is_err());
     assert_eq!(server.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_second_page_keeps_the_run_and_does_not_cache_a_partial_answer() {
+    let Fixture {
+        _folder,
+        clock,
+        store,
+    } = fixture().await;
+    let server=Server::start(&clock, |r,n| {
+        if r.param("page")==Some("2"){
+            if n==1{return Reply::status(500,"unavailable")}
+            return Reply::ok(json!({"results":[{"id":2,"name":"Wave","language":"en","year_began":2024}]}));
+        }
+        Reply::ok(json!({"next":"https://example.org/?page=2","results":[{"id":1,"name":"Wave","language":"en","year_began":2000}]}))
+    }).await;
+    let router = MetadataRouter::new(store, vec![make(Provider::Gcd, &server)]);
+    let q = query(FormatFamily::Comic, "Wave");
+    let first = router.search(&q).await.unwrap();
+    assert_eq!(first.works.len(), 1);
+    assert_eq!(first.failed.len(), 1);
+    assert_eq!(clock.elapsed(), 0);
+    let second = router.search(&q).await.unwrap();
+    assert_eq!(second.works.len(), 2);
+    assert!(second.failed.is_empty());
+    assert_eq!(server.seen().len(), 4);
 }

@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    feeds::{CATEGORIES, Indexer, Query},
+    feeds::{Indexer, Query},
     rules::{
         containment::Collected,
         release::FileFormat,
@@ -12,8 +12,14 @@ use crate::{
     types::UnitKind,
     verifier::{Format, Stage},
 };
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
+use tokio::time::{Instant, timeout, timeout_at};
 
 #[derive(Default)]
 pub struct Sources {
@@ -37,7 +43,7 @@ pub(super) struct Offer<'a> {
     pub coverage: Option<Collected>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Ticket {
     Sab(String),
     Cloud(u64),
@@ -102,12 +108,19 @@ impl Sources {
             binding: wanted.binding,
         };
         let mut offers = HashMap::new();
-        let mut unavailable = false;
-        for (id, provider) in &self.providers {
-            let Ok(found) = provider.search(&query).await else {
-                unavailable = true;
+        let providers = join_all(
+            self.providers
+                .iter()
+                .map(|(_, p)| timeout(Duration::from_secs(10), p.search(&query))),
+        );
+        let (provider_results, (mut succeeded_sources, mut failed_sources, indexed)) =
+            tokio::join!(providers, self.indexer_search(wanted));
+        for ((id, provider), result) in self.providers.iter().zip(provider_results) {
+            let Ok(Ok(found)) = result else {
+                failed_sources += 1;
                 continue;
             };
+            succeeded_sources += 1;
             for d in found {
                 let mut name = d.name.clone();
                 for hint in &d.quality_hints {
@@ -137,28 +150,33 @@ impl Sources {
                 );
             }
         }
-        let mut indexed = HashMap::new();
-        for text in targeted_queries(wanted) {
-            unavailable |= self.indexer_search(&text, &mut indexed).await;
-        }
-        // Count distinct, usable offers. A page of the latest issues is no
-        // reason to skip the fallback when looking for an older collection.
-        if indexed
-            .values()
-            .filter(|o| judge(wanted, &o.candidate).is_ok())
-            .take(3)
-            .count()
-            < 3
-        {
-            unavailable |= self.indexer_search(title.trim(), &mut indexed).await;
-        }
         offers.extend(indexed);
-        let ranked = rank(wanted, offers.values().map(|o| o.candidate.clone()));
-        if unavailable && ranked.is_empty() {
+        let mut ranked = rank(wanted, offers.values().map(|o| o.candidate.clone()));
+        if succeeded_sources == 0 && failed_sources > 0 {
             return Err(Error::Transport);
         }
+        if let Some(cloud) = &self.cloud {
+            let inputs: Vec<_> = ranked
+                .iter()
+                .filter_map(|r| match &offers[&r.candidate.id].route {
+                    Route::Cloud(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if inputs.len() > 1
+                && let Ok(Ok(cached)) = timeout(Duration::from_secs(2), cloud.cached(&inputs)).await
+            {
+                let tier = |r: &crate::rules::scoring::Ranked| {
+                    crate::rules::quality::Quality::predicted(&r.release)
+                        .tier(wanted.family, wanted.unit.span.kind())
+                };
+                for tied in ranked.chunk_by_mut(|a, b| a.score == b.score && tier(a) == tier(b)) {
+                    tied.sort_by_key(|r|!matches!(&offers[&r.candidate.id].route,Route::Cloud(s) if cached.contains(s)));
+                }
+            }
+        }
         let mut all: Vec<_> = offers.values().map(|o| o.candidate.clone()).collect();
-        all.sort_by_key(|c| (!judge(wanted, c).is_ok(), c.id.clone()));
+        all.sort_by_key(|c| (judge(wanted, c).is_err(), c.id.clone()));
         Ok((
             ranked
                 .into_iter()
@@ -180,25 +198,54 @@ impl Sources {
         ))
     }
 
-    /// Return whether any indexer was unavailable, keeping successful answers.
-    async fn indexer_search<'a>(
-        &'a self,
-        text: &str,
-        offers: &mut HashMap<String, Offer<'a>>,
-    ) -> bool {
-        let mut unavailable = false;
-        for indexer in &self.indexers {
-            let Ok(found) = indexer
-                .search(&Query {
-                    text,
-                    categories: CATEGORIES,
-                    limit: 100,
-                })
+    // Indexers run independently. One deadline covers discovery, all spellings and fallback.
+    async fn indexer_search(&self, wanted: &Wanted) -> (usize, usize, HashMap<String, Offer<'_>>) {
+        let mut seen = HashSet::new();
+        let mut texts = targeted_queries(wanted);
+        texts.retain(|s| seen.insert(key(s)));
+        let results = join_all(self.indexers.iter().map(|indexer| async {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let categories = indexer.categories(wanted.family).await;
+            let mut answered = false;
+            let mut hits = vec![];
+            let mut accepted = HashSet::new();
+            for text in texts
+                .iter()
+                .map(String::as_str)
+                .chain([wanted.titles[0].trim()])
+            {
+                if accepted.len() >= 3 {
+                    break;
+                }
+                match timeout_at(
+                    deadline,
+                    indexer.search(&Query {
+                        text,
+                        categories: &categories,
+                        limit: 100,
+                    }),
+                )
                 .await
-            else {
-                unavailable = true;
-                continue;
-            };
+                {
+                    Ok(Ok(found)) => {
+                        answered = true;
+                        for hit in found {
+                            if judge(wanted, &hit.candidate).is_ok() {
+                                accepted.insert(hit.candidate.id.clone());
+                            }
+                            hits.push(hit);
+                        }
+                    }
+                    Err(_) | Ok(Err(Error::Busy)) => break,
+                    Ok(Err(_)) => continue,
+                }
+            }
+            (answered, hits)
+        }))
+        .await;
+        let succeeded = results.iter().filter(|(ok, _)| *ok).count();
+        let mut offers = HashMap::new();
+        for (_, found) in results {
             for hit in found {
                 let route = if let Some(magnet) = hit
                     .magnet
@@ -227,7 +274,7 @@ impl Sources {
                     });
             }
         }
-        unavailable
+        (succeeded, self.indexers.len() - succeeded, offers)
     }
 
     pub(super) async fn submit(&self, offer: &Offer<'_>, priority: Priority) -> Result<Ticket> {
@@ -256,7 +303,12 @@ impl Sources {
         }
     }
 
-    pub(super) async fn collect(&self, ticket: &Ticket, stage: &Stage) -> Result<bool> {
+    pub(super) async fn collect(
+        &self,
+        ticket: &Ticket,
+        stage: &Stage,
+        wanted: &Wanted,
+    ) -> Result<bool> {
         match ticket {
             Ticket::Direct => return Ok(stage.file().is_file()),
             Ticket::Sab(id) => {
@@ -270,7 +322,9 @@ impl Sources {
                     crate::transfers::Poll::Missing => return Err(Error::NotFound("transfer")),
                     crate::transfers::Poll::Failed(e) => return Err(e),
                 };
-                client.collect(&path, spool, stage).await?;
+                client
+                    .collect_for(&path, spool, stage, Some(wanted))
+                    .await?;
             }
             Ticket::Cloud(id) => {
                 let cloud = self.cloud.as_ref().ok_or(Error::Failed)?;
@@ -283,18 +337,21 @@ impl Sources {
                     crate::transfers::Poll::Missing => return Err(Error::NotFound("transfer")),
                     crate::transfers::Poll::Failed(e) => return Err(e),
                 };
-                let mut matches = files.iter().filter(|f| {
-                    f.name.rsplit_once('.').is_some_and(|(_, ext)| {
-                        matches!(
-                            ext.to_ascii_lowercase().as_str(),
-                            "cbz" | "epub" | "pdf" | "zip"
-                        )
-                    })
-                });
-                let file = matches.next().ok_or(Error::Failed)?;
-                if matches.next().is_some() {
-                    return Err(Error::Failed);
-                }
+                let files: Vec<_> = files
+                    .iter()
+                    .filter(|f| crate::rules::pack::supported(&f.name))
+                    .collect();
+                let file = match files.as_slice() {
+                    [] => return Err(Error::Failed),
+                    [one] => *one,
+                    many => {
+                        let names: Vec<_> = many.iter().map(|f| f.name.as_str()).collect();
+                        let index = crate::rules::pack::select_pack_member(wanted, &names)
+                            .ok_or(Error::AmbiguousPack)?;
+                        stage.single_unit().await?;
+                        many[index]
+                    }
+                };
                 cloud.download(*id, file.id, stage).await?;
             }
         }

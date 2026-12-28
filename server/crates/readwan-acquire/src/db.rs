@@ -31,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("default_unit.sql"),
     include_str!("binding.sql"),
     include_str!("engine.sql"),
+    include_str!("anilist.sql"),
 ];
 
 #[derive(Clone)]
@@ -981,6 +982,12 @@ async fn find_same_work(
     Ok(namesakes
         .into_iter()
         .find(|old| {
+            use crate::rules::discover::presentation::guide;
+            if guide(&work.title, &work.creators, &work.aliases)
+                != guide(&old.canonical_title, &old.creators.0, &old.aliases.0)
+            {
+                return false;
+            }
             same_work(
                 new,
                 Identity {

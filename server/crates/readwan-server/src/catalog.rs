@@ -83,6 +83,7 @@ pub struct Search {
     pub q: String,
     pub group: Option<String>,
     pub status: Option<String>,
+    pub include_hidden: Option<String>,
     pub format: Option<Format>,
     #[serde(default)]
     pub sort: Sort,
@@ -201,12 +202,14 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
     }
     let tracks: Vec<Track> = sqlx::query_as("SELECT * FROM server_tracks").fetch_all(&app.library.db.read).await?;
     let tracks: HashMap<_, _> = tracks.iter().map(|t| (t.edition_id.as_str(), t)).collect();
-    let hidden: Vec<String> = sqlx::query_scalar("SELECT edition_id FROM server_hidden WHERE account_id=?")
+    let hidden: Vec<String> = sqlx::query_scalar("SELECT h.edition_id FROM server_hidden h JOIN server_editions e ON e.id=h.edition_id WHERE h.account_id=?
+        AND e.format IN (SELECT value FROM json_each(?)) AND EXISTS(SELECT 1 FROM server_files f WHERE f.edition_id=e.id AND missing=0)")
         .bind(principal.account_id())
+        .bind(formats_json(&principal,Scope::Browse))
         .fetch_all(&app.library.db.read)
         .await?;
     let status = query.status.as_deref().unwrap_or("all");
-    if !matches!(status, "all" | "unread" | "reading" | "finished") {
+    if !matches!(status, "all" | "unread" | "reading" | "finished" | "hidden") {
         return Err(ApiError::bad("Unknown reading status."));
     }
     let progress: Vec<Progress> = sqlx::query_as("SELECT * FROM server_progress WHERE account_id = ?")
@@ -227,7 +230,7 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             json!({
                 "seriesId":series,"seriesTitle":e.series,"seriesOrdinal":ordinal,"unitLabel":label,"unitKind":t.and_then(|t|t.unit_kind.as_ref()),
                 "qualityTier":t.and_then(|t|t.quality_tier.as_ref()),"workKey":t.and_then(|t|t.work_key.as_ref()),
-                "nextEditionId":null,"nextTitle":null,"coverRevision":e.manifest_revision,"hidden":hidden.contains(&e.id),
+                "nextEditionId":null,"nextTitle":null,"manifestRevision":e.manifest_revision,"coverRevision":e.manifest_revision,"hidden":hidden.contains(&e.id),
                 "editionId": e.id,
                 "workId": e.work_id,
                 "libraryId": e.format,
@@ -252,17 +255,17 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             })
         })
         .collect();
-    items.retain(|r| r["hidden"] != true);
+    let include_hidden = matches!(query.include_hidden.as_deref(), Some("1" | "true"));
+    items.retain(|r| if status == "hidden" { r["hidden"] == true } else { include_hidden || r["hidden"] != true });
     let matches_status = |r: &Value| {
         let done = r["progress"]["completed"] == true;
         let started = r["progress"]["furthestLocator"]["fraction"].as_f64().unwrap_or_default() > 0.;
-        r["hidden"] != true
-            && match status {
-                "reading" => started && !done,
-                "finished" => done,
-                "unread" => !started && !done,
-                _ => true,
-            }
+        match status {
+            "reading" => started && !done,
+            "finished" => done,
+            "unread" => !started && !done,
+            _ => true,
+        }
     };
     let mut groups: Vec<Vec<usize>> = vec![];
     let mut indices = HashMap::new();
@@ -315,7 +318,7 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
     if let (Principal::Person(_), Some(service)) = (&principal, &app.acquisition) {
         service.next_unowned(&mut items).await?;
     }
-    let mut result = json!({"total":total,"offset":query.offset,"items":items});
+    let mut result = json!({"total":total,"offset":query.offset,"items":items,"hiddenCount":hidden.len()});
     if query.group.as_deref() == Some("series") {
         result["stacks"] = json!(stacks);
     }

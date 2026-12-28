@@ -89,6 +89,7 @@ pub struct Indexer {
     http: reqwest::Client,
     clock: Arc<dyn Clock>,
     pacer: Pacer,
+    advertised: tokio::sync::OnceCell<Caps>,
 }
 
 impl Indexer {
@@ -116,11 +117,36 @@ impl Indexer {
             key,
             clock,
             pacer,
+            advertised: Default::default(),
             http: transport::client()?,
         })
     }
     pub async fn caps(&self) -> Result<Caps> {
         Ok(self.request(None).await?.0)
+    }
+    pub(crate) async fn categories(&self, family: crate::types::FormatFamily) -> Vec<Category> {
+        use Category::*;
+        let caps = self
+            .advertised
+            .get_or_try_init(|| async {
+                tokio::time::timeout(Duration::from_secs(5), self.caps())
+                    .await
+                    .map_err(|_| Error::Transport)?
+            })
+            .await;
+        let Ok(caps) = caps else {
+            return CATEGORIES.to_vec();
+        };
+        let desired: &[_] = if family == crate::types::FormatFamily::Book {
+            &[Ebook, Books]
+        } else {
+            &[Comics, Manga, Books]
+        };
+        desired
+            .iter()
+            .copied()
+            .filter(|&c| caps.categories.contains(&(c as u32)))
+            .collect()
     }
     pub async fn search(&self, query: &Query<'_>) -> Result<Vec<Hit>> {
         let mut hits = self.request(Some(query)).await?.1;
@@ -142,16 +168,21 @@ impl Indexer {
                 .join(",");
             url.query_pairs_mut()
                 .append_pair("q", q.text)
-                .append_pair("cat", &categories)
                 .append_pair("limit", &q.limit.to_string())
                 .append_pair("extended", "1");
+            if !categories.is_empty() {
+                url.query_pairs_mut().append_pair("cat", &categories);
+            }
         }
-        for attempt in 0..3 {
+        if self.pacer.closed() {
+            return Err(Error::Busy);
+        }
+        {
             self.pacer.turn().await.map_err(|_| Error::Busy)?;
             let mut response = self
                 .http
                 .get(url.clone())
-                .timeout(Duration::from_secs(60))
+                .timeout(Duration::from_secs(10))
                 .send()
                 .await
                 .map_err(|_| Error::Transport)?;
@@ -159,10 +190,10 @@ impl Indexer {
             if status.as_u16() == 429 || status.is_server_error() {
                 let delay = retry_after(response.headers(), self.clock.now())
                     .unwrap_or_default()
-                    .max(Duration::from_secs(1 << attempt))
+                    .max(Duration::from_secs(1))
                     .min(Duration::from_secs(86400));
                 self.pacer.close_for(delay);
-                continue;
+                return Err(Error::Busy);
             }
             if !status.is_success() {
                 return Err(Error::Status(status.as_u16()));
@@ -177,9 +208,8 @@ impl Indexer {
                 Ok::<_, Error>(())
             };
             let (_, feed) = tokio::try_join!(pump, parse(reader, &self.id, query.is_none()))?;
-            return Ok(feed);
+            Ok(feed)
         }
-        Err(Error::Busy)
     }
 }
 

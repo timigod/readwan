@@ -4,6 +4,7 @@
 //! format, remembers what they said, and copes with the ones nobody has a key for. Every record
 //! carries a link to the page it came from, and that link is shown wherever the record is.
 
+pub mod anilist;
 pub mod comic_vine;
 pub mod gcd;
 pub mod hardcover;
@@ -174,6 +175,13 @@ pub trait MetadataProvider: Send + Sync {
     fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>>;
     fn observations<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
         self.search(q)
+    }
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        _budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(async move { Ok((self.observations(q).await?, false)) })
     }
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>>;
 }

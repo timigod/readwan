@@ -161,6 +161,7 @@ impl Document {
             first_year: self.release_year,
             series_volume: None,
             unit_kind: None,
+            binding: None,
             unit_count: None,
             latest_unit: None,
             publisher: None,

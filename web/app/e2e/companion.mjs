@@ -212,7 +212,66 @@ async function account(p) {
   await p.locator('#devices .setting').first().waitFor();
 }
 
+const restartNote = 'Managed by this server. Changes last until the server restarts.';
 const walks = {
+  async sheets({ p, server }) {
+    await signIn(p, server.url);
+    await open(p, COMIC);
+    await controls(p);
+    const engine = p.context().browser().browserType().name();
+    for (const [trigger, expected] of [
+      ['.title', '.panel[aria-label=Contents]'],
+      ['.ask-page', '.slip'],
+      ['.aa', '.panel[aria-label=Appearance]'],
+      ['.title', '.panel[aria-label=Contents]'],
+    ]) {
+      await p.locator('.hud.top ' + trigger).click();
+      await p.locator(expected).waitFor();
+      const visible = p.locator('.sheet:visible, dialog[open]:visible');
+      assert.equal(await visible.count(), 1, trigger);
+      assert(await visible.boundingBox());
+      await clean(p, engine + '-sheet-' + trigger.slice(1));
+    }
+  },
+  async choices({ p, server, up, restart, managed }) {
+    const engine = p.context().browser().browserType().name();
+    const settings = async () => {
+      await signIn(p, server.url);
+      await account(p);
+      await p.locator('[data-key=asking]').click();
+    };
+    await settings();
+    if (managed) {
+      await p.getByText('Connected on this server', { exact: true }).waitFor();
+      assert.equal(await p.getByText('With a secret key').count(), 0);
+      await clean(p, engine + '-keyless');
+    } else {
+      await p.locator('#nearby [name=baseUrl]').fill(up.url + '/v1');
+      await p.locator('#nearby .button').click();
+      await p.locator('#choose button.button').click();
+    }
+    const choices = [['model', 1], ['friends-model', 2]];
+    for (const [key, index] of choices) {
+      await p.locator('[data-key=' + key + ']').click();
+      const save = p.locator('#choose button.button');
+      await save.waitFor();
+      if (managed) {
+        assert.equal(await save.evaluate((el) => el.previousElementSibling.textContent), restartNote);
+        await clean(p, engine + '-managed-' + key);
+      } else assert.equal(await p.getByText(restartNote).count(), 0);
+      await p.locator('#choose label').filter({ hasText: MODELS[index].display_name }).click();
+      await save.click();
+      await p.locator('[data-key=' + key + ']').getByText(new RegExp(MODELS[index].display_name)).waitFor();
+    }
+    await restart();
+    await p.context().clearCookies();
+    await settings();
+    for (const [key, index] of choices)
+      await p.locator('[data-key=' + key + ']').getByText(new RegExp(MODELS[managed ? 0 : index].display_name)).waitFor();
+  },
+  async presets(args) {
+    await walks.choices({ ...args, managed: true });
+  },
   async refusal({ p, server, up }) {
     await signIn(p, server.url);
     await open(p, TITLE);
@@ -224,13 +283,25 @@ const walks = {
       'No spoilers. Why does he go to sea?',
       'Tell me the ending.',
       "Don't tell me what happens next. Why does he go to sea?",
+      "I'm rereading this chapter. Why does he go to sea?",
+      'Who is speaking?',
+      'Spoilers are fine for this chapter only. Keep the ending a surprise.',
+      'Who is speaking?',
+      'Please tell me the ending of this sentence in simpler words.',
+      'Who is speaking?',
+      'Spoilers are fine. Actually, keep the ending a surprise.',
+      'Who is speaking?',
+      'Tell me the ending.',
+      'Actually, keep the ending a surprise.',
+      'Who is speaking?',
     ];
     for (const [index, question] of questions.entries()) {
       const sent = answer(p, 'companion/ask', 'POST');
       await ask(p, question);
       const request = (await sent).request().postDataJSON();
       await answered(p);
-      const allowed = index === 3;
+      const allowed = question === 'Tell me the ending.';
+      assert.equal(up.asked[index].instructions.includes('explicitly allows spoilers'), allowed, question);
       assert.equal(up.asked[index].question, question);
       assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
       for (const body of [request, up.asked[index]]) {
@@ -1435,7 +1506,7 @@ async function run(browser, width, name) {
     if (name === 'friends') return await friends(browser, width, up);
     const data = join(temp, `${browser.name()}-${width}-${name}`);
     cpSync(join(temp, 'data'), data, { recursive: true });
-    server = await serve(
+    const launch = () => serve(
       [
         '--bind',
         '127.0.0.1:0',
@@ -1448,10 +1519,15 @@ async function run(browser, width, name) {
       {
         READWAN_PASSWORD: password,
         READWAN_ASK_PKCE_RUNTIME_URL: up.url,
-        ...(['words', 'pictures', 'depth', 'refusal'].includes(name) ? CONNECTED(up) : {}),
-        ...(name === 'depth' ? CONNECTED(up, 'ASK_FRIENDS') : {}),
+        ...(['words', 'pictures', 'depth', 'refusal', 'sheets', 'presets'].includes(name) ? CONNECTED(up) : {}),
+        ...(['depth', 'presets'].includes(name) ? CONNECTED(up, 'ASK_FRIENDS') : {}),
       },
     );
+    server = await launch();
+    const restart = async () => {
+      await stop(server.child);
+      Object.assign(server, await launch());
+    };
     const options = {
       viewport: { width, height: SIZES[width] },
       deviceScaleFactor: screens ? 2 : 1,
@@ -1488,7 +1564,7 @@ async function run(browser, width, name) {
       if (/^https?:/.test(origin) && origin !== server.url) errors.push('Left this machine: ' + r.url());
     });
     try {
-      await walks[name]({ p, up, server, context, calls });
+      await walks[name]({ p, up, server, context, calls, restart });
       assert.deepEqual(errors, []);
     } catch (e) {
       const at = join(
@@ -1516,6 +1592,9 @@ const parts = [chromium, webkit].flatMap((browser) => [
     ['words', 'pictures', 'asking', 'friends'].map((name) => [browser, +width, name]),
   ),
   [browser, 1280, 'refusal'],
+  [browser, 1280, 'sheets'],
+  [browser, 390, 'presets'],
+  [browser, 390, 'choices'],
   [browser, 390, 'depth'],
   [browser, 390, 'without'],
   [browser, 768, 'dictionary'],

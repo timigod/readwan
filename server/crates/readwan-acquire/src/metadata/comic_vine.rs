@@ -107,6 +107,7 @@ impl Volume {
             first_year: self.start_year.as_deref().and_then(year_in),
             series_volume: None,
             unit_kind: Some(UnitKind::Issue),
+            binding: Some(EditionKind::Issue),
             unit_count: self.count_of_issues.map(|n| n as usize),
             latest_unit: self.count_of_issues.map(f64::from),
             publisher: self.publisher.and_then(|publisher| text(publisher.name)),
@@ -219,8 +220,8 @@ impl ComicVine {
         work.latest_unit = editions
             .iter()
             .map(|edition| edition.span.end())
-            .chain(work.latest_unit)
-            .reduce(f64::max);
+            .reduce(f64::max)
+            .or(work.latest_unit);
         Ok(WorkDetails { work, editions })
     }
 }

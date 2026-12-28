@@ -429,14 +429,21 @@ impl Companion {
         let mut status = json!({"canAsk":personal.is_some()||shared.is_some(),
             "source":if personal.is_some(){"personal"}else if shared.is_some(){"shared"}else{"none"},
             "supportsVision":own.as_ref().or(friend.as_ref()).is_some_and(|m|m.supports_vision),
-            "personal":{"connected":false},"sharedByOwner":{"enabled":false}});
+            "personal":{"connected":false,"managed":false,"hasKey":false},"sharedByOwner":{"enabled":false}});
         if let (Some(c), Some(m)) = (personal, own) {
             let mut catalog = c.catalog()?;
             if !catalog.iter().any(|entry| entry.id == m.id) {
                 catalog.push(m.clone());
             }
             status["models"] = json!(catalog);
-            status["personal"] = json!({"connected":true,"provider":c.provider_kind,"modelId":m.id,
+            let has_key = !c.provider_kind.device()
+                && c.provider_kind != Kind::Local
+                && !self
+                    .store
+                    .unseal(&c.context("key"), &c.secret_ciphertext_or_blob)?
+                    .trim()
+                    .is_empty();
+            status["personal"] = json!({"connected":true,"managed":c.managed,"hasKey":has_key,"provider":c.provider_kind,"modelId":m.id,
                 "thinkingDepth":c.thinking_depth,"supportsVision":m.supports_vision,"supportsThinkingDepth":m.supports_thinking_depth});
         }
         if let Some(m) = friend {
@@ -458,10 +465,12 @@ impl Companion {
                 .transpose()?
                 .unwrap_or_default();
             let selected = connection
+                .as_ref()
                 .filter(|_| model.is_some())
                 .map(|c| c.model())
                 .transpose()?;
-            status["ownerSharing"] = json!({"friendsModelId":model,"friendsThinkingDepth":depth,
+            status["ownerSharing"] = json!({"managed":connection.is_some_and(|c| c.managed),
+                "friendsModelId":model,"friendsThinkingDepth":depth,
                 "friendsSupportsVision":selected.as_ref().is_some_and(|m| m.supports_vision),
                 "friendsSupportsThinkingDepth":selected.as_ref().is_some_and(|m| m.supports_thinking_depth),
                 "friendsModels":catalog, "shareWithNewFriends":auto,"sharedFriendCount":count});

@@ -142,6 +142,7 @@ ol.senses.one {
 }
 
 /* A question in the reader's hand. */
+.has-slip .hud.bottom,
 .has-slip .float,
 .has-pick .float {
   visibility: hidden;

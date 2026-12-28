@@ -429,7 +429,7 @@ async fn a_database_from_a_newer_version_is_refused() {
         opened,
         Some(Error::NewerSchema {
             found: 99,
-            known: 4
+            known: 5
         })
     ));
     let loose = sqlx::SqlitePool::connect_with(options.foreign_keys(false))
@@ -517,7 +517,7 @@ async fn v2_upgrade_keeps_cached_and_linked_references_and_accepts_gcd() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        4
+        5
     );
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_list('work_external_refs') WHERE origin='c' ORDER BY name",
@@ -637,7 +637,7 @@ async fn v3_upgrade_preserves_works_and_resolves_units_with_or_without_cache() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        4
+        5
     );
     let trade = store.work("a").await.unwrap().unwrap();
     assert_eq!(trade.default_unit, Some(Volume));
@@ -660,4 +660,74 @@ async fn v3_upgrade_preserves_works_and_resolves_units_with_or_without_cache() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn v4_upgrade_separates_conflicting_bindings_and_reopens_cleanly() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    for migration in [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/file_details.sql"),
+        include_str!("../src/gcd_provider.sql"),
+        include_str!("../src/default_unit.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql(
+        r#"CREATE TABLE acquire_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+           INSERT INTO acquire_migrations VALUES (1, 0), (2, 1), (3, 2), (4, 3);
+           INSERT INTO works(id, format_family, canonical_title, sort_title, status, default_direction, default_unit, created_at, updated_at)
+             VALUES ('work', 'comic', 'Harbour', 'harbour', 'unknown', 'ltr', 'volume', 0, 0);
+           INSERT INTO editions(id, work_id, edition_kind, unit_kind, number_start, number_end, created_at)
+             VALUES ('old', 'work', 'tpb', 'volume', 1, 1, 0);
+           INSERT INTO work_external_refs VALUES
+             ('a', 'work', 'gcd', '1', 'https://example.org/a', '[{},[{"kind":"tpb"}]]', 1, 3, 42),
+             ('b', 'work', 'gcd', '2', 'https://example.org/b', '[{},[{"kind":"omnibus"}]]', 1, 3, 42);"#,
+    ).execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        let store = readwan_acquire::Store::on_pool(pool.clone(), ManualClock::new())
+            .await
+            .unwrap();
+        let trade = store.work("work").await.unwrap().unwrap();
+        assert_eq!(trade.binding, Some(EditionKind::Tpb));
+        assert_eq!(store.editions("work").await.unwrap()[0].id, "old");
+        let refs = store.refs_of("work").await.unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].external_id, "1");
+    }
+}
+
+#[tokio::test]
+async fn count_only_collections_match_only_the_same_binding() {
+    let folder = TempDir::new().unwrap();
+    let store = store(folder.path(), &ManualClock::new()).await;
+    let mut ids = std::collections::BTreeSet::new();
+    for binding in [
+        EditionKind::Tpb,
+        EditionKind::Hardcover,
+        EditionKind::Omnibus,
+    ] {
+        let work = NewWork {
+            binding: Some(binding),
+            unit_kind: Some(UnitKind::Volume),
+            first_year: Some(2024),
+            ..NewWork::new(FormatFamily::Comic, "Harbour")
+        };
+        let mut previous = None;
+        for provider in [Provider::Gcd, Provider::Metron] {
+            let id = binding.as_str();
+            store.cache_refs(&[record(provider, id, 1)]).await.unwrap();
+            let saved = store.link_work(provider, id, &work, &[]).await.unwrap();
+            assert_eq!(saved.binding, Some(binding));
+            if let Some(old) = previous.replace(saved.id.clone()) {
+                assert_eq!(old, saved.id);
+            } else {
+                assert!(ids.insert(saved.id));
+            }
+        }
+    }
 }

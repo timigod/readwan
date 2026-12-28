@@ -88,6 +88,8 @@ export interface CompanionAccountStatus {
   models?: CompanionModelInfo[];
   personal: {
     connected: boolean;
+    managed?: boolean;
+    hasKey?: boolean;
     provider?: CompanionProviderKind;
     modelId?: string;
     thinkingDepth?: ThinkingDepth;
@@ -101,6 +103,7 @@ export interface CompanionAccountStatus {
     retainsHistoryNote?: string;
   };
   ownerSharing?: {
+    managed: boolean;
     friendsModelId: string | null;
     friendsThinkingDepth: ThinkingDepth;
     friendsSupportsVision: boolean;
@@ -162,7 +165,21 @@ const LIMIT_TOPICS = new Set(
 
 const LIMIT_PHRASES = [
   'spoiler free',
-  'keep spoilers off',
+  'spoilers off',
+  'a surprise',
+  'only this chapter',
+  'only this page',
+  'this chapter only',
+  'this page only',
+  'only up to',
+  'skip the ending',
+  'leave the ending',
+  'save the ending',
+  'hold the spoilers',
+  'keep it secret',
+  'keep the plot',
+  'keep the twist',
+  'keep the ending',
   'turn off spoilers',
   'give anything away',
   'happens next',
@@ -170,6 +187,8 @@ const LIMIT_PHRASES = [
   'past here',
   'further ahead',
 ];
+const LOCAL_OBJECTS = 'sentence line paragraph passage quote word chapter page section'.split(' ');
+const LOCAL_LIMITS = ['only for', 'up to here', 'up to this', 'so far'];
 const PERMISSIONS = [
   'spoilers are fine',
   'spoilers fine',
@@ -214,16 +233,23 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
     const permission = DONT_MIND.find((phrase) => statement.startsWith(phrase + ' '));
     // Exempt only the negation in a direct "don't mind" permission.
     const rest = statement.slice(permission?.length).split(' ');
+    const contains = (phrase: string) => (' ' + text).includes(' ' + phrase + ' ');
+    const consent = permission || PERMISSIONS.some((phrase) => statement.startsWith(phrase + ' '));
     if (
-      LIMIT_PHRASES.some((phrase) => (' ' + text).includes(' ' + phrase + ' ')) ||
+      LIMIT_PHRASES.some(contains) ||
+      (words.includes('keep') && words.includes('surprise')) ||
+      (consent &&
+        (LOCAL_LIMITS.some(contains) ||
+          LOCAL_OBJECTS.some((object) =>
+            ['of this', 'of the', 'for this', 'for the'].some((prefix) => contains(prefix + ' ' + object)),
+          ))) ||
       (rest.some((word) => NEGATIONS.has(word)) && words.some((word) => LIMIT_TOPICS.has(word)))
     )
       return 'keep_safe';
     const rereading = REREADING.find((phrase) => statement.startsWith(phrase + ' '));
     if (
       !sentence.endsWith('?') &&
-      (permission ||
-        PERMISSIONS.some((phrase) => statement.startsWith(phrase + ' ')) ||
+      (consent ||
         READ_BEFORE.includes(statement.trim()) ||
         (rereading && WHOLE_WORK.includes(statement.slice(rereading.length).trim())))
     ) {

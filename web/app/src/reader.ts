@@ -552,7 +552,7 @@ export async function reader(
   }
   async function marginTab() {
     await numberNotes();
-    if (disposed || !side) return;
+    if (disposed || !side || panel.hidden || panel.ariaLabel === 'Appearance') return;
     sheet('Margin', tabs('Margin'), label(b.title));
     bindTabs();
     side.fillList(panel);
@@ -901,6 +901,7 @@ export async function reader(
       (book?.surface ?? sheetsOfPaper?.surface)?.draw(key, color, JSON.parse(locator!)),
     erase: (key) => (book?.surface ?? sheetsOfPaper?.surface)?.erase(key),
     frame(anchor) {
+      if (anchor) panel.hidden = true;
       const at = framed(anchor);
       maybe('#pop')?.toggleAttribute('hidden', true);
       if (anchor) (book?.surface ?? sheetsOfPaper?.surface)?.unselect();
@@ -990,7 +991,11 @@ export async function reader(
       'afterbegin',
       `<button type="button" class="ask-page">${icon('ask')}Ask</button>`,
     );
-    $('.ask-page').onclick = askHere;
+    $('.ask-page').onclick = () => {
+      askHere();
+      // Keep the other top bar choices reachable while asking about the page.
+      document.body.classList.add('controls');
+    };
   }
   const dismissAll = () => (side?.open ? side.away() : !pop?.writing() && !!pop?.dismiss());
   async function startMargin() {

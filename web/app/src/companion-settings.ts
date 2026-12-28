@@ -161,18 +161,20 @@ export async function askingScreens(
     if (friends) bind(root, 'friends', friends);
   }
   function connected() {
-    const { provider, modelId, thinkingDepth, supportsThinkingDepth, supportsVision } = status().personal;
+    const { provider, hasKey, modelId, thinkingDepth, supportsThinkingDepth, supportsVision } = status().personal;
     const way = personal(provider)
       ? 'Signed in'
       : provider === 'local'
         ? 'On this computer'
-        : 'With a secret key';
+        : hasKey
+          ? 'With a secret key'
+          : 'Connected on this server';
     const time = supportsThinkingDepth ? depthName(thinkingDepth) : '';
     page(
       'Asking',
       `<section><div class="card">${list(
         row(
-          provider === 'local' ? 'computer' : personal(provider) ? 'account' : 'key',
+          personal(provider) ? 'account' : hasKey ? 'key' : 'computer',
           SERVICES[provider!] ?? 'Connected',
           way,
           button('disconnect', 'Disconnect'),
@@ -372,6 +374,10 @@ export async function askingScreens(
     const choice = (id: string, name: string, words: string, on: boolean) =>
       `<label class="choice"><input type="radio" name="model" value="${esc(id)}" ${on ? 'checked' : ''} required><span><b>${esc(name)}</b>${words && `<span class="quiet">${esc(words)}</span>`}</span></label>`;
     const typed = !models.length;
+    const managed = theirs ? shared?.managed : mine.managed;
+    const note = managed
+      ? '<p class="quiet">Managed by this server. Changes last until the server restarts.</p>'
+      : '';
     page(
       theirs ? 'Model for friends' : 'Your model',
       `${theirs && personal(mine.provider) ? `<p class="quiet">${OWN_ONLY}</p>` : ''}<form class="card" id="choose"><fieldset><legend class="sr">Model</legend>${models
@@ -385,7 +391,7 @@ export async function askingScreens(
         )
         .join(
           '',
-        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', typed ? 'required' : '')}</div><fieldset id="time"><legend>Time to think</legend><div class="seg">${DEPTHS.map(([key, name]) => `<button type="button" value="${key}" aria-pressed="${key === depth}">${name}</button>`).join('')}</div></fieldset><button class="button">Save</button></div></form>`,
+        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', typed ? 'required' : '')}</div><fieldset id="time"><legend>Time to think</legend><div class="seg">${DEPTHS.map(([key, name]) => `<button type="button" value="${key}" aria-pressed="${key === depth}">${name}</button>`).join('')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
       from,
       back,
     );

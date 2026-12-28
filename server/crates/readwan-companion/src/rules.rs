@@ -76,7 +76,21 @@ const LIMIT_TOPICS: &[&str] = &[
 ];
 const LIMIT_PHRASES: &[&str] = &[
     "spoiler free",
-    "keep spoilers off",
+    "spoilers off",
+    "a surprise",
+    "only this chapter",
+    "only this page",
+    "this chapter only",
+    "this page only",
+    "only up to",
+    "skip the ending",
+    "leave the ending",
+    "save the ending",
+    "hold the spoilers",
+    "keep it secret",
+    "keep the plot",
+    "keep the twist",
+    "keep the ending",
     "turn off spoilers",
     "give anything away",
     "happens next",
@@ -84,6 +98,10 @@ const LIMIT_PHRASES: &[&str] = &[
     "past here",
     "further ahead",
 ];
+const LOCAL_OBJECTS: &[&str] = &[
+    "sentence", "line", "paragraph", "passage", "quote", "word", "chapter", "page", "section",
+];
+const LOCAL_LIMITS: &[&str] = &["only for", "up to here", "up to this", "so far"];
 const PERMISSIONS: &[&str] = &[
     "spoilers are fine",
     "spoilers fine",
@@ -139,9 +157,17 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
             .find(|phrase| statement.starts_with(&format!("{phrase} ")));
         let rest = &statement[permission.map_or(0, |phrase| phrase.len())..];
         let padded = format!(" {text}");
-        if LIMIT_PHRASES
-            .iter()
-            .any(|phrase| padded.contains(&format!(" {phrase} ")))
+        let contains = |phrase: &str| padded.contains(&format!(" {phrase} "));
+        let consent = permission.is_some()
+            || PERMISSIONS.iter().any(|phrase| statement.starts_with(&format!("{phrase} ")));
+        if LIMIT_PHRASES.iter().any(|phrase| contains(phrase))
+            || (words.contains(&"keep") && words.contains(&"surprise"))
+            || (consent && (LOCAL_LIMITS.iter().any(|phrase| contains(phrase))
+                || LOCAL_OBJECTS.iter().any(|object| {
+                    ["of this", "of the", "for this", "for the"]
+                        .iter()
+                        .any(|prefix| contains(&format!("{prefix} {object}")))
+                })))
             || (rest
                 .split_ascii_whitespace()
                 .any(|word| NEGATIONS.contains(&word))
@@ -150,10 +176,7 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
             return SpoilerDirective::KeepSafe;
         }
         if !sentence.ends_with('?')
-            && (permission.is_some()
-                || PERMISSIONS
-                    .iter()
-                    .any(|phrase| statement.starts_with(&format!("{phrase} ")))
+            && (consent
                 || READ_BEFORE.contains(&statement.trim())
                 || REREADING.iter().any(|phrase| {
                     statement

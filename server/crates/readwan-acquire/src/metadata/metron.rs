@@ -118,6 +118,7 @@ impl Row {
             first_year: self.year_began,
             series_volume: self.volume,
             unit_kind,
+            binding: Some(kind),
             unit_count: self.issue_count.map(|n| n as usize),
             latest_unit: self.issue_count.map(f64::from),
             publisher: comic_publisher(
@@ -231,9 +232,9 @@ impl Metron {
             first_year: series.year_began,
             series_volume: series.volume,
             unit_kind,
+            binding: Some(kind),
             unit_count: series.issue_count.map(|n| n as usize),
-            // The count is the better guess for a series longer than the pages that were read.
-            latest_unit: highest.into_iter().chain(counted).reduce(f64::max),
+            latest_unit: highest.or(counted),
             publisher: comic_publisher(publisher, kind),
             cover_url,
             description: text(series.desc),

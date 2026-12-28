@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("file_details.sql"),
     include_str!("gcd_provider.sql"),
     include_str!("default_unit.sql"),
+    include_str!("binding.sql"),
 ];
 
 #[derive(Clone)]
@@ -69,6 +70,7 @@ pub struct Work {
     pub first_year: Option<i64>,
     pub series_volume: Option<i64>,
     pub latest_unit: Option<f64>,
+    pub binding: Option<EditionKind>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -101,6 +103,7 @@ pub struct NewWork {
     pub first_year: Option<i64>,
     pub series_volume: Option<i64>,
     pub latest_unit: Option<f64>,
+    pub binding: Option<EditionKind>,
 }
 
 impl NewWork {
@@ -118,6 +121,7 @@ impl NewWork {
             first_year: None,
             series_volume: None,
             latest_unit: None,
+            binding: None,
         }
     }
 }
@@ -350,7 +354,7 @@ impl Store {
 
     pub async fn add_work(&self, work: &NewWork) -> Result<Work> {
         let mut tx = self.begin().await?;
-        let id = insert_work(&mut tx, work, None, self.now()).await?;
+        let id = insert_work(&mut tx, work, None, work.binding, self.now()).await?;
         let work = work_by_id(&mut tx, &id)
             .await?
             .ok_or(Error::NotFound("work"))?;
@@ -377,23 +381,38 @@ impl Store {
     ) -> Result<Work> {
         let now = self.now();
         let mut tx = self.begin().await?;
+        let binding = work.binding.or_else(|| {
+            let kind = editions.first()?.kind;
+            (work.family == FormatFamily::Comic
+                && matches!(
+                    kind,
+                    EditionKind::Tpb
+                        | EditionKind::Omnibus
+                        | EditionKind::Hardcover
+                        | EditionKind::Issue
+                )
+                && editions.iter().all(|e| e.kind == kind))
+            .then_some(kind)
+        });
         let tied: Option<String> = sqlx::query_scalar(
-            "SELECT work_id FROM work_external_refs WHERE provider = ? AND external_id = ? AND work_id IS NOT NULL",
+            "SELECT work_id FROM work_external_refs JOIN works w ON w.id = work_id
+             WHERE provider = ?1 AND external_id = ?2 AND (?3 IS NULL OR w.binding IS NULL OR w.binding = ?3)",
         )
         .bind(provider)
         .bind(external_id)
+        .bind(binding)
         .fetch_optional(&mut *tx)
         .await?;
         let known = match tied {
             Some(id) => Some(id),
-            None => find_same_work(&mut tx, work, editions).await?,
+            None => find_same_work(&mut tx, work, editions, binding).await?,
         };
         let id = match known {
             Some(id) => {
                 sqlx::query(
                     "UPDATE works SET cover_url = ifnull(?, cover_url), description = ifnull(?, description),
                        details_provider = ?, latest_unit = ifnull(?, latest_unit), default_unit = ifnull(?, default_unit),
-                       first_year = ifnull(first_year, ?), series_volume = ifnull(series_volume, ?),
+                       binding = ifnull(binding, ?), first_year = ifnull(first_year, ?), series_volume = ifnull(series_volume, ?),
                        status = CASE WHEN ? = 'unknown' THEN status ELSE ? END, updated_at = ? WHERE id = ?",
                 )
                 .bind(&work.cover_url)
@@ -401,6 +420,7 @@ impl Store {
                 .bind(provider)
                 .bind(work.latest_unit)
                 .bind(work.unit_kind)
+                .bind(binding)
                 .bind(work.first_year)
                 .bind(work.series_volume)
                 .bind(work.status)
@@ -411,7 +431,7 @@ impl Store {
                 .await?;
                 id
             }
-            None => insert_work(&mut tx, work, Some(provider), now).await?,
+            None => insert_work(&mut tx, work, Some(provider), binding, now).await?,
         };
         let tied = sqlx::query(
             "UPDATE work_external_refs SET work_id = ? WHERE provider = ? AND external_id = ?",
@@ -768,13 +788,14 @@ async fn insert_work(
     db: &mut SqliteConnection,
     work: &NewWork,
     from: Option<Provider>,
+    binding: Option<EditionKind>,
     now: i64,
 ) -> Result<String> {
     let id = new_id();
     sqlx::query(
         "INSERT INTO works (id, format_family, canonical_title, sort_title, aliases_json, creators_json, status, cover_url,
-           description, details_provider, default_direction, default_unit, first_year, series_volume, latest_unit, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           description, details_provider, default_direction, default_unit, binding, first_year, series_volume, latest_unit, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(work.family)
@@ -788,6 +809,7 @@ async fn insert_work(
     .bind(from)
     .bind(work.direction.unwrap_or(work.family.default_direction()))
     .bind(work.unit_kind)
+    .bind(binding)
     .bind(work.first_year)
     .bind(work.series_volume)
     .bind(work.latest_unit)
@@ -802,6 +824,7 @@ async fn find_same_work(
     db: &mut SqliteConnection,
     work: &NewWork,
     editions: &[NewEdition],
+    binding: Option<EditionKind>,
 ) -> Result<Option<String>> {
     // An issue run and its collected volumes can begin in the same year.
     let unit = work
@@ -818,11 +841,13 @@ async fn find_same_work(
             AND (?3 IS NULL OR w.default_unit = ?3 OR (w.default_unit IS NULL AND
                  (NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
                   OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?3))))
-         ORDER BY id",
+            AND (?4 IS NULL OR w.binding IS NULL OR w.binding = ?4)
+         ORDER BY w.binding IS NULL, id",
     )
     .bind(work.family)
     .bind(sort_title(&work.title))
     .bind(unit)
+    .bind(binding)
     .fetch_all(db)
     .await?;
     let new = Identity {

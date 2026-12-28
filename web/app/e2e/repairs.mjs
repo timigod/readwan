@@ -738,6 +738,170 @@ const walks = {
       await steady(page);
     }
   },
+  async 'new only follows numbered issues'({ start, context, browser }) {
+    const { DatabaseSync } = await import('node:sqlite');
+    const cases = [[0, 1, 2], [0, 0.5, 1], [1, 2, 3], [7, 8, 9], []];
+    // Metron spaces requests five seconds apart after its initial burst.
+    // Keep the fixture connection open beyond that interval.
+    const mirror = createServer({ keepAliveTimeout: 60_000 }, (req, res) => {
+      const url = new URL(req.url, 'http://localhost');
+      const [, api, part, raw, tail] = url.pathname.split('/');
+      const id = Number(raw?.replace('4050-', '') || url.searchParams.get('filter')?.split(':')[1]);
+      const numbers = cases[id - 1];
+      const name = api + ' series ' + id, count = numbers.length || 7;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(api === 'metron'
+        ? tail === 'issue_list'
+          ? { results: numbers.map((n, i) => ({ id: i + 1, number: String(n) })) }
+          : { id, name, issue_count: count, series_type: { name: 'Ongoing Series' } }
+        : { status_code: 1, results: part === 'volume'
+          ? { id, name, count_of_issues: count }
+          : numbers.map((n) => ({ issue_number: String(n) })) }));
+    });
+    await once(mirror.listen(0, '127.0.0.1'), 'listening');
+    let db;
+    try {
+      const data = join(temp, browser.name() + '-numbered');
+      cpSync(join(temp, 'data'), data, { recursive: true });
+      const config = join(data, 'settings.json');
+      const source = (name) => ({ url: 'http://127.0.0.1:' + mirror.address().port + '/' + name, key_env: 'TEST_CATALOGUE' });
+      writeFileSync(config, JSON.stringify({ metron: source('metron'), comicvine: source('vine') }));
+      const url = await start({ data, args: ['--acquire-config', config], env: { TEST_CATALOGUE: randomUUID() } });
+      const p = await context(phone);
+      await shelf(p, url);
+      db = new DatabaseSync(join(data, 'acquire.db'));
+      const read = (path, body) => p.evaluate(async ([path, body]) => {
+        const r = await fetch('/api/' + path, body && {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        if (!r.ok) throw Error(path + ' ' + r.status);
+        return r.json();
+      }, [path, body]);
+      for (const provider of ['metron', 'comic_vine']) {
+        for (const [i, numbers] of cases.entries()) {
+          const path = 'discover/work/' + provider + '/' + (i + 1);
+          const { workId, unitCount, latestUnit } = await read(path);
+          assert.equal(unitCount, numbers.length || 7);
+          assert.equal(latestUnit, numbers.at(-1) ?? 7);
+          if (!numbers.length) continue;
+          await read('acquire/follows', { workId, policy: 'ongoing_only' });
+          assert.equal(db.prepare('SELECT began_after FROM follows WHERE work_id=?').get(workId).began_after, latestUnit);
+          numbers.push(latestUnit + 1);
+          db.prepare('UPDATE work_external_refs SET expires_at=0 WHERE work_id=?').run(workId);
+          assert.equal((await read(path)).latestUnit, latestUnit + 1);
+          await read(path);
+          const { requests } = await read('acquire/requests');
+          assert.deepEqual(requests.filter((r) => r.workId === workId).map((r) => r.span.start), [latestUnit + 1]);
+          numbers.pop();
+        }
+      }
+    } finally {
+      db?.close();
+      mirror.close().closeAllConnections();
+    }
+  },
+
+  async 'collection bindings and search preferences'({ start, halt, context, browser }) {
+    const { DatabaseSync } = await import('node:sqlite');
+    const runs = ['trade paperback', 'omnibus', 'ongoing series', 'hardcover'].map((publishing_format, i) => ({
+      id: i + 1, name: 'Harbour', year_began: 2024, language: 'en', publisher: '/api/publisher/54/',
+      publishing_format, issue_descriptors: [['1', '2', '3', '4', '5', '6'], ['1', '2'], ['1', '2', '3'], ['7']][i],
+    }));
+    let searches = 0;
+    const mirror = createServer((req, res) => {
+      const path = new URL(req.url, 'http://localhost').pathname;
+      res.setHeader('Content-Type', 'application/json');
+      if (path.includes('/name/')) {
+        searches++;
+        res.end(JSON.stringify({ results: runs }));
+      } else res.end(JSON.stringify(runs.find((run) => run.id === Number(path.split('/')[3]))));
+    });
+    await once(mirror.listen(0, '127.0.0.1'), 'listening');
+    try {
+      const collections = [['Trade Paperback', 'tpb', 6], ['Omnibus', 'omnibus', 2]];
+      for (const order of [collections, collections.toReversed()]) {
+        const data = join(temp, browser.name() + '-' + order[0][1]);
+        cpSync(join(temp, 'data'), data, { recursive: true });
+        const config = join(data, 'settings.toml');
+        writeFileSync(config, `gcd_url = 'http://127.0.0.1:${mirror.address().port}/api'`);
+        const launch = () => start({ data, args: ['--acquire-config', config] });
+        const p = await context(phone);
+        const find = async () => {
+          await shelf(p, await launch());
+          await p.locator('nav').getByText('Library', { exact: true }).click();
+          await p.getByText('Find more', { exact: true }).click();
+          await p.locator('.filters').getByText('Comics', { exact: true }).click();
+        };
+        await find();
+        const search = async (suffix) => {
+          await p.locator('.finder input').fill('Harbour ' + suffix);
+          const response = p.waitForResponse((r) => r.url().includes('/api/discover?'));
+          await p.keyboard.press('Enter');
+          await response;
+          await p.locator('#found[aria-busy=false] li').first().waitFor();
+          const labels = await p.locator('#found li .num').allInnerTexts();
+          assert.equal(labels.length, 4);
+          return labels[0];
+        };
+        searches = 0;
+        for (const [suffix, label] of [['omnibus', 'Omnibus'], ['TPB', 'Trade Paperback'], ['issues', 'issues'],
+          ['trade paperback', 'Trade Paperback'], ['HC', 'Hardcover'], ['volume', 'volumes']])
+          assert((await search(suffix)).includes(label), suffix);
+        assert.equal(searches, 1);
+        const ids = new Map();
+        const sheet = p.locator('dialog.work');
+        const close = async () => {
+          await p.keyboard.press('Escape');
+          await sheet.waitFor({ state: 'detached' });
+        };
+        const details = async ([label, kind, count]) => {
+          const path = '/api/discover/work/gcd/' + (kind === 'tpb' ? 1 : 2);
+          const result = p.waitForResponse((r) => new URL(r.url()).pathname === path);
+          await p.locator('#found li').filter({ hasText: label }).locator('h3 button').click();
+          const work = await (await result).json();
+          await sheet.locator('[data-part]').first().waitFor();
+          assert.equal(await sheet.locator('[data-part]').count(), count);
+          assert.deepEqual(work.editions.map((e) => e.kind), Array(count).fill(kind));
+          return work;
+        };
+        for (const item of order) {
+          const work = await details(item);
+          assert.equal(work.follow, null);
+          ids.set(item[1], work.workId);
+          await sheet.getByText('Follow series', { exact: true }).click();
+          await sheet.getByText('Following', { exact: true }).waitFor();
+          await close();
+        }
+        assert.notEqual(ids.get('tpb'), ids.get('omnibus'));
+        await halt();
+        const db = new DatabaseSync(join(data, 'acquire.db'));
+        try {
+          db.exec('UPDATE work_external_refs SET expires_at=0 WHERE work_id IS NOT NULL');
+        } finally {
+          db.close();
+        }
+        await find();
+        await search('volumes');
+        for (const item of order) {
+          const [, kind, n] = item;
+          const work = await details(item);
+          assert.equal(work.workId, ids.get(kind));
+          assert.equal(work.follow.workId, work.workId);
+          const created = p.waitForResponse((r) => r.url().endsWith('/api/acquire/requests') && r.request().method() === 'POST');
+          await sheet.locator('[data-ask="Vol. ' + n + '"]').click();
+          const request = await (await created).json();
+          assert.equal(request.workId, work.workId);
+          assert.equal(request.span.start, n);
+          await close();
+        }
+        await halt();
+        runs.reverse();
+      }
+    } finally {
+      mirror.close().closeAllConnections();
+    }
+  },
+
   async 'catalogue numbers and new releases'({ start, context, browser }) {
     const runs = [
       ['Zero Hour', ['0', '1/2', '1', '1 [Variant]'], [0, 0.5, 1]],
@@ -1444,7 +1608,7 @@ const walks = {
     const before = await cached();
     await halt();
     const fresh = await context(phone);
-    for (const status of [502, 503, 504]) {
+    for (const status of [500, 501, 502, 503, 504, 505, 520, 599]) {
       answers.down = status;
       // Without a saved copy of the app the proxy's own page is all there is.
       assert.equal((await fresh.goto(url)).status(), status);
@@ -1454,11 +1618,24 @@ const walks = {
         await p.locator('.stamp').waitFor();
         await p.locator('.shelf .away').first().waitFor();
       }
+      assert.equal(await p.evaluate(async () => (await fetch('/api/library')).status), status);
       await open(p, MANGA);
       await p.locator('canvas.paged').first().waitFor();
       await back(p, true);
       assert.deepEqual(await cached(), before, 'the error page is not kept');
     }
+    for (const status of [401, 403, 404]) {
+      answers.down = status;
+      assert.equal((await p.goto(url + '/?refused=' + status)).status(), status);
+      await p.getByText('Bad Gateway').waitFor();
+      assert.equal(await p.locator('.shelf').count(), 0);
+    }
+    await p.evaluate(async () => {
+      for (const name of await caches.keys()) await (await caches.open(name)).delete('/assets/offline.txt');
+    });
+    answers.down = 520;
+    assert.equal((await p.goto(url + '/?missing')).status(), 520);
+    await p.getByText('Bad Gateway').waitFor();
   },
 
   async 'koreader after turning back'({ start, context }) {
@@ -1812,6 +1989,28 @@ const walks = {
     const without = await visit((p) => p.addInitScript(() => delete window.PushManager));
     await words(without, MISSING);
     assert.equal(await without.locator('#alerts button').count(), 0);
+    // Neither a missing worker nor an unresponsive push service can hold the account open.
+    for (const stalled of ['ready', 'getSubscription']) {
+      const p = await visit((p) => p.addInitScript((stalled) => {
+        const pending = new Promise(() => {});
+        Object.defineProperty(window, 'Notification', {
+          value: { permission: 'granted', requestPermission: async () => 'granted' },
+        });
+        Object.defineProperty(window, 'PushManager', { value: class {} });
+        const worker = { pushManager: {
+          getSubscription: () => pending,
+          subscribe: async () => { throw Error(); },
+        } };
+        Object.defineProperty(navigator.serviceWorker, 'ready', {
+          get: () => stalled === 'ready' ? pending : Promise.resolve(worker),
+        });
+      }, stalled));
+      await words(p, 'Notifications are off.');
+      await tap(p, 'Turn on notifications');
+      await p.locator('#alerts p').getByText(MISSING).waitFor({ timeout: 4500 });
+      await p.locator('nav').getByText('Library', { exact: true }).click();
+      await p.locator('.shelf').waitFor();
+    }
     // Playwright's WebKit has no push service to go on with.
     if (browser === webkit) return;
 
@@ -2708,7 +2907,7 @@ async function walk(browser, name) {
     servers = [],
     proxies = [],
     errors = [];
-  const start = async ({ data, library, password, answers, args = [] } = {}) => {
+  const start = async ({ data, library, password, answers, args = [], env = {} } = {}) => {
     if (!data) cpSync(join(temp, 'data'), (data = join(temp, slug)), { recursive: true });
     const { child, url } = await serve(
       [
@@ -2720,7 +2919,7 @@ async function walk(browser, name) {
         library ?? join(temp, 'library'),
         ...args,
       ],
-      password ? { READWAN_PASSWORD: password } : {},
+      password ? { ...env, READWAN_PASSWORD: password } : env,
     );
     servers.push(child);
     return answers ? between(url, answers, proxies) : url;

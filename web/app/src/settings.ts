@@ -88,6 +88,21 @@ function linkDialog(title: string, words: string, result: Link, closed = () => {
     }),
   );
 }
+// Some browsers expose push support even when the system service never answers.
+async function pushTimeout<T>(request: Promise<T>): Promise<T> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(Error()), 1500);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Always says how things stand, and every tap changes the words or the state. */
 function alerts(box: HTMLElement, device: string | null | undefined, key: string) {
   const words = $('p', box);
@@ -110,9 +125,9 @@ function alerts(box: HTMLElement, device: string | null | undefined, key: string
     words.textContent = ALERTS[look()];
     push.textContent = sub ? 'Turn off notifications' : 'Turn on notifications';
   };
-  const known = navigator.serviceWorker
-    .getRegistration()
-    .then((worker) => worker?.pushManager.getSubscription())
+  const known = pushTimeout(
+    navigator.serviceWorker.ready.then((worker) => worker.pushManager.getSubscription()),
+  )
     .then((found) => {
       sub = found ?? null;
       show();
@@ -121,10 +136,7 @@ function alerts(box: HTMLElement, device: string | null | undefined, key: string
   /** Registers the worker again if that failed at the start. `ready` alone would wait forever. */
   async function manager() {
     await navigator.serviceWorker.register('/sw.js');
-    const worker = await Promise.race([
-      navigator.serviceWorker.ready,
-      new Promise<never>((_, fail) => setTimeout(() => fail(Error()), 10_000)),
-    ]);
+    const worker = await pushTimeout(navigator.serviceWorker.ready);
     return worker.pushManager;
   }
   push.onclick = action(async () => {

@@ -38,6 +38,7 @@ pub(super) struct Search {
 struct SeriesQuery<'a> {
     title: &'a str,
     unit: Option<UnitKind>,
+    binding: Option<EditionKind>,
     family: Option<FormatFamily>,
 }
 
@@ -48,7 +49,7 @@ fn last_word(text: &str) -> (&str, &str) {
 
 impl<'a> SeriesQuery<'a> {
     fn parse(text: &'a str) -> Self {
-        let original = Self { title: text, unit: None, family: None };
+        let original = Self { title: text, unit: None, binding: None, family: None };
         let mut query = original;
         loop {
             let (mut prefix, last) = last_word(query.title);
@@ -68,9 +69,18 @@ impl<'a> SeriesQuery<'a> {
                         break;
                     }
                     prefix = rest;
+                    query.binding.get_or_insert(EditionKind::Tpb);
                     query.unit.get_or_insert(UnitKind::Volume);
                 }
-                "volumes" | "volume" | "vol" | "tpb" | "hardcover" | "hc" | "omnibus" => {
+                "tpb" | "hardcover" | "hc" | "omnibus" => {
+                    query.binding.get_or_insert(match word.as_str() {
+                        "omnibus" => EditionKind::Omnibus,
+                        "tpb" => EditionKind::Tpb,
+                        _ => EditionKind::Hardcover,
+                    });
+                    query.unit.get_or_insert(UnitKind::Volume);
+                }
+                "volumes" | "volume" | "vol" => {
                     query.unit.get_or_insert(UnitKind::Volume);
                 }
                 "issues" | "issue" => {
@@ -102,6 +112,7 @@ impl<'a> SeriesQuery<'a> {
             self.family.is_some_and(|family| family != record.family),
             self.unit.is_some_and(|unit| Some(unit) != record.unit_kind),
             key(&record.title) != title,
+            self.binding.is_some_and(|kind| Some(kind) != record.binding),
         ));
     }
 }
@@ -394,7 +405,7 @@ pub(super) async fn details(
                 editions.push((
                     span.start(),
                     json!({
-                        "kind": edition_kind(unit), "span": span, "attributionUrl": result["attributionUrl"],
+                        "kind": record.binding.unwrap_or_else(|| edition_kind(unit)), "span": span, "attributionUrl": result["attributionUrl"],
                         "alreadyOwned": satisfied(&span, &held), "onTheWay": satisfied(&span, &active),
                     }),
                 ));
@@ -445,7 +456,13 @@ mod tests {
             ("TPB comic", Some(Volume), Some(Comic)),
         ] {
             let raw = format!("{title}  {suffix}");
-            assert_eq!(SeriesQuery::parse(&raw), SeriesQuery { title, unit, family }, "{raw}");
+            let binding = match suffix {
+                "TPB" | "Trade   Paperback" | "TPB comic" => Some(EditionKind::Tpb),
+                "hardcover" | "HC" => Some(EditionKind::Hardcover),
+                "omnibus" => Some(EditionKind::Omnibus),
+                _ => None,
+            };
+            assert_eq!(SeriesQuery::parse(&raw), SeriesQuery { title, unit, binding, family }, "{raw}");
         }
     }
 
@@ -456,7 +473,7 @@ mod tests {
             "Ultimate Comics Spider-Man", "Manga Classics", "Issue Zero", "Paperbacks",
             "The Paperback", "Blade Runner 2049", "Batman 1", "Batman Comics 2", "バットマン",
         ] {
-            assert_eq!(SeriesQuery::parse(title), SeriesQuery { title, unit: None, family: None });
+            assert_eq!(SeriesQuery::parse(title), SeriesQuery { title, unit: None, binding: None, family: None });
         }
     }
 
@@ -464,6 +481,11 @@ mod tests {
     fn ranking_prefers_requested_series_and_keeps_the_order_of_ties() {
         let record = |id: &str, title: &str, family: FormatFamily, unit_kind: Option<UnitKind>| WorkRecord {
             provider: Provider::Gcd, external_id: id.into(), family, unit_kind, title: title.into(),
+            binding: match id {
+                "trade" => Some(EditionKind::Tpb),
+                "hardcover" => Some(EditionKind::Hardcover),
+                _ => None,
+            },
             creators: vec![], aliases: vec![], status: readwan_acquire::types::WorkStatus::Unknown,
             first_year: None, series_volume: None, latest_unit: None, unit_count: None, publisher: None, cover_url: None,
             description: None, attribution_url: String::new(), credits: vec![],
@@ -482,6 +504,8 @@ mod tests {
             SeriesQuery::parse(q).rank(&mut result);
             result.map(|r| r.external_id)
         };
+        assert_eq!(ranked("Absolute Batman HC")[0], "hardcover");
+        assert_eq!(ranked("Absolute Batman TPB")[0], "trade");
         assert_eq!(ranked("Absolute Batman volumes"), ["trade", "hardcover", "other", "book", "run"]);
         assert_eq!(ranked("Absolute Batman issue 1"), ["run", "book", "trade", "hardcover", "other"]);
         assert_eq!(ranked("Absolute Batman comics"), ["run", "trade", "hardcover", "book", "other"]);

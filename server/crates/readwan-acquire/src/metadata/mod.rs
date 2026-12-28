@@ -109,6 +109,9 @@ pub struct WorkRecord {
     /// What the series numbers count, when the catalogue says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_kind: Option<UnitKind>,
+    /// The binding of a comic run, including collections without numbered editions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<EditionKind>,
     /// The highest number that is out.
     pub latest_unit: Option<f64>,
     /// Distinct releases, which need not start at one or have consecutive numbers.

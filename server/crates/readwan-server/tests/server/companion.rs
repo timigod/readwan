@@ -315,6 +315,8 @@ async fn private_defaults_stay_separate_and_only_shared_questions_are_counted() 
     let who = friend.who();
     let status = app.json(STATUS, &who).await;
     assert_eq!(status["source"], "shared");
+    assert_eq!(status["personal"]["managed"], false);
+    assert_eq!(status["personal"]["hasKey"], false);
     assert!(!status.to_string().contains("flagship"));
     assert!(status.get("ownerSharing").is_none());
     assert_eq!(app.json(STATUS, &old.who()).await["source"], "none");
@@ -591,6 +593,7 @@ async fn operator_keys_use_separate_origins_and_never_reach_tracing() {
     .await;
     let owner = app.owner().await;
     let reader = app.friend(&owner, "Test reader").await;
+    assert_eq!(app.json(STATUS, &owner.who()).await["personal"]["hasKey"], true);
     assert_eq!(
         app.json(STATUS, &owner.who()).await["ownerSharing"]["friendsModelId"],
         "gpt-5-shared"
@@ -819,6 +822,9 @@ async fn a_custom_model_does_not_replace_the_catalog_default_for_friends() {
     let config = json!({"provider":"local","baseUrl":url,"modelId":"custom-typed"});
     let response = app.send("POST", CONNECT, &[], Some(config)).await;
     assert_eq!(response.status, 200);
+    assert_eq!(response.json()["personal"]["managed"], false);
+    assert_eq!(response.json()["personal"]["hasKey"], false);
+    assert_eq!(response.json()["ownerSharing"]["managed"], false);
     assert_eq!(response.json()["personal"]["modelId"], "custom-typed");
     assert_eq!(response.json()["ownerSharing"]["friendsModelId"], "flagship");
     assert_eq!(requests.lock().unwrap()[0]["model"], "custom-typed");
@@ -839,6 +845,9 @@ async fn router_catalogs_follow_the_selected_connection_and_refresh_on_a_miss() 
     let friend = app.friend(&owner, "Test reader").await;
     let status = app.json(STATUS, &owner.who()).await;
     assert_eq!(status, app.json("/api/companion/status", &owner.who()).await);
+    assert_eq!(status["personal"]["managed"], true);
+    assert_eq!(status["personal"]["hasKey"], false);
+    assert_eq!(status["ownerSharing"]["managed"], true);
     assert_eq!(status["personal"]["supportsThinkingDepth"], true);
     assert_eq!(status["ownerSharing"]["friendsSupportsThinkingDepth"], true);
     assert_eq!(status["models"].as_array().unwrap().len(), 1);

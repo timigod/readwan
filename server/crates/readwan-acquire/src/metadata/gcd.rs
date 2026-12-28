@@ -203,6 +203,7 @@ impl Series {
             first_year: self.year_began,
             series_volume: None,
             unit_kind: Some(unit),
+            binding: Some(kind),
             unit_count: (!entries.is_empty()).then_some(entries.len()),
             latest_unit: entries.last().map(|e| e.span.end()),
             publisher: publisher_id.and_then(publisher_name).map(str::to_owned),

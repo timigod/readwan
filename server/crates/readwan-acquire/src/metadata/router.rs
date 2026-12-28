@@ -163,6 +163,7 @@ impl MetadataRouter {
             series_volume: work.series_volume,
             latest_unit: work.latest_unit,
             unit_kind: work.unit_kind,
+            binding: work.binding,
             ..NewWork::new(work.family, work.title)
         };
         // A merged record comes back under the id it has now.
@@ -178,6 +179,10 @@ type Payload = (WorkRecord, Option<Vec<super::EditionRecord>>);
 
 fn read(kept: &ExternalRef) -> Option<Payload> {
     let (mut work, editions): Payload = serde_json::from_str(&kept.payload_json).ok()?;
+    // Refresh old comic records that predate binding and used counts as issue numbers.
+    if work.family == FormatFamily::Comic && work.binding.is_none() {
+        return None;
+    }
     // Older comic records kept the highest number alone. Full records already
     // have deduplicated entries. Ask again for search hits with no list.
     if work.provider == Provider::Gcd && work.latest_unit.is_some() && work.unit_count.is_none() {

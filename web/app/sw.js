@@ -34,7 +34,7 @@ self.addEventListener('fetch', (event) => {
           try {
             reply = await fetch(request);
             // A proxy in front of a stopped server answers in its place.
-            if (![502, 503, 504].includes(reply.status)) return reply;
+            if (reply.status < 500 || reply.status > 599) return reply;
           } catch {}
         const page = await caches.match('/assets/offline.txt', { cacheName: version });
         if (!page) return reply ?? Response.error();

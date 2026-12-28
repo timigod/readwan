@@ -59,10 +59,10 @@ declare module '../../spikes/visual/src/engine/paged.ts' {
 }
 
 interface SeriesBook extends Book {
-  nextEditionId?: string;
-  nextTitle?: string;
-  seriesId?: string;
-  seriesTitle?: string;
+  nextEditionId?: string | null;
+  nextTitle?: string | null;
+  seriesId?: string | null;
+  seriesTitle?: string | null;
 }
 export async function reader(
   b: Book,
@@ -76,6 +76,8 @@ export async function reader(
   connect: () => Promise<void>,
   extra?: {
     next?: { editionId: string; title: string };
+    nextUnowned?: { label: string } | string;
+    onRequestNext?: () => void | Promise<void>;
     onComplete?: (editionId: string) => void;
     onPageCount?: (editionId: string, totalPages: number) => void;
     onManage?: (b: Book) => void;
@@ -169,6 +171,17 @@ export async function reader(
     floating = $('.float .turns'),
     offer = $('#ahead');
   const views = $('.views');
+  const heading = $('.hud .title strong'),
+    subtitle = $('.hud .title span');
+  // Shelf metadata may update the book title after the first page is painted.
+  // Keep that title separate from the chapter shown during the opening fade.
+  const openingChapter = document.createElement('b');
+  openingChapter.style.font = '500 var(--text-lg)/1.2 var(--font-display)';
+  const openingContents = document.createElement('button');
+  openingContents.className = 'text';
+  openingContents.style.cssText =
+    'display:block;max-width:100%;margin:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:var(--touch)';
+  openingContents.onclick = contents;
   // Held, because a resize can still report a page while this screen is being taken away.
   const [spotted, remaining] = host.parentElement!.querySelectorAll<HTMLElement>('.scrub-label span');
   Object.assign($('#back').style, {
@@ -209,9 +222,18 @@ export async function reader(
   let openingTimer = 0;
   let userScroll = false;
   let completedHere = false;
-  function controls(visible: boolean) {
+  function endIntro() {
     clearTimeout(openingTimer);
     openingTimer = 0;
+    if (openingContents.isConnected) {
+      openingContents.remove();
+      openingChapter.remove();
+      heading.hidden = false;
+      subtitle.textContent = 'Contents';
+    }
+  }
+  function controls(visible: boolean) {
+    endIntro();
     document.body.classList.toggle('controls', visible);
     book?.frame.send({ type: 'chrome', visible });
   }
@@ -221,7 +243,7 @@ export async function reader(
   }
   function scrolling() {
     userScroll = true;
-    if (openingTimer) controls(false);
+    if (document.body.classList.contains('controls')) controls(false);
   }
   if (strip || format === 'pdf') {
     for (const kind of ['touchmove', 'wheel', 'keydown'])
@@ -373,10 +395,26 @@ export async function reader(
       ? { editionId: series.nextEditionId, title: series.nextTitle }
       : undefined);
     const card = $('#end');
-    card.innerHTML = `<section class="fin sheet" style="pointer-events:auto;padding:12px;border-radius:16px;gap:6px;max-width:100%">
-      ${next ? `<button class="button" id="continue">Next: ${label(next.title || 'Continue')}</button>` : ''}
-      <button class="button line" id="library">Back to Library</button>
-      <button class="text" id="stay">Keep reading</button></section>`;
+    const offer = extra?.nextUnowned;
+    const unowned = typeof offer === 'string' ? offer : offer?.label;
+    const request = !next && unowned && extra?.onRequestNext;
+    const primary = next
+      ? next.title ? 'Continue to ' + next.title : 'Continue'
+      : request ? 'Get ' + unowned : '';
+    card.style.cssText = 'max-width:100%;min-width:0';
+    card.innerHTML = `<section class="fin sheet" aria-label="End of book" style="pointer-events:auto;padding:16px;border-radius:var(--radius-sheet);gap:8px;width:min(340px,100%);justify-items:stretch">
+      ${primary ? `<button class="button" id="continue" style="white-space:normal;overflow-wrap:anywhere;padding-block:10px">${label(primary)}</button>` : ''}
+      <button class="button ${primary ? 'line' : ''}" id="library">Back to Library</button>
+      <button class="text" id="stay" style="min-height:var(--touch)">Keep reading</button></section>`;
+    if (request) {
+      const getNext = $('#continue');
+      getNext.onclick = action(async () => {
+        await request();
+        if (!getNext.isConnected) return;
+        getNext.remove();
+        $('#library', card).classList.remove('line');
+      });
+    }
     $('#stay').onclick = () => card.replaceChildren();
     $('#library').onclick = action(back);
     if (next)
@@ -615,6 +653,7 @@ export async function reader(
           startPanel,
           shifted,
           onToggleChrome: toggle,
+          onDrag: () => controls(false),
           onBackCorner: () => {
             if (document.body.classList.contains('controls')) return false;
             controls(true);
@@ -714,7 +753,7 @@ export async function reader(
   }
   function sheet(title: string, html: string, heading = title) {
     search?.abort();
-    clearTimeout(openingTimer);
+    endIntro();
     side?.close();
     panel.classList.toggle('left', title !== 'Appearance');
     panel.hidden = false;
@@ -1549,6 +1588,7 @@ export async function reader(
           }
           if (event.type === 'jumped') remember({ ...previous, canonical: event.from });
           if (event.type === 'toggle-chrome') toggle();
+          if (event.type === 'hide-chrome') controls(false);
           if (event.type === 'illustration') {
             viewing = event.open;
             document.body.classList.toggle('viewing', viewing);
@@ -1592,9 +1632,20 @@ export async function reader(
     else tellView();
     if (!resume) {
       controls(true);
+      if (book && count) {
+        heading.hidden = true;
+        openingChapter.textContent = chapter || b.title;
+        heading.after(openingChapter);
+        openingContents.textContent = b.title + ' · Contents';
+        subtitle.textContent = 'Page ' + (index + 1) + ' of ' + count;
+        $('.hud.bottom').prepend(openingContents);
+      }
       openingTimer = window.setTimeout(() => controls(false), 3000);
-      for (const hud of document.querySelectorAll('.hud'))
+      for (const hud of document.querySelectorAll('.hud')) {
         hud.addEventListener('pointerdown', () => clearTimeout(openingTimer), { signal: events.signal });
+        for (const type of ['click', 'keydown'])
+          hud.addEventListener(type, endIntro, { signal: events.signal });
+      }
       await record();
     } else await put('time:' + id, Date.now());
     return dispose;

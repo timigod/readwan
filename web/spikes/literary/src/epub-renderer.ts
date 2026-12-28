@@ -202,6 +202,9 @@ async function goTo(target: Target): Promise<void> {
 function listen(opened: OpenBook): void {
   const { view, book, highlights } = opened;
   const footnotes = new FootnoteHandler();
+  view.renderer.addEventListener('reading-drag', () => {
+    if (chromeVisible) send({ type: 'hide-chrome' });
+  });
 
   view.addEventListener('load', ({ detail }: CustomEvent) => {
     listenToChapter(detail.doc, detail.index, opened);
@@ -213,12 +216,14 @@ function listen(opened: OpenBook): void {
     lastMouseUp = null;
     // The place is where the page starts, so a book opens at 0. Only its last page is the end.
     // The sums behind these can fall just short of 1.
+    const chapterTitle = detail.tocItem?.label || view.renderer.getContents()[0]?.doc
+      ?.querySelector('h1,h2,h3')?.textContent?.trim();
     const atEnd = detail.fraction > 1 - 1e-9;
     const fraction = atEnd ? 1 : Number.isFinite(detail.start) ? Math.min(1, Math.max(0, detail.start)) : 0;
     send({
       type: 'moved', position: detail.cfi, fraction, atEnd,
       ...pageOf(opened, detail),
-      ...(detail.tocItem?.label ? { chapterTitle: detail.tocItem.label } : {}),
+      ...(chapterTitle ? { chapterTitle } : {}),
       ...(detail.time?.section ? { minutesLeftInChapter: Math.max(1, Math.round(detail.time.section)) } : {}),
       ...(['page', 'snap', 'scroll'].includes(detail.reason) ? { reading: true as const } : {}),
       ...(detail.reason && detail.reason !== 'anchor' ? { turned: true as const } : {}),
@@ -426,7 +431,7 @@ function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
         if (current === opened && opened.view.lastLocation?.section.current === index && !popoverOpen)
           perform(doc, tap);
       })) return;
-      if (tap.zone !== 'center' && chromeVisible) send({ type: 'toggle-chrome' });
+      if (tap.zone !== 'center' && chromeVisible) send({ type: 'hide-chrome' });
     }
     if (event.pointerType !== 'mouse' || tap.hitLink || !overText(doc, event.clientX, event.clientY)) {
       perform(doc, tap);

@@ -73,6 +73,8 @@ async function walk(engine) {
     assert.equal((await location())[0], 1);
     assert.match(await p.locator('.scrub-label').innerText(), /Page \d+ of [2-9]\d*.*Chapter 1/);
     assert.equal(await p.locator('#back').innerText(), 'Library');
+    assert.equal(await p.locator('.hud.top .title b').innerText(), 'Chapter 1');
+    assert.match(await p.locator('.hud.top .title span').innerText(), /^Page \d+ of \d+$/);
     await p.locator('#mark').click();
     await p.locator('#mark[aria-pressed=true]').waitFor();
     await p.touchscreen.tap(48, 405);
@@ -144,12 +146,13 @@ async function walk(engine) {
         await send('touchEnd');
         await p.waitForTimeout(380);
       }
-      const mask = () => ctrl().evaluate(() => {
-        const doc = window.readwanRenderer.current.view.renderer.getContents()[0].doc;
-        for (const name of ['screenX', 'screenY'])
-          Object.defineProperty(doc.defaultView.Touch.prototype, name, { get: () => 0 });
-        return doc.location.pathname;
-      });
+      const mask = () =>
+        ctrl().evaluate(() => {
+          const doc = window.readwanRenderer.current.view.renderer.getContents()[0].doc;
+          for (const name of ['screenX', 'screenY'])
+            Object.defineProperty(doc.defaultView.Touch.prototype, name, { get: () => 0 });
+          return doc.location.pathname;
+        });
       assert.match(await mask(), /^\/render-epub\//);
       const before = await location();
       await swipe(85, 310);
@@ -215,6 +218,63 @@ async function walk(engine) {
     } else {
       await p.touchscreen.tap(302, 430);
       await ctrl().waitForFunction(() => window.readwanRenderer.current.view.renderer.start > 400);
+    }
+    if (engine === chromium) {
+      await p.evaluate(() => localStorage.removeItem('flow'));
+      await hud();
+      await p.locator('#back').click();
+      await p.locator('.shelf').waitFor();
+      const copy = { ...fixture };
+      copy['book.opf'] = strToU8(
+        strFromU8(copy['book.opf'])
+          .replace(
+            '<manifest>',
+            '<manifest><item id="rights" href="rights.xhtml" media-type="application/xhtml+xml"/>',
+          )
+          .replace('<itemref idref="plate"/>', '<itemref idref="plate"/><itemref idref="rights"/>'),
+      );
+      copy['rights.xhtml'] = doc('<p>Copyright 2026. ' + 'All rights reserved. '.repeat(20) + '</p>');
+      copy['nav.xhtml'] = strToU8(strFromU8(copy['nav.xhtml']).replace('Chapter 1', 'The Crossing'));
+      await p
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles({
+          name: 'Crossing.epub',
+          mimeType: 'application/epub+zip',
+          buffer: Buffer.from(zipSync(copy)),
+        });
+      await p.locator('#stage[data-ready]').waitFor();
+      await turn(2);
+      assert.equal(await p.locator('.hud.top .title b').innerText(), 'The Crossing');
+      await p.locator('body.controls').waitFor({ state: 'detached' });
+      assert.equal(await p.locator('.hud.top .title span').textContent(), 'Contents');
+      const cdp = await p.context().newCDPSession(p);
+      const send = (type, x) =>
+        cdp.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: x ? [{ x, y: 410 }] : [],
+        });
+      const offset = () => ctrl().evaluate(() => window.readwanRenderer.current.view.renderer.start);
+      for (const [x, dx, section] of [
+        [75, 1, 0],
+        [315, -1, 2],
+      ]) {
+        const start = await offset();
+        await send('touchStart', x);
+        for (let step = 1; step <= 5; step++) await send('touchMove', x + dx * 32 * step);
+        await ctrl().evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
+        );
+        const end = await offset();
+        assert.ok(
+          Math.abs(end - start + dx * 160) < 2,
+          'the page tracks the finger ' + JSON.stringify({ start, end, dx }),
+        );
+        await send('touchEnd');
+        await turn(section);
+      }
+      console.log('PASS unnamed prose, timed intro, drag distance and direct return across copyright');
     }
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'PASS plate, HUD, double tap, bookmarks, search, return and appearance');

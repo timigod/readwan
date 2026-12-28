@@ -1,3 +1,4 @@
+import { TurnMotion } from '../../../packages/foliate-fork/turn-motion.ts';
 import {
   AnnotationMode,
   getDocument,
@@ -111,6 +112,7 @@ export class PdfViewer {
   #pages: PageSlot[] = [];
   #zoom = 1;
   #events = new AbortController();
+  #turnMotion = new TurnMotion();
   #tapTimer = 0;
   #cropping = false;
   #isLaidOut = false;
@@ -164,6 +166,8 @@ export class PdfViewer {
     const el = this.#scroller;
     const { signal } = this.#events;
     el.style.touchAction = 'pan-x pan-y';
+    for (const type of ['pointerdown', 'wheel'])
+      el.addEventListener(type, this.#turnMotion.cancel, { signal, passive: true });
     let pinch: { span: number; x: number; y: number; zoom: number } | undefined;
     let tap: MouseEvent | undefined;
     const cancelTap = () => {
@@ -403,16 +407,20 @@ export class PdfViewer {
   }
 
   goTo(number: number, offset = 0): void {
+    this.#turnMotion.cancel();
     const page = this.#pages[Math.min(this.#pages.length, Math.max(1, number)) - 1];
     if (page) this.#scroller.scrollTop = page.top + offset * parseFloat(page.element.style.height);
   }
 
   goToFraction(fraction: number): void {
+    this.#turnMotion.cancel();
     this.#scroller.scrollTop = fraction * (this.#scroller.scrollHeight - this.#scroller.clientHeight);
   }
 
   scrollByScreen(direction: 1 | -1): void {
-    this.#scroller.scrollBy({ top: direction * this.#scroller.clientHeight * 0.9 });
+    const el = this.#scroller;
+    const end = Math.min(el.scrollHeight - el.clientHeight, Math.max(0, el.scrollTop + direction * el.clientHeight * 0.9));
+    void this.#turnMotion.run(el.scrollTop, end, (y) => (el.scrollTop = y));
   }
 
   #reportPosition(): void {
@@ -658,6 +666,7 @@ export class PdfViewer {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#events.abort();
+    this.#turnMotion.cancel();
     clearTimeout(this.#tapTimer);
     this.#transport?.close();
     clearTimeout(this.#settleTimer);

@@ -70,7 +70,7 @@ export class GestureRecogniser {
   }
 
   move(p: PointerSample): Recognised | null {
-    const before = this.#pointers.get(p.id);
+    let before = this.#pointers.get(p.id);
     if (!before) return null;
     if (this.#pointers.size === 2) {
       const other = [...this.#pointers.values()].find((o) => o.id !== p.id) as PointerSample;
@@ -93,6 +93,8 @@ export class GestureRecogniser {
       const dx = p.x - start.x;
       const dy = p.y - start.y;
       if (Math.hypot(dx, dy) <= TAP_SLOP_PX) return null;
+      // Include the motion before axis lock so the page stays under the finger.
+      before = start;
       this.#axis = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
     }
     this.#trail = [...this.#trail.filter((s) => p.t - s.t <= VELOCITY_WINDOW_MS), p];

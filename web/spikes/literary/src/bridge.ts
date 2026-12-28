@@ -75,6 +75,7 @@ export type RendererEvent =
   | { type: 'selected'; anchor: DualAnchor | null }
   | { type: 'highlight-tapped'; id: string }
   | { type: 'toggle-chrome' }
+  | { type: 'hide-chrome' }
   /** A tap beside an open popover. */
   | { type: 'dismiss' }
   /** A picture was opened over the page, or closed again. */
@@ -139,6 +140,7 @@ export function parseRendererEvent(value: unknown): RendererEvent | null {
   switch (value.type) {
     case 'ready':
     case 'toggle-chrome':
+    case 'hide-chrome':
     case 'dismiss':
     case 'closed':
     case 'shown':

@@ -1,3 +1,4 @@
+import { TurnMotion } from '../../../../../packages/foliate-fork/turn-motion.ts';
 import {
   resolveFitPolicy,
   resolveGesture,
@@ -39,6 +40,7 @@ export interface PagedOptions {
   startPage: number;
   shifted?: boolean;
   onBackCorner?: () => boolean;
+  onDrag?: () => void;
   onPanelTurn?: (forward: boolean) => void;
   onProgress(page: number, count: number, forward?: boolean): void;
   onToggleChrome(): void;
@@ -82,7 +84,8 @@ export class PagedReader {
   #panel: number | null = null;
   #camera = { x: restingSpring(0), y: restingSpring(0), z: restingSpring(1) };
   /** Sideways offset of the current view in CSS pixels, while dragging or settling. */
-  #slide = restingSpring(0);
+  #slide = 0;
+  #turnMotion = new TurnMotion();
   #frame = 0;
   #lastFrameTime = 0;
   #centreTap: ReturnType<typeof setTimeout> | undefined;
@@ -225,7 +228,8 @@ export class PagedReader {
     this.#view = view;
     const panels = this.#panels(view);
     this.#panel = panels && (at === 'first' ? 0 : panels.length - 1);
-    this.#slide = restingSpring(0);
+    this.#turnMotion.cancel();
+    this.#slide = 0;
     this.#aim(this.#restPose(), true);
     this.#request();
     this.#options.onProgress(this.page, this.#manifest.pages.length, forward);
@@ -309,7 +313,7 @@ export class PagedReader {
       moving = true;
       return stepSpring(s, dt);
     };
-    this.#slide = step(this.#slide, 0.2);
+    moving ||= this.#slide !== 0;
     this.#camera.x = step(this.#camera.x, 0.05);
     this.#camera.y = step(this.#camera.y, 0.05);
     this.#camera.z = step(this.#camera.z, 0.0005);
@@ -330,7 +334,7 @@ export class PagedReader {
         else draws.push(this.#project(placed, camera, offset, image, moving));
       }
     };
-    const slide = this.#slide.value;
+    const slide = this.#slide;
     const span = this.#vw + VIEW_GAP;
     if (slide !== 0) {
       const neighbour = this.#view + (Math.sign(slide) === direction ? -1 : 1);
@@ -456,7 +460,7 @@ export class PagedReader {
         return;
       case 'pinch_end':
       case 'cancelled':
-        this.#slide = this.#settling(this.#slide.value, 0, 0);
+        this.#settle(this.#slide);
         this.#request();
         this.#wake();
     }
@@ -469,8 +473,11 @@ export class PagedReader {
     this.#wake();
   }
 
-  #settling(value: number, velocity: number, target: number): Spring {
-    return this.#reducedMotion.matches ? restingSpring(target) : { value, velocity, target };
+  #settle(offset: number): void {
+    void this.#turnMotion.run(offset, 0, (value) => {
+      this.#slide = value;
+      this.#wake();
+    });
   }
 
   #drag(axis: 'horizontal' | 'vertical', dx: number, dy: number, e: PointerEvent): void {
@@ -483,7 +490,9 @@ export class PagedReader {
     // Only a sideways drag of a whole page moves it; panels change on release, vertical swipes do nothing.
     if (axis !== 'horizontal' || this.#panel !== null) return;
     this.#pendingInput ??= { time: eventNow(e), turn: false };
-    this.#slide = restingSpring(this.#slide.value + dx * (this.#hasNeighbour(this.#slide.value + dx) ? 1 : 0.35));
+    if (!this.#slide) this.#options.onDrag?.();
+    this.#turnMotion.cancel();
+    this.#slide += dx * (this.#hasNeighbour(this.#slide + dx) ? 1 : 0.35);
     this.#wake();
   }
 
@@ -501,14 +510,14 @@ export class PagedReader {
     }
     const committed = g.axis === 'horizontal' && commitsSwipe(g.totalX, g.vx, this.#vw);
     const action = committed ? resolveGesture(this.#context(), { kind: 'swipe', axis: g.axis, delta: g.totalX }) : 'noop';
-    const from = this.#slide.value;
+    const from = this.#slide;
     const step = action === 'turn_next' ? 1 : action === 'turn_prev' ? -1 : 0;
-    if (step !== 0 && this.#hasNeighbour(from)) {
+    if (step !== 0 && this.#views[this.#view + step]) {
       this.#enter(this.#view + step, step > 0 ? 'first' : 'last', step > 0);
-      this.#slide = this.#settling(from - Math.sign(from) * (this.#vw + VIEW_GAP), g.vx, 0);
+      this.#settle(from + this.#span(step));
     } else {
+      this.#settle(from);
       if (step === 0) this.#perform(action, eventNow(e));
-      this.#slide = this.#settling(from, 0, 0);
     }
     this.#wake();
   }
@@ -560,11 +569,17 @@ export class PagedReader {
     }
   }
 
+  #span(step: number): number {
+    return step * (this.#manifest.direction === 'rtl' ? -1 : 1) * (this.#vw + VIEW_GAP);
+  }
+
   #turn(step: 1 | -1, time: number): void {
     const view = this.#view + step;
     if (view < 0 || view >= this.#views.length) return;
     this.#pendingInput = { time, turn: true };
+    const wholePage = this.#panel === null && !this.#isZoomed;
     this.#enter(view, step > 0 ? 'first' : 'last', step > 0);
+    if (wholePage && this.#panel === null) this.#settle(this.#span(step));
   }
 
   goTo(page: number): void {
@@ -576,6 +591,7 @@ export class PagedReader {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#turnMotion.cancel();
     this.#events.abort();
     this.#resizes.disconnect();
     clearTimeout(this.#centreTap);

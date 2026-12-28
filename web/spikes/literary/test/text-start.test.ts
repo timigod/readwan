@@ -8,9 +8,10 @@ const { View } = await import('../../../../packages/foliate-fork/view.js');
 
 function reader(label = 'Chapter 1', index = 4, length = 0) {
   const sections = Array.from({ length: 7 }, (_, i) => ({
+    id: String(i),
     linear: i === 0 ? 'no' : 'yes',
     async createDocument() {
-      return { body: { querySelectorAll: () => [], textContent: 'x'.repeat(i === 1 ? length : 120) } };
+      return new JSDOM('<p>' + 'x'.repeat(i === 1 ? length : 120) + '</p>').window.document;
     },
   }));
   const book = {
@@ -25,7 +26,7 @@ function reader(label = 'Chapter 1', index = 4, length = 0) {
     resolveNavigation: (href: string) => ({ index: Number(href) }),
     goTo: async (href: string | number) => {
       visits.push(href);
-      return true;
+      return { index: Number(href) };
     },
     textStart: View.prototype.textStart,
   };
@@ -57,4 +58,28 @@ test('prefer valid landmarks and skip plates only for a verified early narrative
     throw Error('Unreadable');
   };
   assert.deepEqual(await broken.open(), [1]);
+});
+
+test('a picture plate with no named chapter opens prose past the copyright and contents', async () => {
+  const { book, open, view } = reader();
+  book.toc = [];
+  const body = (html: string) => async () => new JSDOM(html).window.document;
+  book.sections[1]!.createDocument = body('<img src="title.jpg">');
+  book.sections[2]!.createDocument = body(
+    '<section epub:type="copyright-page">' + 'Legal text. '.repeat(20) + '</section>',
+  );
+  book.sections[3]!.createDocument = body('<nav>' + 'Contents '.repeat(30) + '</nav>');
+  book.sections[4]!.createDocument = body(
+    '<h1>The Crossing</h1><p>' + 'A small boat drifted into view. '.repeat(6) + '</p>',
+  );
+  assert.deepEqual(await view.textStart(), { href: '4', plate: 1, label: 'The Crossing' });
+  assert.deepEqual(await open(), ['4']);
+  book.sections[1]!.createDocument = body('<p>A short poem.</p>');
+  assert.deepEqual(await view.textStart(), undefined);
+});
+
+test('a verified narrative TOC entry also works after a long run of plates', async () => {
+  const { book, open } = reader('Prologue', 6);
+  book.sections[1]!.createDocument = async () => new JSDOM('<img>').window.document;
+  assert.deepEqual(await open(), ['6']);
 });

@@ -8,7 +8,7 @@ const same = (event: object) => assert.deepEqual(parseRendererEvent({ ...event, 
 const refused = (...events: unknown[]) => events.forEach((event) => assert.equal(parseRendererEvent(event), null, JSON.stringify(event)?.slice(0, 80)));
 
 test('well-formed messages pass, without anything extra', () => {
-  for (const type of ['ready', 'toggle-chrome', 'dismiss', 'closed', 'shown']) same({ type });
+  for (const type of ['ready', 'toggle-chrome', 'hide-chrome', 'dismiss', 'closed', 'shown']) same({ type });
   same({ type: 'opened', requestId: 0, title: 'T', toc: [{ label: 'A', href: 'a', depth: 0 }] });
   same({ type: 'open-failed', requestId: 2, reason: 'r' });
   for (const fraction of [0, 0.5, 1]) same({ type: 'moved', position: 'p', fraction, atEnd: fraction === 1 });

@@ -1,4 +1,5 @@
 // Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
+import { TurnMotion } from './turn-motion.ts'
 import { swipeStep, touchPoint } from './viewport.js'
 import { getSandboxTokens } from './sandbox.js'
 
@@ -35,28 +36,6 @@ const debounce = (f, wait, immediate) => {
         if (callNow) f(...args)
     }
 }
-
-const lerp = (min, max, x) => x * (max - min) + min
-const easeOutQuad = x => 1 - (1 - x) * (1 - x)
-const animate = (a, b, duration, ease, render) => new Promise(resolve => {
-    let start
-    const step = now => {
-        if (document.hidden) {
-            render(lerp(a, b, 1))
-            return resolve()
-        }
-        start ??= now
-        const fraction = Math.min(1, (now - start) / duration)
-        render(lerp(a, b, ease(fraction)))
-        if (fraction < 1) requestAnimationFrame(step)
-        else resolve()
-    }
-    if (document.hidden) {
-        render(lerp(a, b, 1))
-        return resolve()
-    }
-    requestAnimationFrame(step)
-})
 
 // collapsed range doesn't return client rects sometimes (or always?)
 // try make get a non-collapsed range or element
@@ -613,6 +592,8 @@ export class Paginator extends HTMLElement {
     #preloaded // laid out and painted underneath, ready to be raised
     #live = new Set() // every loaded chapter: current, preloaded or being laid out
     #preloading // { index, promise }
+    #motion = new TurnMotion()
+    #openingPair
     #direction = 1
     #navigation = 0
     #turns = Promise.resolve()
@@ -908,6 +889,10 @@ export class Paginator extends HTMLElement {
         if (this.#destroyed || this.hasAttribute('no-preload')) return
         const index = this.#adjacentIndex(this.#direction)
         if (this.#preloaded?.index === index || this.#preloading?.index === index) return
+        if (this.#preloading) {
+            this.#preloading.promise.then(chapter => this.#discard(chapter), () => {})
+            this.#preloading = null
+        }
         this.#discard(this.#preloaded)
         this.#preloaded = null
         if (index == null) return
@@ -918,6 +903,7 @@ export class Paginator extends HTMLElement {
             if (this.#preloading !== entry) return
             this.#preloading = null
             this.#preloaded = chapter
+            if (this.#touchScrolled) this.#previewBoundary()
         }, () => {
             // nothing was shown, so nothing is wrong yet; turning the page will
             // try again and report the failure
@@ -961,6 +947,9 @@ export class Paginator extends HTMLElement {
     }
     #onExpand(chapter) {
         if (!chapter.loaded || chapter.destroyed) return
+        // A preloaded neighbour may finish layout while this chapter is moving.
+        // Re-anchoring mid-drag would pull the page out from under the finger.
+        if (chapter === this.#chapter && (this.#touchScrolled || this.#queuedTurns)) return
         if (chapter === this.#chapter) this.#scrollToAnchor(chapter.anchor)
         else chapter.place(chapter.anchor)
     }
@@ -1067,14 +1056,42 @@ export class Paginator extends HTMLElement {
     get pages() {
         return this.#chapter?.pages ?? 0
     }
-    scrollBy(dx, dy) {
-        const { vertical, rtl, container, scrollProp, scrollBounds } = this.#chapter
-        const delta = vertical ? dy : dx
+    #dragTo(delta) {
+        const { rtl, container, scrollProp, scrollBounds } = this.#chapter
         const [offset, a, b] = scrollBounds
         const min = rtl ? offset - b : offset - a
         const max = rtl ? offset + a : offset + b
         container[scrollProp] = Math.max(min, Math.min(max,
-            container[scrollProp] + delta))
+            offset + delta))
+    }
+    // The paginator reserves one empty column on either side of each chapter.
+    // Fill that space with the incoming page while the finger is still down.
+    #previewBoundary() {
+        const current = this.#chapter
+        const origin = Math.abs(current.scrollBounds[0])
+        const delta = current.start - origin
+        const dir = Math.sign(delta)
+        const next = this.#preloaded
+        if ((dir < 0 && origin <= current.size + 1)
+            || (dir > 0 && origin >= current.viewSize - 2 * current.size - 1)) {
+            if (next && next.index === this.#adjacentIndex(dir))
+                return this.#placeIncoming(next, dir, Math.abs(delta))
+            if (this.#direction !== dir) {
+                this.#direction = dir
+                this.#preload()
+            }
+        }
+        if (next) this.#clearIncoming(next)
+    }
+    #placeIncoming(chapter, dir, travel) {
+        const { vertical, rtl, size } = this.#chapter
+        const offset = dir * (rtl ? -1 : 1) * (size - travel)
+        chapter.element.style.zIndex = '2'
+        chapter.element.style.transform = `translate${vertical ? 'Y' : 'X'}(${offset}px)`
+    }
+    #clearIncoming(chapter) {
+        chapter.element.style.zIndex = ''
+        chapter.element.style.transform = ''
     }
     snap(distance, velocity) {
         const { rtl, scrollBounds, pages, size } = this.#chapter
@@ -1115,8 +1132,10 @@ export class Paginator extends HTMLElement {
         if (this.scrolled) {
             // A new outward swipe at the boundary continues into the next section.
             const delta = vertical ? -dx : dy
-            if (state.boundary == null && Math.abs(delta) > 10)
+            if (state.boundary == null && Math.abs(delta) > 10) {
+                this.dispatchEvent(new Event('reading-drag'))
                 state.boundary = this.#boundary(delta)
+            }
             state.distance = delta
             return
         }
@@ -1135,8 +1154,10 @@ export class Paginator extends HTMLElement {
         state.x = x
         state.y = y
         state.t = e.timeStamp
+        if (!this.#touchScrolled) this.dispatchEvent(new Event('reading-drag'))
         this.#touchScrolled = true
-        this.scrollBy(dx, dy)
+        this.#dragTo(state.distance)
+        this.#previewBoundary()
     }
     #boundary(delta) {
         if (delta < 0 && this.start <= 1) return -1
@@ -1163,15 +1184,18 @@ export class Paginator extends HTMLElement {
         const chapter = this.#chapter
         const { container, scrollProp, size } = chapter
         const value = chapter.toScrollValue(offset)
+        const navigation = this.#navigation
         const finish = () => {
-            if (chapter !== this.#chapter) return
+            if (chapter !== this.#chapter || this.#navigation !== navigation) return
             chapter.scrollBounds = [value, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
         }
         if (container[scrollProp] !== value) {
-            if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) await animate(
-                container[scrollProp], value, 220, easeOutQuad,
-                x => container[scrollProp] = x)
+            if ((reason === 'snap' || smooth) && this.hasAttribute('animated'))
+                await this.#motion.run(container[scrollProp], value, x => {
+                    container[scrollProp] = x
+                    if (reason === 'snap' && chapter === this.#chapter) this.#previewBoundary()
+                })
             else container[scrollProp] = value
         }
         finish()
@@ -1231,7 +1255,12 @@ export class Paginator extends HTMLElement {
             this.#preload()
             return true
         }
-        const chapter = await this.#take(index, anchor)
+        const chapter = await this.#take(index, anchor).catch(async error => {
+            // A drag can already have revealed part of the empty edge column.
+            if (turn && this.#chapter && !this.scrolled && navigation === this.#navigation)
+                await this.#scrollTo(this.#chapter.scrollBounds[0], 'snap')
+            throw error
+        })
         if (navigation !== this.#navigation || this.#destroyed) {
             this.#discard(chapter)
             return false
@@ -1248,6 +1277,22 @@ export class Paginator extends HTMLElement {
             }
         }
         if (this.#chapter) this.#direction = index < this.#chapter.index ? -1 : 1
+        if (turn && this.#chapter && !this.scrolled && this.hasAttribute('animated')) {
+            const old = this.#chapter
+            const dir = this.#direction
+            const sign = dir * (old.rtl ? -1 : 1)
+            const origin = old.scrollBounds[0]
+            const from = sign * (old.container[old.scrollProp] - origin)
+            await this.#motion.run(from, old.size, travel => {
+                old.container[old.scrollProp] = origin + sign * travel
+                this.#placeIncoming(chapter, dir, travel)
+            })
+            if (navigation !== this.#navigation || this.#destroyed) {
+                this.#discard(chapter)
+                return false
+            }
+        }
+        this.#clearIncoming(chapter)
         this.#show(chapter)
         await this.#scrollToAnchor(chapter.anchor, reason)
         painted().then(() => this.#preload())
@@ -1256,6 +1301,9 @@ export class Paginator extends HTMLElement {
     async goTo(target) {
         const resolved = await target
         if (!this.#canGoToIndex(resolved?.index)) throw new Error('No such chapter')
+        this.#openingPair = null
+        this.#motion.cancel()
+        if (this.#preloaded) this.#clearIncoming(this.#preloaded)
         return this.#goTo(resolved)
     }
     #goToAdjacent(dir) {
@@ -1294,8 +1342,18 @@ export class Paginator extends HTMLElement {
     get atEnd() {
         return this.#adjacentIndex(1) == null && this.page >= this.pages - 2
     }
+    // The opening plate and the first prose page are neighbours until the
+    // reader chooses another place. Contents and the scrubber retain the full spine.
+    pairOpening(plate, story) {
+        this.#openingPair = { plate, story }
+    }
     #adjacentIndex(dir) {
         const current = this.#chapter?.index ?? -1
+        if (this.#openingPair) {
+            const { plate, story } = this.#openingPair
+            if (dir < 0 && current === story) return plate
+            if (dir > 0 && current === plate) return story
+        }
         for (let index = current + dir; this.#canGoToIndex(index); index += dir)
             if (this.sections[index]?.linear !== 'no') return index
     }
@@ -1358,6 +1416,7 @@ export class Paginator extends HTMLElement {
     }
     destroy() {
         this.#destroyed = true
+        this.#motion.cancel()
         this.#navigation++
         this.#observer.disconnect()
         this.#preloading = null

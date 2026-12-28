@@ -80,5 +80,12 @@ load all-cpus "0-$last" "0-$last" "CPUWeight=100"
 status=0
 "$bench" report "$reports/scorecard-report.json" "$reports/panels.json" \
   "$reports/two-cpus.json" "$reports/all-cpus.json" || status=1
-node --import tsx bench/gate.mjs --report "$reports/scorecard-report.json" || status=1
+node --input-type=module -e '
+import fs from "node:fs";
+import { whereAndWhen } from "./bench/lib/environment.mjs";
+const [src, dst] = process.argv.slice(1);
+const metrics = JSON.parse(fs.readFileSync(src, "utf8"));
+fs.writeFileSync(dst, JSON.stringify({ ...whereAndWhen("bench/rust/run-spike3.sh"), metrics }, null, 2) + "\n");
+' "$reports/scorecard-report.json" "$run/gated-report.json" && \
+  node --import tsx bench/gate.mjs --report "$run/gated-report.json" || status=1
 exit "$status"

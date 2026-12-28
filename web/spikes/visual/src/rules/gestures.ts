@@ -12,7 +12,7 @@ export function tapZone(x: number, viewportW: number): TapZone {
 }
 
 export const inEdgeGutter = (x: number, viewportW: number): boolean =>
-  x < EDGE_GUTTER_PX || x >= viewportW - EDGE_GUTTER_PX;
+  x <= EDGE_GUTTER_PX || x >= viewportW - EDGE_GUTTER_PX;
 
 export interface PointerSample {
   id: number;

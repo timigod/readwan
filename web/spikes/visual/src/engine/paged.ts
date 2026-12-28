@@ -37,7 +37,10 @@ export interface PagedOptions {
   backend: BackendKind | 'auto';
   enhance: boolean;
   startPage: number;
-  onProgress(page: number, count: number): void;
+  shifted?: boolean;
+  onBackCorner?: () => boolean;
+  onPanelTurn?: (forward: boolean) => void;
+  onProgress(page: number, count: number, forward?: boolean): void;
   onToggleChrome(): void;
 }
 
@@ -194,7 +197,7 @@ export class PagedReader {
     const { format } = this.#manifest;
     const policy = resolveFitPolicy(format, this.#options.device, this.#vw, this.#vh);
     const layout = this.#options.guided || policy.layout !== 'spread' ? 'single' : 'spread';
-    this.#views = buildViews(this.#manifest.pages, layout);
+    this.#views = buildViews(this.#manifest.pages, layout, this.#options.shifted);
     this.#placed.clear();
     this.#enter(
       this.#views.findIndex((v) => v.includes(anchorPage)),
@@ -218,14 +221,14 @@ export class PagedReader {
   }
 
   /** Cuts straight to a view, fitted or on its first or last panel. */
-  #enter(view: number, at: 'first' | 'last'): void {
+  #enter(view: number, at: 'first' | 'last', forward = false): void {
     this.#view = view;
     const panels = this.#panels(view);
     this.#panel = panels && (at === 'first' ? 0 : panels.length - 1);
     this.#slide = restingSpring(0);
     this.#aim(this.#restPose(), true);
     this.#request();
-    this.#options.onProgress(this.page, this.#manifest.pages.length);
+    this.#options.onProgress(this.page, this.#manifest.pages.length, forward);
   }
 
   /** Where the camera belongs when the reader is not zooming by hand. */
@@ -425,6 +428,7 @@ export class PagedReader {
     if (!g) return;
     switch (g.kind) {
       case 'tap':
+        if (this.#view === 0 && !g.inInertEdgeGutter && e.clientX < 88 && e.clientY < 100 && this.#options.onBackCorner?.()) return;
         this.#act(g, eventNow(e));
         return;
       case 'centre_tap_pending':
@@ -500,7 +504,7 @@ export class PagedReader {
     const from = this.#slide.value;
     const step = action === 'turn_next' ? 1 : action === 'turn_prev' ? -1 : 0;
     if (step !== 0 && this.#hasNeighbour(from)) {
-      this.#enter(this.#view + step, step > 0 ? 'first' : 'last');
+      this.#enter(this.#view + step, step > 0 ? 'first' : 'last', step > 0);
       this.#slide = this.#settling(from - Math.sign(from) * (this.#vw + VIEW_GAP), g.vx, 0);
     } else {
       if (step === 0) this.#perform(action, eventNow(e));
@@ -531,6 +535,7 @@ export class PagedReader {
           return;
         }
         this.#panel = next;
+        this.#options.onPanelTurn?.(step > 0);
         this.#pendingInput = { time, turn: false };
         this.#aim(this.#restPose(), false);
         this.#request();
@@ -559,7 +564,7 @@ export class PagedReader {
     const view = this.#view + step;
     if (view < 0 || view >= this.#views.length) return;
     this.#pendingInput = { time, turn: true };
-    this.#enter(view, step > 0 ? 'first' : 'last');
+    this.#enter(view, step > 0 ? 'first' : 'last', step > 0);
   }
 
   goTo(page: number): void {

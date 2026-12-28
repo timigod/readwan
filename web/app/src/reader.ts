@@ -19,6 +19,7 @@ import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
 import type { ThemeSettings, TocEntry } from '../../spikes/literary/src/bridge.ts';
 import type { PdfViewer } from '../../spikes/literary/pdf-viewer.ts';
 import { device } from './device';
+import { pdfSource, searchBook } from './reader-search';
 import { epub } from './epub';
 import { bytesOf } from './bytes';
 import { holdsPdfAssets, pdfAsset, pdfViewer, pdfWorker, prepare } from './runtime';
@@ -57,6 +58,12 @@ declare module '../../spikes/visual/src/engine/paged.ts' {
   }
 }
 
+interface SeriesBook extends Book {
+  nextEditionId?: string;
+  nextTitle?: string;
+  seriesId?: string;
+  seriesTitle?: string;
+}
 export async function reader(
   b: Book,
   ui: UiSurfaceCapabilities,
@@ -67,8 +74,15 @@ export async function reader(
   remove: (b: Book) => Promise<void>,
   /** Leaves the book for the place where asking is set up. */
   connect: () => Promise<void>,
+  extra?: {
+    next?: { editionId: string; title: string };
+    onComplete?: (editionId: string) => void;
+    onPageCount?: (editionId: string, totalPages: number) => void;
+    onManage?: (b: Book) => void;
+  },
 ) {
   const { editionId: id, format } = b;
+  const series: SeriesBook = b;
   const remote = !b.local && !b.file;
   const hardware = device();
   const plan = resolveReaderRuntimePlan(format, format === 'webtoon' ? 'scroll' : 'paged', hardware);
@@ -116,7 +130,23 @@ export async function reader(
   const viewKey = 'readwan-view-' + format;
   let face = localStorage.getItem('face') ?? 'literata',
     size = Number(localStorage.getItem('size') ?? 19);
+  let shifted = localStorage.getItem('shift:' + id) === 'true';
+  let scrolled = localStorage.getItem('flow') === 'scrolled';
+  const choices = {
+    spacing: ['Compact', 'Normal', 'Relaxed'],
+    gap: ['Narrow', 'Medium', 'Wide'],
+    alignment: ['Left', 'Justified'],
+  };
+  type Choice = keyof typeof choices;
+  const chosen = (key: Choice, fallback: number) => {
+    const value = choices[key].indexOf(localStorage.getItem('reader-' + key) ?? '');
+    return value < 0 ? fallback : value;
+  };
   const style = (): ThemeSettings => ({
+    flow: scrolled ? 'scrolled' : 'paginated',
+    spacing: [1.3, 1.55, 1.85][chosen('spacing', 1)],
+    gap: [4, 7, 12][chosen('gap', 1)],
+    alignment: chosen('alignment', 0) ? 'justify' : 'left',
     name: theme(),
     fontSize: size,
     fontFamily: face as ThemeSettings['fontFamily'],
@@ -127,11 +157,12 @@ export async function reader(
  ${demo.length ? `<header class="demo"><div class="seg">${demo.map((item, i) => `<button value="${i}" aria-pressed="${item === b}">${names[item.format]}</button>`).join('')}</div></header>` : ''}
  <main id="stage" data-engine="${plan.engine}"></main><div class="busy" role="status">Opening…</div>
  <button class="reveal">Show controls</button><div class="ribbon" hidden></div>
- <header class="hud top"><div><button id="back" class="icon-button" aria-label="Back">${icon('back')}</button></div>
+ ${format === 'epub' ? '<div class="folio"></div>' : ''}
+ <header class="hud top"><div><button id="back" class="icon-button back-button" aria-label="Back to library">${icon('back')}<span>Library</span></button></div>
  <button class="title" aria-label="Contents"><strong>${label(b.title)}</strong><span>Contents</span></button>
- <div class="tools"><button class="icon-button" id="mark" aria-label="Bookmark">${icon('bookmark')}</button><button class="icon-button aa" aria-label="Appearance">Aa</button></div></header>
+ <div class="tools">${paged || strip ? '' : `<button class="icon-button" id="find" aria-label="Search in book">${icon('search')}</button>`}<button class="icon-button" id="mark" aria-label="Bookmark">${icon('bookmark')}</button><button class="icon-button aa" aria-label="Appearance">Aa</button></div></header>
  <footer class="hud bottom"><div class="seg views" role="group" aria-label="How to read the page" hidden><button value="panels">${icon('panels')}Panel by panel</button><button value="page">${icon('page')}Full page</button></div><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><span></span></div></footer>
- <div class="float"><div id="ahead" class="chip" hidden></div><div class="turns"></div></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
+ <div class="float"><div id="end"></div><div id="start"></div><div id="ahead" class="chip" hidden></div><div class="turns"></div></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
   const host = $('#stage'),
     panel = $('.panel'),
     slider = $<HTMLInputElement>('.scrub input'),
@@ -140,7 +171,63 @@ export async function reader(
   const views = $('.views');
   // Held, because a resize can still report a page while this screen is being taken away.
   const [spotted, remaining] = host.parentElement!.querySelectorAll<HTMLElement>('.scrub-label span');
-  let marked = await get<ProgressLocator>('bookmark:' + id);
+  Object.assign($('#back').style, {
+    display: 'inline-flex',
+    width: 'auto',
+    minHeight: '44px',
+    alignItems: 'center',
+  });
+  $('.hud.top').style.gridTemplateColumns = 'auto minmax(0, 1fr) auto';
+  const marksKey = 'bookmarks:' + id;
+  type Bookmark = ProgressLocator & { name?: string; ids?: string[] };
+  const savedMarks = await get<Bookmark[]>(marksKey);
+  let marks: Bookmark[] = remote ? await store.listBookmarks(id) : (savedMarks ?? []);
+  if (!savedMarks) {
+    const legacy = await get<ProgressLocator>('bookmark:' + id);
+    if (legacy && !marks.some((mark) => mark.canonical === legacy.canonical)) {
+      if (remote) {
+        await store.addBookmark(id, legacy, Math.round(legacy.fraction * 100) + '%');
+        marks = await store.listBookmarks(id);
+        send();
+      } else marks = [legacy];
+    }
+  }
+  if (remote || !savedMarks) await put(marksKey, marks);
+  const markChannel = new BroadcastChannel('readwan-bookmarks:' + store.account);
+  markChannel.onmessage = async ({ data }) => {
+    if (data !== id || locked || disposed) return;
+    marks = remote ? await store.listBookmarks(id) : ((await get<Bookmark[]>(marksKey)) ?? []);
+    if (ready && !disposed && host.isConnected) {
+      draw();
+      if (!panel.hidden && panel.ariaLabel === 'Bookmarks') bookmarks();
+    }
+  };
+  let chapter = '',
+    minutes = 0,
+    totalReported = 0;
+  let search: AbortController | undefined;
+  let openingTimer = 0;
+  let userScroll = false;
+  let completedHere = false;
+  function controls(visible: boolean) {
+    clearTimeout(openingTimer);
+    openingTimer = 0;
+    document.body.classList.toggle('controls', visible);
+    book?.frame.send({ type: 'chrome', visible });
+  }
+  function hidePanel() {
+    search?.abort();
+    panel.hidden = true;
+  }
+  function scrolling() {
+    userScroll = true;
+    if (openingTimer) controls(false);
+  }
+  if (strip || format === 'pdf') {
+    for (const kind of ['touchmove', 'wheel', 'keydown'])
+      host.addEventListener(kind, scrolling, { signal: events.signal, passive: true });
+    addEventListener('resize', () => (userScroll = false), { signal: events.signal });
+  }
   const progress = (await store.getProgress(id)) ?? b.progress;
   const resume = progress?.resumeLocator;
   if (resume) here = resume;
@@ -151,10 +238,10 @@ export async function reader(
     ahead = progress && furtherAhead(progress, await get<number>('ahead:' + id));
   function toggle() {
     if (!panel.hidden) {
-      panel.hidden = true;
+      hidePanel();
       return;
     }
-    document.body.classList.toggle('controls');
+    controls(!document.body.classList.contains('controls'));
   }
   const percent = (loc: ProgressLocator) => `${Math.round(loc.fraction * 100)}%`;
   const place = (loc: ProgressLocator) =>
@@ -235,12 +322,21 @@ export async function reader(
     const line = $('.scrub .edge');
     line.dir = slider.dir;
     line.style.setProperty('--at', String(here.fraction));
-    spotted.textContent = spot();
-    remaining.textContent =
-      strip || format === 'epub'
+    const pageNumber = pageLabels.get(here.canonical);
+    if (format === 'epub' && pageNumber) {
+      const folio = pageNumber + ' of ' + count;
+      $('.folio').textContent = folio;
+      spotted.textContent = 'Page ' + folio + (chapter ? ' · ' + chapter : '');
+      Object.assign(spotted.style, { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' });
+      remaining.style.whiteSpace = 'nowrap';
+      remaining.textContent = (minutes ? minutes + ' min left · ' : '') + percent(here);
+    } else {
+      spotted.textContent = spot();
+      remaining.textContent = strip
         ? `${100 - Math.round(here.fraction * 100)}% left`
         : pagesLeft(count - index - 1);
-    const on = here.canonical === marked?.canonical;
+    }
+    const on = marks.some((mark) => mark.canonical === here.canonical);
     $('.ribbon').hidden = !on;
     $('#mark').classList.toggle('on-mark', on);
     $('#mark').ariaPressed = String(on);
@@ -263,16 +359,53 @@ export async function reader(
     clearTimeout(timer);
     timer = 0;
     if (locked) return;
-    const loc = here;
+    const loc = { canonical: here.canonical, fraction: here.fraction };
     await store.recordProgress(id, loc, {
       kind,
       // Looking at the last page is not reading up to it.
-      completed: loc.fraction >= 1 && !returning,
+      completed: completedHere && loc.fraction >= 1,
     });
     await put('time:' + id, Date.now());
     send();
   }
-  function move(next: ProgressLocator) {
+  function showEnd() {
+    const next = extra?.next ?? (series.nextEditionId
+      ? { editionId: series.nextEditionId, title: series.nextTitle }
+      : undefined);
+    const card = $('#end');
+    card.innerHTML = `<section class="fin sheet" style="pointer-events:auto;padding:12px;border-radius:16px;gap:6px;max-width:100%">
+      ${next ? `<button class="button" id="continue">Next: ${label(next.title || 'Continue')}</button>` : ''}
+      <button class="button line" id="library">Back to Library</button>
+      <button class="text" id="stay">Keep reading</button></section>`;
+    $('#stay').onclick = () => card.replaceChildren();
+    $('#library').onclick = action(back);
+    if (next)
+      $('#continue').onclick = action(async () => {
+        const items = demo.length
+          ? demo
+          : b.local
+            ? await get<Book[]>('local')
+            : (await get<{ items: Book[] }>('server'))?.items;
+        let target = items?.find((item) => item.editionId === next.editionId);
+        if (!target && remote && navigator.onLine) {
+          const latest = await api<{ items: Book[] }>('library');
+          target = latest.items.find((item) => item.editionId === next.editionId);
+        }
+        if (!target || target.editionId === id) return notice('The next title is unavailable.');
+        if (!target.local && !target.file) Object.assign(target, await get('saved:' + target.editionId));
+        if (!navigator.onLine && !target.storage && !target.file)
+          return notice('Connect to open the next title.');
+        if (!disposed && !locked) await open(target);
+      });
+  }
+  function finish() {
+    if (completedHere || !ready || disposed || reconfiguring || locked) return;
+    finished = completedHere = true;
+    returning = undefined;
+    showEnd();
+    extra?.onComplete?.(id);
+  }
+  function move(next: ProgressLocator, reading = false) {
     // The shelf can be back on screen before this reader is told to close.
     if (disposed || locked || !host.isConnected) return;
     previous = here;
@@ -286,7 +419,17 @@ export async function reader(
       side?.forget();
     }
     jumping = false;
-    if (here.fraction >= 1 && !returning) finished = true;
+    $('#start').replaceChildren();
+    if (reading || (paged && !reconfiguring)) controls(false);
+    if (here.fraction < 1) {
+      completedHere = false;
+      $('#end').replaceChildren();
+    } else if (
+      reading &&
+      previous.fraction < 1 &&
+      (comic?.panel == null || comic.panel === panelsOn(index) - 1)
+    )
+      finish();
     draw();
     clearTimeout(timer);
     timer = window.setTimeout(() => void record().catch(() => {}), strip || pdf ? 180 : 40);
@@ -298,6 +441,7 @@ export async function reader(
       setTimeout(resolve, 1000);
     });
   function remember(loc: ProgressLocator) {
+    userScroll = false;
     returning ??= loc;
     turns = 0;
     jumping = true;
@@ -311,6 +455,7 @@ export async function reader(
       pdf!.goTo(pageIndex(loc, count) + 1);
   }
   function jump(loc: ProgressLocator, rememberPlace = true, exact = false) {
+    userScroll = false;
     if (rememberPlace) remember(here);
     if (comic) comic.goTo(pageIndex(loc, count));
     if (scroll)
@@ -338,11 +483,28 @@ export async function reader(
     const f = +slider.value / 1000;
     jump(strip || book ? { canonical: '', fraction: f } : page(Math.round(f * (count - 1))));
   };
-  $('#mark').onclick = action(async () => {
-    marked = marked?.canonical === here.canonical ? undefined : here;
-    await put('bookmark:' + id, marked);
+  async function changeMark(loc: ProgressLocator) {
+    const found = marks.find((mark) => mark.canonical === loc.canonical);
+    const name = place(loc) + (chapter ? ' · ' + chapter : '');
+    let next: Bookmark[];
+    if (remote) {
+      if (found) await Promise.all(found.ids!.map((key) => store.deleteHighlight(key)));
+      else await store.addBookmark(id, loc, name);
+      next = await store.listBookmarks(id);
+      send();
+    } else {
+      next = found
+        ? marks.filter((mark) => mark !== found)
+        : [...marks, { ...loc, name }].sort((a, b) => a.fraction - b.fraction);
+    }
+    await put(marksKey, next);
+    if (disposed || locked) return;
+    marks = next;
+    markChannel.postMessage(id);
     draw();
-  });
+    if (!panel.hidden && panel.ariaLabel === 'Bookmarks') bookmarks();
+  }
+  $('#mark').onclick = action(() => changeMark(here));
   $('#back').onclick = action(back);
   $('.reveal').onclick = toggle;
   document
@@ -418,11 +580,10 @@ export async function reader(
           device: hardware.deviceClass,
           startPage: 0,
           onToggleChrome: toggle,
-          onProgress(anchor, _chapter, fraction?: number) {
+          onProgress(anchor, _chapter, fraction, forward) {
             index = anchor.index;
-            // The constructor reports before resume is restored. The build
-            // adapter passes the sampled fraction on each subsequent frame.
-            if (scroll && fraction !== undefined) move({ canonical: 'p:' + index, fraction });
+            if (scroll && fraction !== undefined)
+              move({ canonical: 'p:' + index, fraction }, forward && userScroll);
           },
         },
         new Probe(),
@@ -452,10 +613,26 @@ export async function reader(
           enhance: plan.memoryBudget.allowSettledEnhancement,
           startPage: index,
           startPanel,
+          shifted,
           onToggleChrome: toggle,
-          onProgress: (n) => {
+          onBackCorner: () => {
+            if (document.body.classList.contains('controls')) return false;
+            controls(true);
+            return true;
+          },
+          onPanelTurn: (forward) => {
+            controls(false);
+            if (forward && index === count - 1 && comic?.panel === panelsOn(index) - 1) {
+              finish();
+              draw();
+              void record().catch(() => {});
+            }
+          },
+          onProgress: (n, total, forward) => {
             index = n;
-            move(page(n));
+            const loc = page(n);
+            if (comic?.view.includes(total - 1)) loc.fraction = 1;
+            move(loc, forward);
             panelChanged();
           },
         },
@@ -536,19 +713,95 @@ export async function reader(
     }
   }
   function sheet(title: string, html: string, heading = title) {
+    search?.abort();
+    clearTimeout(openingTimer);
     side?.close();
     panel.classList.toggle('left', title !== 'Appearance');
     panel.hidden = false;
     panel.ariaLabel = title;
     panel.innerHTML = `<header><h2 class="heading">${heading}</h2><button class="icon-button" aria-label="Close">${icon('close')}</button></header>${html}`;
-    $('header button', panel).onclick = () => (panel.hidden = true);
+    $('header button', panel).onclick = hidePanel;
   }
   /** The contents and everything in the margin share a sheet. */
   const tabs = (now: string) =>
-    `<div class="seg" role="group" aria-label="Show">${['Contents', 'Margin'].map((name) => `<button type="button" data-tab="${name}" aria-pressed="${name === now}">${name}</button>`).join('')}</div>`;
+    `<div class="seg" role="group" aria-label="Show">${['Contents', 'Bookmarks', 'Margin'].map((name) => `<button type="button" data-tab="${name}" aria-pressed="${name === now}">${name}</button>`).join('')}</div>`;
   function bindTabs() {
     $('[data-tab=Contents]', panel).onclick = contents;
+    $('[data-tab=Bookmarks]', panel).onclick = bookmarks;
     $('[data-tab=Margin]', panel).onclick = action(marginTab);
+  }
+  function bookmarks() {
+    const marked = marks.some((mark) => mark.canonical === here.canonical);
+    sheet(
+      'Bookmarks',
+      `${tabs('Bookmarks')}<div class="actions"><button id="mark-here">${icon('bookmark')}${marked ? 'Remove bookmark' : 'Bookmark this page'}</button></div>
+      <div class="toc">${marks
+        .map(
+          (mark, i) => `<div style="display:flex;align-items:center">
+      <button data-go="${i}">${label(mark.name ?? place(mark))}</button>
+      <button class="icon-button" style="width:44px" data-delete="${i}" aria-label="Remove bookmark ${i + 1}">${icon('remove')}</button></div>`,
+        )
+        .join('')}</div>`,
+      label(b.title),
+    );
+    bindTabs();
+    $('#mark-here').onclick = action(() => changeMark(here));
+    for (const el of panel.querySelectorAll<HTMLElement>('[data-go]'))
+      el.onclick = () => jump(marks[Number(el.dataset.go)], true, true);
+    for (const el of panel.querySelectorAll<HTMLElement>('[data-delete]'))
+      el.onclick = action(() => changeMark(marks[Number(el.dataset.delete)]));
+  }
+  function find() {
+    sheet(
+      'Search in book',
+      `<label class="search">${icon('search')}<input type="search" maxlength="240" autocomplete="off" aria-label="Search in book"></label><p role="status"></p><div class="toc"></div>`,
+    );
+    const input = $<HTMLInputElement>('input', panel);
+    const status = $('[role=status]', panel),
+      results = $('.toc', panel);
+    input.focus();
+    input.oninput = () => {
+      search?.abort();
+      const { signal } = (search = new AbortController());
+      const query = input.value.trim();
+      results.replaceChildren();
+      status.textContent = query ? 'Searching…' : '';
+      if (!query) return;
+      const delay = window.setTimeout(async () => {
+        try {
+          const source = book ? book.search() : pdfSource(count, (n) => pdf!.pageText(n));
+          const { hits, searchable, skipped } = await searchBook(source, query, signal, (hit) => {
+            const button = document.createElement('button');
+            button.style.display = 'block';
+            button.innerHTML = `<strong>${label(hit.label)}</strong><br>${esc(hit.before)}<mark>${esc(hit.match)}</mark>${esc(hit.after)}`;
+            button.onclick = () => {
+              hidePanel();
+              controls(false);
+              returning = undefined;
+              jump(
+                typeof hit.target === 'number'
+                  ? page(hit.target)
+                  : { canonical: hit.target, fraction: here.fraction },
+              );
+            };
+            results.append(button);
+          });
+          if (!signal.aborted)
+            status.textContent = skipped
+              ? 'Some pages could not be searched.'
+              : !searchable && pdf
+                ? 'This PDF has no searchable text'
+                : hits === 200
+                  ? 'First 200 matches'
+                  : hits
+                    ? hits + (hits === 1 ? ' match' : ' matches')
+                    : 'No matches';
+        } catch {
+          if (!signal.aborted) status.textContent = 'Search is unavailable.';
+        }
+      }, 240);
+      signal.addEventListener('abort', () => clearTimeout(delay), { once: true });
+    };
   }
   async function marginTab() {
     await numberNotes();
@@ -564,9 +817,9 @@ export async function reader(
       'Contents',
       `${tabs('Contents')}<div class="actions">${soFar ? `<button id="so-far">${icon('ask')}${SO_FAR}</button>` : ''}${remote ? `<button id="save" ${kept ? 'disabled' : ''}>${icon('saved')}${kept ? 'Saved offline' : 'Save offline'}</button>` : ''}
  ${book || pdf ? `${ui.showSendToKindle ? `<button id="kindle">${icon('kindle')}Send to Kindle</button>` : ''}<button id="apple">${icon('books')}Open in Apple Books</button>` : ''}
- ${marked ? `<button id="bookmark">${icon('bookmark')}Bookmark · ${place(marked)}</button>` : ''}<button id="restart">${icon('scan')}Start over</button>
+ ${extra?.onManage ? '<button id="manage">Manage</button>' : ''}<button id="restart">${icon('scan')}Start over</button>
  ${b.local || (remote && kept) ? `<button id="remove">${icon('remove')}${b.local ? 'Remove from device' : 'Remove offline copy'}</button>` : ''}</div>
- <div class="toc">${toc.map((item, i) => `<button value="${i}" ${i === index && !book ? 'aria-current="true"' : ''}><span>${label(item.label)}</span></button>`).join('')}</div>`,
+ <div class="toc">${toc.map((item, i) => `<button value="${i}" ${(pdf ? Number(item.href) === index : i === index) && !book ? 'aria-current="true"' : ''}><span>${label(item.label)}</span></button>`).join('')}</div>`,
       label(b.title),
     );
     bindTabs();
@@ -579,14 +832,14 @@ export async function reader(
     if ($('#remove')) $('#remove').onclick = action(() => remove(b));
     if ($('#apple')) $('#apple').onclick = action(() => share(false));
     if ($('#kindle')) $('#kindle').onclick = action(() => share(true));
-    if (marked) $('#bookmark').onclick = () => jump(marked!, true, true);
+    if (extra?.onManage) $('#manage').onclick = () => extra.onManage?.(b);
     $('#restart').onclick = action(async () => {
       jump({ canonical: '', fraction: 0 }, false);
       here = page(0);
       if (book) here.canonical = '';
       ahead = undefined;
       known = 0;
-      finished = false;
+      completedHere = finished = false;
       await put('ahead:' + id, 0);
       await record('restart');
     });
@@ -603,19 +856,27 @@ export async function reader(
             remember(here);
             scroll.scroller.scrollTop = scroll.layout.boundaries[i] / scroll.layout.dpr;
             panel.hidden = true;
-          } else jump(page(i));
+          } else jump(page(pdf ? Number(toc[i].href) : i));
         }),
     );
   }
   const setting = (id: string, text: string, on: boolean) =>
     `<div class="setting">${text}<button id="${id}" class="switch" role="switch" aria-label="${text}" aria-checked="${on}"></button></div>`;
+  const choice = (key: Choice, title: string, fallback: number) =>
+    `<div class="group"><h3>${title}</h3><div class="seg" role="group" aria-label="${title}">${choices[key]
+      .map(
+        (text, i) =>
+          `<button data-setting="${key}" aria-pressed="${i === chosen(key, fallback)}">${text}</button>`,
+      )
+      .join('')}</div></div>`;
   function appearance() {
     sheet(
       'Appearance',
       `<div class="group swatches">${['paper', 'warm', 'sepia', 'oled-dark'].map((name, i) => `<button value="${name}" aria-pressed="${theme() === name}"><i data-theme="${name}">Aa</i>${['Paper', 'Warm', 'Sepia', 'Dark'][i]}</button>`).join('')}</div>
  ${book ? `<div class="faces group">${['Literata', 'Newsreader', 'Atkinson', 'Inter'].map((name) => `<button data-face="${name.toLowerCase()}" aria-pressed="${face === name.toLowerCase()}">${name}</button>`).join('')}</div>` : ''}
  ${book || pdf ? `<div class="setting">${book ? 'Text size' : 'Zoom'}<div class="stepper"><button aria-label="Smaller">A</button><output>${book ? size : Math.round(zoom * 100) + '%'}</output><button aria-label="Larger">A</button></div></div>` : ''}
- ${paged ? `${!views.hidden ? setting('guided', 'Panel by panel', guided) : ''}${hardware.deviceClass !== 'phone' && !guided ? setting('spread', 'Two pages in landscape', spread) : ''}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
+ ${book && !book.text.opened()?.view.isFixedLayout ? setting('scroll', 'Continuous scroll', scrolled) + choice('spacing', 'Line spacing', 1) + choice('gap', 'Margins', 1) + choice('alignment', 'Text alignment', 0) : ''}
+ ${paged ? `${!views.hidden ? setting('guided', 'Panel by panel', guided) : ''}${hardware.deviceClass !== 'phone' && !guided ? setting('spread', 'Two pages in landscape', spread) : ''}${setting('shift', 'Shift spread offset', shifted)}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
  ${paged || pdf ? setting('crop', 'Trim margins', crop) : ''}`,
     );
     const update = async () => {
@@ -629,11 +890,17 @@ export async function reader(
         drawMargins();
       }
       if (pdf) {
+        userScroll = false;
         pdf.setZoom(zoom);
         await pdf.setCropping(crop);
       }
       appearance();
     };
+    for (const el of panel.querySelectorAll<HTMLButtonElement>('[data-setting]'))
+      el.onclick = action(() => {
+        localStorage.setItem('reader-' + el.dataset.setting, el.textContent!);
+        return update();
+      });
     panel.querySelectorAll<HTMLButtonElement>('.swatches button').forEach(
       (el) =>
         (el.onclick = action(() => {
@@ -669,6 +936,14 @@ export async function reader(
             return appearance();
           case 'rtl':
             return changeDirection().then(appearance);
+          case 'scroll':
+            scrolled = !scrolled;
+            localStorage.setItem('flow', scrolled ? 'scrolled' : 'paginated');
+            break;
+          case 'shift':
+            shifted = !shifted;
+            localStorage.setItem('shift:' + id, String(shifted));
+            break;
           case 'spread':
             spread = !spread;
             break;
@@ -941,7 +1216,7 @@ export async function reader(
         sameBox(thread.anchor.normRect, picked.box),
     );
     if (kept) return side?.about(kept.anchor, kept.id);
-    document.body.classList.remove('controls');
+    controls(false);
     panel.hidden = true;
     const box = $('#pop');
     box.className = 'sheet pop bar';
@@ -994,7 +1269,7 @@ export async function reader(
     $('.ask-page').onclick = () => {
       askHere();
       // Keep the other top bar choices reachable while asking about the page.
-      document.body.classList.add('controls');
+      controls(true);
     };
   }
   const dismissAll = () => (side?.open ? side.away() : !pop?.writing() && !!pop?.dismiss());
@@ -1068,6 +1343,7 @@ export async function reader(
     );
   }
 
+  if ($('#find')) $('#find').onclick = find;
   $('.aa').onclick = appearance;
   $('.hud .title').onclick = contents;
   function pdfAction(input: Parameters<typeof resolveGesture>[1]) {
@@ -1086,7 +1362,10 @@ export async function reader(
       input,
     );
     if (a === 'toggle_chrome') toggle();
-    if (a === 'turn_next' || a === 'turn_prev') pdf?.scrollByScreen(a === 'turn_next' ? 1 : -1);
+    if (a === 'turn_next' || a === 'turn_prev') {
+      scrolling();
+      pdf?.scrollByScreen(a === 'turn_next' ? 1 : -1);
+    }
     if (a === 'toggle_zoom' || a === 'zoom_reset') pdf?.setZoom((zoom = zoom === 1 ? 2 : 1));
   }
   addEventListener(
@@ -1102,7 +1381,7 @@ export async function reader(
       if (side?.key(e)) return e.stopImmediatePropagation();
       if (e.key === 'Escape' && !panel.hidden) {
         e.preventDefault();
-        panel.hidden = true;
+        hidePanel();
         return;
       }
       if (e.key === 'Escape' && (pick?.drop() || pop?.dismiss())) {
@@ -1131,6 +1410,17 @@ export async function reader(
   };
   // Reading done on another device can arrive while the book is open.
   const synced = async () => {
+    if (remote && ready && !locked) {
+      const next = await store.listBookmarks(id);
+      if (!disposed && !locked && JSON.stringify(next) !== JSON.stringify(marks)) {
+        marks = next;
+        await put(marksKey, next);
+        if (!disposed && host.isConnected) {
+          draw();
+          if (!panel.hidden && panel.ariaLabel === 'Bookmarks') bookmarks();
+        }
+      }
+    }
     const latest = ready && !locked ? await store.getProgress(id) : null;
     const found = latest && furtherAhead({ ...latest, resumeLocator: here }, known);
     if (!found || disposed) return;
@@ -1149,6 +1439,9 @@ export async function reader(
   );
   const dispose = async () => {
     disposed = true;
+    clearTimeout(openingTimer);
+    search?.abort();
+    markChannel.close();
     side?.close();
     events.abort();
     clearArt();
@@ -1186,7 +1479,32 @@ export async function reader(
         worker,
         assetsUrl: location.origin + '/assets/pdf/',
         readAsset: apart ? pdfAsset : undefined,
-        onMove: (n, offset, fraction) => move({ canonical: 'p:' + (n - 1), fraction }),
+        onMove: (n, offset, fraction) =>
+          move({ canonical: 'p:' + (n - 1), fraction }, userScroll && fraction > here.fraction),
+        onZoom: (value) => {
+          zoom = value;
+          userScroll = false;
+        },
+        onTap: (e) => {
+          const marked = sheetsOfPaper?.markAt(e.clientX, e.clientY);
+          const highlight = side?.highlights.find((one) => one.id === marked);
+          if (marked && getSelection()?.isCollapsed) {
+            if (side!.has(marked)) side!.about(wordsOf(marked), marked);
+            else if (highlight) void paperPop!.open(JSON.parse(highlight.anchor), marked);
+            return;
+          }
+          const zone = tapZone(e.clientX, innerWidth),
+            inInertEdgeGutter = inEdgeGutter(e.clientX, innerWidth);
+          if (
+            !inInertEdgeGutter &&
+            e.clientX < 88 &&
+            e.clientY < 100 &&
+            !index &&
+            !document.body.classList.contains('controls')
+          )
+            controls(true);
+          else pdfAction({ kind: 'tap', zone, inInertEdgeGutter });
+        },
       });
       count = b.pageCount = (await pdf.open({ size: file.size, read: (a, z) => bytesOf(file, a, z) })).pages;
       if (resume) {
@@ -1194,21 +1512,7 @@ export async function reader(
         here = resume;
         index = pageIndex(resume, count);
       }
-      let single = 0;
-      host.onclick = (e) => {
-        clearTimeout(single);
-        const marked = sheetsOfPaper?.markAt(e.clientX, e.clientY);
-        const highlight = side?.highlights.find((one) => one.id === marked);
-        if (marked && getSelection()?.isCollapsed) {
-          if (side!.has(marked)) side!.about(wordsOf(marked), marked);
-          else if (highlight) void paperPop!.open(JSON.parse(highlight.anchor), marked);
-          return;
-        }
-        const zone = tapZone(e.clientX, innerWidth),
-          inInertEdgeGutter = inEdgeGutter(e.clientX, innerWidth);
-        if (e.detail === 2) pdfAction({ kind: 'double_tap', zone });
-        else single = window.setTimeout(() => pdfAction({ kind: 'tap', zone, inInertEdgeGutter }), 220);
-      };
+      toc = await pdf.outline().catch(() => []);
     } else {
       book = await epub(
         host,
@@ -1219,10 +1523,28 @@ export async function reader(
         (event) => {
           if (disposed || locked) return;
           if (event.type === 'opened') toc = event.toc;
+          if (event.type === 'start-offer') {
+            const chip = $('#start');
+            chip.innerHTML = `<button class="chip" style="max-width:100%;white-space:normal">Title Page · Jump to ${label(event.label)}</button>`;
+            $('button', chip).onclick = () => {
+              remember(here);
+              book?.frame.send({ type: 'go-to', target: { href: event.href } });
+              chip.replaceChildren();
+            };
+          }
           if (event.type === 'moved') {
-            if (event.page) pageLabels.set(event.position, event.page);
+            if (event.totalPages && event.totalPages !== totalReported) {
+              totalReported = count = b.pageCount = event.totalPages;
+              extra?.onPageCount?.(id, count);
+            }
+            chapter = event.chapterTitle ?? '';
+            minutes = event.minutesLeftInChapter ?? 0;
+            if (event.page) {
+              pageLabels.set(event.position, event.page);
+              index = event.page - 1;
+            }
             if (event.turned && !landed.length) side?.close();
-            move({ canonical: event.position, fraction: event.fraction });
+            move({ canonical: event.position, fraction: event.fraction }, event.reading);
             drawMargins();
           }
           if (event.type === 'jumped') remember({ ...previous, canonical: event.from });
@@ -1251,10 +1573,11 @@ export async function reader(
       pop = book.pop;
       document.body.dataset.face = face;
     }
-    if (!book)
+    if (!book) extra?.onPageCount?.(id, count);
+    if (!book && !toc.length)
       toc = Array.from({ length: count }, (_, i) => ({
         label: (strip ? 'Part ' : 'Page ') + (i + 1),
-        href: '',
+        href: String(i),
         depth: 0,
       }));
     if (locked || !host.isConnected) throw Error();
@@ -1264,10 +1587,16 @@ export async function reader(
     draw();
     $('.busy')?.remove();
     host.dataset.ready = 'true';
-    if (format === 'manga' || (b.local && paged)) toggleChip();
+    if (finished && here.fraction === 1) showEnd();
+    else if (format === 'manga' || (b.local && paged)) toggleChip();
     else tellView();
-    if (!resume) await record();
-    else await put('time:' + id, Date.now());
+    if (!resume) {
+      controls(true);
+      openingTimer = window.setTimeout(() => controls(false), 3000);
+      for (const hud of document.querySelectorAll('.hud'))
+        hud.addEventListener('pointerdown', () => clearTimeout(openingTimer), { signal: events.signal });
+      await record();
+    } else await put('time:' + id, Date.now());
     return dispose;
   } catch (e) {
     await dispose();

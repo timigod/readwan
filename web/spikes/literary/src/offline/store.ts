@@ -43,6 +43,9 @@ export interface StoreOptions {
   newId?: () => string;
 }
 
+// Bookmarks use the existing per-account annotation outbox, including its deletion markers.
+// Keep them out of the text highlight and margin lists.
+const BOOKMARK = 'readwan:bookmark:1';
 const VERSION = 1;
 const STORES = { progress: 'progress', annotation: 'annotations' } as const;
 
@@ -258,7 +261,35 @@ export class OfflineStore {
     return ((await this.#getEntity('progress', editionId))?.view as ProgressState) ?? null;
   }
 
+  addBookmark(editionId: string, loc: ProgressLocator, name: string) {
+    const quote = JSON.stringify({ canonical: loc.canonical, fraction: loc.fraction, name: name.slice(0, 240) });
+    if (new TextEncoder().encode(quote).length > 16 * 1024) throw new Error('Bookmark is too long');
+    return this.addHighlight(editionId, { anchor: BOOKMARK, quote });
+  }
+
+  async listBookmarks(editionId: string) {
+    const marks = new Map<string, ProgressLocator & { name: string; ids: string[] }>();
+    for (const row of await this.#annotations(editionId)) {
+      if (row.anchor !== BOOKMARK) continue;
+      try {
+        const { canonical, fraction, name } = JSON.parse(row.quote);
+        if (typeof canonical !== 'string' || typeof name !== 'string' ||
+            typeof fraction !== 'number' || !(fraction >= 0 && fraction <= 1)) continue;
+        const existing = marks.get(canonical);
+        if (existing) existing.ids.push(row.id);
+        else marks.set(canonical, { canonical, fraction, name, ids: [row.id] });
+      } catch {
+        // A malformed row must not prevent opening the book.
+      }
+    }
+    return [...marks.values()].sort((a, b) => a.fraction - b.fraction);
+  }
+
   async listHighlights(editionId: string): Promise<AnnotationState[]> {
+    return (await this.#annotations(editionId)).filter(row => row.anchor !== BOOKMARK);
+  }
+
+  async #annotations(editionId: string): Promise<AnnotationState[]> {
     const tx = this.#transaction(['annotations'], 'readonly');
     const records = (await result(
       tx.objectStore('annotations').index('editionId').getAll(editionId),

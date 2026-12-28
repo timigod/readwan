@@ -185,10 +185,46 @@ export class View extends HTMLElement {
         this.history.clear()
         this.mediaOverlay = null
     }
-    goToTextStart() {
-        return this.goTo(this.book.landmarks
-            ?.find(m => m.type.includes('bodymatter') || m.type.includes('text'))
-            ?.href ?? this.book.sections.findIndex(s => s.linear !== 'no'))
+    async textStart() {
+        const { sections, landmarks, toc } = this.book
+        const first = sections.findIndex(s => s.linear !== 'no')
+        const landmark = landmarks?.find(m => m.href
+            && (m.type.includes('bodymatter') || m.type.includes('text'))
+            && sections[this.resolveNavigation(m.href)?.index])
+        if (landmark) return landmark
+        if (this.isFixedLayout || first < 0) return
+        // Only skip a plate when the publisher identifies the start of the story.
+        // Short chapters, poetry and picture books otherwise keep their published order.
+        const length = async section => {
+            const doc = await section.createDocument()
+            const root = doc.body ?? doc.documentElement
+            for (const el of root.querySelectorAll('style, script, [hidden]')) el.remove()
+            return root.textContent.replace(/\s+/g, ' ').trim().length
+        }
+        function* entries(items) {
+            for (const item of items ?? []) {
+                yield item
+                yield* entries(item.subitems)
+            }
+        }
+        try {
+            if (await length(sections[first]) >= 120) return
+            for (const item of entries(toc)) {
+                if (!item.href || !/^(?:prologue|introduction|(?:chapter|part|book)\s+(?:0*1|one|i)|0*1|one|i)\b/i.test(item.label?.trim())) continue
+                const index = this.resolveNavigation(item.href)?.index
+                if (!(index > first) || !sections[index] || sections[index].linear === 'no') continue
+                // A later TOC target can be offered without skipping intervening material.
+                if (index >= 6) return { ...item, offerOnly: true }
+                if (await length(sections[index]) >= 120) return item
+            }
+        } catch {
+            // This optional peek must never prevent opening a readable first page.
+        }
+    }
+    async goToTextStart(start = this.textStart()) {
+        const target = await start
+        if (target && !target.offerOnly && await this.goTo(target.href)) return
+        return this.goTo(this.book.sections.findIndex(s => s.linear !== 'no'))
     }
     async init({ lastLocation, showTextStart }) {
         const resolved = lastLocation ? this.resolveNavigation(lastLocation) : null

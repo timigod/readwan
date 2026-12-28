@@ -63,3 +63,13 @@ test('only web links leave the book', () => {
 test('the two greetings cannot be mistaken for each other or for anything else', () => {
   assert.deepEqual([RENDERER_READY, CONNECT], ['readwan:renderer-ready', 'readwan:connect']);
 });
+
+test('chapter progress and a verified start offer cross the bridge as bounded fields', () => {
+  const moved = { type: 'moved', position: 'cfi', fraction: 0, atEnd: false };
+  same({ ...moved, totalPages: 1, chapterTitle: 'One', minutesLeftInChapter: 1, reading: true });
+  same({ type: 'start-offer', href: 'story', label: 'Prologue' });
+  refused({ type: 'start-offer', href: 1, label: 'X' }, { type: 'start-offer', href: 'x', label: long });
+  for (const bad of [0, -1, 1.5, '1']) {
+    assert.deepEqual(parseRendererEvent({ ...moved, totalPages: bad, minutesLeftInChapter: bad, chapterTitle: long, reading: 1 }), moved);
+  }
+});

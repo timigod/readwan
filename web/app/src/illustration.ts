@@ -69,14 +69,59 @@ export function observeChapter(doc: Document, onToggle: (open: boolean) => void)
     const offset = doc.defaultView!.frameElement!.getBoundingClientRect();
     document.documentElement.dataset.selectionBottom = String(offset.top + bounds.bottom);
   });
-  doc.addEventListener(
-    'pointerup',
-    (event) => {
-      const img = (event.target as Element)?.closest?.('img');
-      if (!img || img.closest('a') || !/^blob:|^data:image\//.test(img.src)) return;
-      event.stopImmediatePropagation();
+  const picture = (target: EventTarget | null) => {
+    const img = (target as Element)?.closest?.('img');
+    return img && !img.closest('a') && /^(blob:|data:image\/)/.test(img.src) ? img : null;
+  };
+  for (const img of doc.querySelectorAll('img')) {
+    if (!picture(img)) continue;
+    img.tabIndex = 0;
+    img.setAttribute('aria-keyshortcuts', 'Enter');
+    img.title ||= 'Zoom image (Enter)';
+  }
+  let pending: { img: HTMLImageElement; x: number; y: number; timer: number } | undefined;
+  function cancel() {
+    clearTimeout(pending?.timer);
+    pending = undefined;
+  }
+  doc.addEventListener('pointercancel', cancel);
+  doc.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.target !== pending?.img) cancel();
+  });
+  doc.addEventListener('keydown', (event) => {
+    const img = picture(event.target);
+    if (!viewer && img && event.key === 'Enter') {
+      event.preventDefault();
+      cancel();
+      view(img, onToggle);
+    }
+  });
+  // Called only for a validated tap. Never intercept a chapter pointer event.
+  return (event: PointerEvent, single: () => void) => {
+    const img = picture(event.target);
+    if (!img || !event.isPrimary || doc.getSelection()?.type === 'Range') return false;
+    const { width, height } = img.getBoundingClientRect();
+    if (
+      width * height > (innerWidth * innerHeight) / 2 ||
+      (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim().length < 80
+    )
+      return false;
+    const { clientX: x, clientY: y } = event;
+    const twice = pending?.img === img && Math.hypot(x - pending.x, y - pending.y) <= 16;
+    cancel();
+    if (twice) {
       if (!viewer) view(img, onToggle);
-    },
-    true,
-  );
+    } else {
+      pending = {
+        img,
+        x,
+        y,
+        timer: window.setTimeout(() => {
+          pending = undefined;
+          if (!viewer && img.isConnected && doc.getSelection()?.type !== 'Range') single();
+        }, 300),
+      };
+    }
+    return true;
+  };
 }

@@ -18,7 +18,7 @@ test('the screen splits into thirds, with inert strips at both edges', () => {
     'right',
     'right',
   ]);
-  assert.deepEqual([0, 19, 20, 369, 370, 389].map((x) => inEdgeGutter(x, 390)), [true, true, false, false, true, true]);
+  assert.deepEqual([0, 19, 20, 21, 369, 370, 389].map((x) => inEdgeGutter(x, 390)), [true, true, true, false, false, true, true]);
 });
 
 test('side taps are recognised at once', () => {

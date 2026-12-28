@@ -45,3 +45,25 @@ test('a page that says nothing gets a tall default', () => {
   assert.deepEqual(getViewport(page(), undefined), { width: 1000, height: 2000 });
   assert.deepEqual(getViewport(page({ image: { naturalWidth: 0, naturalHeight: 0 } }), null), { width: 1000, height: 2000 });
 });
+
+import { touchPoint, swipeStep } from '../../../../packages/foliate-fork/viewport.js';
+
+test('a masked screen and a moving frame still measure the physical drag', () => {
+  const touch = { screenX: 0, screenY: 0, clientX: 710, clientY: 390 };
+  let left = -400;
+  const frame = { getBoundingClientRect: () => ({ left, top: 25 }) };
+  assert.deepEqual(touchPoint(touch, frame), { x: 310, y: 415 });
+  left -= 110;
+  assert.deepEqual(touchPoint(touch, frame), { x: 200, y: 415 });
+  assert.deepEqual(touchPoint(touch, null), { x: 710, y: 390 });
+});
+
+test('commit only past one quarter or with a flick in the same direction', () => {
+  for (const sign of [-1, 1]) {
+    assert.equal(swipeStep(sign * 100, 0, 400), 0);
+    assert.equal(swipeStep(sign * 101, 0, 400), sign);
+    assert.equal(swipeStep(sign * 10, sign * 600, 400), 0);
+    assert.equal(swipeStep(sign * 11, sign * 600, 400), sign);
+    assert.equal(swipeStep(sign * 50, -sign * 2000, 400), 0);
+  }
+});

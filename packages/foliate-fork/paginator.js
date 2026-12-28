@@ -1,4 +1,5 @@
 // Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
+import { swipeStep, touchPoint } from './viewport.js'
 import { getSandboxTokens } from './sandbox.js'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -734,10 +735,12 @@ export class Paginator extends HTMLElement {
         this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
         this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
         this.addEventListener('touchend', this.#onTouchEnd.bind(this))
+        this.addEventListener('touchcancel', () => this.#onTouchEnd(null))
         this.addEventListener('load', ({ detail: { doc } }) => {
             doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
             doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
             doc.addEventListener('touchend', this.#onTouchEnd.bind(this))
+            doc.addEventListener('touchcancel', () => this.#onTouchEnd(null))
         })
 
         this.addEventListener('relocate', ({ detail }) => {
@@ -864,7 +867,11 @@ export class Paginator extends HTMLElement {
             // so that styles and highlights that arrive from now on reach it too
             this.#live.add(chapter)
             chapter.container.addEventListener('scroll', () => {
-                if (chapter === this.#chapter) this.dispatchEvent(new Event('scroll'))
+                if (chapter === this.#chapter) {
+                    if (chapter.justAnchored && chapter.start !== chapter.anchoredAt)
+                        chapter.justAnchored = false
+                    this.dispatchEvent(new Event('scroll'))
+                }
             })
             chapter.container.addEventListener('scroll', debounce(() => {
                 if (!this.scrolled || chapter !== this.#chapter) return
@@ -1004,7 +1011,7 @@ export class Paginator extends HTMLElement {
             chapter.feet = null
             chapter.header.replaceChildren()
             chapter.footer.replaceChildren()
-            return { flow, margin, gap, columnWidth: maxInlineSize }
+            return { flow, width, height, margin, gap, columnWidth: maxInlineSize }
         }
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
@@ -1045,6 +1052,9 @@ export class Paginator extends HTMLElement {
     get size() {
         return this.#chapter?.size ?? 0
     }
+    get viewSize() {
+        return this.#chapter?.viewSize ?? 0
+    }
     get start() {
         return this.#chapter?.start ?? 0
     }
@@ -1066,86 +1076,88 @@ export class Paginator extends HTMLElement {
         container[scrollProp] = Math.max(min, Math.min(max,
             container[scrollProp] + delta))
     }
-    snap(vx, vy) {
-        const { vertical, rtl, scrollBounds, start, end, pages, size } = this.#chapter
-        const velocity = vertical ? vy : vx
-        const [offset, a, b] = scrollBounds
-        const min = Math.abs(offset) - a
-        const max = Math.abs(offset) + b
-        const d = velocity * (rtl ? -size : size)
-        const page = Math.floor(
-            Math.max(min, Math.min(max, (start + end) / 2
-                + (isNaN(d) ? 0 : d))) / size)
-
-        const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
-        // Readwan patch: go straight to the next chapter; upstream slid to the
-        // blank padding page first and then replaced it
-        if (dir && this.#adjacentIndex(dir) != null) return this.#enqueueTurn(() =>
-            this.#goToAdjacent(dir))
-        this.#scrollToPage(Math.max(1, Math.min(pages - 2, page)), 'snap')
-    }
-    // Readwan patch: selecting text and system edge gestures are not page turns
-    #ignoresTouch(e) {
-        const { target } = e
-        const doc = target?.ownerDocument
-        if (doc?.getSelection?.()?.type === 'Range') return true
-        const gutter = parseFloat(this.getAttribute('edge-gutter')) || 0
-        // only for chapters: this page itself may not look at the one embedding it
-        const frame = doc && doc !== document ? doc.defaultView?.frameElement : null
-        const x = (e.changedTouches[0]?.clientX ?? 0)
-            + (frame ? frame.getBoundingClientRect().left : 0)
-        return x < gutter || x > innerWidth - gutter
+    snap(distance, velocity) {
+        const { rtl, scrollBounds, pages, size } = this.#chapter
+        const origin = Math.round(Math.abs(scrollBounds[0]) / size)
+        const step = swipeStep(distance, velocity, size) * (rtl ? -1 : 1)
+        const page = origin + step
+        if (step && (page <= 0 || page >= pages - 1) && this.#adjacentIndex(step) != null)
+            return this.#goToAdjacent(step)
+        return this.#scrollToPage(Math.max(1, Math.min(pages - 2, page)), 'snap')
     }
     #onTouchStart(e) {
-        const touch = e.changedTouches[0]
+        if (e.touches.length > 1) {
+            if (this.#touchState) this.#touchState.ignored = true
+            return
+        }
+        const doc = e.target.ownerDocument
+        const frame = doc && doc !== document ? doc.defaultView?.frameElement : null
+        const { x, y } = touchPoint(e.changedTouches[0], frame)
+        const gutter = parseFloat(this.getAttribute('edge-gutter')) || 0
         this.#touchScrolled = false
         this.#touchState = {
-            x: touch?.screenX, y: touch?.screenY,
-            t: e.timeStamp,
-            vx: 0, vy: 0,
-            ignored: !this.#chapter || this.#ignoresTouch(e),
+            frame, x, y, chapter: this.#chapter, t: e.timeStamp, distance: 0, velocity: 0,
+            ignored: !this.#chapter || this.#queuedTurns || x <= gutter || x >= innerWidth - gutter
+                || doc?.getSelection()?.type === 'Range',
         }
     }
     #onTouchMove(e) {
         const state = this.#touchState
-        if (!state || state.ignored || state.pinched) return
-        state.pinched = globalThis.visualViewport.scale > 1
-        if (this.scrolled || state.pinched) return
-        if (e.touches.length > 1) {
-            if (this.#touchScrolled) e.preventDefault()
-            return
-        }
-        // a long press started a selection after the touch began
-        if (!this.#touchScrolled && this.#ignoresTouch(e)) {
+        if (!state || state.ignored || state.chapter !== this.#chapter) return
+        if (e.touches.length !== 1 || globalThis.visualViewport?.scale > 1
+            || e.target.ownerDocument?.getSelection()?.type === 'Range') {
             state.ignored = true
             return
         }
-        e.preventDefault()
-        const touch = e.changedTouches[0]
-        const x = touch.screenX, y = touch.screenY
+        const { x, y } = touchPoint(e.changedTouches[0], state.frame)
         const dx = state.x - x, dy = state.y - y
+        const vertical = this.#chapter.vertical
+        if (this.scrolled) {
+            // A new outward swipe at the boundary continues into the next section.
+            const delta = vertical ? -dx : dy
+            if (state.boundary == null && Math.abs(delta) > 10)
+                state.boundary = this.#boundary(delta)
+            state.distance = delta
+            return
+        }
+        const delta = vertical ? dy : dx
+        if (!this.#touchScrolled) {
+            if (Math.hypot(dx, dy) <= 10) return
+            if (Math.abs(delta) < Math.abs(vertical ? dx : dy)) {
+                state.ignored = true
+                return
+            }
+        }
+        e.preventDefault()
         const dt = e.timeStamp - state.t
+        state.velocity = dt > 0 ? delta * 1000 / dt : 0
+        state.distance += delta
         state.x = x
         state.y = y
         state.t = e.timeStamp
-        state.vx = dx / dt
-        state.vy = dy / dt
         this.#touchScrolled = true
         this.scrollBy(dx, dy)
     }
-    #onTouchEnd() {
+    #boundary(delta) {
+        if (delta < 0 && this.start <= 1) return -1
+        if (delta > 0 && this.#chapter.viewSize - this.end <= 2) return 1
+        return 0
+    }
+    #onTouchEnd(e) {
+        const state = this.#touchState
+        this.#touchState = null
         const moved = this.#touchScrolled
         this.#touchScrolled = false
-        // Readwan patch: a tap is not a swipe of length zero
-        if (this.scrolled || !moved) return
-
-        // XXX: Firefox seems to report scale as 1... sometimes...?
-        // at this point I'm basically throwing `requestAnimationFrame` at
-        // anything that doesn't work
-        requestAnimationFrame(() => {
-            if (globalThis.visualViewport.scale === 1)
-                this.snap(this.#touchState.vx, this.#touchState.vy)
-        })
+        if (!state || state.chapter !== this.#chapter) return
+        if (this.scrolled) {
+            if (e && !state.ignored && state.boundary * state.distance > 40)
+                this.#enqueueTurn(() => this.#goToAdjacent(state.boundary))
+            return
+        }
+        if (!moved) return
+        const cancelled = !e || state.ignored || globalThis.visualViewport?.scale > 1
+        const velocity = !cancelled && e.timeStamp - state.t < 100 ? state.velocity : 0
+        this.#enqueueTurn(() => this.snap(cancelled ? 0 : state.distance, velocity))
     }
     async #scrollTo(offset, reason, smooth) {
         const chapter = this.#chapter
@@ -1158,7 +1170,7 @@ export class Paginator extends HTMLElement {
         }
         if (container[scrollProp] !== value) {
             if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) await animate(
-                container[scrollProp], value, 300, easeOutQuad,
+                container[scrollProp], value, 220, easeOutQuad,
                 x => container[scrollProp] = x)
             else container[scrollProp] = value
         }
@@ -1188,11 +1200,15 @@ export class Paginator extends HTMLElement {
             if (typeof chapter.anchor === 'number' && chapter.anchor > 0 && range)
                 chapter.anchor = range
             chapter.justAnchored = true
+            chapter.anchoredAt = chapter.start
         }
 
         const { index, page, pages } = chapter
         const detail = { reason, range, index }
-        if (this.scrolled) detail.fraction = chapter.start / chapter.viewSize
+        if (this.scrolled) {
+            detail.fraction = chapter.start / chapter.viewSize
+            detail.size = chapter.viewSize - chapter.end <= 2 ? 1 - detail.fraction : 0
+        }
         else if (pages > 0) {
             chapter.header.style.visibility = page > 1 ? 'visible' : 'hidden'
             detail.fraction = (page - 1) / (pages - 2)
@@ -1207,9 +1223,9 @@ export class Paginator extends HTMLElement {
      * Resolves to `false` if a newer navigation took over, and rejects if the
      * chapter could not be loaded. In both cases the reader stays where they were.
      */
-    async #goTo({ index, anchor, select }) {
+    async #goTo({ index, anchor, select, turn }) {
         const navigation = ++this.#navigation
-        const reason = select ? 'selection' : 'navigation'
+        const reason = turn ? 'page' : select ? 'selection' : 'navigation'
         if (index === this.#chapter?.index) {
             await this.#scrollToAnchor(this.#resolveAnchor(this.#chapter, anchor), reason)
             this.#preload()
@@ -1244,7 +1260,7 @@ export class Paginator extends HTMLElement {
     }
     #goToAdjacent(dir) {
         const index = this.#adjacentIndex(dir)
-        if (index != null) return this.#goTo({ index, anchor: dir < 0 ? 1 : 0 })
+        if (index != null) return this.#goTo({ index, anchor: dir < 0 ? 1 : 0, turn: true })
     }
     async #turnPage(dir, distance) {
         const chapter = this.#chapter
@@ -1253,9 +1269,9 @@ export class Paginator extends HTMLElement {
         const { start, end, size, viewSize, page, pages } = chapter
         if (this.scrolled) {
             if (dir < 0 && start > 0) return this.#scrollTo(
-                Math.max(0, start - (distance ?? size)), null, true)
+                Math.max(0, start - (distance ?? size)), 'page', true)
             if (dir > 0 && viewSize - end > 2) return this.#scrollTo(
-                Math.min(viewSize, distance ? start + distance : end), null, true)
+                Math.min(viewSize, distance ? start + distance : end), 'page', true)
             return this.#goToAdjacent(dir)
         }
         const target = page + dir
@@ -1273,7 +1289,7 @@ export class Paginator extends HTMLElement {
         return result
     }
     get atStart() {
-        return this.#adjacentIndex(-1) == null && this.page <= 1
+        return this.#adjacentIndex(-1) == null && (this.scrolled ? this.start <= 1 : this.page <= 1)
     }
     get atEnd() {
         return this.#adjacentIndex(1) == null && this.page >= this.pages - 2

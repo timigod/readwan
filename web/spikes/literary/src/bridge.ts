@@ -9,6 +9,10 @@ import type { DualAnchor, Highlight } from '../../../../packages/foliate-fork/du
 export interface ThemeSettings {
   name: ReaderTheme;
   fontSize: number;
+  flow?: 'scrolled' | 'paginated';
+  spacing?: number;
+  gap?: number;
+  alignment?: 'left' | 'justify';
   fontFamily: 'book' | 'serif' | 'sans';
 }
 
@@ -41,6 +45,7 @@ export interface OpenPdf {
 export type RendererCommand =
   | OpenEpub
   | OpenPdf
+  | { type: 'chrome'; visible: boolean }
   | { type: 'turn'; direction: 1 | -1 }
   | { type: 'go-to'; target: Target }
   | { type: 'set-theme'; theme: ThemeSettings }
@@ -64,7 +69,8 @@ export type RendererEvent =
    * `page` counts through the whole book, from 1. `turned` is set when the reader moved, and not
    * when the same words were laid out again.
    */
-  | { type: 'moved'; position: string; fraction: number; atEnd: boolean; page?: number; turned?: true }
+  | { type: 'moved'; position: string; fraction: number; atEnd: boolean; page?: number; totalPages?: number; chapterTitle?: string; minutesLeftInChapter?: number; reading?: true; turned?: true }
+  | { type: 'start-offer'; href: string; label: string }
   | { type: 'jumped'; from: string }
   | { type: 'selected'; anchor: DualAnchor | null }
   | { type: 'highlight-tapped'; id: string }
@@ -146,16 +152,23 @@ export function parseRendererEvent(value: unknown): RendererEvent | null {
       if (!isCount(value.requestId) || !isText(value.reason)) return null;
       return { type: 'open-failed', requestId: value.requestId, reason: value.reason };
     case 'moved': {
-      const { position, fraction, atEnd, page, turned } = value;
+      const { position, fraction, atEnd, page, totalPages, chapterTitle, minutesLeftInChapter, reading, turned } = value;
       if (!isText(position) || typeof fraction !== 'number' || !(fraction >= 0 && fraction <= 1)) return null;
       return {
         type: 'moved', position, fraction, atEnd: atEnd === true,
         ...(isCount(page) && page > 0 ? { page } : {}),
+        ...(isCount(totalPages) && totalPages > 0 ? { totalPages } : {}),
+        ...(isText(chapterTitle) ? { chapterTitle } : {}),
+        ...(isCount(minutesLeftInChapter) && minutesLeftInChapter > 0 ? { minutesLeftInChapter } : {}),
+        ...(reading === true ? { reading } : {}),
         ...(turned === true ? { turned } : {}),
       };
     }
     case 'illustration':
       return typeof value.open === 'boolean' ? { type: 'illustration', open: value.open } : null;
+    case 'start-offer':
+      return isText(value.href) && isText(value.label)
+        ? { type: 'start-offer', href: value.href, label: value.label } : null;
     case 'jumped':
       return isText(value.from) ? { type: 'jumped', from: value.from } : null;
     case 'selected': {

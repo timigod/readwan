@@ -4,7 +4,7 @@ import {
   type DeviceClass,
 } from '../../../../../packages/core/interaction-contract.ts';
 import type { FixtureManifest, FixturePage } from '../fixtures/spec.ts';
-import { TAP_MAX_MS, TAP_SLOP_PX, tapZone } from '../rules/gestures.ts';
+import { TAP_MAX_MS, TAP_SLOP_PX, inEdgeGutter, tapZone } from '../rules/gestures.ts';
 import { budgetFor } from '../rules/residency.ts';
 import {
   anchorAt,
@@ -21,7 +21,7 @@ import { ResidentSet } from './resident-set.ts';
 export interface StripOptions {
   device: DeviceClass;
   startPage: number;
-  onProgress(anchor: StripAnchor, chapter: number): void;
+  onProgress(anchor: StripAnchor, chapter: number, fraction?: number, forward?: boolean): void;
   onToggleChrome(): void;
   /** Benchmark only: false draws every slice 1 px short, to prove the seam detector can see seams. */
   snap?: boolean;
@@ -186,7 +186,7 @@ export class StripReader {
     el.addEventListener(
       'pointerdown',
       (e) => {
-        press = e.isPrimary ? { x: e.clientX, y: e.clientY, t: e.timeStamp, flinging: this.#isFlinging() } : null;
+        press = e.isPrimary && !inEdgeGutter(e.clientX, el.clientWidth) ? { x: e.clientX, y: e.clientY, t: e.timeStamp, flinging: this.#isFlinging() } : null;
       },
       { signal },
     );
@@ -240,6 +240,7 @@ export class StripReader {
     const { boundaries, dpr } = this.#layout;
     const { pages } = this.#manifest;
     const top = this.#scroller.scrollTop;
+    const forward = top > this.#lastTop;
     if (top !== this.#lastTop) this.#travel = top > this.#lastTop ? 'down' : 'up';
     this.#lastTop = top;
     const topPx = Math.round(top * dpr);
@@ -263,7 +264,9 @@ export class StripReader {
 
     this.#anchor = anchorAt(boundaries, topPx, this.#viewportPx);
     this.#paintSides();
-    this.#options.onProgress(this.#anchor, (pages[this.#anchor.index] as FixturePage).chapter);
+    const travel = Math.round(boundaries.at(-1)! / dpr) - Math.round(this.#viewportPx / dpr);
+    const fraction = top >= travel - 0.5 ? 1 : Math.max(0, top / travel);
+    this.#options.onProgress(this.#anchor, (pages[this.#anchor.index] as FixturePage).chapter, fraction, forward);
 
     this.#probe.framesDrawn++;
     this.#probe.drawMs += performance.now() - started;

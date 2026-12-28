@@ -174,15 +174,15 @@
   white-space: nowrap;
 }
 /* Too small for words, and the title is beside it: one letter, as on a narrow spine. */
-:is(.also, .coming, .arrival, .part-row) .cloth {
+:is(.also, .arrival, .part-row) .cloth {
   grid-template-rows: 1fr;
   justify-items: center;
   padding: 0 0 0 9%;
 }
-:is(.also, .coming, .arrival, .part-row) .cloth :is(span, small) {
+:is(.also, .arrival, .part-row) .cloth :is(span, small) {
   display: none;
 }
-:is(.also, .coming, .arrival, .part-row) .cloth::after {
+:is(.also, .arrival, .part-row) .cloth::after {
   content: attr(data-initial);
   width: 64%;
   padding: 16% 0 14%;

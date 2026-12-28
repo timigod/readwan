@@ -412,45 +412,7 @@ dialog.sheet.work {
 #coming .heading {
   font-size: var(--text-lg);
 }
-.coming {
-  display: grid;
-  margin-top: 4px;
-}
-.coming > li {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
-  gap: var(--s4);
-  align-items: center;
-  padding: 7px 0;
-  border-top: 1px solid var(--rule);
-}
-.coming strong {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  font: 500 var(--text-md)/1.25 var(--font-display);
-}
-.coming p {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  margin-top: 2px;
-}
-.coming p .quiet {
-  font-size: var(--text-xs);
-}
-.coming .tag {
-  padding: 1px 7px;
-}
-.coming .transfer {
-  max-width: none;
-  margin-top: 4px;
-}
 /* A cover from a catalogue is any shape. Here it is cut to the place kept for it. */
-.coming img[data-work],
 .arrival img[data-work] {
   aspect-ratio: 2 / 3;
   object-fit: cover;
@@ -534,10 +496,6 @@ dialog.sheet.work {
   .catalog-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--s6) var(--s5);
-  }
-  .coming {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: var(--s6);
   }
   .card .arrival {
     grid-template-columns: 38px minmax(0, 1fr) auto;

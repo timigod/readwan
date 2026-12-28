@@ -178,12 +178,14 @@ test('only what was measured is a number', () => {
     words: 'Downloading',
     at: 42,
     detail: '42% · 3 min left',
+    left: '3 min left',
   });
-  assert.deepEqual(moving({}), { words: 'Downloading', at: undefined, detail: '' });
+  assert.deepEqual(moving({}), { words: 'Downloading', at: undefined, detail: '', left: '' });
   assert.deepEqual(moving({ percent: null, etaSeconds: 9 }), {
     words: 'Downloading',
     at: undefined,
     detail: '',
+    left: '',
   });
   // Only a server that names the phase knows how long it takes, and only for the part it measures.
   assert.equal(moving({ phase: 'saving', percent: 0, etaSeconds: 9 })?.detail, '0%');
@@ -192,6 +194,7 @@ test('only what was measured is a number', () => {
     moving({ phase: 'downloading', percent: 5, etaSeconds: 9, stalled: true })?.detail,
     'Waiting for more',
   );
+  assert.equal(moving({ percent: 5, etaSeconds: 9, stalled: true })?.left, 'Waiting for more');
   assert.equal(moving({ percent: 100 })?.at, 99);
   assert.equal(moving({ percent: -3 })?.at, 0);
   const words = {
@@ -344,6 +347,27 @@ test('a series goes on where it is open, or after the last that is finished', ()
   assert.equal(next(undefined, done, undefined), 'v3');
   assert.equal(next(undefined, done), 'v1');
   assert.equal(next(done, done), undefined);
+});
+test('the line under a series says the open part, or how many there are', () => {
+  const line = (books: Shelved[]) => rules.stackLine(books, ({ editionId }) => 'Vol. ' + editionId.slice(1));
+  assert.equal(line(series(at(1, 5, true), at(0.604), undefined)), 'Vol. 2 · 60%');
+  assert.equal(line(series(undefined, undefined)), '2 volumes');
+  assert.equal(line(series(at(1, 5, true), undefined)), '2 volumes');
+  assert.equal(line(series(at(1, 5, true), at(1, 6, true))), '2 volumes · Finished');
+  const words = { epub: 'books', pdf: 'files', comic: 'comics', webtoon: 'parts' } as const;
+  for (const [format, name] of Object.entries(words) as [Shelved['format'], string][])
+    assert.equal(line([book('v1', { format }), book('v2', { format })]), '2 ' + name);
+});
+test('what comes in stays where its place was held', () => {
+  const stacks = rules.stacked([book('a'), book('b'), book('c')]);
+  const names = (part: typeof stacks) => part.flatMap(({ books }) => ids(books));
+  assert.deepEqual(rules.apart(stacks, new Set(['c', 'a'])).map(names), [['a', 'c'], ['b']]);
+  const cards = [{ key: 'r 2' }, { key: 'r 3' }, { key: 'one', from: 'r 1' }, { key: 'two' }];
+  const order = (stood: (string | undefined)[]) => rules.inPlace(cards, stood).map(({ key }) => key);
+  assert.deepEqual(order(['r 1', 'r 2', 'old']), ['one', 'r 2', 'r 3', 'two']);
+  assert.deepEqual(order([undefined, 'two', 'one', 'r 3']), ['two', 'one', 'r 3', 'r 2']);
+  assert.deepEqual(order([]), ['r 2', 'r 3', 'one', 'two']);
+  assert.equal(cards[0].key, 'r 2');
 });
 test('a finished book gives its place to the one after it', () => {
   const now = (books: Shelved[]) =>

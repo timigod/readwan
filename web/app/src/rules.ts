@@ -609,7 +609,7 @@ export function transferOf({ phase, stage, percent, etaSeconds, stalled }: Arriv
   const detail = stalled
     ? 'Waiting for more'
     : [at !== undefined && at + '%', left].filter(Boolean).join(' · ');
-  return { words, at, detail };
+  return { words, at, detail, left: stalled ? detail : left };
 }
 /** What is left of a request once everything that ticks is taken off. */
 const standing = (requests: Arrival[]) =>
@@ -724,6 +724,30 @@ export function upNext<T extends Shelved>(books: T[]): T | undefined {
   const done = books.findLastIndex((b) => readState(b) === 'finished');
   const left = (from: number) => books.slice(from).find((b) => readState(b) !== 'finished');
   return left(done + 1) ?? left(0);
+}
+/**
+ * The line under a series: the part someone is in the middle of, and otherwise how many there are.
+ * `part` is what the open one is called.
+ */
+export function stackLine<T extends Shelved>(books: T[], part: (b: T) => string) {
+  const next = upNext(books);
+  if (next && readState(next) === 'reading')
+    return `${part(next)} · ${Math.round(next.progress!.resumeLocator.fraction * 100)}%`;
+  const kind = { epub: 'books', pdf: 'files', manga: 'volumes', comic: 'comics', webtoon: 'parts' };
+  return `${books.length} ${kind[books[0].format]}${next ? '' : ' · Finished'}`;
+}
+/** The series with something that just came in, and the others. Both stay in order. */
+export function apart<T extends Shelved>(stacks: Stack<T>[], came: ReadonlySet<string>) {
+  const fresh = ({ books }: Stack<T>) => books.some(({ editionId }) => came.has(editionId));
+  return [stacks.filter(fresh), stacks.filter((stack) => !fresh(stack))];
+}
+/** Cards in the order they stood in. `from` is the name one had before. A new one goes behind them. */
+export function inPlace<T extends { key: string; from?: string }>(cards: T[], stood: (string | undefined)[]) {
+  const place = ({ key, from }: T) => {
+    const at = stood.findIndex((name) => name === key || (!!name && name === from));
+    return at < 0 ? stood.length : at;
+  };
+  return [...cards].sort((a, b) => place(a) - place(b));
 }
 /**
  * What someone is reading, latest first. A book that is finished gives its place to the one after

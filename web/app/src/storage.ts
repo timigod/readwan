@@ -40,6 +40,8 @@ export type Book = {
   /** The part after this one that is here. The server says null when there is none. */
   nextEditionId?: string | null;
   nextTitle?: string | null;
+  /** The part after this one when it is out but not here. The server takes it back as a request. */
+  nextUnowned?: NextUnowned | null;
   /** Goes up whenever the cover changes. */
   coverRevision?: number;
   qualityTier?: string | null;
@@ -55,6 +57,13 @@ export type Book = {
   /** `memory` lasts until the page closes and is never written down as saved. */
   storage?: Saved['storage'];
   manifest?: PublicationManifest;
+};
+export type NextUnowned = {
+  workKey: string;
+  workId: string;
+  unitKind: 'volume' | 'issue' | 'chapter';
+  number: number;
+  label: string;
 };
 export type Account = {
   account_id: string;

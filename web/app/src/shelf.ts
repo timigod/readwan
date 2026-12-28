@@ -25,6 +25,7 @@ import {
   chooser,
   confirmed,
   coverOf,
+  deal,
   edge,
   esc,
   icon,
@@ -34,6 +35,7 @@ import {
   maybe,
   meter,
   notice,
+  recover,
   searchField,
   searching,
   sheetDialog,
@@ -57,6 +59,9 @@ import {
   readState,
   readingNow,
   sortStacks,
+  apart,
+  inPlace,
+  stackLine,
   stacked,
   tierWords,
   unitName,
@@ -78,6 +83,9 @@ export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic',
 /** What the reader is told about the shelf it was opened from. */
 type ReaderExtra = {
   next?: { editionId: string; title: string };
+  /** The part after this one, when it is out but not here, and what asks for it. */
+  nextUnowned?: { label: string };
+  onRequestNext?: () => Promise<void>;
   onComplete?: (editionId: string) => void;
   onPageCount?: (editionId: string, totalPages: number) => void;
   onManage?: (b: Book) => void;
@@ -214,6 +222,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   const broken = (title: string) => label(title).replace(/&#38;|&#47;|[/_]/g, '$&<wbr>');
   const single = (b: Book) =>
     `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}><span class="pile">${cover(b)}</span><span class="cap"><strong>${broken(b.title)}</strong><span>${detail(b)}</span></span></a>${more(b.editionId, b.title)}</li>`;
+  /** A series: its cover goes on with the part someone is in, and its name opens all of them. */
   function pile(stack: Stack<Book>) {
     const { books: parts, title, key } = stack;
     if (parts.length < 2) return single(parts[0]);
@@ -221,8 +230,13 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       front = next ?? parts[0],
       unread = parts.filter((b) => readState(b) === 'unread').length;
     const far = next && at(next) ? `<span class="under" style="--at:${at(next)}"></span>` : '';
-    return `<li class="stack ${parts.every(away) ? 'away' : ''}"><a href="#series" data-stack="${esc(key)}"><span class="pile" data-book-cover="${esc(front.editionId)}">${cover(front)}${unread ? `<b class="count num" title="${unread} unread">${unread}<span class="sr"> unread</span></b>` : ''}${far}</span><span class="cap"><strong>${broken(title)}</strong><span>${parts.length} ${{ epub: 'books', pdf: 'files', manga: 'volumes', comic: 'comics', webtoon: 'parts' }[front.format]}${next ? '' : ' · Finished'}</span></span></a></li>`;
+    const inside = `${cover(front)}${unread ? `<b class="count num" title="${unread} unread">${unread}<span class="sr"> unread</span></b>` : ''}${far}`;
+    const all = `href="#series" data-stack="${esc(key)}"`;
+    const goes = next && !away(next);
+    return `<li class="stack ${parts.every(away) ? 'away' : ''}"><a class="pile" ${goes ? `${link(front)} aria-label="${readState(front) === 'reading' ? 'Continue' : 'Read'} ${label(title)}, ${label(partName(front))}${unread ? `, ${unread} unread` : ''}"` : `${all} data-edition="${esc(front.editionId)}" aria-label="${label(title)}"`}>${inside}</a><a class="cap" ${all}><strong>${broken(title)}</strong><span class="num">${stackLine(parts, (b) => label(partName(b)))}</span></a><button type="button" class="icon-button manage" data-stack="${esc(key)}" aria-label="Manage ${label(title)}">${icon('more')}</button></li>`;
   }
+  /** Books that came in while this screen was open. They stay where their place was held. */
+  const came = new Set<string>();
   function fill() {
     const box = maybe('#shelf');
     if (!box) return;
@@ -244,9 +258,35 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         .map((b) => ({ key: 'book ' + b.editionId, title: b.title, creator: b.creator, books: [b] }));
     });
     const chosen = filter !== 'all' || status !== 'all';
-    box.innerHTML = found.length
-      ? `<ul class="shelf">${sortStacks(found, sort).map(pile).join('')}</ul>`
-      : `<p class="empty">${words ? 'No matching titles.' : 'Nothing here.'}${chosen ? ` ${button('everything', 'Show all', 'text-button')}` : ''}</p>`;
+    // What is on its way has its place here already, in front.
+    const asked = comes() ? (shared?.arrivals ?? []) : [];
+    for (const el of box.querySelectorAll<HTMLElement>('.arriving')) {
+      const r = asked.find(({ id }) => 'r ' + id === el.dataset.card);
+      if (r?.editionId && byId(r.editionId)) came.add(r.editionId);
+    }
+    const places =
+      tab === 'library' && status === 'all' && shared && comes()
+        ? shared
+            .awaiting(host!)
+            .filter((r) => (filter === 'all' || filter === r.formatFamily) && says(r.title))
+            .map((r) => shared!.kept(r))
+        : [];
+    let list = box.querySelector<HTMLElement>('.shelf');
+    const stood = [...(list?.children ?? [])].map((li) => (li as HTMLElement).dataset.card);
+    const [fresh, others] = apart(sortStacks(found, sort), came);
+    const card = (stack: Stack<Book>) => {
+      const r = asked.find((r) => stack.books.some((b) => b.editionId === r.editionId));
+      return { key: stack.key, html: pile(stack), from: r && 'r ' + r.id };
+    };
+    const cards = [...inPlace([...places, ...fresh.map(card)], stood), ...others.map(card)];
+    if (!cards.length)
+      box.innerHTML = `<p class="empty">${words ? 'No matching titles.' : 'Nothing here.'}${chosen ? ` ${button('everything', 'Show all', 'text-button')}` : ''}</p>`;
+    else {
+      if (!list) box.innerHTML = '<ul class="shelf"></ul>';
+      list ??= $('.shelf', box);
+      while (list.nextSibling) list.nextSibling.remove();
+      deal(list, cards);
+    }
     if (words && found.length < 3 && searches())
       box.insertAdjacentHTML(
         'beforeend',
@@ -284,14 +324,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   /** Every place a book stands shows the cover it has now. */
   function paintCover(b: Book) {
     const id = CSS.escape(b.editionId);
-    document
-      .querySelectorAll(
-        `[data-book="${id}"] .cover, [data-edition="${id}"] .cover, [data-book-cover="${id}"] .cover`,
-      )
-      .forEach((el) => {
-        const img = el.querySelector('img');
-        if (!b.cover || img?.getAttribute('src') !== b.cover) el.outerHTML = cover(b);
-      });
+    document.querySelectorAll(`[data-book="${id}"] .cover, [data-edition="${id}"] .cover`).forEach((el) => {
+      const img = el.querySelector('img');
+      if (!b.cover || img?.getAttribute('src') !== b.cover) recover(el, cover(b));
+    });
   }
   /** Whether these bytes are a picture. What is not one is never shown and never kept. */
   async function picture(blob: Blob) {
@@ -427,7 +463,15 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const now = maybe('.now');
     if (now) {
       const { title, html } = home();
-      now.outerHTML = html;
+      const next = document.createElement('div');
+      next.innerHTML = html;
+      // The same book keeps its cover, so nothing blinks when only a number changed.
+      for (const el of next.querySelectorAll<HTMLElement>('[data-book] > .cover')) {
+        const id = CSS.escape((el.parentElement as HTMLElement).dataset.book!);
+        const old = now.querySelector(`[data-book="${id}"] > .cover`);
+        if (old?.innerHTML === el.innerHTML) el.replaceWith(old);
+      }
+      now.replaceWith(next.firstElementChild!);
       $('.masthead h1').textContent = title;
     }
     fill();
@@ -489,8 +533,12 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   }
   function coming() {
     const box = maybe('#coming');
-    // On a phone the shelf itself stays in sight under it.
-    if (box && shared) shared.comingShelf(box, host!, tab === 'library' ? 2 : 4);
+    if (box && shared) shared.comingShelf(box, host!);
+    else if (tab === 'library' && shared) {
+      const list = maybe('#shelf');
+      if (list) shared.mend(list);
+      fill();
+    }
     badge();
   }
   async function arrived() {
@@ -727,7 +775,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         'Marked as finished.',
         next && !inside && !away(next)
           ? { name: `Read ${partName(next)}`, run: () => open(next) }
-          : undefined,
+          : !inside && missing(b)
+            ? { name: `Get ${missing(b)!.label}`, run: () => attempt(() => getNext(b)) }
+            : undefined,
       );
     });
     on('unread', async () => {
@@ -937,8 +987,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         parts.slice(Math.min(from, parts.length - 1)).find((b) => !b.local && !b.file && !b.storage);
       const unread = parts.filter((b) => readState(b) !== 'finished').length;
       const front = next ?? parts[0];
+      const last = parts.at(-1)!,
+        beyond = missing(last);
       box.innerHTML = `<div class="bookplate"><div data-edition="${esc(front.editionId)}">${cover(front)}</div><div class="facts">${creator ? `<p class="by">${label(creator)}</p>` : ''}<p class="quiet num">${parts.length} on your shelf<br>${unread ? `${unread} to read` : 'All finished'}</p>${next && !away(next) ? `<div class="act">${button('next', `${readState(next) === 'reading' ? 'Continue' : 'Read'} ${label(partName(next))}`, 'button')}</div>` : ''}</div></div>
-<div class="offers">${missed.length ? button('missed', 'Mark previous read', 'button line small') : ''}${unsaved && !saving.has(unsaved.editionId) ? button('save', `Save ${label(partName(unsaved))} offline`, 'button line small') : ''}</div>
+<div class="offers">${missed.length ? button('missed', 'Mark previous read', 'button line small') : ''}${unsaved && !saving.has(unsaved.editionId) ? button('save', `Save ${label(partName(unsaved))} offline`, 'button line small') : ''}${beyond ? button('get', `${state!.account.role === 'friend' ? 'Request' : 'Get'} ${label(beyond.label)}`, 'button line small') : ''}</div>
 <div class="card"><ul class="rows">${parts
         .map((b) => {
           const name = partName(b);
@@ -952,6 +1004,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         return open(next!);
       });
       bind(box, 'missed', () => attempt(() => mark(missed, true).then(draw)));
+      bind(box, 'get', () => getNext(last).then(draw));
       bind(box, 'save', () => {
         void saveOffline(unsaved as Book).then(() => box.isConnected && draw());
         draw();
@@ -995,6 +1048,22 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     notice('Removed from the library.');
   }
 
+  /** The part after this one, when it is out, not here, and this person can ask for it. */
+  const missing = (b: Book) => (comes() && !b.local && !following(b, piles()) && b.nextUnowned) || undefined;
+  /** Asks for the next part of a series. It comes to the shelf while someone reads on. */
+  async function getNext(b: Book) {
+    const wanted = missing(b);
+    if (!wanted) return;
+    await api('acquire/requests', wanted);
+    b.nextUnowned = null;
+    notice(
+      state!.account.role === 'friend' ? `${wanted.label} is requested.` : `${wanted.label} is on the way.`,
+    );
+    void wait()
+      .then(({ watch }) => watch())
+      .catch(() => {});
+  }
+
   async function leave() {
     const previous = dispose;
     dispose = undefined;
@@ -1011,6 +1080,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   }
   async function show(next: Tab = tab, screen?: 'arrivals' | 'asking') {
     const token = ++generation;
+    came.clear();
     await leave();
     tab = next;
     if (locked || token !== generation) return;
@@ -1087,7 +1157,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     }
     const formats = `<div class="filters" role="group" aria-label="Formats">${FORMATS.map(([value, name]) => `<button value="${value}" aria-pressed="${value === filter}">${name}</button>`).join('')}</div>`;
     view.innerHTML = library
-      ? `<div class="shelf-head">${halves()}${searchField('Title or author', 'Search library')}${formats}<div id="picks"></div></div>${arrivingHere}<div id="shelf"></div>`
+      ? `<div class="shelf-head">${halves()}${searchField('Title or author', 'Search library')}${formats}<div id="picks"></div></div><div id="shelf"></div>`
       : `${front!.html}${arrivingHere}<div class="shelf-head"><h2 class="heading">On your shelf</h2>${formats}</div><div id="shelf"></div>`;
     if (library) {
       searching(view, (words) => {
@@ -1116,6 +1186,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         stack = target.closest<HTMLElement>('[data-stack]'),
         control = target.closest<HTMLButtonElement>('.filters button'),
         managed = target.closest<HTMLButtonElement>('[data-manage]');
+      if (target.closest('[data-requests]')) {
+        e.preventDefault();
+        void host!.requests();
+      }
       if (target.closest('[data-key=elsewhere]')) void host!.find(query.trim());
       const all = target.closest('[data-key=everything]');
       if (managed) manage(byId(managed.dataset.manage)!);
@@ -1174,6 +1248,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const next = following(b, piles());
     const extra: ReaderExtra = {
       next: next && { editionId: next.editionId, title: next.title },
+      nextUnowned: missing(b) && { label: missing(b)!.label },
+      onRequestNext: missing(b) && (() => getNext(b)),
       onComplete(id) {
         const done = byId(id);
         if (done)
@@ -1299,9 +1375,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     'error',
     (e) => {
       const img = e.target as HTMLElement;
-      const holder =
-        img.tagName === 'IMG' && img.closest<HTMLElement>('[data-book], [data-edition], [data-book-cover]');
-      const b = holder && byId(holder.dataset.book ?? holder.dataset.edition ?? holder.dataset.bookCover);
+      const holder = img.tagName === 'IMG' && img.closest<HTMLElement>('[data-book], [data-edition]');
+      const b = holder && byId(holder.dataset.book ?? holder.dataset.edition);
       if (b && !b.cover) img.closest('.cover')!.outerHTML = coverOf(b.format, b.title, null, '', b.creator);
     },
     true,

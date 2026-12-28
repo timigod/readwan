@@ -1,4 +1,5 @@
 import { ICONS } from './icons.ts';
+import { Refused } from './network.ts';
 import type { ReaderTheme } from '../../../packages/core/interaction-contract.ts';
 export const $ = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) =>
   root.querySelector<T>(selector)!;
@@ -54,6 +55,70 @@ export const coverOf = (
   by?: string | null,
 ) =>
   `<span class="cover" data-format="${format}">${src ? `<img src="${esc(src)}" alt="" ${attributes}>` : `<span class="cloth" data-initial="${esc(initial(title))}"><span><b>${label(title)}</b></span>${by ? `<small>${label(by)}</small>` : ''}</span>`}</span>`;
+const OVERLAP = 420;
+/** Puts a new cover where another was. The old one goes away over it, so there is never a gap. */
+function giveWay(old: Element, next: Element) {
+  const was = old.firstElementChild;
+  if (!was || was.outerHTML === next.firstElementChild?.outerHTML) return next.replaceWith(old);
+  // A printed jacket goes as plain paper. Its words would only be read twice.
+  if (was.matches('.cloth')) {
+    was.replaceChildren();
+    was.removeAttribute('data-initial');
+  }
+  was.classList.add('was');
+  next.append(was);
+  setTimeout(() => was.remove(), OVERLAP);
+}
+const made = (html: string) => {
+  const holder = document.createElement('template');
+  holder.innerHTML = html;
+  return holder.content.firstElementChild as HTMLElement;
+};
+/** Draws one cover again. */
+export function recover(old: Element, html: string) {
+  const next = made(html);
+  old.replaceWith(next);
+  giveWay(old, next);
+}
+export type Card = {
+  key: string;
+  html: string;
+  /** The card that stood for the same thing before, under another name. */
+  from?: string;
+};
+const drawn = new WeakMap<Element, string>();
+/**
+ * Brings a list of cards up to date. A card that says the same stays as it is. One that changed keeps
+ * its cover, or lets the old one fade over the new.
+ */
+export function deal(list: HTMLElement, cards: Card[]) {
+  const before = new Map([...list.children].map((li) => [(li as HTMLElement).dataset.card, li]));
+  cards.forEach(({ key, html, from }, i) => {
+    const old = before.get(key) ?? before.get(from);
+    let li = old;
+    if (!li || drawn.get(li) !== html) {
+      li = made(html);
+      (li as HTMLElement).dataset.card = key;
+      drawn.set(li, html);
+      const cover = old?.querySelector('.cover'),
+        next = li.querySelector('.cover');
+      const veil = old?.querySelector<HTMLElement>('.veil');
+      old?.replaceWith(li);
+      if (cover && next) giveWay(cover, next);
+      // The last of the veil is drawn away from a cover that is all here now.
+      if (veil && !li.querySelector('.veil')) {
+        li.querySelector('.pile')?.append(veil);
+        veil.replaceChildren();
+        veil.role = 'presentation';
+        requestAnimationFrame(() => veil.style.setProperty('--at', '1'));
+        setTimeout(() => veil.remove(), 1000);
+      }
+    }
+    for (const name of [key, from]) if (before.get(name) === old) before.delete(name);
+    if (list.children[i] !== li) list.insertBefore(li, list.children[i] ?? null);
+  });
+  before.forEach((li) => li.remove());
+}
 /** How far something is. Without a number the bar only says that something happens. */
 export const meter = (at: number | undefined, name: string) =>
   `<span class="meter" role="progressbar" aria-label="${esc(name)}" aria-valuemin="0" aria-valuemax="100" ${at === undefined ? '' : `aria-valuenow="${at}" style="--at:${at / 100}"`}><i></i></span>`;
@@ -178,8 +243,8 @@ export async function busy(el: HTMLElement, fn: () => unknown) {
   el.ariaBusy = 'true';
   try {
     await fn();
-  } catch {
-    if (el.isConnected) notice();
+  } catch (e) {
+    if (el.isConnected) notice(e instanceof Refused ? e.message : undefined);
   } finally {
     el.ariaBusy = 'false';
   }

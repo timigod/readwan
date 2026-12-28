@@ -15,7 +15,20 @@ import {
   type FollowPolicy,
 } from './rules';
 import { get, put, type Account, type Book } from './storage';
-import { $, busy, button, chooser, confirmed, coverOf, esc, label, meter, notice } from './ui';
+import {
+  $,
+  busy,
+  button,
+  chooser,
+  confirmed,
+  coverOf,
+  deal,
+  esc,
+  label,
+  meter,
+  notice,
+  type Card,
+} from './ui';
 
 /** What these screens need from the shelf around them. */
 export type Host = {
@@ -166,14 +179,16 @@ export function progress(r: Arrival) {
     ? `<div class="transfer" data-transfer="${esc(r.id)}"><small class="num">${moving.detail}</small>${meter(moving.at, `${r.title}: ${moving.words}`)}</div>`
     : '';
 }
-/** Bars move where they stand. Nothing around them is drawn again. */
+/** Bars and covers fill where they stand. Nothing around them is drawn again. */
 addEventListener('transfer', () => {
   document.querySelectorAll<HTMLElement>('[data-transfer]').forEach((el) => {
     const r = arrivals.find(({ id }) => id === el.dataset.transfer);
     const moving = r && transferOf(r);
     if (!moving) return;
-    const bar = $('.meter', el);
-    $('small', el).textContent = moving.detail;
+    const bar = $('[role=progressbar]', el),
+      far = el.querySelector('.veil b');
+    if (far) far.textContent = percent(moving.at);
+    $('small', el).textContent = far ? under(r) : moving.detail;
     if (moving.at === undefined) {
       bar.removeAttribute('aria-valuenow');
       bar.removeAttribute('style');
@@ -183,6 +198,9 @@ addEventListener('transfer', () => {
     }
   });
 });
+/** Which part it is, and how long it still takes. */
+const under = (r: Arrival) => [about(r), transferOf(r)?.left].filter(Boolean).join(' · ');
+const percent = (at?: number) => (at === undefined ? '' : at + '%');
 
 const about = (r: Arrival) => (r.formatFamily === 'book' ? '' : unitName(r.span));
 /**
@@ -199,7 +217,9 @@ const place = (r: Arrival, book?: Book) =>
         `referrerpolicy="no-referrer" data-work="${esc(r.workId)}"`,
       );
 /** A cover that does not arrive becomes cloth, and is not asked for again in this visit. */
-function mend(root: HTMLElement) {
+export function mend(root: HTMLElement) {
+  if (root.dataset.mended) return;
+  root.dataset.mended = '1';
   root.addEventListener(
     'error',
     (e) => {
@@ -221,9 +241,29 @@ const stage = (r: Arrival) =>
 
 /** Whether a request is this person's own. */
 export const mine = (host: Host) => (r: Arrival) => !r.accountId || r.accountId === host.account.account_id;
-const FEW = 4;
+/**
+ * The place on the shelf of a book that is not here yet. Its cover takes on colour from the foot up
+ * as the book comes in, and the card becomes the book when all of it is here.
+ */
+export function kept(r: Arrival, book?: Book): Card {
+  const moving = transferOf(r);
+  const veil = book
+    ? ''
+    : `<span class="veil" ${moving ? `role="progressbar" aria-label="${esc(`${r.title}: ${moving.words}`)}" aria-valuemin="0" aria-valuemax="100"${moving.at === undefined ? '' : ` aria-valuenow="${moving.at}" style="--at:${moving.at / 100}"`}` : ''}><b class="num">${percent(moving?.at)}</b></span>`;
+  const inside = `<span class="pile">${place(r, book)}${veil}</span><span class="cap"><strong>${label(r.title)}</strong><span>${esc(r.stage)}</span><small class="num">${under(r)}</small></span>`;
+  return {
+    key: 'r ' + r.id,
+    html: book
+      ? `<li${of(book)}><div>${inside}</div><button type="button" class="text-button" data-open="${esc(book.editionId)}">Read<span class="sr"> ${label(book.title)}</span></button></li>`
+      : `<li class="arriving"${moving ? ` data-transfer="${esc(r.id)}"` : ''}><a href="#account" data-requests>${inside}</a></li>`,
+  };
+}
+/** What this person waits for that has no book yet, in the order it is shown. */
+export const awaiting = (host: Host) => expected(arrivals, host.account.account_id, () => true, Date.now());
+
+const MOST = 12;
 /** On the page where reading starts: what this person waits for. Nothing at all when that is nothing. */
-export function comingShelf(root: HTMLElement, host: Host, most = FEW) {
+export function comingShelf(root: HTMLElement, host: Host) {
   const items = expected(
     arrivals,
     host.account.account_id,
@@ -231,21 +271,20 @@ export function comingShelf(root: HTMLElement, host: Host, most = FEW) {
     Date.now(),
   ).filter((r) => !r.editionId || host.book(r.editionId));
   root.hidden = !items.length;
-  root.innerHTML = items.length
-    ? `<header><h2 class="heading">On the way</h2>${button('requests', items.length > most ? `See all ${items.length}` : 'See all', 'text-button')}</header><ul class="coming">${items
-        .slice(0, most)
-        .map((r) => {
-          const book = r.editionId ? host.book(r.editionId) : undefined;
-          return `<li${of(book)}>${place(r, book)}<div><strong>${label(r.title)}</strong><p>${about(r) && `<span class="quiet num">${about(r)}</span>`}${stage(r)}</p>${progress(r)}</div>${book ? `<button type="button" class="button line small" data-open="${esc(book.editionId)}">Read<span class="sr"> ${label(book.title)}</span></button>` : ''}</li>`;
-        })
-        .join('')}</ul>`
-    : '';
-  if (!root.dataset.mended) mend(root);
-  root.dataset.mended = '1';
+  if (!root.firstChild)
+    root.innerHTML = `<header><h2 class="heading">On the way</h2>${button('requests', 'See all', 'text-button')}</header><ul class="coming"></ul>`;
+  $('[data-key=requests]', root).textContent = items.length > MOST ? `See all ${items.length}` : 'See all';
+  deal(
+    $('ul', root),
+    items.slice(0, MOST).map((r) => kept(r, r.editionId ? host.book(r.editionId) : undefined)),
+  );
+  mend(root);
   root.onclick = (e) => {
-    const control = (e.target as Element).closest('button');
-    if (control?.dataset.open) void host.open(host.book(control.dataset.open)!);
-    else if (control) void host.requests();
+    const control = (e.target as Element).closest<HTMLElement>('button, a');
+    if (!control) return;
+    e.preventDefault();
+    if (control.dataset.open) void host.open(host.book(control.dataset.open)!);
+    else void host.requests();
   };
 }
 

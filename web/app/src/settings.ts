@@ -5,7 +5,7 @@ import { Unavailable, api, lock, locked } from './network';
 import { alertState, memberRole } from './rules';
 import type { Host } from './arrivals';
 import { canPromptInstall, openInstallPrompt } from './install';
-import { known, learn, refused } from './asking';
+import { known, learn, refreshAsking, refused } from './asking';
 import {
   listOwnerCompanionFriends,
   setOwnerFriendGrant,
@@ -580,15 +580,18 @@ export async function settings(
     );
   }
   /** What everyone who asks through this library has in common. */
-  function askers() {
+  async function askers() {
+    const { friendsModelSummary } = await import('./companion-settings');
+    if (!known.status) await refreshAsking().catch(() => {});
     const shared = known.status?.ownerSharing;
+    if (!shared) return '';
     return `<section id="askers"><div class="card"><header><h2 class="heading">Asking</h2></header>${list(
-      link('friends-model', 'ask', 'Model for friends', esc(shared?.friendsModelId ?? 'Not chosen')) +
+      link('friends-model', 'ask', 'Model for friends', esc(friendsModelSummary(shared))) +
         row(
           'friends',
           'Share with new friends',
           '',
-          `<button type="button" class="switch" role="switch" aria-label="Share with new friends" aria-checked="${!!shared?.shareWithNewFriends}" data-key="new-friends"></button>`,
+          `<button type="button" class="switch" role="switch" aria-label="Share with new friends" aria-checked="${shared.shareWithNewFriends}" data-key="new-friends"></button>`,
         ),
     )}</div><p class="quiet hint">You see how many questions a friend asks, not what they say.</p></section>`;
   }
@@ -610,14 +613,15 @@ export async function settings(
       // Who may ask is for the owner alone.
       owner && ui.showCompanion ? listOwnerCompanionFriends().catch(() => undefined) : undefined,
     ]);
-    if (seen && !settled(seen)) return;
+    const sharing = grants ? await askers() : '';
+    if (locked || (seen && !settled(seen))) return;
     // A change to one friend leaves the list where it was.
     const top = $('#friends', root) ? scroller?.scrollTop : 0;
     open(
       'Friends & invites',
-      `<form class="ask" novalidate><label>Friend’s name<input required maxlength="50" autocomplete="off"></label><button class="button">Create invite</button></form><div id="invites"></div>${grants ? askers() : ''}<div id="friends"></div>`,
+      `<form class="ask" novalidate><label>Friend’s name<input required maxlength="50" autocomplete="off"></label><button class="button">Create invite</button></form><div id="invites"></div>${sharing}<div id="friends"></div>`,
     );
-    if (grants) {
+    if (sharing) {
       bind(root, 'friends-model', () => asking('friends-model'));
       bind(root, 'new-friends', async () => {
         const on = !known.status?.ownerSharing?.shareWithNewFriends;

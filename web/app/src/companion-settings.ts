@@ -1,5 +1,6 @@
 // Account, Asking: who answers, with which model, and who else may ask through it.
 import type {
+  CompanionAccountStatus,
   CompanionAudience,
   CompanionModelInfo,
   CompanionProviderKind,
@@ -68,6 +69,12 @@ const DEPTHS: [ThinkingDepth, string][] = [
 const modelName = (id: string, models?: CompanionModelInfo[]) =>
   models?.find((one) => one.id === id)?.label || id;
 const depthName = (depth?: ThinkingDepth) => DEPTHS.find(([key]) => key === depth)?.[1] ?? '';
+export function friendsModelSummary(shared: CompanionAccountStatus['ownerSharing']) {
+  if (!shared?.friendsModelId) return 'Not chosen';
+  const name = modelName(shared.friendsModelId, shared.friendsModels);
+  const time = shared.friendsSupportsThinkingDepth ? depthName(shared.friendsThinkingDepth) : '';
+  return [name, time].filter(Boolean).join(' · ');
+}
 const LOCAL = 'http://127.0.0.1:11434';
 export const personal = (provider?: string) => !!provider?.startsWith('device_');
 /** What the account screen says beside Asking. */
@@ -127,24 +134,11 @@ export async function askingScreens(
     const shared = status().ownerSharing;
     if (!owner || !shared) return '';
     const count = shared.sharedFriendCount;
-    const time =
-      shared.friendsModelId && shared.friendsSupportsThinkingDepth
-        ? depthName(shared.friendsThinkingDepth)
-        : '';
     return block(
       'Friends',
       personal(status().personal.provider) ? OWN_ONLY : '',
       list(
-        link(
-          'friends-model',
-          'ask',
-          'Model for friends',
-          esc(
-            [shared.friendsModelId ? modelName(shared.friendsModelId, shared.friendsModels) : 'Not chosen', time]
-              .filter(Boolean)
-              .join(' · '),
-          ),
-        ) +
+        link('friends-model', 'ask', 'Model for friends', esc(friendsModelSummary(shared))) +
           (friends
             ? link(
                 'friends',

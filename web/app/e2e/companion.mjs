@@ -1324,8 +1324,34 @@ async function modelSwitches(owner, friend, up, body, engine) {
       else await wire(other, pro, 'medium');
     }
   }
-  await owner.locator('[data-key=back]').click();
-  await owner.getByText('Friends & invites').click();
+
+  // A save made from Friends & invites returns there with the same summary as Asking.
+  const asking = owner.locator('.asking [data-key=friends-model] small');
+  const friends = owner.locator('#askers [data-key=friends-model]');
+  const compare = async (expected) => {
+    const summary = await asking.textContent();
+    assert.equal(summary, expected);
+    if (screens && expected === 'Harbour Pro · Long') await clean(owner, engine + '-asking-summary');
+    await owner.locator('.asking [data-key=friends]').click();
+    assert.equal(await friends.locator('small').textContent(), summary);
+    if (screens && expected === 'Harbour Pro · Long') await clean(owner, engine + '-friends-summary');
+  };
+  await compare('Harbour Pro · Long');
+  for (const [label, depth, expected] of [
+    ['Harbour Pro', 'short', 'Harbour Pro · Short'],
+    ['Harbour Small', null, 'Harbour Small'],
+    ['Harbour Pro', 'long', 'Harbour Pro · Long'],
+  ]) {
+    await friends.click();
+    await owner.locator('#choose').getByText(label, { exact: true }).click();
+    if (depth) await owner.locator('#time [value=' + depth + ']').click();
+    else assert.equal(await owner.locator('#time').isVisible(), false);
+    await owner.locator('#choose button.button').click();
+    assert.equal(await friends.locator('small').textContent(), expected);
+    await owner.locator('[data-key=back]').click();
+    await owner.locator('[data-key=asking]').click();
+    await compare(expected);
+  }
 }
 
 async function localDepth(owner, friend, up) {

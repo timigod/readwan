@@ -646,6 +646,8 @@ const walks = {
       const { view } = window.readwanRenderer.current;
       window.turns = [];
       window.doubles = 0;
+      const released = () => { window.atRelease = window.turns.length; };
+      document.addEventListener('pointerup', released);
       for (const direction of ['next', 'prev']) {
         const turn = view[direction].bind(view);
         view[direction] = (...args) => {
@@ -657,9 +659,7 @@ const walks = {
         doc.addEventListener('dblclick', (event) => {
           if (event.isTrusted) window.doubles++;
         });
-        doc.addEventListener('pointerup', (event) => {
-          if (event.pointerType !== 'mouse') window.atRelease = window.turns.length;
-        });
+        doc.addEventListener('pointerup', released);
       }
     });
     const words = () => book(p).evaluate(() => {
@@ -712,6 +712,14 @@ const walks = {
     }
     const turns = () => book(p).evaluate(() => window.turns);
     assert.deepEqual(await turns(), []);
+    // A click on a different word can reveal the controls while a side turn is pending.
+    const controls = p.locator('.controls .hud.top');
+    const shown = await controls.isVisible();
+    await p.mouse.click(targets[0].x, targets[0].y);
+    await p.mouse.click(targets[1].x, targets[1].y);
+    await controls.waitFor({ state: shown ? 'hidden' : 'visible', timeout: 2000 });
+    await p.waitForTimeout(550);
+    assert.deepEqual(await turns(), []);
     for (const pointer of ['mouse', 'touch', 'pen']) {
       const before = (await turns()).length;
       const { x, y } = targets[2];
@@ -728,15 +736,35 @@ const walks = {
           }
         }, { x, y });
       } else await press(p, x, y, pointer === 'touch');
-      if (pointer !== 'mouse') {
-        assert.equal(await book(p).evaluate(() => window.atRelease), before + 1, pointer);
-      }
+      assert.equal(await book(p).evaluate(() => window.atRelease), pointer === 'mouse' ? before : before + 1, pointer);
       await until(page, (n) => +n > +first, 'a single press to turn forward');
       await steady(page);
       assert.deepEqual((await turns()).slice(before), ['next']);
       await p.keyboard.press('ArrowLeft');
       await until(page, (n) => n === first, 'one page back');
       await steady(page);
+    }
+
+    // Test both parts of the margin: inside the chapter frame and just outside it.
+    for (const x of [1210, 1240]) {
+      const before = (await turns()).length;
+      const margin = async (count) => {
+        await p.mouse.click(x, 410);
+        assert.equal(await book(p).evaluate(() => window.atRelease), before + count);
+      };
+      await margin(1);
+      await p.waitForTimeout(350);
+      const second = await page();
+      assert(+second > +first);
+      await margin(2);
+      await until(page, (n) => +n > +second, 'second margin click');
+      await steady(page);
+      assert.deepEqual((await turns()).slice(before), ['next', 'next']);
+      for (const target of [second, first]) {
+        await p.keyboard.press('ArrowLeft');
+        assert.equal((await turns()).at(-1), 'prev');
+        assert.equal(await steady(page), target);
+      }
     }
   },
   async 'new only follows numbered issues'({ start, context, browser }) {

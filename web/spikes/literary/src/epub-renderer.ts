@@ -12,7 +12,6 @@ import {
   resolveGesture,
   type GestureInput,
   type InteractionContext,
-  type TapZone,
 } from '../../../../packages/core/interaction-contract.ts';
 import { ArchiveClient, makeEpubLoader, pickFirstReads } from './archive-client.ts';
 import type { OpenEpub, RendererCommand, Target, ThemeSettings, TocEntry } from './bridge.ts';
@@ -39,7 +38,7 @@ let noteView: any = null;
 /** The app shows something beside the text, such as the menu of a highlight. */
 let popoverOpen = false;
 let mouseTurn = 0;
-let lastMouseUpAt = -Infinity;
+let lastMouseUp: { x: number; y: number; t: number } | null = null;
 function cancelMouseTurn(): void {
   clearTimeout(mouseTurn);
   mouseTurn = 0;
@@ -70,6 +69,7 @@ async function handle(command: RendererCommand, ports: readonly MessagePort[]): 
       return;
     case 'popover':
       cancelMouseTurn();
+      if (popoverOpen !== command.open) lastMouseUp = null;
       popoverOpen = command.open;
       return;
     case 'close-illustration':
@@ -136,7 +136,7 @@ async function open(command: OpenEpub, port: MessagePort): Promise<void> {
 
 function close(): void {
   cancelMouseTurn();
-  lastMouseUpAt = -Infinity;
+  lastMouseUp = null;
   closeNote();
   if (!current) return;
   const { view, book, archive } = current;
@@ -187,6 +187,7 @@ function listen(opened: OpenBook): void {
     highlights.drawSection(book.sections[detail.index].id);
   });
   view.addEventListener('relocate', ({ detail }: CustomEvent) => {
+    lastMouseUp = null;
     // The place is where the page starts, so a book opens at 0. Only its last page is the end.
     // The sums behind these can fall just short of 1.
     const atEnd = detail.fraction > 1 - 1e-9;
@@ -294,15 +295,46 @@ function onKeyDown(doc: Document, event: KeyboardEvent): void {
   if (key && perform(doc, { kind: 'key', key })) event.preventDefault();
 }
 
-function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
-  let down: { x: number; y: number; t: number; selecting: boolean } | null = null;
-  const toScreenX = (event: PointerEvent) =>
-    event.clientX + doc.defaultView!.frameElement!.getBoundingClientRect().left;
+/** A caret in the margin snaps to the nearest text. Check the glyph on either side of it. */
+function overText(doc: Document, x: number, y: number): boolean {
+  const caret = doc.caretPositionFromPoint?.(x, y);
+  const fallback = caret ? null : doc.caretRangeFromPoint?.(x, y);
+  const node = caret?.offsetNode ?? fallback?.startContainer;
+  const offset = caret?.offset ?? fallback?.startOffset;
+  if (node?.nodeType !== Node.TEXT_NODE || offset === undefined) return false;
+  const range = doc.createRange();
+  for (const i of [offset - 1, offset]) {
+    if (i < 0 || i >= (node as Text).length) continue;
+    range.setStart(node, i);
+    range.setEnd(node, i + 1);
+    const r = range.getBoundingClientRect();
+    if (r.width && x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1) return true;
+  }
+  return false;
+}
 
+function tapAt(x: number, hitLink = false): Extract<GestureInput, { kind: 'tap' }> {
+  return {
+    kind: 'tap',
+    zone: x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center',
+    inInertEdgeGutter: x < EDGE_GUTTER_PX || x > innerWidth - EDGE_GUTTER_PX,
+    hitLink,
+  };
+}
+
+// Some browsers mask both screen coordinates in a sandboxed chapter.
+function pointerPoint(event: PointerEvent) {
+  return event.screenX === 0 && event.screenY === 0
+    ? { x: event.clientX, y: event.clientY }
+    : { x: event.screenX, y: event.screenY };
+}
+
+function onTap(doc: Document, tap: (event: PointerEvent, selecting: boolean) => void): void {
+  let down: { x: number; y: number; t: number; selecting: boolean } | null = null;
   doc.addEventListener('pointerdown', (event) => {
     cancelMouseTurn();
     down = event.isPrimary && event.button === 0
-      ? { x: event.screenX, y: event.screenY, t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
+      ? { ...pointerPoint(event), t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
       : null;
   });
   doc.addEventListener('pointercancel', () => (down = null));
@@ -314,33 +346,36 @@ function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
   doc.addEventListener('pointerup', (event) => {
     const start = down;
     down = null;
-    if (event.pointerType === 'mouse') {
-      const now = performance.now();
-      const repeated = now - lastMouseUpAt <= 550;
-      lastMouseUpAt = now;
-      if (repeated) return cancelMouseTurn();
-    }
     if (!start || event.timeStamp - start.t > TAP_MS) return;
-    if (Math.hypot(event.screenX - start.x, event.screenY - start.y) > TAP_SLOP) return;
+    const { x, y } = pointerPoint(event);
+    if (Math.hypot(x - start.x, y - start.y) > TAP_SLOP) return;
+    tap(event, start.selecting);
+  });
+}
+
+function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
+  onTap(doc, (event, selecting) => {
     const overlayer = findContents(opened.view.renderer.getContents(), index)?.overlayer;
     // links and highlights are handled by the `click` that follows
     if (overlayer?.hitTest({ x: event.clientX, y: event.clientY }).length) return;
     if (popoverOpen) return send({ type: 'dismiss' });
-    if (start.selecting) return;
-    const x = toScreenX(event);
-    const zone: TapZone = x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center';
-    const tap: GestureInput = {
-      kind: 'tap',
-      zone,
-      inInertEdgeGutter: x < EDGE_GUTTER_PX || x > innerWidth - EDGE_GUTTER_PX,
-      hitLink: (event.target as Element).closest?.('a[href]') != null,
-    };
-    if (event.pointerType === 'mouse' && zone !== 'center' && !tap.hitLink) {
-      if (doc.getSelection()?.type === 'Range') return;
-      mouseTurn = window.setTimeout(() => {
-        if (current === opened && doc.defaultView?.frameElement?.isConnected && !popoverOpen) perform(doc, tap);
-      }, 520);
-    } else perform(doc, tap);
+    if (selecting) return;
+    const pageX = event.clientX + doc.defaultView!.frameElement!.getBoundingClientRect().left;
+    const tap = tapAt(pageX, (event.target as Element).closest?.('a[href]') != null);
+    if (event.pointerType !== 'mouse' || tap.hitLink || !overText(doc, event.clientX, event.clientY)) {
+      perform(doc, tap);
+      return;
+    }
+    const { x, y } = pointerPoint(event);
+    const t = performance.now();
+    const previous = lastMouseUp;
+    lastMouseUp = { x, y, t };
+    if (previous && t - previous.t <= 550 && Math.hypot(x - previous.x, y - previous.y) <= TAP_SLOP) return;
+    if (doc.getSelection()?.type === 'Range') return;
+    if (tap.zone === 'center') perform(doc, tap);
+    else mouseTurn = window.setTimeout(() => {
+      if (current === opened && doc.defaultView?.frameElement?.isConnected && !popoverOpen) perform(doc, tap);
+    }, 520);
   });
   doc.addEventListener('keydown', (event) => onKeyDown(doc, event));
 
@@ -401,7 +436,15 @@ scrim.addEventListener('pointerup', (event) => {
   const [contents] = current.view.renderer.getContents();
   perform(contents.doc, { kind: 'tap', zone: 'center' });
 });
-// The margins around the text are outside the chapter's own document. A tap there closes a menu too.
+// The outer strip of the margin belongs to the viewer, outside the chapter document.
+onTap(document, (event) => {
+  if (!current || popoverOpen || event.pointerType !== 'mouse' || event.target !== current.view) return;
+  const tap = tapAt(event.clientX);
+  if (tap.zone === 'center') return;
+  const { view } = current;
+  const doc = findContents(view.renderer.getContents(), view.lastLocation?.section.current)?.doc;
+  if (doc) perform(doc, tap);
+});
 document.addEventListener('pointerup', (event) => {
   if (popoverOpen && event.isPrimary && event.button === 0) send({ type: 'dismiss' });
 });

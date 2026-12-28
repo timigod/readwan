@@ -1,6 +1,6 @@
 # Credits
 
-These five works are in the demo and in the pictures on the page. Each licence was checked at its source.
+These five works are in the demo and in the pictures on the page. Two more covers are only in the pictures. Each licence was checked at its source.
 
 ## Pictures of One Hundred Demons
 
@@ -44,8 +44,15 @@ These five works are in the demo and in the pictures on the page. Each licence w
 - Source: <https://www.gutenberg.org/ebooks/33283>
 - Licence: [Public Domain](https://creativecommons.org/publicdomain/mark/1.0/)
 - Credit: Second edition, 1914. Typeset edition from Project Gutenberg, public domain in the USA.
-- Changes: None.
+- Changes: None to the file. The cover on the shelf is its own title page, printed on cream.
 - Demo file: 1.30 MB, SHA-256 `0a6957ae86625bbabcb71e070ef32e5dc7197cebb8bf90f0275caab45e71baf6`
+
+## Covers in the pictures only
+
+- [A Study in Scarlet](https://standardebooks.org/ebooks/arthur-conan-doyle/a-study-in-scarlet) by Arthur Conan Doyle, 1887
+- [The Hound of the Baskervilles](https://standardebooks.org/ebooks/arthur-conan-doyle/the-hound-of-the-baskervilles) by Arthur Conan Doyle, 1902
+
+Cover artwork in the public domain. Editions by Standard Ebooks, [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 
 ## Code and typefaces
 

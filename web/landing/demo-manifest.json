@@ -382,7 +382,9 @@
       "build": {
         "kind": "copy",
         "pageCount": 292,
-        "titlePage": 5
+        "titlePage": 5,
+        "picturedPage": 22,
+        "cover": "src/art/cover-calculus-made-easy.webp"
       },
       "downloads": [
         {
@@ -394,6 +396,40 @@
       "output": {
         "bytes": 1298365,
         "sha256": "0a6957ae86625bbabcb71e070ef32e5dc7197cebb8bf90f0275caab45e71baf6"
+      }
+    }
+  ],
+  "pictured": [
+    {
+      "name": "a-study-in-scarlet",
+      "title": "A Study in Scarlet",
+      "creator": "Arthur Conan Doyle",
+      "year": 1887,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://standardebooks.org/ebooks/arthur-conan-doyle/a-study-in-scarlet",
+      "credit": "Cover artwork in the public domain. Edition by Standard Ebooks, CC0 1.0.",
+      "changes": "None.",
+      "download": {
+        "file": "cover-a-study-in-scarlet.svg",
+        "url": "https://raw.githubusercontent.com/standardebooks/arthur-conan-doyle_a-study-in-scarlet/0b147365ae9151d5c75d9bdce96b005ec8e98edc/src/epub/images/cover.svg",
+        "sha256": "ed9f481f3ceeb44793ff39e732e0806d9dcf5889788c255d5c3f5368c735614c"
+      }
+    },
+    {
+      "name": "the-hound-of-the-baskervilles",
+      "title": "The Hound of the Baskervilles",
+      "creator": "Arthur Conan Doyle",
+      "year": 1902,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://standardebooks.org/ebooks/arthur-conan-doyle/the-hound-of-the-baskervilles",
+      "credit": "Cover artwork in the public domain. Edition by Standard Ebooks, CC0 1.0.",
+      "changes": "None.",
+      "download": {
+        "file": "cover-the-hound-of-the-baskervilles.svg",
+        "url": "https://raw.githubusercontent.com/standardebooks/arthur-conan-doyle_the-hound-of-the-baskervilles/fee16ecc2adbcbcfcb877ce61002c9cf7d21b45b/src/epub/images/cover.svg",
+        "sha256": "5408410bc128d36f2aa5e0e1e96fc08a9f464c7801a334488c22a4637c150137"
       }
     }
   ]

@@ -7,8 +7,11 @@
  *   open(page, kind)    the timed action; may return the epoch ms at which the reader actually got the book
  *   keys[kind]          key that moves forward; a kind that is absent is not supported
  */
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { CACHE_DIR, loadManifest } from '../fixtures/lib/registry.ts';
 import { startMockReader } from './mock-reader.mjs';
@@ -114,6 +117,82 @@ const listening = (id, base) => eventually(`${id} to answer at ${base}`, () => f
 
 const setCookies = (page, base, cookie) =>
   page.context().addCookies(cookie.split('; ').map((pair) => ({ name: pair.slice(0, pair.indexOf('=')), value: pair.slice(pair.indexOf('=') + 1), url: base })));
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+
+/**
+ * Readwan itself, held to the same probe as everyone else: the release build of the server, a new data folder, and the
+ * web app it serves. Nothing is switched on for the occasion.
+ *
+ *   cargo build --release --locked -p readwan-server && npm run build --prefix web/app
+ */
+function readwan({ program = path.join(process.env.CARGO_TARGET_DIR ?? path.join(ROOT, 'target'), 'release/readwan') } = {}) {
+  const ids = {};
+  let base, server, folder;
+  return {
+    id: 'readwan',
+    version: `${JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version} (this commit)`,
+    keys: { manga: 'ArrowLeft', webtoon: 'PageDown', epub: 'ArrowRight' },
+    async start() {
+      const web = path.join(ROOT, 'web/app/dist');
+      for (const needed of [program, path.join(web, 'index.html')]) if (!fs.existsSync(needed)) throw new Error(`${needed} is missing. Build the server and the web app first.`);
+      const port = await new Promise((resolve) => {
+        const probe = net.createServer().listen(0, '127.0.0.1', () => {
+          const { port } = probe.address();
+          probe.close(() => resolve(port));
+        });
+      });
+      base = `http://localhost:${port}`;
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), 'readwan-compared-'));
+      server = spawn(program, ['serve', '--bind', `127.0.0.1:${port}`, '--data-dir', path.join(folder, 'data'), '--library-dir', path.join(CACHE_DIR, 'library'), '--web-dir', web], { stdio: 'ignore' });
+      await listening('Readwan', base);
+      for (const kind of LIBRARIES) {
+        const file = path.basename(bookPaths(kind)[0]);
+        const hash = loadManifest().fixtures.find((f) => f.id === BOOKS[kind][0]).sha256;
+        ids[kind] = await eventually(`Readwan to add ${file}`, async () => (await api(`${base}/api/library?limit=200`)).data.items.find((b) => b.contentHash === hash)?.editionId);
+      }
+    },
+    async prepare(page) {
+      await page.addInitScript(() => localStorage.setItem('readwan-theme', 'oled-dark'));
+      await page.goto(`${base}/#library`);
+      await page.locator('[data-book]').first().waitFor();
+    },
+    // A book has no address of its own, so it is opened as a person opens it. The shelf is already on the screen.
+    open: async (page, kind) => void (await page.locator(`[data-book="${ids[kind]}"]`).first().evaluate((link) => link.click())),
+    async stop() {
+      if (server?.exitCode === null) {
+        const gone = new Promise((resolve) => server.once('exit', resolve));
+        server.kill();
+        await gone;
+      }
+      if (folder) fs.rmSync(folder, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * Readest in the browser. It keeps books in the browser and has no server library, so each one is given to it through
+ * its own import button, and opened from its shelf. It reads EPUB; its comic support is not compared here.
+ */
+function readest() {
+  const base = 'http://127.0.0.1:25604';
+  return {
+    id: 'readest',
+    version: '0.12.26 (web)',
+    verified: false,
+    keys: { epub: 'ArrowRight' },
+    start: () => listening('Readest', base),
+    async prepare(page, kind) {
+      await page.goto(`${base}/library`);
+      const chooser = page.waitForEvent('filechooser', { timeout: 60_000 });
+      await page.getByRole('button', { name: /import/i }).first().click();
+      await (await chooser).setFiles(bookPaths(kind)[0]);
+      await page.locator('[role=button][aria-label]:has(.bookitem-main)').first().waitFor({ timeout: 60_000 });
+    },
+    open: async (page) => void (await page.locator('[role=button][aria-label]:has(.bookitem-main)').first().click()),
+    async stop() {},
+  };
+}
 
 // The three server targets follow the APIs in the pinned releases' source. `verified: false` until someone has run
 // them against live containers; the runner says so in its output.
@@ -252,4 +331,4 @@ function stump() {
   };
 }
 
-export const TARGETS = { mock: () => mockTarget(), mangareader: mangaReader, komga, kavita, stump };
+export const TARGETS = { mock: () => mockTarget(), readwan, mangareader: mangaReader, komga, kavita, stump, readest };

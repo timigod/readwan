@@ -2,26 +2,29 @@ import { useRef, useState, type CSSProperties } from 'react';
 import type { Act } from '../stageshow/act';
 import { Collapse } from '../stageshow/motion/Collapse';
 import { useReducedMotion } from '../stageshow/reduced-motion';
+import calculus from '../art/calculus.webp';
 import demons07 from '../art/demons-07.webp';
 import demons10 from '../art/demons-10.webp';
 import nemo from '../art/nemo.webp';
 import pepper from '../art/pepper.webp';
-import { Edge, Hud, Icon, Press, useTheme, type Theme } from './parts';
+import { Foot, Hud, Icon, Press, useTheme, type Theme } from './parts';
 import { Scene } from './Scene';
 
 /*
- * One reader, every shelf. The scene is the reader itself, bound in cloth, and it opens four kinds
+ * One reader, every shelf. The scene is the reader itself, bound in cloth, and it opens five kinds
  * of book in turn: a manga turns right to left and goes dark for the night, a comic is read panel
- * by panel, a webtoon runs as one strip, and a novel takes a highlight and opens its footnote.
+ * by panel, a webtoon runs as one strip, a novel takes a highlight and opens its footnote, and a
+ * PDF is brought close and its words are chosen.
  *
- * The four names above it are real buttons. Pressing one opens that kind of book and plays its part.
+ * The five names above it are real buttons. Pressing one opens that kind of book and plays its part.
  */
 
 const BOOKS = {
-  manga: ['Manga', 'Pictures of One Hundred Demons', 'Kawanabe Kyōsai'],
-  comic: ['Comic', 'Little Nemo in Slumberland', 'Winsor McCay'],
-  webtoon: ['Webtoon', 'The Potion of Flight', 'David Revoy'],
-  book: ['Book', 'Frankenstein', 'Mary Shelley'],
+  manga: ['Manga', 'Pictures of One Hundred Demons'],
+  comic: ['Comic', 'Little Nemo in Slumberland'],
+  webtoon: ['Webtoon', 'The Potion of Flight'],
+  book: ['Book', 'Frankenstein'],
+  pdf: ['PDF', 'Calculus Made Easy'],
 } as const;
 type Format = keyof typeof BOOKS;
 const ORDER = Object.keys(BOOKS) as Format[];
@@ -40,20 +43,23 @@ interface Reader {
   bar: boolean;
   kept: boolean;
   foot: boolean;
+  close: boolean;
+  words: number;
 }
 
 const BLANK: Reader = {
   format: 'manga', mode: 'light', turned: false, look: false, night: false, guided: false, panel: 0, sky: false,
-  picked: 0, bar: false, kept: false, foot: false,
+  picked: 0, bar: false, kept: false, foot: false, close: false, words: 0,
 };
 const PICK = 'My heart palpitated in the sickness of fear';
 /** Where one kind of book starts, and the picture it ends on. */
-const first = (format: Format, dark = false): Reader => ({ ...BLANK, format, mode: format === 'book' ? 'page' : format === 'manga' && !dark ? 'light' : 'night' });
+const first = (format: Format, dark = false): Reader => ({ ...BLANK, format, mode: format === 'book' || format === 'pdf' ? 'page' : format === 'manga' && !dark ? 'light' : 'night' });
 const DONE: Record<Format, Partial<Reader>> = {
   manga: { mode: 'night', night: true, turned: true },
   comic: { guided: true, panel: 2 },
   webtoon: { sky: true },
   book: { picked: PICK.length, kept: true, foot: true },
+  pdf: { close: true, words: 1 },
 };
 const last = (format: Format, dark = false): Reader => ({ ...first(format, dark), ...DONE[format] });
 
@@ -62,7 +68,7 @@ const SKY = 0.69;
 const LAST_PANEL = 0.957;
 const STRIP = { w: 760, h: 3826 };
 // The room the page has, inside the case, between the bar and the foot.
-const ROOM = { wide: { w: 1180, h: 568 }, compact: { w: 344, h: 522 } };
+const ROOM = { wide: { w: 1180, h: 560 }, compact: { w: 344, h: 512 } };
 const STRIP_WIDE = 480;
 const NEMO = { w: 1400, h: 1912 };
 // The first three panels of the page, as the demo's Guided View has them.
@@ -71,7 +77,7 @@ const PANELS = [
   [0.005, 0.168, 0.493, 0.166],
   [0.505, 0.168, 0.492, 0.166],
 ];
-const PANEL_COUNT = 12;
+const PANEL_COUNT = 13;
 
 type Part = (act: Act<Reader>, phone: boolean, dark: boolean) => Promise<void>;
 
@@ -154,7 +160,49 @@ const PARTS: Record<Format, Part> = {
     await act.wait(800);
     await act.move(phone ? { x: 60, y: 580 } : { x: 420, y: 600 });
   },
+  // Come close, and the page is as sharp as it was. Its words are words, so they can be chosen.
+  async pdf(act) {
+    act.mark('pdf');
+    await act.wait(900);
+    await act.click('figure', { double: true });
+    await act.set({ close: true });
+    act.mark('close');
+    await act.wait(1300);
+    const line = act.rect('line');
+    await act.move({ x: line.x, y: line.y + line.height / 2 });
+    await act.drag({ x: line.x + line.width, y: line.y + line.height / 2 }, (at) => {
+      act.put({ words: Math.max(0, Math.min(1, (at.x - line.x) / line.width)) });
+    }, { duration: 900 });
+    await act.set({ words: 1 });
+    act.mark('words');
+    await act.wait(900);
+  },
 };
+
+// Page 11 of the book, and on it the figure someone comes close to and the line they choose, as shares of the page.
+const SHEET = { w: 1500, h: 2000 };
+const FIGURE = { x: 0.5, y: 0.31 };
+const LINE = { x: 0.083, y: 0.6145, w: 0.483, h: 0.031 };
+
+function Sheet({ close, words, room, phone }: { close: boolean; words: number; room: { w: number; h: number }; phone: boolean }) {
+  const high = Math.min(room.h - 28, ((room.w - 24) * SHEET.h) / SHEET.w);
+  const scale = close ? (phone ? 2.05 : 1.95) : 1;
+  const h = high * scale;
+  const w = (h * SHEET.w) / SHEET.h;
+  // Close, the whole figure and the line under it share the room.
+  const left = close && phone ? 14 - LINE.x * w : (room.w - w) / 2;
+  const top = close ? 22 - 0.145 * h : (room.h - h) / 2;
+  const pc = (n: number) => `${n * 100}%`;
+  return (
+    <div className="r-sheet" style={{ left, top, width: w, height: h }}>
+      <img src={calculus} alt="" />
+      <span className="r-spot" data-target="figure" style={{ left: pc(FIGURE.x), top: pc(FIGURE.y) }} />
+      <span className="r-line" data-target="line" data-cursor="ibeam" style={{ left: pc(LINE.x), top: pc(LINE.y), width: pc(LINE.w), height: pc(LINE.h) }}>
+        <i style={{ transform: `scaleX(${words})` }} />
+      </span>
+    </div>
+  );
+}
 
 function Comic({ guided, panel, room, phone }: { guided: boolean; panel: number; room: { w: number; h: number }; phone: boolean }) {
   const high = Math.min(room.h - 28, ((room.w - 28) * NEMO.h) / NEMO.w);
@@ -232,10 +280,10 @@ export function Hero() {
   const reduced = useReducedMotion();
   // A dark page starts the reader light, so there is something to turn dark.
   const light: Theme = page === 'oled-dark' ? 'paper' : page;
-  // The kind a visitor asked for, and how many times they have asked. None yet: all four, in turn.
+  // The kind a visitor asked for, and how many times they have asked. None yet: all five, in turn.
   const [asked, setAsked] = useState<{ format: Format | null; times: number }>({ format: null, times: 0 });
   const [playing, setPlaying] = useState<Format>('manga');
-  const showing = reduced ? (asked.format ?? 'book') : playing;
+  const showing = reduced ? (asked.format ?? 'pdf') : playing;
   // The story is told long after it is written down, so it asks for the page's theme when it gets there.
   const theme = useRef(page);
   theme.current = page;
@@ -245,7 +293,7 @@ export function Hero() {
     for (const format of ORDER) {
       setPlaying(format);
       if (format !== 'manga') {
-        await act.set({ format, look: false });
+        await act.set({ format, look: false, foot: false });
         await act.wait(300);
       }
       // The novel is read in the page's own theme. If that is a light one, the lights come back up first.
@@ -284,21 +332,26 @@ export function Hero() {
         wide={{ w: 1190, h: 680 }}
         phone={{ w: 352, h: 628 }}
         from={first(asked.format ?? 'manga', page === 'oled-dark')}
-        end={last(asked.format ?? 'book', page === 'oled-dark')}
+        end={last(asked.format ?? 'pdf', page === 'oled-dark')}
         take={`${asked.format} ${asked.times}`}
         pointer={{ wide: { x: 700, y: 470 }, compact: { x: 200, y: 440 } }}
         speed={1.15}
         story={story}
         bare
-        summary="The reader opens four kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one unbroken strip, with sides that match its colour. In Frankenstein, a line is highlighted and a footnote opens on the page."
+        summary="The reader opens five kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one unbroken strip, with sides that match its colour. In Frankenstein, a line is highlighted and a footnote opens on the page. In Calculus Made Easy, a figure is brought close and stays sharp, and a line of its words is chosen."
       >
         {(s, rect, layout) => {
           const phone = layout === 'compact';
           const room = ROOM[layout];
           const theme: Theme = s.mode === 'night' ? 'oled-dark' : s.mode === 'page' ? page : light;
-          const [, title, by] = BOOKS[s.format];
-          const under = s.format === 'comic' && s.guided ? `Panel ${s.panel + 1} of ${PANEL_COUNT}` : by;
-          const place = { manga: s.turned ? 0.4 : 0.3, comic: s.guided ? 0.1 + s.panel * 0.03 : 0.08, webtoon: s.sky ? 0.96 : 0.04, book: 0.32 }[s.format];
+          const [, title] = BOOKS[s.format];
+          const [place, where] = ({
+            manga: s.turned ? [0.32, 'Page 10 of 31'] : [0.26, 'Page 8 of 31'],
+            comic: [0.04, s.guided ? `Page 1 · Panel ${s.panel + 1} of ${PANEL_COUNT}` : 'Page 1 of 6'],
+            webtoon: s.sky ? [0.96, 'Page 2 of 2'] : [0.04, 'Page 1 of 2'],
+            book: [0.27, 'Page 87 of 324 · Chapter V'],
+            pdf: [0.08, 'Page 22 of 292'],
+          } as const satisfies Record<Format, readonly [number, string]>)[s.format];
           const pick = rect('picked');
           // On a wide page the inks sit clear of the words: beside the paragraph's short last line.
           const para = rect('passage');
@@ -313,7 +366,7 @@ export function Hero() {
           return (
             <div className="m-case r-case" data-phone={phone || undefined}>
               <div className="m-paper r-reader" data-theme={theme} data-format={s.format} data-sky={s.sky || undefined}>
-                <Hud title={title} under={under} look="look" />
+                <Hud title={title} look="look" search={s.format === 'book' || s.format === 'pdf'} />
                 <div className="r-room" style={{ height: room.h }}>
                   <span className="r-side" data-target="left" />
                   <span className="r-side r-side-right" data-target="right" />
@@ -334,10 +387,11 @@ export function Hero() {
                   <div className="r-view" data-on={s.format === 'book' || undefined}>
                     <Pages picked={s.picked} kept={s.kept} foot={s.foot} />
                   </div>
+                  <div className="r-view" data-on={s.format === 'pdf' || undefined}>
+                    <Sheet close={s.close} words={s.words} room={room} phone={phone} />
+                  </div>
                 </div>
-                <div className="r-foot">
-                  <Edge at={place} rtl={s.format === 'manga'} />
-                </div>
+                <Foot at={place} rtl={s.format === 'manga'} where={where} />
               </div>
 
               <div className="m-paper m-sheet r-look" data-theme={theme} data-on={s.look || undefined}>

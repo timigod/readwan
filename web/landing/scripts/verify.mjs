@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
+import sharp from 'sharp';
 import { serve } from './serve.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -13,8 +14,10 @@ const dist = join(root, 'dist');
 const screens = process.env.SCREENS ?? join(root, '.try-pack/screens');
 mkdirSync(screens, { recursive: true });
 const THEMES = ['paper', 'warm', 'sepia', 'oled-dark'];
-const SCENES = ['hero', 'ask', 'friends', 'offline'];
-const VIEWS = [['desktop', 1280, 820], ['phone', 390, 844]];
+const SCENES = ['hero', 'find', 'ask', 'friends', 'offline'];
+const VIEWS = [['desktop', 1280, 820], ['tablet', 768, 1024], ['phone', 390, 844]];
+/** Where a link at the top of the page goes, and the picture it is there to show. */
+const PLACES = [['find', '[data-scene=find]'], ['ask', '[data-scene=ask]'], ['share', '[data-scene=friends]'], ['offline', '[data-scene=offline]'], ['install', '.install']];
 
 // Words. The files people and their agents read, as they are served.
 const html = readFileSync(join(dist, 'index.html'), 'utf8');
@@ -48,6 +51,29 @@ for (const [name, body] of Object.entries(text)) {
 for (const name of ['index.html', 'install.md']) {
   assert(text[name].includes(IMAGE), `${name} does not name the image`);
   assert(!/docker build -t readwan|build: \./.test(text[name]), `${name} still builds a local image`);
+  // A password in a command stays in the shell's history, and an example one gets used as it is.
+  assert(!/PASSWORD\s*=/.test(text[name]), `${name} puts a password in a command`);
+  assert(text[name].includes('set-password'), `${name} does not say how to set a password`);
+}
+
+// What a shared link shows.
+const tag = (name) => {
+  const [, content] = html.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]+)"`)) ?? [];
+  assert(content, `index.html has no ${name}`);
+  return content;
+};
+for (const name of ['og:title', 'og:description', 'og:site_name', 'og:image:alt', 'twitter:title', 'twitter:description', 'twitter:image:alt']) tag(name);
+assert.equal(tag('og:type'), 'website');
+assert.equal(tag('og:url'), 'https://readwan.org/');
+assert.equal(tag('twitter:card'), 'summary_large_image');
+for (const name of ['og:image', 'twitter:image']) assert.equal(tag(name), 'https://readwan.org/og.png');
+const shared = await sharp(join(dist, 'og.png')).metadata();
+assert.deepEqual([shared.format, shared.width, shared.height], ['png', 1200, 630], 'og.png is not a 1200 x 630 PNG');
+assert.deepEqual([tag('og:image:type'), tag('og:image:width'), tag('og:image:height')], ['image/png', '1200', '630']);
+// Words on the left and books on the right: each half has something drawn in it.
+for (const left of [100, 620]) {
+  const { channels } = await sharp(await sharp(join(dist, 'og.png')).extract({ left, top: 60, width: 480, height: 510 }).toBuffer()).stats();
+  assert(Math.max(...channels.map((channel) => channel.stdev)) > 20, `og.png is blank from ${left} px`);
 }
 
 const site = await serve(dist);
@@ -123,7 +149,9 @@ async function still(browser, engine, view) {
     ends[name] = await picture(page, name);
     assert.equal(await scene(page, name).locator('.ss-cursor').count(), 0, 'a still picture has no pointer');
   }
-  assert.match(ends.hero, /Ancient Mariner/);
+  assert.match(ends.hero, /Calculus Made Easy.*Page 22 of 292/);
+  assert.match(ends.find, /Sherlock Holmes.*4 books/);
+  await page.getByRole('group', { name: 'Open a kind of book' }).getByRole('button', { name: 'Book', exact: true }).click();
   // The footnote opens right under its number and stays inside the reader, whenever the fonts arrive.
   const placed = () => page.evaluate(() => {
     const [note, number, reader] = ['.r-note', '.r-fn', '.r-reader'].map((part) => document.querySelector(`[data-scene=hero] ${part}`).getBoundingClientRect());
@@ -132,7 +160,7 @@ async function still(browser, engine, view) {
   });
   for (let tries = 0; (await placed()) && tries < 20; tries++) await page.waitForTimeout(100);
   assert.equal(await placed(), '', where);
-  assert.match(ends.ask, /Little Nemo.*Page 1.*No spoilers past here.*Who is at his bed\?.*An Oomp, a messenger from Slumberland/, where);
+  assert.match(ends.ask, /Little Nemo.*Page 1.*No spoilers past page 1.*Who is at his bed\?.*An Oomp, a messenger from Slumberland/, where);
   // The slip lies inside the reader, and the line that says where answers stop is one line.
   assert.equal(await page.evaluate(() => {
     const [slip, reader, cue] = ['.a-paper', '.a-reader', '.a-cue'].map((part) => document.querySelector(`[data-scene=ask] ${part}`));
@@ -143,7 +171,7 @@ async function still(browser, engine, view) {
   assert.deepEqual(await page.locator('.answers h3').allTextContents(), ['Your own subscription', 'A secret key or a local model', 'Friends, if you choose'], where);
   for (const answer of await page.locator('.answers li').all()) assert(await answer.isVisible(), where);
   assert.match(ends.friends, /Theo.*Device limit.*Revoke access/);
-  assert.match(ends.offline, /Page 87 of 272.*Offline\. Open at the page you left\./);
+  assert.match(ends.offline, /Page 87 of 324.*Offline\. Open at the page you left\./);
   // The three other ways to read are words on the page, not part of the picture.
   assert.deepEqual(await page.locator('.ways h3').allTextContents(), ['Send to Kindle', 'Apple Books', 'KOReader'], where);
   for (const way of await page.locator('.ways li').all()) assert(await way.isVisible(), where);
@@ -176,6 +204,35 @@ async function still(browser, engine, view) {
   return { ends, worst };
 }
 
+/** A link at the top goes to a section, and its picture starts on the first screen of it. The scenes also lead to the demo. */
+async function places(browser, engine, view) {
+  const where = `${engine} ${view[0]}`;
+  const { page, context, problems } = await open(browser, view, true);
+  for (const [id, picture] of PLACES) {
+    const link = page.locator(`.bar nav a[href="#${id}"]`);
+    assert(await link.isVisible(), `${where} has no link to ${id}`);
+    assert((await link.boundingBox()).height >= 44, `${where} link to ${id} is too small to press`);
+    await link.click();
+    await page.waitForFunction((name) => location.hash === '#' + name, id);
+    await page.waitForTimeout(100);
+    const seen = await page.evaluate(([name, picture]) => ({
+      words: document.querySelector(`#${name} h2`).getBoundingClientRect().top,
+      picture: document.querySelector(`#${name} ${picture}`).getBoundingClientRect().top,
+      high: innerHeight,
+    }), [id, picture]);
+    assert(seen.words >= 0 && seen.words < seen.high / 3, `${where}: the heading of ${id} is at ${seen.words.toFixed(0)} px`);
+    assert(seen.picture < seen.high * 0.6, `${where}: the picture of ${id} starts at ${seen.picture.toFixed(0)} px of ${seen.high}`);
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
+  }
+  for (const link of await page.locator('.quiet-try').all()) assert.equal(await link.getAttribute('href'), 'https://try.readwan.org', where);
+  assert.equal(await page.locator('.quiet-try').count(), 3, where);
+  // Numbers about the server stand with the steps to run one, and say when and how they were measured.
+  assert.equal(await page.locator('#formats .numbers').count(), 0, where);
+  assert.match(await page.locator('#install #measured').innerText(), /Measured on \d{1,2} \w+ 20\d\d/, where);
+  assert.deepEqual(problems, [], where);
+  await context.close();
+}
+
 /** The install card: opens on the agent's side, copies, and changes over. */
 async function install(browser, engine, view) {
   const where = `${engine} ${view[0]}`;
@@ -205,8 +262,8 @@ async function install(browser, engine, view) {
   await context.close();
 }
 
-/** The four kinds of book above the reader are buttons. Each opens its own book and plays its part. */
-const KINDS = [['Manga', /One Hundred Demons/], ['Comic', /Little Nemo.*Panel 3 of 12/], ['Webtoon', /The Potion of Flight/], ['Book', /Frankenstein.*Ancient Mariner/]];
+/** The five kinds of book above the reader are buttons. Each opens its own book and plays its part. */
+const KINDS = [['Manga', /One Hundred Demons/], ['Comic', /Little Nemo.*Panel 3 of 13/], ['Webtoon', /The Potion of Flight/], ['Book', /Frankenstein.*Ancient Mariner/], ['PDF', /Calculus Made Easy/]];
 async function formats(browser, engine, view) {
   for (const still of [true, false]) {
     const where = `${engine} ${view[0]} ${still ? 'still' : 'moving'} formats`;
@@ -214,7 +271,7 @@ async function formats(browser, engine, view) {
     const group = page.getByRole('group', { name: 'Open a kind of book' });
     assert.deepEqual(await group.getByRole('button').allTextContents(), KINDS.map(([name]) => name), where);
     // Any of them can be pressed at any time, in any order, while another is still playing.
-    for (const [name, shows] of [KINDS[2], KINDS[0], KINDS[3], KINDS[1]]) {
+    for (const [name, shows] of [KINDS[2], KINDS[0], KINDS[3], KINDS[4], KINDS[1]]) {
       const button = group.getByRole('button', { name, exact: true });
       const box = await button.boundingBox();
       assert(box.height >= 44, `${where}: ${name} is too small to press`);
@@ -249,8 +306,10 @@ async function play(browser, engine, view, name, end) {
   const waiting = await picture(page, name);
   await page.waitForFunction((n) => document.querySelector(`[data-scene=${n}][data-done]`), name, { timeout: 90_000 });
   const seconds = (performance.now() - started) / 1000;
-  await page.waitForTimeout(600);
   assert.notEqual(waiting, end, `${where} had nothing to play`);
+  // The last thing on it may still be fading, and slowly on a busy machine.
+  for (let tries = 0; (await picture(page, name)) !== end && tries < 30; tries++) await page.waitForTimeout(100);
+  await page.waitForTimeout(300);
   assert.equal(await picture(page, name), end, `${where} did not end on its finished picture`);
   if (engine === 'chromium') await it.screenshot({ path: join(screens, `played-${name}-${view[0]}.png`) });
   await it.getByRole('button', { name: 'Replay' }).click();
@@ -264,19 +323,21 @@ async function play(browser, engine, view, name, end) {
 
 const started = performance.now();
 try {
-  for (const [file, type] of [['/install.md', /^text\/markdown/], ['/llms.txt', /^text\/plain/], ['/licenses.txt', /^text\/plain/]]) {
+  for (const [file, type] of [['/install.md', /^text\/markdown/], ['/llms.txt', /^text\/plain/], ['/licenses.txt', /^text\/plain/], ['/og.png', /^image\/png/]]) {
     const reply = await fetch(site.url + file);
     assert.equal(reply.status, 200, file);
     assert.match(reply.headers.get('content-type'), type);
   }
   assert.match(await (await fetch(site.url + '/install.md')).text(), /^# Install Readwan\n/);
-  const only = process.argv[2]; // `node scripts/verify.mjs webkit` runs one engine
+  const [only, size] = process.argv.slice(2); // `node scripts/verify.mjs webkit phone` runs one engine at one size
+  const views = VIEWS.filter(([name]) => !size || name === size);
+  assert(views.length, `No size is called ${size}`);
   await Promise.all(
     Object.entries({ chromium, webkit }).filter(([engine]) => !only || engine === only).map(async ([engine, type]) => {
       const browser = await type.launch();
       try {
-        for (const view of VIEWS) {
-          const [{ ends, worst }] = await Promise.all([still(browser, engine, view), install(browser, engine, view), formats(browser, engine, view)]);
+        for (const view of views) {
+          const [{ ends, worst }] = await Promise.all([still(browser, engine, view), install(browser, engine, view), formats(browser, engine, view), places(browser, engine, view)]);
           const times = await Promise.all(SCENES.map((name) => play(browser, engine, view, name, ends[name])));
           console.log(`PASS ${engine} ${view[0]}: lowest contrast ${worst.toFixed(2)}, ${SCENES.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
         }

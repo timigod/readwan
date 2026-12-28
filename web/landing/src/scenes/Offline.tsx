@@ -5,7 +5,7 @@ import demons from '../art/cover-one-hundred-demons.webp';
 import frankenstein from '../art/cover-frankenstein.webp';
 import nemo from '../art/cover-little-nemo.webp';
 import potion from '../art/cover-potion-of-flight.webp';
-import { Edge, Hud, Icon, Press } from './parts';
+import { Foot, Hud, Icon, Press } from './parts';
 import { Scene } from './Scene';
 
 /* Offline: a book saved while there is signal opens later without one, at the page it was left on. */
@@ -78,20 +78,18 @@ export function Offline() {
       speed={1.1}
       story={story}
       summary="Frankenstein is saved offline from its contents. The connection drops, and books that were not saved turn grey. Frankenstein still opens at page 87, where it was left."
+      live="Try it live"
     >
       {(s, _rect, layout) => (
         <div className="o-stage" data-phone={layout === 'compact' || undefined}>
           <div className="m-case o-case">
             <div className="m-paper o-reader">
               <div className="o-view" data-on={s.view === 'book' || undefined}>
-                <Hud title="Frankenstein" under="Chapter 5" back="back" name="contents" />
+                <Hud title="Frankenstein" back="back" name="contents" search />
                 <div className="o-text">
                   <div>{PAGE.map((text) => <p key={text.slice(0, 12)}>{text}</p>)}</div>
                 </div>
-                <div className="o-place">
-                  <Edge at={0.32} />
-                  <span><span>Page 87 of 272</span><span>32%</span></span>
-                </div>
+                <Foot at={0.27} where="Page 87 of 324 · Chapter V" />
                 <div className="o-line" data-on={s.offline || undefined}>
                   <Icon name="offline" />
                   Offline. Open at the page you left.
@@ -103,9 +101,9 @@ export function Offline() {
                     {s.saved === 'no' ? <Icon name="saved" /> : <Check on={s.saved === 'yes'} pending={s.saved === 'saving'} size={20} />}
                     <Swap id={s.saved}>{{ no: 'Save offline', saving: 'Saving', yes: 'Saved offline' }[s.saved]}</Swap>
                   </Press>
-                  <span className="o-chapter">Chapter 4</span>
-                  <span className="o-chapter on">Chapter 5</span>
-                  <span className="o-chapter">Chapter 6</span>
+                  <span className="o-chapter">Chapter IV</span>
+                  <span className="o-chapter on">Chapter V</span>
+                  <span className="o-chapter">Chapter VI</span>
                 </div>
               </div>
 

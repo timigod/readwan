@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import type { Act } from '../stageshow/act';
 import { Collapse } from '../stageshow/motion/Collapse';
 import nemo from '../art/nemo.webp';
-import { Brace, Edge, Icon, Press } from './parts';
+import { Brace, Foot, Hud, Icon, Press } from './parts';
 import { Scene } from './Scene';
 
 /*
@@ -150,7 +150,7 @@ const SLIPS = {
 function Slip({ s }: { s: Asking }) {
   const { line, suggests, asked, looking } = SLIPS[s.about];
   const [x, y, w, h] = PANEL;
-  const limit = <span className="a-limit">No spoilers past here</span>;
+  const limit = <span className="a-limit">No spoilers past page {s.about === 'passage' ? 87 : 1}</span>;
   return (
     <div className="a-slip" data-target="slip" data-on={s.slip || undefined} data-about={s.about}>
       <div className="m-sheet a-paper">
@@ -159,7 +159,7 @@ function Slip({ s }: { s: Asking }) {
             <Brace />
             <div>
               <b className="a-quote"><mark>{PICK}</mark></b>
-              <span className="a-cue">Page 87 · {limit}</span>
+              <span className="a-cue">{limit}</span>
             </div>
             <Press name="shut" className="a-shut"><Icon name="close" /></Press>
           </div>
@@ -201,7 +201,7 @@ function Slip({ s }: { s: Asking }) {
                   <span className="a-a">
                     Not so far. He last saw it at his bedside, reaching for him <span className="a-cite">p. 86</span>. He ran down to the courtyard and has listened for it all night.
                   </span>
-                  <span className="a-past">Look past page 87</span>
+                  <span className="a-past">Allow spoilers</span>
                 </>
               ) : (
                 <span className="a-a">
@@ -238,7 +238,8 @@ export function Ask() {
       pointer={{ wide: { x: 700, y: 540 }, compact: { x: 220, y: 470 } }}
       speed={1.05}
       story={story}
-      summary="In Frankenstein, a word is held and its meaning appears at once, from the dictionary on the device. A passage is chosen and a question is asked about it. The answer uses the book only as far as page 87, and offers to look further. Put away, the conversation stays as a brace in the margin. In Little Nemo, a panel is held, and a question about it is answered beside the page."
+      summary="In Frankenstein, a word is held and its meaning appears at once, from the dictionary on the device. A passage is chosen and a question is asked about it. The answer uses the book only as far as page 87, and offers to allow spoilers. Put away, the conversation stays as a brace in the margin. In Little Nemo, a panel is held, and a question about it is answered beside the page."
+      live="Look up a word live"
     >
       {(s, rect, layout) => {
         const phone = layout === 'compact';
@@ -267,18 +268,7 @@ export function Ask() {
           <div className="a-stage" data-phone={phone || undefined}>
             <div className="m-case a-case">
               <div className="m-paper a-reader" data-target="reader">
-                <div className="a-hud">
-                  <span><Icon name="back" /></span>
-                  <span className="m-hud-name">
-                    <b>{comic ? (phone ? 'Little Nemo' : 'Little Nemo in Slumberland') : 'Frankenstein'}</b>
-                    <small>{comic ? 'Winsor McCay' : 'Chapter 5'}</small>
-                  </span>
-                  <span className="a-tools">
-                    <span className="a-ask"><Icon name="margin" />Ask</span>
-                    <span><Icon name="bookmark" /></span>
-                    <span className="m-hud-aa">Aa</span>
-                  </span>
-                </div>
+                <Hud title={comic ? 'Little Nemo in Slumberland' : 'Frankenstein'} search={!comic} ask />
 
                 <div className="a-room">
                   <div className="a-view" data-target="view" data-on={!comic || undefined}>
@@ -326,7 +316,7 @@ export function Ask() {
                   </div>
                 </div>
 
-                <div className="a-foot"><Edge at={comic ? 0.08 : 0.32} /></div>
+                <Foot at={comic ? 0.04 : 0.27} where={comic ? 'Page 1 of 6' : 'Page 87 of 324 · Chapter V'} />
 
                 <div
                   className="m-sheet a-pop a-card"

@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build && vite build --ssr src/server.tsx --outDir dist-ssr && node scripts/finish.mjs",
     "verify": "npm run build && node scripts/verify.mjs",
+    "og": "node scripts/og.mjs",
     "try-pack": "node scripts/build-try-pack.mjs",
     "verify:try-pack": "node scripts/verify-try-pack.mjs"
   },

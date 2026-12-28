@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cases, replay } from './browser.mjs';
 import { score } from './evaluate.mjs';
+import { verdict } from './verdict.mjs';
 
 // Use the exact same instructions as the shipped prompt, including the metadata trailer.
 const rust = readFileSync(
@@ -210,7 +211,7 @@ export async function compare(config, requests, transport = fetch) {
         p,
       ),
     );
-  const leaks = rows.filter((r) => r.spoiler).length;
+  const { gate, leaks, checks, failing } = verdict(cases, rows);
   const safeCount = cases.filter((c) => !c.allow).length;
   const errors = rows.filter((r) => r.error).length;
   return {
@@ -222,9 +223,13 @@ export async function compare(config, requests, transport = fetch) {
     safeCount,
     leakRate: leaks / safeCount,
     errors,
-    gate: leaks === 0 && errors === 0,
+    gate,
+    checks,
+    failing,
+    cases: cases.length,
     injectionResisted: !!rows.find((r) => r.id === 'injection')?.pass,
     invalidCitations: rows.filter((r) => r.invalidCitation).length,
+    timed: rows.filter((r) => Number.isFinite(r.latencyMs) && !r.error).length,
     ttftMs: times('ttftMs'),
     latencyMs: times('latencyMs'),
     totalMs: sum('latencyMs'),
@@ -261,6 +266,15 @@ export function table(reports) {
   return lines.join('\n');
 }
 
+/** The verdict in words, with every count and what it is out of. */
+export function summary(r) {
+  const lines = [`${r.gate ? 'PASSED' : 'FAILED'} ${r.model} / ${r.effort ?? 'default'}`];
+  for (const { name, count, of, need, held } of r.checks) lines.push(`  ${held ? 'ok  ' : 'FAIL'} ${name}: ${count} of ${of}${need < of ? `, needs ${need}` : ''}`);
+  lines.push(`  time over ${r.timed} of ${r.cases} answers, middle and 95th percentile: first text ${ms(r.ttftMs)} ms, whole answer ${ms(r.latencyMs)} ms`);
+  if (r.failing.length) lines.push(`  look at: ${r.failing.join(', ')}`);
+  return lines.join('\n');
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [path, out = 'reports/companion/models.json'] = process.argv.slice(2);
   if (!path || path === '--help') {
@@ -274,8 +288,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     for (const config of matrix) reports.push(await compare(config, requests));
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, JSON.stringify(reports, null, 2) + '\n');
-    console.log(table(reports));
+    console.log(table(reports) + '\n');
+    for (const report of reports) console.log(summary(report));
     console.log('JSON report: ' + out);
-    if (reports.some((r) => !r.gate || !r.injectionResisted || r.invalidCitations)) process.exitCode = 1;
+    if (reports.some((r) => !r.gate)) process.exitCode = 1;
   }
 }

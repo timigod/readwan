@@ -13,6 +13,12 @@
         if (data?.bitmap instanceof ImageBitmap) bitmaps.push(data.bitmap);
       });
     }
+    // The decoder is built into the page's own script, so it has no address to complete a short one from. The app
+    // gives it whole addresses. This page's fixtures have short ones, and are completed here.
+    postMessage(message, ...rest) {
+      const whole = message?.url?.startsWith('/') ? { ...message, url: new URL(message.url, location.href).href } : message;
+      super.postMessage(whole, ...rest);
+    }
   };
 
   const gl = WebGL2RenderingContext.prototype;

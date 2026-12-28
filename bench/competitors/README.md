@@ -11,8 +11,11 @@ npm --prefix bench/competitors ci
 
 node bench/competitors/run-competitors.mjs                  # self-test against the built-in mock reader
 
+cargo build --release --locked -p readwan-server && npm run build --prefix web/app
+node bench/competitors/run-competitors.mjs --targets readwan   # Readwan alone, no Docker
+
 docker compose -f bench/competitors/docker-compose.yml up -d --wait
-node bench/competitors/run-competitors.mjs --profile full --targets komga,kavita,stump,mangareader --viewports 390x844,1024x768,1440x900
+node bench/competitors/run-competitors.mjs --profile full --targets readwan,komga,kavita,stump,readest,mangareader --viewports 390x844,1024x768,1440x900
 docker compose -f bench/competitors/docker-compose.yml down -v
 ```
 
@@ -27,12 +30,14 @@ Results go to `bench/competitors/reports/` (ignored by git): `comparison.md`, `c
 | Reader | How it runs | Proven by a real run |
 | --- | --- | --- |
 | Mock reader | Built in; can switch on planted defects | Yes, Chromium and WebKit |
+| Readwan, this commit | Release build of the server and web app, started by the runner | Yes, Chromium and WebKit |
 | MangaReader 1.1.0 | Static build | Yes, Chromium and WebKit, from a local build |
 | Komga 1.30.3 | Container | Not yet |
 | Kavita 0.9.2 | Container | Not yet |
 | Stump 0.1.16 | Container | Not yet |
+| Readest 0.12.26 | Container, web app only, EPUB only | Not yet |
 
-The three server adapters follow the APIs in each project's source. The runner warns until someone has checked them against live containers and removed `verified: false` in `targets.mjs`. Readest Web is not wired up. Native apps such as Panels and Mihon cannot run in Playwright.
+The Komga, Kavita and Stump adapters follow the APIs in each project's source, and the Readest one follows its web app. The runner warns until someone has checked them against live containers and removed `verified: false` in `targets.mjs`. Native apps such as Panels and Mihon cannot run in Playwright.
 
 ## What each number means
 

@@ -3,7 +3,11 @@ import { IMAGE, REPO, SITE } from './config';
 
 export const PROMPT = `Read ${SITE}/install.md and set up Readwan for me. Ask whether I want solo local mode or Friends & Family mode with HTTPS and passkeys, then install it, point it at my books folder, and verify it opens cleanly.`;
 
-const SOLO = `docker run -d --name readwan -p 127.0.0.1:8080:8080 -e READWAN_PASSWORD="choose-a-long-password" -v "$HOME/Books:/library:ro" -v readwan-data:/data ${IMAGE}`;
+// One command, so that nothing pasted after the first half can be taken for the password it asks for.
+const SOLO = `docker run --rm -it -v readwan-data:/data ${IMAGE} set-password &&
+docker run -d --name readwan --restart unless-stopped \\
+  -p 127.0.0.1:8080:8080 \\
+  -v "$HOME/Books:/library:ro" -v readwan-data:/data ${IMAGE}`;
 const COMPOSE = `services:
   readwan:
     image: ${IMAGE}
@@ -99,10 +103,10 @@ export function Install() {
       </div>
       <div role="tabpanel" id="panel-self" aria-labelledby="tab-self" hidden={view !== 'self'}>
         <h3>Just for you</h3>
-        <p>Choose your own password, then open <code>http://localhost:8080</code>.</p>
+        <p>It asks you for a password of at least 8 characters. Then open <code>http://localhost:8080</code>. Readwan can read your books folder and cannot change it.</p>
         <Command name="Run Readwan for yourself" text={SOLO} />
         <h3>With friends and family</h3>
-        <p>Point your domain at the server. Save this as <code>compose.yaml</code> and use your own address in place of <code>books.example.com</code>.</p>
+        <p>Point your domain at the server. Save this as <code>compose.yaml</code> and use your own address in place of <code>books.example.com</code>. Here Readwan can write to <code>books</code>: it adds files, and an owner or admin can delete them for good. <a href="/install.md#back-up-and-restore">Keep a backup</a>.</p>
         <Command name="compose.yaml" text={COMPOSE} />
         <p>Start it. The last command prints your private sign-in link.</p>
         <Command name="Start Readwan with friends and family" text={OWNER} />

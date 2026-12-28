@@ -54,13 +54,33 @@ async function read(engine, type, [view, width, height]) {
     await page.goto(site.url);
     await wait('[data-book]');
     assert.equal(new URL(page.url()).search, '?demo=1');
-    for (const book of books) assert(await page.getByText(book.title).count(), `${where} shelf has no ${book.title}`);
+    for (const book of books) await page.getByText(book.title).first().waitFor({ state: 'attached' }).catch(() => assert.fail(`${where} shelf has no ${book.title}`));
+    // Every book wears a real picture. A book without one gets a cloth jacket with its name on it, and none may.
+    for (const book of books) {
+      const name = `${where} ${book.title}`;
+      await page.locator(`[data-book="${book.editionId}"] .cover img`).first().waitFor();
+      await page.waitForFunction((id) => !document.querySelector(`[data-book="${id}"] .cloth`), book.editionId); // the jacket fades out under the picture
+      const covers = await page.locator(`[data-book="${book.editionId}"] .cover img`).evaluateAll((images) => Promise.all(images.map(async (image) => {
+        await image.decode();
+        const { width, height } = image.getBoundingClientRect();
+        const canvas = Object.assign(document.createElement('canvas'), { width: 32, height: 48 }), pen = canvas.getContext('2d');
+        pen.drawImage(image, 0, 0, 32, 48);
+        const light = [...pen.getImageData(0, 0, 32, 48).data].filter((_, i) => i % 4 === 1), mean = light.reduce((a, b) => a + b) / light.length;
+        return { complete: image.complete, natural: image.naturalWidth, width, height, spread: Math.sqrt(light.reduce((sum, v) => sum + (v - mean) ** 2, 0) / light.length) };
+      })));
+      assert(covers.length > 0, `${name} has no cover`);
+      for (const cover of covers) {
+        assert(cover.complete && cover.natural > 100, `${name} has a cover ${cover.natural} px wide`);
+        assert(cover.width > 40 && cover.height > 40, `${name} shows its cover at ${cover.width} by ${cover.height}`);
+        assert(cover.spread > 4, `${name} has a blank cover`);
+      }
+    }
     await page.waitForFunction(() => navigator.serviceWorker.ready.then(() => true));
+    await page.waitForFunction(() => caches.match('/manifest.webmanifest').then(Boolean)).catch(() => assert.fail(`${where} did not save the app for offline use`));
     const installed = await page.evaluate(async () => {
       const assets = await Promise.all((await caches.keys()).map(async (key) => (await caches.open(key)).keys()));
       return assets.flat().map((request) => new URL(request.url).pathname);
     });
-    assert(installed.includes('/manifest.webmanifest'));
     assert.deepEqual(installed.filter((path) => /^\/assets\/(dict|dictionaries)\//.test(path)), []);
     await picture('shelf');
 
@@ -108,6 +128,7 @@ async function read(engine, type, [view, width, height]) {
     // Webtoon: one strip, longer than the screen, with nothing between its parts.
     await choose('webtoon');
     await wait('.strip canvas');
+    await page.waitForFunction(() => document.querySelector('.strip').scrollHeight > document.querySelector('.strip').clientHeight * 2).catch(() => {}); // measured and named below
     const strip = await page.locator('.strip').evaluate((el) => ({ long: el.scrollHeight, screen: el.clientHeight }));
     assert(strip.long > strip.screen * 2, `${where} strip is ${strip.long} long`);
     await page.locator('.strip').evaluate((el) => el.scrollTo(0, (el.scrollHeight - el.clientHeight) * 0.92));
@@ -167,7 +188,7 @@ async function read(engine, type, [view, width, height]) {
     await page.locator(`[data-book="${books[1].editionId}"]`).first().evaluate((link) => link.click());
     await wait('#stage[data-ready] .paged');
     await drawn('comic without a connection');
-    console.log(`PASS ${where}: shelf, manga, comic (${panels.join(' ')}), webtoon, book with footnote, PDF text, offline`);
+    console.log(`PASS ${where}: shelf with ${books.length} real covers, manga, comic (${panels.join(' ')}), webtoon, book with footnote, PDF text, offline`);
   } finally {
     await browser.close();
     await site.close().catch(() => {});

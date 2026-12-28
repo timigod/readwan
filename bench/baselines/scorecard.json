@@ -1,182 +1,341 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-26T23:18:00Z",
-  "note": "Hard architectural ceilings and ratcheted best-observed baselines from Readwan Phase 0 blind 2-family Scoping Panel. CI fails if any reported metric breaches its hard limit or regresses beyond tolerance from the ratcheted baseline.",
+  "updatedAt": "2026-12-28T16:59:47.433Z",
+  "note": "Hard limits, and the best number Readwan has measured. Each baseline names its environment, commit, date and command. Times, memory and frame intervals are compared with a baseline only on the environment they came from; elsewhere the hard limit holds. That environment is a Linux server without a display or a graphics card, shared with other work, so its times may vary by the toleranceRatio before they count as worse. Nothing here was measured on Apple hardware or a phone. browser.inputToVisibleP95Ms has no baseline: it measured 67 ms here, over its limit of 50, and needs a machine with a graphics card.",
   "metrics": {
     "browser.missedFrameRatio": {
       "direction": "lower_is_better",
       "hardLimit": 0.02,
-      "baseline": null,
+      "baseline": 0.013015184381778741,
       "unit": "ratio",
-      "description": "Missed frame opportunities during active reading gestures"
+      "description": "Missed frame opportunities during active reading gestures",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "node --import tsx bench/browser/spike1-visual.mjs --only timing",
+        "note": "Chromium only. In WebKit a plain page without the reader missed the limits on this machine too, so WebKit is not counted."
+      }
     },
     "browser.frameIntervalP95Ratio": {
       "direction": "lower_is_better",
       "hardLimit": 1.1,
-      "baseline": null,
+      "baseline": 1.005988023952053,
       "unit": "x_refresh",
-      "description": "p95 frame interval divided by measured active display refresh interval"
+      "description": "p95 frame interval divided by measured active display refresh interval",
+      "toleranceRatio": 0.25,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "node --import tsx bench/browser/spike1-visual.mjs --only timing",
+        "note": "Chromium only. In WebKit a plain page without the reader missed the limits on this machine too, so WebKit is not counted."
+      }
     },
     "browser.inputToVisibleP95Ms": {
       "direction": "lower_is_better",
       "hardLimit": 50,
       "baseline": null,
       "unit": "ms",
-      "description": "p95 latency from gesture input to visible frame change"
+      "description": "p95 latency from gesture input to visible frame change",
+      "toleranceRatio": 1
     },
     "browser.cachedPageTurnP95Ms": {
       "direction": "lower_is_better",
       "hardLimit": 50,
-      "baseline": null,
+      "baseline": 37,
       "unit": "ms",
-      "description": "p95 cached page turn latency to first visible content"
+      "description": "p95 cached page turn latency to first visible content",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts timing",
+        "note": "Books, Chromium only. In WebKit a plain page making the same movement took longer than the limit on this machine."
+      }
     },
     "browser.cachedChapterBoundaryP95Ms": {
       "direction": "lower_is_better",
       "hardLimit": 100,
-      "baseline": null,
+      "baseline": 78,
       "unit": "ms",
-      "description": "p95 stall crossing a cached chapter boundary"
+      "description": "p95 stall crossing a cached chapter boundary",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts timing"
+      }
     },
     "browser.offlineResumeP95Ms": {
       "direction": "lower_is_better",
       "hardLimit": 150,
-      "baseline": null,
+      "baseline": 54,
       "unit": "ms",
-      "description": "p95 offline resume from initialized shell to exact anchored content"
+      "description": "p95 offline resume from initialized shell to exact anchored content",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts timing"
+      }
     },
     "browser.epubDarkWhiteFrames": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Visible white flash frames across 100 dark-mode EPUB chapter turns"
+      "description": "Visible white flash frames across 100 dark-mode EPUB chapter turns",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts offline,faults"
+      }
     },
     "browser.webtoonHairlineSeams": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Visible subpixel gaps between adjacent webtoon image slices"
+      "description": "Visible subpixel gaps between adjacent webtoon image slices",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts visual"
+      }
     },
     "browser.mobileImageResidencyMiB": {
       "direction": "lower_is_better",
       "hardLimit": 96,
-      "baseline": null,
+      "baseline": 87.087158203125,
       "unit": "MiB",
-      "description": "Steady-state tracked decoded bitmap + GPU texture residency on mobile viewport"
+      "description": "Steady-state tracked decoded bitmap + GPU texture residency on mobile viewport",
+      "toleranceRatio": 0.25,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts visual"
+      }
     },
     "browser.leakedImageResources": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Unreleased ImageBitmap or GPU texture allocations after reader disposal"
+      "description": "Unreleased ImageBitmap or GPU texture allocations after reader disposal",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts visual"
+      }
     },
     "browser.retainedMemoryGrowthRatio": {
       "direction": "lower_is_better",
       "hardLimit": 0.1,
-      "baseline": null,
+      "baseline": 0.039698984466413276,
       "unit": "ratio",
-      "description": "Retained heap growth across repeated equivalent reading cycles after warm-up"
+      "description": "Retained heap growth across repeated equivalent reading cycles after warm-up",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts visual"
+      }
     },
     "offline.lostAckedMutations": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Acknowledged progress or annotation writes lost across 1,000 fault-injection seeds"
+      "description": "Acknowledged progress or annotation writes lost across 1,000 fault-injection seeds",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts offline,faults"
+      }
     },
     "offline.duplicateCommittedMutations": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Duplicate mutations applied on retry or reconnect"
+      "description": "Duplicate mutations applied on retry or reconnect",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts offline,faults"
+      }
     },
     "offline.resurrectedHighlights": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Deleted annotations resurrected by stale offline replicas"
+      "description": "Deleted annotations resurrected by stale offline replicas",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts offline,faults"
+      }
     },
     "offline.divergentReplicas": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Replicas failing to converge to identical state after sync"
+      "description": "Replicas failing to converge to identical state after sync",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts offline,faults"
+      }
     },
     "offline.crossAccountExposure": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Any publication, metadata, or annotation visible across account switch"
+      "description": "Any publication, metadata, or annotation visible across account switch",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts offline,faults"
+      }
     },
     "rust.storedZipFirstByteP95Ms": {
       "direction": "lower_is_better",
       "hardLimit": 25,
-      "baseline": null,
+      "baseline": 2.9527249999999996,
       "unit": "ms",
-      "description": "Warm stored CBZ page TTFB p95 under 2 CPU / 2 GiB cap with 8 readers + scan"
+      "description": "Warm stored CBZ page TTFB p95 under 2 CPU / 2 GiB cap with 8 readers + scan",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "rust.deflatedZipFirstByteP95Ms": {
       "direction": "lower_is_better",
       "hardLimit": 75,
-      "baseline": null,
+      "baseline": 4.043234,
       "unit": "ms",
-      "description": "Warm deflated CBZ page TTFB p95 under load"
+      "description": "Warm deflated CBZ page TTFB p95 under load",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "rust.progressWriteDuringScanP95Ms": {
       "direction": "lower_is_better",
       "hardLimit": 75,
-      "baseline": null,
+      "baseline": 13.908176,
       "unit": "ms",
-      "description": "Interactive reading-progress SQLite write p95 during active library ingest"
+      "description": "Interactive reading-progress SQLite write p95 during active library ingest",
+      "toleranceRatio": 1,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "rust.peakRssMiB": {
       "direction": "lower_is_better",
       "hardLimit": 512,
-      "baseline": null,
+      "baseline": 233.27734375,
       "unit": "MiB",
-      "description": "Server peak RSS during concurrent ingest and interactive reading"
+      "description": "Server peak RSS during concurrent ingest and interactive reading",
+      "toleranceRatio": 0.25,
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "panels.cropInkClipRate": {
       "direction": "lower_is_better",
       "hardLimit": 0.01,
-      "baseline": null,
+      "baseline": 0,
       "unit": "ratio",
-      "description": "Fraction of labeled pages where auto-crop clipped meaningful ink"
+      "description": "Fraction of labeled pages where auto-crop clipped meaningful ink",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "panels.guidedViewOrderExactness": {
       "direction": "higher_is_better",
       "hardLimit": 0.95,
-      "baseline": null,
+      "baseline": 0.9948186528497408,
       "unit": "ratio",
-      "description": "Exact panel-order match on auto-accepted Guided View pages"
+      "description": "Exact panel-order match on auto-accepted Guided View pages",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "panels.guidedViewGridCoverage": {
       "direction": "higher_is_better",
       "hardLimit": 0.8,
-      "baseline": null,
+      "baseline": 0.96,
       "unit": "ratio",
-      "description": "Share of conventional grid-layout comic/manga pages auto-accepted for Guided View"
+      "description": "Share of conventional grid-layout comic/manga pages auto-accepted for Guided View",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "security.postRevocationUnauthorized": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Authorized responses returned after account or grant revocation commits"
+      "description": "Authorized responses returned after account or grant revocation commits",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts rust"
+      }
     },
     "ux.friendSurfaceBannedJargon": {
       "direction": "lower_is_better",
       "hardLimit": 0,
-      "baseline": null,
+      "baseline": 0,
       "unit": "count",
-      "description": "Occurrences of banned internal jargon (OPDS, CFI, WebPub, API key, manifest) on friend-facing surfaces"
+      "description": "Occurrences of banned internal jargon (OPDS, CFI, WebPub, API key, manifest) on friend-facing surfaces",
+      "measured": {
+        "environment": "linux-x64-headless-16cpu-shared",
+        "commit": "92e1c1ebff13+changes",
+        "date": "2026-12-28",
+        "command": "npm run bench:ci -- --parts companion,words"
+      }
     }
   }
 }

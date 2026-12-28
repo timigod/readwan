@@ -173,7 +173,10 @@ export async function probeOnce({ browserType, target, viewport, pageTurns, chap
         (evidence.readyMs ??= {})[kind] = Date.now() - openedAt; // cross-check on the picture-based timing
         if (!(await recorder.settled(openedAt))) return missing('the reader never showed the book');
         const result = await use({ page, recorder, openedAt });
-        if (shots) await page.screenshot({ path: `${shots}-${kind}.png` });
+        if (shots) {
+          await sleep(2_000); // the measuring is over, and the last turn may still be on its way
+          await page.screenshot({ path: `${shots}-${kind}.png` });
+        }
         return result;
       } finally {
         await page.close();

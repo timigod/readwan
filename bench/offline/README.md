@@ -20,6 +20,6 @@ Browsers come from Playwright 1.63.0 (`npx playwright install chromium webkit`).
 | `dark` | 100 chapter turns with every presented frame captured. A deliberate flash must be noticed. |
 | `controls` | Nine promises broken on purpose. Each has to be noticed by `faults`. |
 | `faults` | 1,000 seeded stories of two devices and up to two tabs. The same seed always tells the same story. |
-| `timing` | Reopening offline, turning a page, crossing into the next chapter. Runs alone, and records how busy the computer was. No sample is dropped. |
+| `timing` | Reopening offline, turning a page, crossing into the next chapter. A turn is timed to the first sight of the next page, and to its rest. The same slide without a reader is timed beside it. Runs alone, and records how busy the computer was. No sample is dropped. |
 
 Limits: the browsers are desktop builds on Linux, not Safari on a phone. Storage in `faults` is in memory (`/dev/shm`), so it shows what the code does, not how long a disk takes. A seeded crash is a terminated worker, not a power cut.

@@ -163,15 +163,23 @@ impl Sources {
                     _ => None,
                 })
                 .collect();
-            if inputs.len() > 1
+            if !inputs.is_empty()
                 && let Ok(Ok(cached)) = timeout(Duration::from_secs(2), cloud.cached(&inputs)).await
             {
                 let tier = |r: &crate::rules::scoring::Ranked| {
                     crate::rules::quality::Quality::predicted(&r.release)
                         .tier(wanted.family, wanted.unit.span.kind())
                 };
-                for tied in ranked.chunk_by_mut(|a, b| a.score == b.score && tier(a) == tier(b)) {
-                    tied.sort_by_key(|r|!matches!(&offers[&r.candidate.id].route,Route::Cloud(s) if cached.contains(s)));
+                // Prefer immediately downloadable sources (Usenet, direct providers, and cached
+                // cloud transfers) ahead of uncached torrents within the same quality tier.
+                let instant = |r: &crate::rules::scoring::Ranked| match &offers[&r.candidate.id]
+                    .route
+                {
+                    Route::Cloud(s) => cached.contains(s),
+                    Route::Nzb(_) | Route::Provider(..) => true,
+                };
+                for same_tier in ranked.chunk_by_mut(|a, b| tier(a) == tier(b)) {
+                    same_tier.sort_by_key(|r| !instant(r));
                 }
             }
         }

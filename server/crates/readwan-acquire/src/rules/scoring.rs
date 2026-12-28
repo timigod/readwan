@@ -384,7 +384,10 @@ fn match_series(wanted: &Wanted, release: &Release) -> Result<bool, Rejection> {
             proof |= year == first || latest.is_some();
         }
     }
-    if wanted.has_namesake && !proof {
+    if wanted.has_namesake
+        && !proof
+        && matches!(wanted.family, FormatFamily::Comic | FormatFamily::Book)
+    {
         return Err(Rejection::Ambiguous);
     }
     Ok(proof)
@@ -1152,5 +1155,34 @@ mod tests {
     fn refusals_read_as_sentences() {
         assert_eq!(WrongTitle.to_string(), "it has another title");
         assert_eq!(serde_json::to_value(WrongTitle).unwrap(), "wrong_title");
+    }
+
+    #[test]
+    fn english_manga_and_webtoon_volumes_match_despite_print_year_and_publisher_prefix() {
+        let mut berserk_v1 = berserk(1.0);
+        berserk_v1.has_namesake = true;
+        for name in [
+            "Berserk.v01.2003.Digital.danke-Empire",
+            "Berserk v01 (2003) (Digital) (danke-Empire)",
+        ] {
+            assert!(score(&berserk_v1, name).is_ok(), "{name} -> {:?}", score(&berserk_v1, name));
+        }
+
+        let mut solo_v1 = wanted(
+            FormatFamily::Webtoon,
+            "Solo Leveling",
+            2018,
+            span(UnitKind::Volume, 1.0, 1.0),
+        );
+        solo_v1.creators = vec!["Chugong".into()];
+        solo_v1.has_namesake = true;
+        for name in [
+            "Yen.Press-Solo.Leveling.Vol.01.2021.Retail.Comic",
+            "Yen.Press.-.Solo.Leveling.Vol.01.2021.Retail.Comic.eBook-BitBook-xpost",
+            "Solo Leveling Vol.01 (Digital)(AkaHummingBird)",
+            "Solo Leveling v01-07 (2021-2023) (Digital) (LuCaZ)",
+        ] {
+            assert!(score(&solo_v1, name).is_ok(), "{name} -> {:?}", score(&solo_v1, name));
+        }
     }
 }

@@ -1,5 +1,4 @@
 import { ICONS } from './icons.ts';
-import { Refused } from './network.ts';
 import type { ReaderTheme } from '../../../packages/core/interaction-contract.ts';
 export const $ = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) =>
   root.querySelector<T>(selector)!;
@@ -237,6 +236,8 @@ export function paint(name: string) {
 }
 export const edge = (at: number, rtl: boolean) =>
   `<span class="edge" dir="${rtl ? 'rtl' : 'ltr'}" style="--at:${at}"><i></i><b></b></span>`;
+/** What the server said when it would not do something. Told by its name, so drawing needs no network. */
+const refusal = (e: unknown) => (e instanceof Error && e.name === 'Refused' ? e.message : undefined);
 /** Runs what a control does, once at a time. If it fails, that is said. */
 export async function busy(el: HTMLElement, fn: () => unknown) {
   if (el.ariaBusy === 'true') return;
@@ -244,7 +245,7 @@ export async function busy(el: HTMLElement, fn: () => unknown) {
   try {
     await fn();
   } catch (e) {
-    if (el.isConnected) notice(e instanceof Refused ? e.message : undefined);
+    if (el.isConnected) notice(refusal(e));
   } finally {
     el.ariaBusy = 'false';
   }

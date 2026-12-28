@@ -362,6 +362,9 @@ test('what comes in stays where its place was held', () => {
   const stacks = rules.stacked([book('a'), book('b'), book('c')]);
   const names = (part: typeof stacks) => part.flatMap(({ books }) => ids(books));
   assert.deepEqual(rules.apart(stacks, new Set(['c', 'a'])).map(names), [['a', 'c'], ['b']]);
+  // One new volume is enough to bring its whole series.
+  const whole = rules.stacked(series(undefined, undefined));
+  assert.deepEqual(rules.apart(whole, new Set(['v2'])).map(names), [['v1', 'v2'], []]);
   const cards = [{ key: 'r 2' }, { key: 'r 3' }, { key: 'one', from: 'r 1' }, { key: 'two' }];
   const order = (stood: (string | undefined)[]) => rules.inPlace(cards, stood).map(({ key }) => key);
   assert.deepEqual(order(['r 1', 'r 2', 'old']), ['one', 'r 2', 'r 3', 'two']);

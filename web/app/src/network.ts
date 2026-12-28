@@ -16,7 +16,9 @@ export class Unavailable extends Error {
   }
 }
 /** The server said no, or not now, and why, in words for the reader. */
-export class Refused extends Error {}
+export class Refused extends Error {
+  name = 'Refused';
+}
 export const GONE = 'This book is no longer available.';
 const channel = new BroadcastChannel('readwan-access');
 channel.onmessage = ({ data }) => {

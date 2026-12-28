@@ -213,6 +213,73 @@ fn events(reply: &Reply) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn shared_questions_survive_role_changes_and_the_old_invite_trigger() {
+    let (url, _) = mock().await;
+    let app = Instance::friends(&[]).await;
+    let owner = app.owner().await;
+    let who = owner.who();
+    let config = json!({"provider":"local","baseUrl":url});
+    assert_eq!(app.send("POST", CONNECT, &who, Some(config)).await.status, 200);
+    assert_eq!(app.send("PUT", SHARING, &who, Some(json!({"shareWithNewFriends":true}))).await.status, 200);
+    let friend = app.friend(&owner, "Test reader").await;
+    let ask_shared = async |app: &Instance, person: &Member| {
+        assert_eq!(app.json(STATUS, &person.who()).await["source"], "shared");
+        let reply = app.send("POST", ASK, &person.who(), Some(ask())).await;
+        assert_eq!(events(&reply).last().unwrap()["type"], "complete");
+    };
+    ask_shared(&app, &friend).await;
+    let db = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/auth.db")))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER companion_new_friend;
+        CREATE TRIGGER companion_new_friend AFTER INSERT ON accounts WHEN NEW.role='friend' BEGIN
+          INSERT INTO companion_friend_grants SELECT owner_account_id,NEW.id,1,NEW.created_at
+          FROM companion_owner_settings WHERE share_with_new_friends=1;
+        END;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let app = Instance::new(app.dir, &["--mode", "friends"]).await;
+    let me = app.identity(&owner).await;
+    let mut invite = InviteRequest::friend("Test manager");
+    invite.role = Role::Admin;
+    let link = app.server.auth.invite(&me, &invite).await.unwrap();
+    let admin = app.join(&link, "Test manager").await;
+    ask_shared(&app, &admin).await;
+    app.server.auth.set_role(&me, &friend.id, Role::Admin).await.unwrap();
+    let count = async || app.json(STATUS, &who).await["ownerSharing"]["sharedFriendCount"].as_u64().unwrap();
+    assert_eq!(count().await, 2);
+    ask_shared(&app, &friend).await;
+    for enabled in [false, true] {
+        let grant = format!("{FRIENDS}/{}", friend.id);
+        assert_eq!(app.send("PUT", &grant, &who, Some(json!({"enabled":enabled}))).await.status, 200);
+        let list = app.json(FRIENDS, &who).await;
+        let row = list["friends"].as_array().unwrap().iter().find(|r| r["accountId"] == friend.id).unwrap();
+        assert_eq!(row["questionCount"], 2);
+        assert_eq!(row["enabled"], enabled);
+        assert_eq!(count().await, if enabled { 2 } else { 1 });
+        assert_eq!(app.json(STATUS, &friend.who()).await["canAsk"], enabled);
+    }
+    app.server.auth.set_role(&me, &friend.id, Role::Friend).await.unwrap();
+    assert_eq!(count().await, 2);
+    app.server.auth.revoke_account(&me, &admin.id).await.unwrap();
+    // Even stale grants cannot add a revoked member or the owner to the count.
+    for id in [&admin.id, &owner.id] {
+        sqlx::query("INSERT INTO companion_friend_grants VALUES(?,?,1,0)")
+            .bind(&owner.id)
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(count().await, 1);
+    assert_eq!(app.json(FRIENDS, &who).await["friends"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn private_defaults_stay_separate_and_only_shared_questions_are_counted() {
     let (url, log) = mock().await;
     let app = Instance::friends(&[]).await;

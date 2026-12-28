@@ -64,7 +64,10 @@ export async function upstream() {
         `data: ${JSON.stringify(messages ? { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: delta } } : { type: 'response.output_text.delta', delta })}\n\n`,
       );
     if (question?.question) {
-      asked.push({ ...question, image, model: body.model, instructions: body.instructions ?? body.system });
+      asked.push({
+        ...question, image, model: body.model, effort: body.reasoning?.effort ?? body.output_config?.effort,
+        instructions: body.instructions ?? body.system,
+      });
       const [text, trailer] = reply(question, !!image);
       for (const piece of text.match(/.{1,16}|\n+/gs)) {
         say(piece);

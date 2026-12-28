@@ -631,6 +631,60 @@ async function apart(
 // --- Walks -------------------------------------------------------------------
 
 const walks = {
+  async 'desktop word lookup'({ start, context, browser }) {
+    const p = await context({ ...desktop, hasTouch: true });
+    await shelf(p, await start());
+    await open(p, EPUB);
+    const page = async () => (await stage(p)).fraction;
+    const first = await steady(page);
+    const words = () => book(p).evaluate(() => {
+      const { view } = window.readwanRenderer.current;
+      const { doc } = view.renderer.getContents().find(({ index }) => index === view.lastLocation.section.current);
+      const frame = doc.defaultView.frameElement.getBoundingClientRect();
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+      const found = [];
+      while (walker.nextNode() && found.filter(Boolean).length < 3) {
+        const node = walker.currentNode;
+        for (const match of node.data.matchAll(/\b[a-z]{4,}\b/g)) {
+          const range = doc.createRange();
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + match[0].length);
+          const r = range.getBoundingClientRect();
+          const x = frame.x + r.x + r.width / 2, y = frame.y + r.y + r.height / 2;
+          if (!r.width || x < 70 || x > innerWidth - 70 || y < 160 || y > innerHeight - 160) continue;
+          found[Math.floor(x * 3 / innerWidth)] ??= { x, y, word: match[0] };
+        }
+      }
+      return found;
+    });
+    const targets = await words();
+    assert.equal(targets.filter(Boolean).length, 3);
+    for (const [zone, { x, y, word }] of targets.entries()) {
+      await p.mouse.dblclick(x, y);
+      const pop = p.locator('#pop.card');
+      await pop.waitFor();
+      assert.equal(await steady(page), first);
+      assert.equal(await pop.getAttribute('aria-label'), word);
+      assert.equal(await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
+        .map(({ doc }) => doc.getSelection().toString().trim()).join('')), word);
+      const box = await pop.boundingBox();
+      assert(box.x > 0 && box.y > 0 && box.x <= x && box.x + box.width >= x);
+      assert(Math.min(Math.abs(box.y - y), Math.abs(box.y + box.height - y)) < 50);
+      if (process.env.READWAN_SCREENS)
+        await p.screenshot({ path: join(process.env.READWAN_SCREENS, browser.name() + '-lookup-' + zone + '.png') });
+      await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
+        .forEach(({ doc }) => doc.getSelection().removeAllRanges()));
+      await pop.waitFor({ state: 'hidden' });
+    }
+    for (const touch of [false, true]) {
+      await press(p, targets[2].x, targets[2].y, touch);
+      await until(page, (next) => +next > +first, 'a single press to turn forward');
+      await steady(page);
+      await press(p, targets[0].x, targets[0].y, touch);
+      await until(page, (next) => next === first, 'a single press to return');
+      await steady(page);
+    }
+  },
   async 'catalogue numbers and new releases'({ start, context, browser }) {
     const runs = [
       ['Zero Hour', ['0', '1/2', '1', '1 [Variant]'], [0, 0.5, 1]],

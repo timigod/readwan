@@ -97,8 +97,10 @@ WHEN NEW.revoked_at IS NOT NULL BEGIN
 END;
 
 -- Apply this setting once, when an invitation becomes a new account.
-CREATE TRIGGER IF NOT EXISTS companion_new_friend AFTER INSERT ON accounts
-WHEN NEW.role='friend' BEGIN
+-- Replace the old friend-only trigger inside the startup transaction.
+DROP TRIGGER IF EXISTS companion_new_friend;
+CREATE TRIGGER companion_new_friend AFTER INSERT ON accounts
+WHEN NEW.role!='owner' AND NEW.revoked_at IS NULL BEGIN
   INSERT INTO companion_friend_grants
   SELECT s.owner_account_id,NEW.id,1,NEW.created_at FROM companion_owner_settings s
   JOIN accounts a ON a.id=s.owner_account_id

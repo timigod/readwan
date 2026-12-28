@@ -119,6 +119,11 @@ export function popover<W extends Words>(
   function show(words: W, saved?: Awaited<ReturnType<typeof find>>) {
     const el = pop();
     if (!el || !el.isConnected) return;
+    const rect = surface.where(words);
+    if (!rect || !rect.width || !rect.height) {
+      dismiss();
+      return;
+    }
     const asking = ask() && connected();
     const word = saved ? undefined : oneWord(words.exactQuote);
     el.className = 'sheet pop ' + (word ? 'card' : 'bar');
@@ -127,7 +132,7 @@ export function popover<W extends Words>(
     el.innerHTML = `${word ? meaning(word, !!asking) : ''}<div class="inks">${inkButtons(saved?.color)}<button type="button" class="text" id="note">${saved?.conflictBodies.length ? 'Review note' : 'Note'}</button>${asking ? askButton() : ''}${saved ? '<button type="button" class="text" id="erase">Delete</button>' : ''}</div>`;
     el.hidden = false;
     surface.hold(true);
-    place(el, surface.where(words));
+    place(el, rect);
     el.querySelectorAll<HTMLButtonElement>('.ink').forEach(
       (button) =>
         (button.onclick = action(async () => {

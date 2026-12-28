@@ -213,6 +213,41 @@ async function account(p) {
 }
 
 const walks = {
+  async depth({ p, server, up }) {
+    await signIn(p, server.url);
+    const panel = async () => {
+      await account(p);
+      await p.locator('[data-key=asking]').click();
+      await p.locator('[data-key=friends-model]').getByText(MODELS[0].id + ' · Short').waitFor();
+    };
+    await panel();
+    await p.locator('[data-key=model]').getByText(MODELS[0].id + ' · Medium').click();
+    await p.locator('#time [value=medium][aria-pressed=true]').waitFor();
+    await p.locator('#time [value=long]').click();
+    await p.locator('#choose button.button').click();
+    const mine = p.locator('[data-key=model]').getByText(MODELS[0].id + ' · Long');
+    await mine.waitFor();
+    const engine = p.context().browser().browserType().name();
+    for (const [width, height] of [[390, 844], [768, 1024], [960, 720]]) {
+      await p.setViewportSize({ width, height });
+      await p.reload();
+      await p.locator('.shelf').waitFor();
+      await panel();
+      await mine.waitFor();
+      await clean(p, engine + '-depth-summary');
+      await mine.click();
+      await p.locator('#time [value=long][aria-pressed=true]').waitFor();
+      await clean(p, engine + '-depth');
+    }
+    await p.locator('nav').getByText('Library', { exact: true }).click();
+    await open(p, TITLE);
+    await select(p, PHRASE);
+    await p.locator('#ask').click();
+    await p.locator('.suggest').first().click();
+    await answered(p);
+    assert.equal(up.asked.at(-1).effort, 'high');
+  },
+
   async savedDictionary({ p, server, context }) {
     const downloads = [];
     p.on('request', (r) => {
@@ -1024,6 +1059,7 @@ const walks = {
     await p.locator('.suggest').first().click();
     await answered(p);
     assert.equal(up.asked.at(-1).model, MODELS[0].id);
+    assert.equal(up.asked.at(-1).effort, 'high');
     await back(p);
     await account(p);
     await row.getByText('Claude', { exact: true }).waitFor();
@@ -1172,12 +1208,10 @@ async function friends(browser, width, up) {
     await owner.locator('#askers').waitFor();
     // Everyone who joins from now on may ask, or not.
     const fresh = owner.getByRole('switch', { name: 'Share with new friends' });
-    const start = await fresh.getAttribute('aria-checked');
-    if (start === 'true') {
-      const off = answer(owner, 'owner/companion/sharing', 'PUT');
+    const auto = width === 390;
+    if ((await fresh.getAttribute('aria-checked')) !== String(auto)) {
       await fresh.click();
-      assert.equal((await off).status(), 200);
-      await owner.getByRole('switch', { name: 'Share with new friends', checked: false }).waitFor();
+      await owner.getByRole('switch', { name: 'Share with new friends', checked: auto }).waitFor();
     }
     await owner.locator('form input').fill('Test Friend');
     const invite = answer(owner, 'owner/invites', 'POST');
@@ -1185,14 +1219,17 @@ async function friends(browser, width, up) {
     const friend = await person((await (await invite).json()).url, 'Test Friend');
     await owner.locator('dialog button').first().click();
     await account(friend);
-    await friend.locator('[data-key=asking]').getByText('Not connected', { exact: true }).waitFor();
+    await friend.locator('[data-key=asking]')
+      .getByText(auto ? 'Included with this library' : 'Not connected', { exact: true }).waitFor();
     await owner.locator('[data-key=back]').click();
     await owner.getByText('Friends & invites').click();
     const entry = owner.locator('#friends > section').filter({ hasText: 'Test Friend' });
     await entry.getByText('0 questions', { exact: true }).waitFor();
-    const granted = answer(owner, 'owner/companion/friends/', 'PUT');
-    await entry.getByRole('switch', { name: 'Asking', exact: true, checked: false }).click();
-    assert.equal((await granted).status(), 200);
+    if (!auto) {
+      const granted = answer(owner, 'owner/companion/friends/', 'PUT');
+      await entry.getByRole('switch', { name: 'Asking', exact: true, checked: false }).click();
+      assert.equal((await granted).status(), 200);
+    }
     await entry.getByRole('switch', { name: 'Asking', exact: true, checked: true }).waitFor();
     await clean(owner, '6-friends');
 
@@ -1221,6 +1258,7 @@ async function friends(browser, width, up) {
     await pop(friend).waitFor({ state: 'hidden' });
     await select(friend, PHRASE);
     await friend.locator('#ask').click();
+    const question = answer(friend, 'companion/ask', 'POST');
     await friend.locator('.suggest').first().click();
     await answered(friend);
     await friend.keyboard.press('Escape');
@@ -1245,6 +1283,42 @@ async function friends(browser, width, up) {
     await owner.getByText('Friends & invites').click();
     await entry.getByText('1 question', { exact: true }).waitFor();
 
+    const count = () => owner.evaluate(async () =>
+      (await (await fetch('/api/account/companion/status')).json()).ownerSharing.sharedFriendCount);
+    if (auto) {
+      const direct = await owner.evaluate(async () => (await (await fetch('/api/owner/invites', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'Test manager', role: 'admin' }),
+      })).json()).url);
+      const manager = await person(direct, 'Test manager');
+      const shared = async (p) => {
+        const result = await p.evaluate(async (body) => {
+          const status = await (await fetch('/api/account/companion/status')).json();
+          const reply = await fetch('/api/companion/ask', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+          });
+          return [status.source, reply.status, (await reply.text()).includes('"type":"complete"')];
+        }, (await question).request().postData());
+        assert.deepEqual(result, ['shared', 200, true]);
+        assert.equal(up.asked.at(-1).effort, 'low');
+      };
+      await shared(manager);
+      await entry.locator('[data-key=role]').click();
+      await entry.locator('[data-key=role][aria-checked=true]').waitFor();
+      await entry.getByText('1 question', { exact: true }).waitFor();
+      assert.equal(await count(), 2);
+      await shared(friend);
+      for (const enabled of [false, true]) {
+        await entry.locator('[data-key=asks]').click();
+        await entry.locator('[data-key=asks][aria-checked=' + enabled + ']').waitFor();
+        await entry.getByText('2 questions', { exact: true }).waitFor();
+        assert.equal(await count(), enabled ? 2 : 1);
+      }
+      await entry.locator('[data-key=role]').click();
+      await entry.locator('[data-key=role][aria-checked=false]').waitFor();
+      assert.equal(await count(), 2);
+    }
+
     const kept = () =>
       friend.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name).sort());
     assert((await kept()).some((name) => name.startsWith('readwan-margin-')));
@@ -1253,6 +1327,7 @@ async function friends(browser, width, up) {
     await entry.getByText('Revoke access').click();
     await owner.locator('dialog[open]').getByRole('button', { name: 'Revoke access', exact: true }).click();
     assert.equal((await revoked).status(), 204);
+    assert.equal(await count(), auto ? 1 : 0);
     await friend.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await friend.locator('.plate').waitFor();
     await friend.waitForFunction(() => !localStorage.getItem('readwan-locked'));
@@ -1288,7 +1363,8 @@ async function run(browser, width, name) {
       {
         READWAN_PASSWORD: password,
         READWAN_ASK_PKCE_RUNTIME_URL: up.url,
-        ...(['words', 'pictures'].includes(name) ? CONNECTED(up) : {}),
+        ...(['words', 'pictures', 'depth'].includes(name) ? CONNECTED(up) : {}),
+        ...(name === 'depth' ? CONNECTED(up, 'ASK_FRIENDS') : {}),
       },
     );
     const options = {
@@ -1354,6 +1430,7 @@ const parts = [chromium, webkit].flatMap((browser) => [
   ...Object.keys(SIZES).flatMap((width) =>
     ['words', 'pictures', 'asking', 'friends'].map((name) => [browser, +width, name]),
   ),
+  [browser, 390, 'depth'],
   [browser, 390, 'without'],
   [browser, 768, 'dictionary'],
   [browser, 768, 'savedDictionary'],

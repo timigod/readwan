@@ -7,7 +7,7 @@
 use sqlx::SqliteConnection;
 
 use crate::{
-    db::{Store, editions_of, new_id, span_of, work_by_id},
+    db::{Edition, Store, editions_of, new_id, span_of, work_by_id},
     error::{Error, Result},
     rules::{
         containment::{Span, satisfied},
@@ -169,10 +169,11 @@ impl Store {
     pub async fn request(&self, new: &NewIntent<'_>) -> Result<Admission> {
         let now = self.now();
         let mut tx = self.begin().await?;
-        work_by_id(&mut tx, new.work_id)
+        let work = work_by_id(&mut tx, new.work_id)
             .await?
             .ok_or(Error::NotFound("work"))?;
-        if satisfied(&new.span, &held_spans(&mut tx, new.work_id).await?) {
+        let editions = editions_of(&mut tx, new.work_id).await?;
+        if satisfied(&new.span, &held_spans(&editions)) {
             return Ok(Admission::AlreadyOwned);
         }
         // One on its way that contains this one will bring it.
@@ -214,15 +215,16 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         // Only admitted requests advance New only. A full account can retry the same release.
-        if let Some(follow) = new.follow_id {
+        if let Some(follow) = new.follow_id
+            && new.span.kind() == work.series_unit(editions.iter().map(|e| e.holds.span.kind()))
+        {
             sqlx::query(
                 "UPDATE follows SET began_after = ?1 WHERE id = ?2 AND policy = 'ongoing_only'
                  AND (began_after IS NULL OR began_after < ?1)
-                 AND ?3 = (SELECT default_unit FROM works WHERE id = ?4)",
+                 AND work_id = ?3",
             )
             .bind(new.span.end())
             .bind(follow)
-            .bind(new.span.kind())
             .bind(new.work_id)
             .execute(&mut *tx)
             .await?;
@@ -393,7 +395,7 @@ impl Store {
 
     /// What the library has of a work, for the planner.
     pub async fn held(&self, work_id: &str) -> Result<Vec<Span>> {
-        held_spans(&mut *self.pool.acquire().await?, work_id).await
+        Ok(held_spans(&self.editions(work_id).await?))
     }
 
     /// What is on its way for a work, for the planner.
@@ -403,12 +405,11 @@ impl Store {
     }
 }
 
-async fn held_spans(db: &mut SqliteConnection, work_id: &str) -> Result<Vec<Span>> {
-    let editions = editions_of(db, work_id).await?;
+fn held_spans(editions: &[Edition]) -> Vec<Span> {
     let owned = editions
         .iter()
         .filter(|edition| edition.owned_library_edition_id.is_some());
-    Ok(owned.flat_map(|edition| edition.holds.spans()).collect())
+    owned.flat_map(|edition| edition.holds.spans()).collect()
 }
 
 async fn active_intents(db: &mut SqliteConnection, work_id: &str) -> Result<Vec<Intent>> {

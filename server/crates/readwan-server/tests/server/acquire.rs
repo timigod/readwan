@@ -913,6 +913,90 @@ async fn expire(db: &SqlitePool, work: &str) {
 }
 
 #[tokio::test]
+async fn new_only_advances_for_untyped_series_in_fresh_and_upgraded_catalogues() {
+    let published = Arc::new(AtomicUsize::new(2));
+    let mirror = Router::new()
+        .route("/series/{id}/", get(|axum::extract::Path(id): axum::extract::Path<usize>| async move {
+            Json(json!({"id":id,"name":format!("Crossing {id}"),"language":"en"}))
+        }))
+        .route("/series/{id}/issue_list/", get({
+            let published = published.clone();
+            move || {
+                let count = published.load(Ordering::SeqCst);
+                async move {
+                    Json(json!({"results":(1..=count).map(|n| json!({"id":n,"number":n.to_string()})).collect::<Vec<_>>()}))
+                }
+            }
+        }));
+    let base = listen(mirror).await;
+    for id in [8, 9] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("data")).unwrap();
+        let db = SqlitePool::connect_with(
+            SqliteConnectOptions::new().filename(dir.path().join("data/acquire.db")).create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        if id == 9 {
+            for migration in [
+                include_str!("../../../readwan-acquire/src/schema.sql"),
+                include_str!("../../../readwan-acquire/src/file_details.sql"),
+                include_str!("../../../readwan-acquire/src/gcd_provider.sql"),
+            ] {
+                sqlx::raw_sql(migration).execute(&db).await.unwrap();
+            }
+            sqlx::raw_sql(
+                "CREATE TABLE acquire_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+                 INSERT INTO acquire_migrations VALUES (1,0),(2,1),(3,2);
+                 INSERT INTO works(id,format_family,canonical_title,sort_title,status,default_direction,created_at,updated_at)
+                     VALUES ('old','comic','Crossing 9','crossing 9','ongoing','ltr',0,0);
+                 INSERT INTO work_external_refs VALUES ('ref','old','metron','9','https://example.org/9','{}',0,0,0);",
+            )
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let path = write_settings(dir.path(), json!({"metron":{"url":base,"password_file":"key"}}));
+        let app =
+            Instance::new(dir, &["--mode", "friends", "--acquire-config", &path, "--metron-user", "reader"]).await;
+        let owner = app.owner().await;
+        let friend = app.friend(&owner, "Test reader").await;
+        let who = friend.who();
+        let engine = store(app.dir.path()).await;
+        published.store(2, Ordering::SeqCst);
+        let url = format!("/api/discover/work/metron/{id}");
+        let detail = app.json(&url, &who).await;
+        let work = detail["workId"].as_str().unwrap();
+        assert_eq!(work == "old", id == 9);
+        assert_eq!(engine.work(work).await.unwrap().unwrap().default_unit, None);
+        let follow = json!({"workId":work,"policy":"ongoing_only","lookaheadUnits":1});
+        assert_eq!(app.send("POST", FOLLOWS, &who, Some(follow)).await.status, 201);
+        let began_after = async || engine.follows_of(work).await.unwrap()[0].began_after;
+        assert_eq!(began_after().await, Some(2.));
+        let refresh = async |n| {
+            published.store(n, Ordering::SeqCst);
+            expire(&db, work).await;
+            assert_eq!(app.json(&url, &who).await["latestUnit"], n as f64);
+        };
+        refresh(3).await;
+        assert_eq!(began_after().await, Some(3.));
+        refresh(4).await;
+        assert_eq!(began_after().await, Some(4.));
+        assert_eq!(requested_numbers(&db, work).await, [3., 4.]);
+        let third: String = sqlx::query_scalar(
+            "SELECT id FROM acquisition_intents WHERE work_id=? AND number_start=3 AND state='requested'",
+        )
+        .bind(work)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(app.send("DELETE", &format!("{REQUESTS}/{third}"), &who, None).await.status, 200);
+        refresh(4).await;
+        assert_eq!(requested_numbers(&db, work).await, [3., 4.]);
+    }
+}
+
+#[tokio::test]
 async fn new_only_refreshes_in_the_worker_and_on_open_without_repeating_a_release() {
     let published = Arc::new(AtomicUsize::new(2));
     let mirror = Router::new().route(

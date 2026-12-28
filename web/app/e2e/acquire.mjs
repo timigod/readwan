@@ -56,6 +56,7 @@ async function opened(name) {
   await browser.close();
   return {
     world,
+    data,
     origin: front.origin,
     people,
     async close() {
@@ -373,6 +374,36 @@ async function walk(browser, viewport) {
     await o.press('New only', trade);
     await trade.getByText('Gets only the volumes that come out from now on.').waitFor();
     await o.keyboard.press('Escape');
+
+    if (viewport.width === 768) {
+      say('new issues without a default unit');
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(join(home.data, 'acquire.db'));
+      try {
+        const path = 'discover/work/metron/10';
+        const { workId } = (await api(o, path)).body;
+        const follow = { workId, policy: 'ongoing_only', lookaheadUnits: 1 };
+        assert.equal((await api(o, 'acquire/follows', 'POST', follow)).status, 201);
+        const issues = async () => (await api(o, 'acquire/requests')).body.requests
+          .filter((r) => r.title === world.ongoing.title).sort((a, b) => a.span.start - b.span.start);
+        const refresh = async (n) => {
+          world.ongoing.count = n;
+          db.prepare('UPDATE work_external_refs SET expires_at=0 WHERE work_id=?').run(workId);
+          assert.equal((await api(o, path)).body.latestUnit, n);
+          assert.equal(db.prepare('SELECT default_unit FROM works WHERE id=?').get(workId).default_unit, null);
+          assert.equal(db.prepare('SELECT began_after FROM follows WHERE work_id=?').get(workId).began_after, n);
+        };
+        await refresh(3);
+        await refresh(4);
+        const list = await issues();
+        assert.deepEqual(list.map((r) => r.span.start), [3, 4]);
+        assert.equal((await api(o, 'acquire/requests/' + list[0].id, 'DELETE')).status, 200);
+        await refresh(4);
+        assert.deepEqual((await issues()).map((r) => r.id), list.map((r) => r.id));
+      } finally {
+        db.close();
+      }
+    }
 
     say('a server that can only look');
     assert.deepEqual(f.referred, [], 'cover sites are not told where they are shown');

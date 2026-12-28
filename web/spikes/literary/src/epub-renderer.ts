@@ -38,6 +38,11 @@ let theme: ThemeSettings;
 let noteView: any = null;
 /** The app shows something beside the text, such as the menu of a highlight. */
 let popoverOpen = false;
+let mouseTurn = 0;
+function cancelMouseTurn(): void {
+  clearTimeout(mouseTurn);
+  mouseTurn = 0;
+}
 
 const send = connectToApp((command, ports) => {
   handle(command, ports).catch((error) => {
@@ -63,6 +68,7 @@ async function handle(command: RendererCommand, ports: readonly MessagePort[]): 
       current?.highlights.delete(command.id);
       return;
     case 'popover':
+      cancelMouseTurn();
       popoverOpen = command.open;
       return;
     case 'close-illustration':
@@ -128,6 +134,7 @@ async function open(command: OpenEpub, port: MessagePort): Promise<void> {
 }
 
 function close(): void {
+  cancelMouseTurn();
   closeNote();
   if (!current) return;
   const { view, book, archive } = current;
@@ -152,11 +159,13 @@ function applyTheme(next: ThemeSettings): void {
 }
 
 async function turn(direction: 1 | -1): Promise<void> {
+  cancelMouseTurn();
   if (!current) return;
   await (direction === 1 ? current.view.next() : current.view.prev());
 }
 
 async function goTo(target: Target): Promise<void> {
+  cancelMouseTurn();
   if (!current) return;
   closeNote();
   if ('fraction' in target) await current.view.goToFraction(target.fraction);
@@ -289,12 +298,17 @@ function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
     event.clientX + doc.defaultView!.frameElement!.getBoundingClientRect().left;
 
   doc.addEventListener('pointerdown', (event) => {
+    cancelMouseTurn();
     down = event.isPrimary && event.button === 0
       ? { x: event.screenX, y: event.screenY, t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
       : null;
   });
   doc.addEventListener('pointercancel', () => (down = null));
-  // on pointer-up, not click: no delay between the tap and the turn
+  doc.addEventListener('dblclick', cancelMouseTurn);
+  doc.addEventListener('click', (event) => {
+    if (event.detail >= 2) cancelMouseTurn();
+  });
+  // Touch and pen turn on pointer-up. A mouse may be starting a word selection.
   doc.addEventListener('pointerup', (event) => {
     const start = down;
     down = null;
@@ -307,18 +321,25 @@ function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
     if (start.selecting) return;
     const x = toScreenX(event);
     const zone: TapZone = x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center';
-    perform(doc, {
+    const tap: GestureInput = {
       kind: 'tap',
       zone,
       inInertEdgeGutter: x < EDGE_GUTTER_PX || x > innerWidth - EDGE_GUTTER_PX,
       hitLink: (event.target as Element).closest?.('a[href]') != null,
-    });
+    };
+    if (event.pointerType === 'mouse' && zone !== 'center' && !tap.hitLink) {
+      if (doc.getSelection()?.type === 'Range') return;
+      mouseTurn = window.setTimeout(() => {
+        if (current === opened && doc.defaultView?.frameElement?.isConnected && !popoverOpen) perform(doc, tap);
+      }, 240);
+    } else perform(doc, tap);
   });
   doc.addEventListener('keydown', (event) => onKeyDown(doc, event));
 
   let reported = false;
   let timer = 0;
   doc.addEventListener('selectionchange', () => {
+    if (doc.getSelection()?.type === 'Range') cancelMouseTurn();
     clearTimeout(timer);
     timer = window.setTimeout(() => {
       const selection = doc.getSelection();

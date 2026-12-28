@@ -110,12 +110,16 @@ export async function epub(
   function where(cfi: string) {
     const around = frame.element.getBoundingClientRect();
     const rects = laidOut(cfi).flatMap(({ doc, range }) => {
-      const inside = doc.defaultView!.frameElement!.getBoundingClientRect();
+      const chapter = doc.defaultView?.frameElement;
+      if (!chapter?.isConnected || !range.commonAncestorContainer.isConnected) return [];
+      const inside = chapter.getBoundingClientRect();
       return [...range.getClientRects()].map(
         (r) => new DOMRect(r.x + inside.x + around.x, r.y + inside.y + around.y, r.width, r.height),
       );
     });
-    const seen = rects.filter((r) => r.width > 1 && r.right > 0 && r.left < innerWidth);
+    const seen = rects.filter(
+      (r) => r.width > 1 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight,
+    );
     if (!seen.length) return;
     const left = Math.min(...seen.map((r) => r.left)),
       top = Math.min(...seen.map((r) => r.top));

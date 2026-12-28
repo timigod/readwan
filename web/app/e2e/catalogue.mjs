@@ -172,6 +172,7 @@ export async function catalogue(folder) {
   const world = {
     /** What the source has: the title, then the numbers. A title without numbers is a book. */
     copies: new Map(),
+    ongoing: { title: 'Crossing', count: 2, year: 2026 },
     /** Turned on, a catalogue answers nothing. */
     down: false,
     asked: [],
@@ -225,7 +226,7 @@ export async function catalogue(folder) {
             ],
           };
     if (series[id]) return record(id, series[id], true);
-    const run = comics[id];
+    const run = id === '10' ? world.ongoing : comics[id];
     if (run && rest === '/')
       return {
         id: Number(id),

@@ -159,7 +159,12 @@ impl Companion {
             if let Some(config) = config {
                 let url = configured_url(base(config, true)?, config.provider)?;
                 let name = model_id(config.model_id.as_deref().ok_or(Error::Invalid)?)?;
-                let chosen = model_info(name, config.provider, &Value::Null);
+                let mut chosen = model_info(name, config.provider, &Value::Null);
+                // A configured responses router accepts effort even when its model alias
+                // has no public catalogue entry. Discovered models keep their own flags.
+                if config.provider == Kind::ResponsesApi && config.base_url.is_some() {
+                    chosen.supports_thinking_depth = true;
+                }
                 let depth = config
                     .thinking_depth
                     .unwrap_or(if audience == Audience::Friends {
@@ -363,7 +368,9 @@ impl Companion {
             let settings:Option<(Option<String>,Depth,bool)>=sqlx::query_as("SELECT friends_model_id,friends_thinking_depth,share_with_new_friends FROM companion_owner_settings WHERE owner_account_id=?")
                 .bind(&reader.id).fetch_optional(&mut *tx).await?;
             let (model, depth, auto) = settings.unwrap_or((None, Depth::Short, false));
-            let count:i64=sqlx::query_scalar("SELECT count(*) FROM companion_friend_grants WHERE owner_account_id=? AND enabled=1")
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM companion_friend_grants g
+                JOIN accounts a ON a.id=g.friend_account_id
+                WHERE g.owner_account_id=? AND g.enabled=1 AND a.role!='owner' AND a.revoked_at IS NULL")
                 .bind(&reader.id).fetch_one(&mut *tx).await?;
             status["ownerSharing"] = json!({"friendsModelId":model,"friendsThinkingDepth":depth,"shareWithNewFriends":auto,"sharedFriendCount":count});
         }
@@ -378,7 +385,7 @@ impl Companion {
         let rows=sqlx::query("SELECT a.id,a.display_name,coalesce(g.enabled,0) AS enabled,coalesce(sum(u.question_count),0) AS questions
             FROM accounts a LEFT JOIN companion_friend_grants g ON g.friend_account_id=a.id AND g.owner_account_id=?
             LEFT JOIN companion_usage_counters u ON u.account_id=a.id
-            WHERE a.role='friend' AND a.revoked_at IS NULL GROUP BY a.id ORDER BY a.display_name,a.id")
+            WHERE a.role!='owner' AND a.revoked_at IS NULL GROUP BY a.id ORDER BY a.display_name,a.id")
             .bind(&reader.id).fetch_all(&mut *tx).await?;
         let friends:Vec<_>=rows.into_iter().map(|row|json!({"accountId":row.get::<String,_>("id"),
             "displayName":row.get::<String,_>("display_name"),"enabled":row.get::<bool,_>("enabled"),
@@ -397,7 +404,7 @@ impl Companion {
         }
         let mut tx = self.store.begin(reader, true).await?;
         if let Some(id) = friend {
-            let result=sqlx::query("INSERT INTO companion_friend_grants SELECT ?,id,?,? FROM accounts WHERE id=? AND role='friend' AND revoked_at IS NULL
+            let result=sqlx::query("INSERT INTO companion_friend_grants SELECT ?,id,?,? FROM accounts WHERE id=? AND role!='owner' AND revoked_at IS NULL
                 ON CONFLICT(owner_account_id,friend_account_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at")
                 .bind(&reader.id).bind(enabled).bind(now()).bind(id).execute(&mut *tx).await?;
             if result.rows_affected() == 0 {
@@ -510,7 +517,7 @@ async fn shared(db: &mut SqliteConnection, account: &str) -> Result<Option<Conne
         JOIN accounts friend ON friend.id=g.friend_account_id
         JOIN companion_owner_settings s ON s.owner_account_id=owner.id
         JOIN companion_connections c ON c.account_id=owner.id
-        WHERE friend.id=? AND friend.role='friend' AND g.enabled=1 AND owner.role='owner' AND owner.revoked_at IS NULL
+        WHERE friend.id=? AND friend.role!='owner' AND friend.revoked_at IS NULL AND g.enabled=1 AND owner.role='owner' AND owner.revoked_at IS NULL
         AND s.friends_model_id IS NOT NULL AND c.provider_kind IN ('local','messages_api','responses_api','gemini_api')
         AND (c.audience='friends' OR c.managed=0)
         ORDER BY c.audience='friends' DESC,owner.created_at,owner.id LIMIT 1")

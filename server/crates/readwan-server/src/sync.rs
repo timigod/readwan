@@ -299,7 +299,7 @@ async fn annotation(db: &mut SqliteConnection, account: &str, id: &str) -> sqlx:
 }
 
 /// Each change to an account's state gets the next number, so a client can ask for "since then".
-async fn tick(db: &mut SqliteConnection, account: &str) -> sqlx::Result<i64> {
+pub(crate) async fn tick(db: &mut SqliteConnection, account: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar(
         "INSERT INTO server_sync_clock (account_id, revision) VALUES (?, 1)
          ON CONFLICT DO UPDATE SET revision = revision + 1 RETURNING revision",

@@ -1,4 +1,5 @@
 use super::{BookDetails, Failure, Format, cover, rules::drm};
+use crate::rules::quality::Quality;
 use crate::types::FormatFamily;
 use readwan_archive::{
     ArchiveError, ArchiveLimits, PageReader, ZipIndex,
@@ -42,11 +43,25 @@ pub(super) fn inspect_as(
     } else if head.starts_with(b"%PDF-") {
         (Format::Pdf, pdf(path, stem)?)
     } else if head.starts_with(b"PK\x03\x04") {
-        zip(path, stem)?
+        zip(path, stem, true)?
     } else {
         return Err(Failure::Unknown);
     };
     Ok((format.check(family, claim)?, details))
+}
+
+// Keep the acquisition language in the same form as release and request languages.
+// The library retains the original regional tag for display.
+fn language(tag: &str) -> Option<String> {
+    let code = tag.split(['-', '_']).next()?.trim().to_lowercase();
+    if code.is_empty() || code == "und" {
+        return None;
+    }
+    Some(
+        crate::rules::release::language(&code)
+            .unwrap_or(&code)
+            .to_owned(),
+    )
 }
 
 fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
@@ -66,8 +81,10 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     if pages.len() != metadata.page_count as usize {
         return Err(Failure::Pdf);
     }
-    let mut content = false;
-    for &page in pages.values() {
+    let mut visible = 0;
+    let mut text_pages = 0;
+    for (&number, &page) in &pages {
+        let mut content = false;
         // The convenience page reader accepts a damaged compressed stream
         // as raw bytes. Require every referenced content stream to decode.
         let mut bytes = Vec::new();
@@ -105,8 +122,20 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
                     | "b*"
             );
         }
+        if content {
+            visible += 1;
+            let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                doc.extract_text_with_limit(&[number], 1 << 20)
+            }))
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+            if text.chars().filter(|c| c.is_alphanumeric()).count() >= 12 {
+                text_pages += 1
+            }
+        }
     }
-    if !content {
+    if visible == 0 {
         return Err(Failure::Pdf);
     }
     let book = resolve(stem, metadata.title.as_deref(), metadata.author.as_deref());
@@ -124,6 +153,12 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
         .ok()
         .flatten();
     Ok(BookDetails {
+        language: None,
+        quality: Quality {
+            searchable: text_pages * 10 >= visible * 7,
+            pages: pages.len(),
+            ..Default::default()
+        },
         title: book.title,
         author: book.author,
         cover_png,
@@ -149,7 +184,16 @@ fn archive_error(e: ArchiveError) -> Failure {
     }
 }
 
-fn zip(path: &Path, stem: &str) -> Check<(Format, BookDetails)> {
+pub fn local_epub(path: &Path) -> Check<BookDetails> {
+    let (format, book) = zip(
+        path,
+        &path.file_stem().unwrap_or_default().to_string_lossy(),
+        false,
+    )?;
+    format.check(FormatFamily::Book, Some(Format::Epub))?;
+    Ok(book)
+}
+fn zip(path: &Path, stem: &str, strict: bool) -> Check<(Format, BookDetails)> {
     let index = inspect_zip(path, &ArchiveLimits::default()).map_err(archive_error)?;
     let read = |entry: &IndexedEntry| -> Check<Vec<u8>> {
         let mut reader =
@@ -211,7 +255,7 @@ fn zip(path: &Path, stem: &str) -> Check<(Format, BookDetails)> {
         package |= matches!(name.as_str(), "meta-inf/container.xml" | "mimetype") || ext == "opf";
     }
     if package {
-        return Ok((Format::Epub, epub(&index, read, stem)?));
+        return Ok((Format::Epub, epub(&index, read, stem, strict)?));
     }
     if index.pages.is_empty() {
         return Err(Failure::NoPages);
@@ -225,26 +269,80 @@ fn zip(path: &Path, stem: &str) -> Check<(Format, BookDetails)> {
     let book = info.book(stem);
     let front = info.cover_page(index.pages.len()) as usize;
     let mut cover_png = None;
-    let last = index.pages.len() - 1;
+    let frames = index
+        .entries
+        .iter()
+        .find(|e| {
+            e.name.to_lowercase().ends_with(".acbf")
+                && e.location.decoded_length <= readwan_archive::acbf::MAX_BYTES as u64
+        })
+        .and_then(|e| readwan_archive::acbf::parse(&e.name, &read(e).ok()?));
+    let mut widths = vec![];
+    let mut heights = vec![];
+    let mut colour = 0;
+    let mut guided = 0;
     for (i, entry) in index.pages.iter().enumerate() {
         let data = read(entry)?;
-        // Every page has to pass its CRC and image header. The cover decode
-        // also counts as a spot check when it belongs to the sample.
-        if i == front
-            && let Some(png) = cover::image(&data)
-        {
-            cover_png = Some(png);
-        } else if [0, last / 2, last].contains(&i) {
-            read_page_image(&data)
-                .and_then(|page| page.pixels)
-                .ok_or(Failure::Image)?;
-        } else if !readwan_archive::page_image::valid_header(&data) {
-            return Err(Failure::Image);
+        let page = read_page_image(&data).ok_or(Failure::Image)?;
+        let pixels = page.pixels.ok_or(Failure::Image)?;
+        colour += usize::from(!pixels.is_greyscale);
+        widths.push(page.width);
+        heights.push(page.height);
+        guided += usize::from(
+            frames
+                .as_ref()
+                .is_some_and(|f| f.valid_page(&entry.name, page.width, page.height)),
+        );
+        if i == front {
+            cover_png = cover::image(&data);
         }
     }
+    widths.sort_unstable();
+    heights.sort_unstable();
+    let pages = widths.len();
+    let width = widths[(pages - 1) / 2];
+    let height = heights[(pages - 1) / 2];
+    let strip = heights.iter().map(|h| *h as u64).sum::<u64>() >= 2 * u64::from(width)
+        && widths
+            .iter()
+            .filter(|w| w.abs_diff(width) <= width / 10)
+            .count()
+            * 5
+            >= pages * 4;
+    let quality = Quality {
+        width,
+        height,
+        pages,
+        strip,
+        cbz: true,
+        colour: colour * 2 >= pages,
+        panels: guided * 5 >= pages * 4,
+        ..Default::default()
+    };
+    let mut language_tag = None;
+    if let Some(entry) = index
+        .comic_info
+        .as_ref()
+        .filter(|e| e.location.decoded_length <= 1 << 20)
+    {
+        let bytes = read(entry)?;
+        if let Ok(doc) = xml(&bytes) {
+            let field = |name: &str| doc.descendants().find(|n| n.has_tag_name(name))?.text();
+            if field("PageCount")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .is_some_and(|expected| pages < expected)
+            {
+                return Err(Failure::Mismatch);
+            }
+            language_tag = field("LanguageISO").and_then(language);
+        }
+    }
+    let language = language_tag;
     Ok((
         Format::Cbz,
         BookDetails {
+            quality,
+            language,
             title: book.title,
             author: book.author,
             cover_png,
@@ -268,6 +366,7 @@ fn epub(
     index: &ZipIndex,
     read: impl Fn(&IndexedEntry) -> Check<Vec<u8>>,
     stem: &str,
+    strict: bool,
 ) -> Check<BookDetails> {
     let entries: HashMap<_, _> = index.entries.iter().map(|e| (e.name.as_str(), e)).collect();
     let entry = |name: &str| entries.get(name).copied().ok_or(Failure::Package);
@@ -316,6 +415,14 @@ fn epub(
         }
     }
     let mut count = 0;
+    let mut body = 0;
+    let meta = child("metadata").ok();
+    let book = super::opf::credits(meta, stem);
+    let mut substantive = 0;
+    let mut pictures = std::collections::HashSet::new();
+    let mut first_image = None;
+
+    let mut seen = std::collections::HashSet::new();
     for item in child("spine")?
         .children()
         .filter(|n| n.has_tag_name("itemref"))
@@ -327,14 +434,135 @@ fn epub(
         if page.location.decoded_length == 0 {
             return Err(Failure::Package);
         }
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+
+        if !strict {
+            count += 1;
+            continue;
+        }
+        if page.location.decoded_length > 16 << 20 {
+            return Err(Failure::Package);
+        }
+        let bytes = read(page)?;
+        let raw = std::str::from_utf8(&bytes).map_err(|_| Failure::Package)?;
+        let raw = raw.replace("<!DOCTYPE html>", "").replace("&nbsp;", " ");
+        let section = Document::parse_with_options(
+            &raw,
+            ParsingOptions {
+                nodes_limit: 200000,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Failure::Package)?;
+        let before = body;
+        for node in section.descendants() {
+            if node.is_text()
+                && node.ancestors().any(|n| n.has_tag_name("body"))
+                && !node.ancestors().any(|n| {
+                    matches!(
+                        n.tag_name().name(),
+                        "head" | "h1" | "h2" | "h3" | "title" | "style" | "script" | "nav"
+                    )
+                })
+            {
+                if node.text().is_some_and(|t| {
+                    let t = t.trim();
+                    t.eq_ignore_ascii_case(&book.title)
+                        || book
+                            .author
+                            .as_ref()
+                            .is_some_and(|a| t.eq_ignore_ascii_case(a))
+                        || t.starts_with('©')
+                        || t.to_ascii_lowercase().starts_with("copyright ")
+                }) {
+                    continue;
+                }
+                body += node
+                    .text()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .count();
+            }
+            if let Some(href) = super::opf::image_href(node)
+                && let Ok(res) = resource(&name, href)
+                && entries.contains_key(res.as_str())
+            {
+                pictures.insert(res.clone());
+                if count == 0 {
+                    first_image.get_or_insert(res);
+                }
+            }
+        }
+        if body > before {
+            substantive += 1;
+        }
         count += 1;
     }
-    if count == 0 {
+    if count == 0 || strict && body < 10 && pictures.len() < 2 && substantive < 2 {
         return Err(Failure::Package);
     }
-    let meta = child("metadata").ok();
-    let book = super::opf::credits(meta, stem);
-    let cover = super::opf::cover(meta, items).and_then(|href| resource(opf, href).ok());
+
+    let guide = super::opf::guide(root);
+    let mut cover = super::opf::cover(meta, items)
+        .or(guide)
+        .and_then(|href| resource(opf, href).ok());
+    if let Some(name) = &cover
+        && name.to_lowercase().ends_with("html")
+    {
+        cover = metadata(name).ok().and_then(|bytes| {
+            xml(&bytes)
+                .ok()?
+                .descendants()
+                .find_map(super::opf::image_href)
+                .and_then(|href| resource(name, href).ok())
+        });
+    }
+    let cover = cover.or(first_image);
+    let language = meta
+        .and_then(|m| m.children().find(|n| n.has_tag_name("language"))?.text())
+        .and_then(language);
+    // A declared navigation file alone is not usable navigation. Check its destinations.
+    let navigation = items
+        .children()
+        .filter(|n| {
+            n.attribute("properties")
+                .is_some_and(|p| p.split_whitespace().any(|s| s == "nav"))
+                || n.attribute("media-type") == Some("application/x-dtbncx+xml")
+        })
+        .filter_map(|n| resource(opf, n.attribute("href")?).ok())
+        .take(4)
+        .any(|name| {
+            let Ok(bytes) = metadata(&name) else {
+                return false;
+            };
+            let Ok(raw) = std::str::from_utf8(&bytes) else {
+                return false;
+            };
+            let raw = raw.replace("<!DOCTYPE html>", "").replace("&nbsp;", " ");
+            let Ok(nav) = xml(raw.as_bytes()) else {
+                return false;
+            };
+            let mut links = nav
+                .descendants()
+                .filter_map(|n| {
+                    if n.has_tag_name("content") {
+                        n.attribute("src")
+                    } else if n.has_tag_name("a") && n.ancestors().any(|a| a.has_tag_name("nav")) {
+                        n.attribute("href")
+                    } else {
+                        None
+                    }
+                })
+                .filter(|s| !s.contains(':'))
+                .peekable();
+            links.peek().is_some()
+                && links.all(|href| {
+                    resource(&name, href).is_ok_and(|path| entries.contains_key(path.as_str()))
+                })
+        });
     let mut cover_png = None;
     // Validate checksums once per entry, even when many spine references share a resource.
     for e in &index.entries {
@@ -350,6 +578,13 @@ fn epub(
         }
     }
     Ok(BookDetails {
+        language,
+        quality: Quality {
+            epub: true,
+            navigation,
+            pages: count,
+            ..Default::default()
+        },
         title: book.title,
         author: book.author,
         cover_png,

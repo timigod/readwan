@@ -601,7 +601,7 @@ fn the_best_release_comes_first() {
 /// Panels known, then digital, then scanned. For one issue and for the book that collects it,
 /// and in every series, whichever year it began.
 #[test]
-fn comics_with_panels_come_before_digital_and_digital_before_scans() {
+fn comic_quality_precedes_panel_hints_and_digital_precedes_scans() {
     for (title, author, old, new) in COMICS {
         for (year, _) in [old, new] {
             let issue = wanted(
@@ -620,16 +620,16 @@ fn comics_with_panels_come_before_digital_and_digital_before_scans() {
             for (wanted, unit) in [(&issue, "001"), (&book, "v01 (TPB)")] {
                 let names = [
                     "(Digital-HD) (Guided View)",
+                    "=(Digital-HD) (1920px)",
                     "(ComiXology) (PanelView)",
                     "=(Digital) (Guided View)",
-                    "(ACBF)",
-                    "(c2c) (Panels)",
-                    "(Digital-HD) (1920px)",
                     "(Digital-HD)",
                     "(Digital)",
                     "(HD)",
                     "(PaperScan) (HD)",
+                    "(ACBF)",
                     "(Scan)",
+                    "=(c2c) (Panels)",
                     "=(c2c)",
                 ];
                 let names = names.map(|tags| {

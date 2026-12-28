@@ -40,6 +40,10 @@ pub enum Failure {
 pub struct BookDetails {
     pub title: String,
     pub author: Option<String>,
+    #[sqlx(skip)]
+    pub quality: crate::rules::quality::Quality,
+    #[sqlx(skip)]
+    pub language: Option<String>,
     pub cover_png: Option<Vec<u8>>,
 }
 
@@ -56,5 +60,5 @@ mod inspect;
 mod opf;
 mod stage;
 mod title_page;
-pub use inspect::{inspect, inspect_book};
+pub use inspect::{inspect, inspect_book, local_epub};
 pub use stage::{Outcome, Stage};

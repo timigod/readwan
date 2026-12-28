@@ -399,6 +399,7 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         .filter(|next| next.group == tokens[i].group)
         .map_or("", |next| &next.text);
     let two = match (word, next) {
+        ("study", "guide" | "guides") | ("cliffs", "notes") => Tag::Hint(Hint::Sample),
         ("web", "rip") => Tag::Hint(Hint::WebRip),
         ("web", "dl") => Tag::Hint(Hint::Digital),
         ("high", "quality" | "res") => Tag::Hint(Hint::HighQuality),
@@ -451,7 +452,8 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "webtoon" | "vertical" | "longstrip" => Tag::Hint(Hint::Strip),
         "raw" | "raws" | "untranslated" => Tag::Hint(Hint::Raw),
         "drm" | "encrypted" | "password" | "passworded" | "protected" => Tag::Hint(Hint::Protected),
-        "sample" | "preview" | "excerpt" => Tag::Hint(Hint::Sample),
+        "sample" | "preview" | "excerpt" | "summary" | "summaries" | "cliffsnotes" | "ashcan"
+        | "solicitation" | "solicitations" => Tag::Hint(Hint::Sample),
         "omnibus" | "deluxe" | "compendium" => Tag::Collection(EditionKind::Omnibus),
         "tpb" | "collection" | "collected" => Tag::Collection(EditionKind::Tpb),
         "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),

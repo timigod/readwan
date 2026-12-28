@@ -2,7 +2,9 @@
 //! clock, a file, a database or the network, so the same facts always give the same answer.
 
 pub mod containment;
+pub mod discover;
 pub mod prefetch;
+pub mod quality;
 pub mod release;
 pub mod scoring;
 pub mod stages;

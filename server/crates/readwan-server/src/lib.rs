@@ -17,6 +17,7 @@ mod images;
 pub mod incoming;
 mod koreader;
 pub mod library;
+mod manage;
 mod opds;
 mod requests;
 pub mod sync;
@@ -63,6 +64,7 @@ pub struct App(Arc<Inner>);
 pub struct Inner {
     library: Library,
     acquisition: Option<Arc<acquire::Acquisition>>,
+    acquire_path: PathBuf,
     companion: Option<Arc<readwan_companion::Companion>>,
     library_dir: PathBuf,
     incoming: Incoming,
@@ -161,14 +163,15 @@ async fn reject_app_passwords(req: Request, next: Next) -> Response {
         "/api/companion/",
         "/api/account/companion/",
         "/api/owner/companion/",
+        "/api/owner/editions/",
+        "/api/owner/series/",
     ]
     .iter()
-    .any(|p| path.starts_with(p));
+    .any(|p| path.starts_with(p))
+        || path.starts_with("/api/editions/") && (path.ends_with("/completion") || path.ends_with("/hide"));
     if path == "/api/discover" || person_only {
         let headers = req.headers();
-        if ["authorization", "x-auth-user", "x-auth-key"]
-            .iter()
-            .any(|h| headers.contains_key(*h))
+        if ["authorization", "x-auth-user", "x-auth-key"].iter().any(|h| headers.contains_key(*h))
             || headers
                 .get_all("cookie")
                 .iter()
@@ -227,6 +230,7 @@ impl Server {
         };
         let alerts = capabilities.web_push_public_key.is_some().then(|| Alerts::new(auth.clone(), transport));
         let app = App(Arc::new(Inner {
+            acquire_path: settings.data_dir.join("acquire.db"),
             library,
             acquisition,
             companion,
@@ -242,6 +246,7 @@ impl Server {
             rescan: Notify::new(),
             refused: Default::default(),
         }));
+        manage::recover(&app).await?;
         Ok(Self { auth, app })
     }
 
@@ -286,6 +291,11 @@ impl App {
         let mut routes = Router::new()
             .route("/api/capabilities", get(capabilities))
             .route("/api/library", get(catalog::list))
+            .route("/api/library/series/{id}", get(catalog::series))
+            .route("/api/editions/{id}/completion", post(manage::completion))
+            .route("/api/editions/{id}/hide", post(manage::hide))
+            .route("/api/owner/editions/{id}", patch(manage::edit).delete(manage::remove))
+            .route("/api/owner/series/{id}", axum::routing::delete(manage::remove_series))
             .route("/api/editions/{id}/manifest", get(catalog::manifest))
             .route("/api/editions/{id}/cover", get(catalog::cover))
             .route("/api/editions/{id}/pages/{index}", get(catalog::page))

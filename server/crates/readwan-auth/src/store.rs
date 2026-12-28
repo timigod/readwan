@@ -49,6 +49,7 @@ pub(crate) async fn open(path: &Path) -> Result<(SqlitePool, SqlitePool)> {
 /// An open `BEGIN IMMEDIATE` transaction. Dropping it without `commit` rolls everything back.
 pub(crate) struct Write {
     tx: Transaction<'static, Sqlite>,
+    changes: tokio::sync::watch::Sender<()>,
     /// Read after the write lock was won, so time spent queueing never extends a deadline.
     pub now: i64,
 }
@@ -59,7 +60,9 @@ impl Write {
     }
 
     pub async fn commit(self) -> Result<()> {
-        Ok(self.tx.commit().await?)
+        self.tx.commit().await?;
+        self.changes.send_replace(());
+        Ok(())
     }
 }
 
@@ -159,6 +162,7 @@ impl Auth {
         let tx = self.0.write_pool.begin_with("BEGIN IMMEDIATE").await?;
         Ok(Write {
             tx,
+            changes: self.0.changes.clone(),
             now: self.now(),
         })
     }
@@ -299,5 +303,24 @@ pub(crate) fn authority(identity: &Identity) -> Authority<'_> {
     Authority::Person {
         id: &identity.account_id,
         role: identity.role,
+    }
+}
+
+impl Auth {
+    /// Wake long-lived responses after a commit. Each response rechecks its own identity.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.0.changes.subscribe()
+    }
+
+    /// A long-lived response must stop when its original authority changes.
+    pub async fn still_authorized(&self, identity: &Identity) -> Result<bool> {
+        let mut db = self.0.read_pool.acquire().await?;
+        let live = match &identity.access {
+            Access::Session { digest, .. } => live_identity(&mut db, digest, self.now()).await?.map(|(i, _)| i),
+            Access::LocalOwner => self.implicit_owner(&mut db).await?,
+        };
+        Ok(live.is_some_and(|i| {
+            i.account_id == identity.account_id && i.role == identity.role && i.auth_epoch == identity.auth_epoch
+        }))
     }
 }

@@ -107,6 +107,13 @@ impl Client {
     }
 
     pub async fn poll(&self, id: u64) -> Result<Option<Vec<CloudFile>>> {
+        match self.poll_status(id).await? {
+            super::Poll::Complete(v) => Ok(Some(v)),
+            super::Poll::Failed(e) => Err(e),
+            _ => Ok(None),
+        }
+    }
+    pub async fn poll_status(&self, id: u64) -> Result<super::Poll<Vec<CloudFile>>> {
         let result: Value = data(
             self.http
                 .get(self.endpoint("mylist")?)
@@ -119,10 +126,10 @@ impl Client {
         )
         .await?;
         let job = match result.as_array() {
-            Some(items) => items
-                .iter()
-                .find(|j| j["id"] == id)
-                .ok_or(Error::Response)?,
+            Some(items) => match items.iter().find(|j| j["id"] == id) {
+                Some(j) => j,
+                None => return Ok(super::Poll::Missing),
+            },
             None if result["id"] == id => &result,
             _ => return Err(Error::Response),
         };
@@ -130,13 +137,13 @@ impl Client {
             job["download_state"].as_str(),
             Some("error" | "failed" | "dead" | "deleted" | "cancelled")
         ) {
-            return Err(Error::Failed);
+            return Ok(super::Poll::Failed(Error::Failed));
         }
         if job["download_finished"] != true || job["download_present"] != true {
-            return Ok(None);
+            return Ok(super::Poll::Pending(super::ProgressSnapshot::cloud(job)));
         }
         let files = serde_json::from_value(job["files"].clone()).map_err(|_| Error::Response)?;
-        Ok(Some(files))
+        Ok(super::Poll::Complete(files))
     }
 
     pub async fn download(&self, id: u64, file_id: u64, stage: &Stage) -> Result<PathBuf> {

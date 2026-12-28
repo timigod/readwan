@@ -66,7 +66,7 @@ pub fn epub(title: &str, language: &str, progression: &str) -> Vec<u8> {
         ("OEBPS/book.opf", opf.as_bytes()),
         ("OEBPS/nav.xhtml", nav),
         ("OEBPS/text/one 1.xhtml", b"<html><body><p>One</p></body></html>"),
-        ("OEBPS/text/two.xhtml", "<html><body><p>Two</p></body></html>".repeat(20).as_bytes()),
+        ("OEBPS/text/two.xhtml", format!("<html><body>{}</body></html>", "<p>Two</p>".repeat(20)).as_bytes()),
         ("OEBPS/cover.png", &page(300, 450, 90)),
     ])
 }

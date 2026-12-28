@@ -270,7 +270,12 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     png.into_inner()
 }
 fn comic() -> Vec<u8> {
-    zip(&[("page.png", &png(40, 80))])
+    let names: Vec<_> = (1..=60).map(|n| format!("page{n}.png")).collect();
+    let page = png(40, 80);
+    zip(&names
+        .iter()
+        .map(|n| (n.as_str(), page.as_slice()))
+        .collect::<Vec<_>>())
 }
 fn epub() -> Vec<u8> {
     zip(&[("mimetype",b"application/epub+zip"),
@@ -480,7 +485,7 @@ fn epub_prefers_the_declared_art_and_ignores_external_svg_references() {
         fs::write(&path, zip(&[
             ("META-INF/container.xml",br#"<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>"#),
             ("OPS/book.opf",opf.as_bytes()),
-            ("OPS/p.xhtml",b"<html/>"),
+            ("OPS/p.xhtml",b"<html><body>A very short story.</body></html>"),
             ("OPS/cover.png",&png(12,12)),
             (&format!("art/front page.{ext}"),art),
         ])).unwrap();
@@ -543,7 +548,7 @@ async fn download_error_then_quarantine_then_success_using_real_ranker() {
             return Reply::ok(json!([
                 {"id":"ok","name":"Seabird 001","bytes":123,"format_hint":"cbz","quality_hints":["scan"],"token":"opaque-ok"},
                 {"id":"bad","name":"Seabird 001","bytes":456,"format_hint":"cbz","quality_hints":["digital"],"token":"opaque-bad"},
-                {"id":"best","name":"Seabird 001","bytes":789,"format_hint":"cbz","quality_hints":["acbf"],"token":"opaque-best"},
+                {"id":"best","name":"Seabird 001","bytes":789,"format_hint":"cbz","quality_hints":["digital-hd","acbf"],"token":"opaque-best"},
                 {"id":"wrong","name":"Seabird 002","bytes":789,"format_hint":"cbz","quality_hints":["acbf"],"token":"opaque-wrong"}
             ]));
         }
@@ -1222,4 +1227,155 @@ async fn only_three_distinct_accepted_issue_hits_suppress_the_fallback() {
         }
         assert_eq!(queries, expected);
     }
+}
+
+#[test]
+fn title_stubs_and_broken_spines_are_rejected_but_illustrated_stories_retain_art() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("Story.epub");
+    let inspect = |guide: &str, body: &str, extra: &str| {
+        let opf = format!(
+            r#"<package><metadata><title>A Rather Long Book Title</title></metadata><manifest><item id="s" href="story.xhtml"/><item id="front" href="art.xhtml"/></manifest><spine><itemref idref="s"/>{extra}</spine>{guide}</package>"#
+        );
+        fs::write(&path,zip(&[
+ ("META-INF/container.xml",br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+ ("book.opf",opf.as_bytes()),("art.xhtml",br#"<html><body><img src="picture.png"/></body></html>"#),("picture.png",&png(32,48)),("story.xhtml",body.as_bytes())])).unwrap();
+        inspect_book(&path, Book, None)
+    };
+    for stub in [
+        "<html><body><h1>A Rather Long Book Title</h1></body></html>",
+        "<html><body><p>A Rather Long Book Title</p></body></html>",
+        "<html><body><p>Broken</body></html>",
+    ] {
+        assert!(inspect("", stub, "").is_err())
+    }
+    let story = "<html><body><p>There was a lighthouse out at sea.</p></body></html>";
+    assert!(inspect("", story, r#"<itemref idref="missing"/>"#).is_err());
+    let guide = r#"<guide><reference type="cover" href="art.xhtml"/></guide>"#;
+    assert!(inspect(guide, story, "").unwrap().1.cover_png.is_some());
+    assert!(inspect("",r#"<html><body><img src="picture.png"/><p>There was a lighthouse out at sea.</p></body></html>"#,"").unwrap().1.cover_png.is_some());
+}
+
+#[test]
+fn declared_pages_and_navigation_are_checked_against_the_archive() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("archive.zip");
+    for family in [Comic, Manga, Webtoon] {
+        for expected in [1, 2] {
+            let info = format!(
+                "<ComicInfo><PageCount>{expected}</PageCount><LanguageISO>ENG</LanguageISO></ComicInfo>"
+            );
+            fs::write(
+                &path,
+                zip(&[
+                    ("ComicInfo.xml", info.as_bytes()),
+                    ("page.png", &png(90, 240)),
+                ]),
+            )
+            .unwrap();
+            let result = inspect_book(&path, family, None);
+            if expected == 1 {
+                assert_eq!(result.unwrap().1.language.as_deref(), Some("en"));
+            } else {
+                assert!(matches!(result, Err(Failure::Mismatch)));
+            }
+        }
+    }
+    for href in ["story.xhtml#first", "missing.xhtml"] {
+        let nav = format!(r#"<html><body><nav><a href="{href}">Start</a></nav></body></html>"#);
+        fs::write(&path, zip(&[
+            ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+            ("book.opf", br#"<package><manifest><item id="nav" properties="nav" href="nav.xhtml"/><item id="p" href="story.xhtml"/></manifest><spine><itemref idref="p"/></spine></package>"#),
+            ("nav.xhtml", nav.as_bytes()),
+            ("story.xhtml", br#"<html><body><p id="first">A very short story.</p></body></html>"#),
+        ])).unwrap();
+        assert_eq!(
+            inspect_book(&path, Book, None)
+                .unwrap()
+                .1
+                .quality
+                .navigation,
+            href.starts_with("story")
+        );
+    }
+}
+
+#[test]
+fn pdf_requires_text_on_seventy_percent_of_nonblank_pages() {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("text.pdf");
+    for text_pages in [6, 7] {
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let font =
+            doc.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+        let mut kids = vec![];
+        for i in 0..12 {
+            let bytes: &[u8] = if i < text_pages {
+                b"BT /F1 10 Tf 10 10 Td (The lighthouse at sea) Tj ET"
+            } else if i < 10 {
+                b"0 0 100 100 re f"
+            } else {
+                b"q Q"
+            };
+            let contents = doc.add_object(Stream::new(dictionary! {}, bytes.to_vec()));
+            let id = doc.add_object(dictionary! {
+                "Type"=>"Page", "Parent"=>pages, "Contents"=>contents,
+                "Resources"=>dictionary!{"Font"=>dictionary!{"F1"=>font}},
+                "MediaBox"=>vec![0.into(),0.into(),200.into(),300.into()]
+            });
+            kids.push(Object::Reference(id));
+        }
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {"Type"=>"Pages","Count"=>12,"Kids"=>kids}),
+        );
+        let catalog = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+        doc.trailer.set("Root", catalog);
+        doc.save(&path).unwrap();
+        let info = inspect_book(&path, Book, None).unwrap().1;
+        assert_eq!(info.quality.searchable, text_pages == 7);
+    }
+}
+
+#[tokio::test]
+async fn keep_a_verified_lower_grade_when_two_better_predictions_fail() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+    let intent = request(&store, &work.id, Span::BOOK).await;
+    let folder = root.path().to_owned();
+    let server = Server::start(&clock,move |r, i| {
+        if r.path.ends_with("search") {
+            return Reply::ok(json!((1..=4).map(|n|json!({"id":format!("copy{n}"),"name":"Island (Retail)","format_hint":"epub","token":format!("copy{n}")})).collect::<Vec<_>>()));
+        }
+        if i==1 {
+            let data = r.json();
+            let dir = folder.join("incoming/ready").join(data["job_id"].as_str().unwrap());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("story.epub"), epub()).unwrap();
+            return Reply::ok(json!({"ready_path":"story.epub"})).with("content-type","application/json");
+        }
+        Reply::ok("MZ invalid")
+    }).await;
+    let sources = Sources {
+        providers: vec![(
+            "example".into(),
+            Provider::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+        )],
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+        .await
+        .unwrap();
+    let done = worker.run(intent).await.unwrap();
+    assert_eq!(done.state, Imported);
+    assert_eq!(server.seen().len(), 4);
+    let edition = store.editions(&work.id).await.unwrap().remove(0);
+    assert_eq!(
+        fs::read(edition.owned_library_edition_id.unwrap()).unwrap(),
+        epub()
+    );
 }

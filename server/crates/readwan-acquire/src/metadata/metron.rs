@@ -10,7 +10,7 @@ use url::Url;
 
 use super::{
     Connection, Credit, EditionRecord, Limit, MAX_PAGES, MetadataError, MetadataProvider, Result,
-    SearchQuery, Secret, WorkDetails, WorkRecord, comic_publisher,
+    SearchQuery, Secret, WorkDetails, WorkRecord,
     http::{Api, bearer},
     numeric_id, text, web_url,
 };
@@ -41,6 +41,8 @@ struct Named {
 /// A row in a list of series. Its name carries the year: "Batman (2016)".
 #[derive(Deserialize)]
 struct Row {
+    gcd_id: Option<u64>,
+    cv_id: Option<u64>,
     id: u64,
     series: Option<String>,
     series_type: Option<Named>,
@@ -58,6 +60,8 @@ struct Source {
 
 #[derive(Deserialize)]
 struct Series {
+    gcd_id: Option<u64>,
+    cv_id: Option<u64>,
     id: u64,
     name: Option<String>,
     #[serde(default)]
@@ -109,6 +113,16 @@ impl Row {
             .and_then(|year| name.strip_suffix(&format!(" ({year})")))
             .unwrap_or(&name);
         Some(WorkRecord {
+            evidence: crate::rules::discover::Evidence {
+                links: [
+                    self.gcd_id.map(|n| (Provider::Gcd, n.to_string())),
+                    self.cv_id.map(|n| (Provider::ComicVine, n.to_string())),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                ..Default::default()
+            },
             provider: PROVIDER,
             external_id: self.id.to_string(),
             family: FormatFamily::Comic,
@@ -122,10 +136,7 @@ impl Row {
             binding: Some(kind),
             unit_count: self.issue_count.map(|n| n as usize),
             latest_unit: self.issue_count.map(f64::from),
-            publisher: comic_publisher(
-                self.publisher.and_then(|publisher| text(publisher.name)),
-                kind,
-            ),
+            publisher: self.publisher.and_then(|publisher| text(publisher.name)),
             cover_url: None,
             description: None,
             attribution_url: format!("{SITE}/series/{}/", self.id),
@@ -227,6 +238,16 @@ impl Metron {
         let counted = series.issue_count.map(f64::from);
         let page = format!("{SITE}/series/{}/", series.id);
         let work = WorkRecord {
+            evidence: crate::rules::discover::Evidence {
+                links: [
+                    series.gcd_id.map(|n| (Provider::Gcd, n.to_string())),
+                    series.cv_id.map(|n| (Provider::ComicVine, n.to_string())),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                ..Default::default()
+            },
             provider: PROVIDER,
             external_id: id,
             family: FormatFamily::Comic,
@@ -245,7 +266,7 @@ impl Metron {
             binding: Some(kind),
             unit_count: count,
             latest_unit: highest.or(counted),
-            publisher: comic_publisher(publisher, kind),
+            publisher,
             cover_url,
             description: text(series.desc),
             attribution_url: web_url(series.resource_url)

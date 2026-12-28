@@ -108,17 +108,19 @@ impl<'a> SeriesQuery<'a> {
     fn rank(&self, records: &mut [WorkRecord]) {
         let title = key(self.title);
         // Stable ties retain catalogue order, independent of which search finished first.
-        records.sort_by_cached_key(|record| (
-            self.family.is_some_and(|family| family != record.family),
-            self.unit.is_some_and(|unit| Some(unit) != record.unit_kind),
-            key(&record.title) != title,
-            self.binding.is_some_and(|kind| Some(kind) != record.binding),
-        ));
+        records.sort_by_cached_key(|record| {
+            (
+                self.family.is_some_and(|family| family != record.family),
+                self.unit.is_some_and(|unit| Some(unit) != record.unit_kind),
+                key(&record.title) != title,
+                self.binding.is_some_and(|kind| Some(kind) != record.binding),
+            )
+        });
     }
 }
 
 // A public catalogue link must not carry the credentials used to fetch the record.
-fn public_link(value: &str) -> Option<&str> {
+pub(super) fn public_link(value: &str) -> Option<&str> {
     let url = url::Url::parse(value).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || url.password().is_some()
@@ -141,7 +143,7 @@ fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> 
         "provider": record.provider, "externalId": record.external_id, "workId": id,
         "formatFamily": record.family, "title": record.title, "creators": record.creators,
         "firstYear": record.first_year, "coverUrl": record.cover_url.as_deref().and_then(public_link), "status": record.status,
-        "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "unitCount": record.unit_count, "publisher": record.publisher,
+        "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "unitCount": record.unit_count, "publisher": readwan_acquire::rules::discover::publisher(record),
         "alreadyOwned": owned, "onTheWay": active,
         "attributionUrl": public_link(&record.attribution_url), "credits": credits,
     })
@@ -157,7 +159,12 @@ struct Local {
 }
 
 impl Local {
-    fn matches(&self, wanted: FormatFamily, binding: Option<EditionKind>, identity: Identity<'_>) -> Option<(EditionKind, Span)> {
+    fn matches(
+        &self,
+        wanted: FormatFamily,
+        binding: Option<EditionKind>,
+        identity: Identity<'_>,
+    ) -> Option<(EditionKind, Span)> {
         use FormatFamily::*;
         let family = match self.format {
             Format::Pdf | Format::Epub => Book,
@@ -181,7 +188,9 @@ impl Local {
             &self.title,
             &Names { titles: vec![identity.title.to_owned()], creators: identity.creators.to_owned(), is_book: false },
         )?;
-        if family == Comic && let Some(binding) = binding {
+        if family == Comic
+            && let Some(binding) = binding
+        {
             let kind = release.collection.unwrap_or(EditionKind::Issue);
             if binding != kind {
                 return None;
@@ -227,6 +236,8 @@ impl Acquisition {
         let details = self.metadata.fetch(provider, id).await?;
         let record = &details.work;
         let _guard = self.catalogue.lock().await;
+        // Freeze conflicting observations before a refresh changes a track or plans a follow.
+        self.remember(std::slice::from_ref(record)).await?;
         // Re-adopting a cached work replaces its unowned editions. Keep their IDs stable.
         let reference = self.store.cached_ref(provider, &record.external_id).await?.ok_or(ApiError::NOT_FOUND)?;
         let cached = match reference.work_id {
@@ -322,11 +333,29 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             vec![*FormatFamily::ALL.iter().find(|f| f.as_str() == format).ok_or(ApiError::bad("Unknown format."))?]
         }
     };
-    let series = SeriesQuery::parse(text);
+    let (title, year) = text
+        .rsplit_once(' ')
+        .and_then(|(s, y)| {
+            if !y.starts_with('(')
+                && y.parse::<i64>()
+                    .ok()
+                    .is_some_and(|year| year > i64::from(time::OffsetDateTime::now_utc().year()) + 1)
+            {
+                None
+            } else {
+                y.trim_matches(['(', ')'])
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|y| (1800..=2100).contains(y))
+                    .map(|y| (s, Some(y)))
+            }
+        })
+        .unwrap_or((text, None));
+    let series = SeriesQuery::parse(title);
     let all = families.len() > 1;
     let searches = families.into_iter().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
-        let query = SearchQuery { family, text: title.to_owned(), year: None, limit: 25 };
+        let query = SearchQuery { family, text: title.to_owned(), year, limit: 25 };
         let lookup = service.metadata.search(&query);
         // A stalled catalogue should not hold up the other answers for its full retry cycle.
         let result = if all {
@@ -339,11 +368,13 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         result.map_err(ApiError::from)
     });
     let mut records = Vec::new();
+    let mut partial = false;
     let mut failed = None;
     let mut answered = false;
     for result in join_all(searches).await {
         match result {
             Ok(found) => {
+                partial |= !found.failed.is_empty();
                 answered = true;
                 records.extend(found.works);
             }
@@ -357,20 +388,79 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         series.rank(&mut records);
     }
     let shelf = local(&app).await?;
-    let mut works = Vec::with_capacity(records.len());
-    for record in records {
-        let id = service.store.cached_ref(record.provider, &record.external_id).await?.and_then(|r| r.work_id);
-        let (owned, active) = if let Some(id) = &id {
-            (!service.store.held(id).await?.is_empty(), !service.store.on_the_way(id).await?.is_empty())
-        } else {
-            (false, false)
+    let mut works = vec![];
+    let mut providers = std::collections::BTreeMap::new();
+    let order: std::collections::HashMap<_, _> =
+        records.iter().enumerate().map(|(i, r)| ((r.provider, r.external_id.clone()), i)).collect();
+    let mut groups = readwan_acquire::rules::discover::group(records);
+    groups.sort_by_key(|g| {
+        (
+            g[0].evidence.doujinshi,
+            year.is_some_and(|y| Some(y as i64) != g[0].first_year),
+            g.iter().map(|r| order[&(r.provider, r.external_id.clone())]).min(),
+        )
+    });
+    let mut emitted = std::collections::HashSet::new();
+    for group in groups {
+        let key = match service.remember(&group).await {
+            Ok(key) => key,
+            Err(ApiError::Refused(axum::http::StatusCode::CONFLICT, _)) => {
+                partial = true;
+                continue;
+            }
+            Err(e) => return Err(e),
         };
-        let identity = Identity { title: &record.title, creators: &record.creators, first_year: record.first_year };
-        let owned = owned
-            || !record.creators.is_empty() && shelf.iter().any(|b| b.matches(record.family, record.binding, identity).is_some());
-        works.push(summary(&record, id.as_deref(), owned, active));
+        if !emitted.insert(key.clone()) {
+            continue;
+        }
+        let group = match service.members(&key).await {
+            Ok(rows) => rows,
+            Err(ApiError::Refused(axum::http::StatusCode::CONFLICT, _)) => {
+                partial = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let record = group
+            .iter()
+            .min_by_key(|r| {
+                (
+                    series.unit.is_some_and(|u| r.unit_kind != Some(u)),
+                    series.binding.is_some_and(|b| r.binding != Some(b)),
+                    readwan_acquire::rules::discover::preference(r),
+                )
+            })
+            .unwrap();
+        let mut chosen = None;
+        let (mut owned, mut active) = (false, false);
+        for r in &group {
+            providers.insert(r.provider, super::canonical::source(r));
+            if let Some(id) = sqlx::query_scalar::<_, String>(
+                "SELECT work_id FROM canonical_members WHERE provider=? AND external_id=? AND work_id IS NOT NULL",
+            )
+            .bind(r.provider)
+            .bind(&r.external_id)
+            .fetch_optional(&service.db)
+            .await?
+            {
+                owned |= !service.store.held(&id).await?.is_empty();
+                active |= !service.store.on_the_way(&id).await?.is_empty();
+                if r == record {
+                    chosen = Some(id)
+                }
+            }
+            let identity = Identity { title: &r.title, creators: &r.creators, first_year: r.first_year };
+            owned |= !r.creators.is_empty() && shelf.iter().any(|b| b.matches(r.family, r.binding, identity).is_some());
+        }
+        let mut card = summary(record, chosen.as_deref(), owned, active);
+        let run = group.iter().find(|r| r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
+        card["firstYear"] = json!(run.first_year);
+        super::canonical::enrich(&mut card, &key, &group);
+        works.push(card);
     }
-    Ok(Json(json!({ "works": works })))
+    Ok(Json(
+        json!({"works":works,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial||failed.is_some()}),
+    ))
 }
 
 pub(super) async fn details(
@@ -378,13 +468,24 @@ pub(super) async fn details(
     Person(person): Person,
     Path((name, id)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
-    let service = app.acquire();
     let provider = *Provider::ALL.iter().find(|p| p.as_str() == name).ok_or(ApiError::NOT_FOUND)?;
-    let (work, details) = service.adopt(&app, provider, &id).await?;
+    Ok(Json(track(&app, &person, provider, &id).await?.0))
+}
+
+pub(super) async fn track(
+    app: &App,
+    person: &readwan_auth::Identity,
+    provider: Provider,
+    id: &str,
+) -> Result<(Value, WorkRecord)> {
+    let service = app.acquire();
+    let (work, details) = service.adopt(app, provider, id).await?;
     let record = details.work;
     let held = service.store.held(&work.id).await?;
     let active = service.store.on_the_way(&work.id).await?;
     let mut result = summary(&record, Some(&work.id), !held.is_empty(), !active.is_empty());
+    let key = service.remember(std::slice::from_ref(&record)).await?;
+    super::canonical::enrich(&mut result, &key, std::slice::from_ref(&record));
     result["description"] = json!(record.description);
     result["aliases"] = json!(record.aliases);
     result["seriesVolume"] = json!(record.series_volume);
@@ -434,7 +535,7 @@ pub(super) async fn details(
         .find(|f| f.account_id.as_ref() == Some(&person.account_id))
         .map(|f| follows::view(f, &work))
         .unwrap_or(Value::Null);
-    Ok(Json(result))
+    Ok((result, record))
 }
 
 #[cfg(test)]
@@ -481,9 +582,21 @@ mod tests {
     #[test]
     fn keep_titles_when_a_qualifier_is_internal_or_would_leave_nothing() {
         for title in [
-            "Volume", "Vol 1", "trade paperback", "comic volumes", "issue #1", "Manga",
-            "Ultimate Comics Spider-Man", "Manga Classics", "Issue Zero", "Paperbacks",
-            "The Paperback", "Blade Runner 2049", "Batman 1", "Batman Comics 2", "バットマン",
+            "Volume",
+            "Vol 1",
+            "trade paperback",
+            "comic volumes",
+            "issue #1",
+            "Manga",
+            "Ultimate Comics Spider-Man",
+            "Manga Classics",
+            "Issue Zero",
+            "Paperbacks",
+            "The Paperback",
+            "Blade Runner 2049",
+            "Batman 1",
+            "Batman Comics 2",
+            "バットマン",
         ] {
             assert_eq!(SeriesQuery::parse(title), SeriesQuery { title, unit: None, binding: None, family: None });
         }
@@ -492,15 +605,29 @@ mod tests {
     #[test]
     fn ranking_prefers_requested_series_and_keeps_the_order_of_ties() {
         let record = |id: &str, title: &str, family: FormatFamily, unit_kind: Option<UnitKind>| WorkRecord {
-            provider: Provider::Gcd, external_id: id.into(), family, unit_kind, title: title.into(),
+            evidence: Default::default(),
+            provider: Provider::Gcd,
+            external_id: id.into(),
+            family,
+            unit_kind,
+            title: title.into(),
             binding: match id {
                 "trade" => Some(EditionKind::Tpb),
                 "hardcover" => Some(EditionKind::Hardcover),
                 _ => None,
             },
-            creators: vec![], aliases: vec![], status: readwan_acquire::types::WorkStatus::Unknown,
-            first_year: None, series_volume: None, latest_unit: None, unit_count: None, publisher: None, cover_url: None,
-            description: None, attribution_url: String::new(), credits: vec![],
+            creators: vec![],
+            aliases: vec![],
+            status: readwan_acquire::types::WorkStatus::Unknown,
+            first_year: None,
+            series_volume: None,
+            latest_unit: None,
+            unit_count: None,
+            publisher: None,
+            cover_url: None,
+            description: None,
+            attribution_url: String::new(),
+            credits: vec![],
         };
         use FormatFamily::{Book, Comic, Manga};
         use UnitKind::{Issue, Volume};

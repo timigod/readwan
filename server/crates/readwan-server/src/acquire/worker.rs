@@ -24,6 +24,10 @@ const RETRY_AFTER_MS: i64 = 5 * 60 * 1000;
 #[derive(FromRow)]
 struct Published {
     id: String,
+    work_id: String,
+    work_key: Option<String>,
+    quality_tier: Option<String>,
+    replaces: Option<String>,
     path: String,
     intent_id: String,
     account_id: String,
@@ -37,15 +41,56 @@ struct Published {
 impl Acquisition {
     pub(crate) async fn run(self: Arc<Self>, app: App) {
         let _single_worker = self.running.lock().await;
-        let mut retry = HashMap::new();
+        let mut jobs = tokio::task::JoinSet::new();
+        let mut active = std::collections::HashSet::new();
+        let mut refresh = Box::pin(async {
+            let mut retry = HashMap::new();
+            loop {
+                let _ = self.refresh_follow(&app, &mut retry).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        // File hashing and archive indexing must not delay transfer polls.
+        let publication = tokio::sync::Notify::new();
+        let mut publisher = Box::pin(async {
+            loop {
+                if self.publish(&app).await.is_err() {
+                    tracing::warn!("Publication will be retried.");
+                }
+                tokio::select! {
+                    _ = publication.notified() => (),
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => (),
+                }
+            }
+        });
         loop {
-            if self.publish(&app).await.is_err() || self.drive(&app).await.is_err() {
-                tracing::warn!("Some requests could not be processed. Will try again.");
+            if let Ok(due) = self.due().await {
+                for (id, generation) in due {
+                    if !active.insert(id.clone()) {
+                        continue;
+                    }
+                    let service = self.clone();
+                    jobs.spawn(async move {
+                        let _ = service.drive(&id, generation).await;
+                        if service.store.intent(&id).await.is_ok_and(|i| i.state == State::Downloading) {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                        id
+                    });
+                }
             }
-            if self.refresh_follow(&app, &mut retry).await.is_err() {
-                tracing::warn!("Could not refresh a followed series. Will try again.");
+            tokio::select! {
+                _ = &mut refresh => return,
+                _ = &mut publisher => return,
+                _ = self.wake.notified() => (),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => (),
+                Some(result) = jobs.join_next(), if !jobs.is_empty() => {
+                    if let Ok(id) = result {
+                        active.remove(&id);
+                        publication.notify_one();
+                    }
+                }
             }
-            let _ = tokio::time::timeout(Duration::from_secs(5), self.wake.notified()).await;
         }
     }
 
@@ -74,7 +119,7 @@ impl Acquisition {
         Ok(())
     }
 
-    async fn drive(&self, app: &App) -> Result<(), StartError> {
+    async fn due(&self) -> Result<Vec<(String, i64)>, StartError> {
         sqlx::query(
             "DELETE FROM server_retries WHERE NOT EXISTS (
             SELECT 1 FROM acquisition_intents i WHERE i.id=intent_id AND i.generation=server_retries.generation)",
@@ -91,19 +136,21 @@ impl Acquisition {
         .bind(self.store.now() - RETRY_AFTER_MS)
         .fetch_all(&self.db)
         .await?;
-        for (id, generation) in due {
-            let intent = self.store.intent(&id).await?;
+        Ok(due)
+    }
+    async fn drive(&self, id: &str, generation: i64) -> Result<(), StartError> {
+        {
+            let intent = self.store.intent(id).await?;
             if intent.generation != generation {
-                continue;
+                return Ok(());
             }
             match self.worker.run(intent).await {
-                Ok(i) if i.state == State::Imported => self.publish(app).await?,
                 Ok(_) | Err(Error::Stale { .. } | Error::Busy) => (),
                 Err(_) => {
                     // Preserve the generation fence if the requester cancelled mid-transfer.
-                    let current = self.store.intent(&id).await?;
+                    let current = self.store.intent(id).await?;
                     if is_in_flight(current.state) {
-                        let _ = self.store.transition(&id, current.generation, &Move::to(State::FailedRetryable)).await;
+                        let _ = self.store.transition(id, current.generation, &Move::to(State::FailedRetryable)).await;
                     }
                     tracing::warn!("A request could not finish.");
                 }
@@ -116,7 +163,7 @@ impl Acquisition {
     // Repeat this handoff after a crash on either side of the library commit.
     async fn publish(&self, app: &App) -> Result<(), StartError> {
         let files: Vec<Published> = sqlx::query_as(
-            "SELECT e.id, e.owned_library_edition_id AS path, i.id AS intent_id, i.account_id,
+            "SELECT e.id,e.work_id,e.quality_tier,i.replaces,(SELECT work_key FROM canonical_members WHERE work_id=e.work_id LIMIT 1) work_key, e.owned_library_edition_id AS path, i.id AS intent_id, i.account_id,
                     w.format_family, w.canonical_title, e.unit_kind, e.number_start, e.number_end
              FROM acquisition_intents i JOIN works w ON w.id=i.work_id
              JOIN acquisition_jobs j ON j.intent_id=i.id AND j.outcome='imported'
@@ -137,6 +184,13 @@ impl Acquisition {
     async fn index(&self, app: &App, file: Published) -> Result<(), StartError> {
         // Exclude a concurrent library scan while the verified metadata is being attached.
         let _handoff = self.handoff.lock().await;
+        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM retired_imports WHERE intent_id=?)")
+            .bind(&file.intent_id)
+            .fetch_one(&self.db)
+            .await?
+        {
+            return Ok(());
+        }
         let path = PathBuf::from(&file.path);
         if path.parent() != Some(self.published.as_path()) {
             return Err(Error::UnsafePath.into());
@@ -173,7 +227,31 @@ impl Acquisition {
                 details.title.push_str(&format!("-{}", file.number_end));
             }
         }
-        let book = VerifiedBook { details: details.clone(), family: file.format_family, series };
+        if details.cover_png.is_none()
+            && let Some(key) = &file.work_key
+        {
+            details.cover_png = super::covers::cached(&app.library.cover_path(&format!("discover/{key}"))).await;
+        }
+        if details.cover_png.is_none()
+            && let Some(old) = &file.replaces
+        {
+            details.cover_png = super::covers::cached(&app.library.cover_path(old)).await;
+        }
+        let series_id = series.as_ref().map(|_| file.work_key.clone().unwrap_or(file.work_id));
+        let track = crate::library::Track {
+            series_id,
+            ordinal: file.number_start,
+            kind: file.unit_kind.as_str().to_owned(),
+            tier: file.quality_tier,
+            key: file.work_key.clone(),
+        };
+        let book = VerifiedBook {
+            details: details.clone(),
+            family: file.format_family,
+            series,
+            replaces: file.replaces.clone(),
+            track,
+        };
         let indexed = app.library.add_with_details(&placed, &name, Place::Here, Some(book)).await?;
 
         // Replace the engine's temporary path with the library's content ID. Changing the
@@ -202,6 +280,28 @@ impl Acquisition {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        if file.replaces.is_some() {
+            crate::manage::recover(app).await?;
+        }
+        if let Some(key) = file.work_key
+            && !app.library.cover_path(indexed.edition()).is_file()
+        {
+            let app = app.clone();
+            let id = indexed.edition().to_owned();
+            tokio::spawn(async move {
+                if let Some(bytes) = super::covers::load(&app, &key).await
+                    && let Ok(mut tx) = app.library.db.begin().await
+                {
+                    let changed=sqlx::query("UPDATE server_editions SET has_cover=1,manifest_revision=manifest_revision+1 WHERE id=? AND has_cover=0 AND EXISTS(SELECT 1 FROM server_files WHERE edition_id=? AND missing=0)").bind(&id).bind(&id).execute(&mut *tx).await;
+                    if changed.is_ok_and(|r| r.rows_affected() == 1)
+                        && crate::library::write_whole(&app.library.cover_path(&id), &bytes).is_ok()
+                    {
+                        let _ = tx.commit().await;
+                    }
+                }
+            });
+        }
+        self.store.notify_phase_change();
         app.tell_ready(&file.intent_id, file.account_id, &title);
         Ok(())
     }

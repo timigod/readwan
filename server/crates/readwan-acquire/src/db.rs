@@ -30,10 +30,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("gcd_provider.sql"),
     include_str!("default_unit.sql"),
     include_str!("binding.sql"),
+    include_str!("engine.sql"),
 ];
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) phases: tokio::sync::watch::Sender<()>,
     pub(crate) pool: SqlitePool,
     pub(crate) clock: Arc<dyn Clock>,
 }
@@ -163,6 +165,7 @@ pub struct Edition {
     pub publisher: Option<String>,
     pub release_date: Option<String>,
     pub owned_library_edition_id: Option<String>,
+    pub quality_tier: Option<String>,
     pub quality_score: Option<i64>,
     pub created_at: i64,
 }
@@ -237,12 +240,15 @@ struct EditionRow {
     publisher: Option<String>,
     release_date: Option<String>,
     owned_library_edition_id: Option<String>,
+    quality_tier: Option<String>,
     quality_score: Option<i64>,
     created_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Follow {
+    pub language: Option<String>,
+    pub unit_kind: Option<UnitKind>,
     pub id: String,
     pub work_id: String,
     /// `None` when the whole server shares it.
@@ -315,7 +321,11 @@ impl Store {
 
     /// Use a pool someone else opened. Its connections must enforce foreign keys.
     pub async fn on_pool(pool: SqlitePool, clock: Arc<dyn Clock>) -> Result<Self> {
-        let store = Self { pool, clock };
+        let store = Self {
+            pool,
+            clock,
+            phases: tokio::sync::watch::channel(()).0,
+        };
         store.migrate().await?;
         Ok(store)
     }
@@ -416,7 +426,19 @@ impl Store {
         .await?;
         let known = match tied {
             Some(id) => Some(id),
-            None => find_same_work(&mut tx, work, editions, binding).await?,
+            None => {
+                let tracked: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT work_id FROM canonical_members WHERE provider=? AND external_id=?",
+                )
+                .bind(provider)
+                .bind(external_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                match tracked {
+                    Some(id) => id,
+                    None => find_same_work(&mut tx, work, editions, binding).await?,
+                }
+            }
         };
         let id = match known {
             Some(id) => {
@@ -600,6 +622,12 @@ impl Store {
             .bind(provider)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM canonical_members WHERE provider=?")
+            .bind(provider)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM canonical_conflicts WHERE NOT EXISTS (SELECT 1 FROM canonical_members m WHERE m.work_key=canonical_conflicts.work_key)")
+            .execute(&mut *tx).await?;
         let gone = sqlx::query("DELETE FROM work_external_refs WHERE provider = ?")
             .bind(provider)
             .execute(&mut *tx)
@@ -610,6 +638,14 @@ impl Store {
     }
 
     // Editions
+    pub async fn link_local(&self, work: &NewWork, edition: &NewEdition) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let now = self.now();
+        let id = insert_work(&mut tx, work, None, work.binding, now).await?;
+        insert_edition(&mut tx, &id, edition, now).await?;
+        tx.commit().await?;
+        Ok(())
+    }
 
     pub async fn add_edition(&self, work_id: &str, edition: &NewEdition) -> Result<Edition> {
         let mut tx = self.begin().await?;
@@ -648,7 +684,7 @@ impl Store {
     /// The library no longer has this file. The edition stays known and can be asked for again.
     pub async fn disown(&self, library_edition_id: &str) -> Result<u64> {
         let changed = sqlx::query(
-            "UPDATE editions SET owned_library_edition_id = NULL, quality_score = NULL WHERE owned_library_edition_id = ?",
+            "UPDATE editions SET owned_library_edition_id = NULL, quality_score = NULL,quality_tier=NULL WHERE owned_library_edition_id = ?",
         )
         .bind(library_edition_id)
         .execute(&self.pool)
@@ -665,22 +701,50 @@ impl Store {
         account_id: Option<&str>,
         settings: &FollowSettings,
     ) -> Result<Follow> {
+        self.follow_track(work_id, account_id, settings, None, None, None)
+            .await
+    }
+
+    /// Move an account's canonical selection and its settings in one transaction.
+    /// Existing jobs retain their original work and identity.
+    pub async fn follow_track(
+        &self,
+        work_id: &str,
+        account_id: Option<&str>,
+        settings: &FollowSettings,
+        unit: Option<UnitKind>,
+        language: Option<&str>,
+        previous: Option<&str>,
+    ) -> Result<Follow> {
         let now = self.now();
         let mut tx = self.begin().await?;
         let work = work_by_id(&mut tx, work_id)
             .await?
             .ok_or(Error::NotFound("work"))?;
+        if let Some(account) = account_id {
+            let existing:Option<String>=sqlx::query_scalar("SELECT f.id FROM follows f WHERE f.account_id=?1 AND (f.id=?2 OR f.work_id=?3 OR f.work_id IN (SELECT work_id FROM canonical_members WHERE work_key IN (SELECT work_key FROM canonical_members WHERE work_id=?3))) ORDER BY f.id=?2 DESC,f.created_at LIMIT 1")
+              .bind(account).bind(previous).bind(work_id).fetch_optional(&mut *tx).await?;
+            if previous.is_some() && existing.as_deref() != previous {
+                return Err(Error::NotFound("follow"));
+            }
+            if let Some(id) = existing {
+                sqlx::query("DELETE FROM follows WHERE account_id=?1 AND id!=?2 AND (work_id=?3 OR work_id IN (SELECT work_id FROM canonical_members WHERE work_key IN (SELECT work_key FROM canonical_members WHERE work_id=?3)))")
+                   .bind(account).bind(&id).bind(work_id).execute(&mut *tx).await?;
+                sqlx::query("UPDATE follows SET work_id=?,began_after=? WHERE id=? AND (work_id!=? OR unit_kind IS NOT ?)")
+                .bind(work_id).bind(work.latest_unit.unwrap_or(1.)).bind(id).bind(work_id).bind(unit).execute(&mut *tx).await?;
+            }
+        }
         let follow = sqlx::query_as(
             "INSERT INTO follows (id, work_id, account_id, policy, lookahead_units, prefetch_threshold_fraction,
-               upgrade_chapters_to_volumes, paused, began_after, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               upgrade_chapters_to_volumes, paused, began_after, created_at, updated_at,unit_kind,language)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?)
              ON CONFLICT (work_id, ifnull(account_id, '')) DO UPDATE SET policy = excluded.policy,
                began_after = CASE WHEN excluded.policy = 'ongoing_only' AND follows.policy != 'ongoing_only'
                                   THEN excluded.began_after ELSE follows.began_after END,
                lookahead_units = excluded.lookahead_units,
                prefetch_threshold_fraction = excluded.prefetch_threshold_fraction,
                upgrade_chapters_to_volumes = excluded.upgrade_chapters_to_volumes,
-               paused = excluded.paused, updated_at = excluded.updated_at
+               unit_kind=excluded.unit_kind,language=excluded.language,paused = excluded.paused, updated_at = excluded.updated_at
              RETURNING *",
         )
         .bind(new_id())
@@ -694,6 +758,7 @@ impl Store {
         .bind(work.latest_unit.unwrap_or(1.))
         .bind(now)
         .bind(now)
+        .bind(unit).bind(language)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -722,6 +787,50 @@ impl Store {
         )
     }
 
+    /// Automatic selection admits a second binding only on positive content evidence.
+    pub async fn automatic_wanted(
+        &self,
+        id: &str,
+        span: Span,
+        language: Option<&str>,
+    ) -> Result<Wanted> {
+        use crate::rules::discover::{Alternative, alternative};
+        let mut wanted = self.wanted(id, span, language).await?;
+        let Some(binding @ (EditionKind::Tpb | EditionKind::Hardcover)) = wanted.binding else {
+            return Ok(wanted);
+        };
+        if wanted.unit.contents.is_empty() {
+            return Ok(wanted);
+        }
+        let other:Vec<String>=sqlx::query_scalar("SELECT DISTINCT work_id FROM canonical_members WHERE work_id!=?1 AND work_key IN (SELECT work_key FROM canonical_members WHERE work_id=?1)").bind(id).fetch_all(&self.pool).await?;
+        for sibling in other {
+            for edition in self.editions(&sibling).await? {
+                if language
+                    .zip(edition.language.as_deref())
+                    .is_some_and(|(a, b)| a != b)
+                {
+                    continue;
+                }
+                if alternative(
+                    &wanted.unit,
+                    &edition.holds,
+                    (binding, edition.kind),
+                    (wanted.edition_title.as_deref(), edition.title.as_deref()),
+                ) == Alternative::Equivalent
+                {
+                    wanted.binding = None;
+                    wanted.collections.push(Collection {
+                        kind: edition.kind,
+                        number: span.start(),
+                        holds: edition.holds.contents,
+                    });
+                    return Ok(wanted);
+                }
+            }
+        }
+        Ok(wanted)
+    }
+
     /// What to look for: one unit of a work, with everything the catalogue knows that tells it
     /// from its namesakes.
     pub async fn wanted(
@@ -738,6 +847,7 @@ impl Store {
         editions.retain(|edition| edition.matches_binding(work.binding));
         let has_namesake: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM works w WHERE format_family = ? AND sort_title = ? AND id != ?
+                AND NOT EXISTS(SELECT 1 FROM canonical_members a JOIN canonical_members b USING(work_key) WHERE a.work_id=w.id AND b.work_id=?3)
                 AND (format_family != 'comic' OR w.default_unit = ?4 OR (w.default_unit IS NULL AND
                      (NOT EXISTS (SELECT 1 FROM editions WHERE work_id = w.id)
                       OR EXISTS (SELECT 1 FROM editions WHERE work_id = w.id AND unit_kind = ?4)))))",
@@ -977,6 +1087,7 @@ pub(crate) async fn editions_of(db: &mut SqliteConnection, work_id: &str) -> Res
                 publisher: row.publisher,
                 release_date: row.release_date,
                 owned_library_edition_id: row.owned_library_edition_id,
+                quality_tier: row.quality_tier,
                 quality_score: row.quality_score,
                 created_at: row.created_at,
             })

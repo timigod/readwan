@@ -93,6 +93,7 @@ fn page_of(url: Option<String>) -> String {
 impl Volume {
     fn record(self) -> Option<WorkRecord> {
         Some(WorkRecord {
+            evidence: Default::default(),
             provider: PROVIDER,
             external_id: self.id.to_string(),
             family: FormatFamily::Comic,

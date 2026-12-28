@@ -72,9 +72,9 @@ pub(super) fn cover<'a>(metadata: Option<Node<'a, '_>>, manifest: Node<'a, '_>) 
                 1
             } else if matches!(name.rsplit('.').next(), Some("html" | "xhtml" | "htm")) {
                 return None;
-            } else if id == "cover" {
+            } else if id.to_lowercase().contains("cover") {
                 2
-            } else if name.starts_with("cover.") {
+            } else if name.contains("cover") {
                 3
             } else {
                 return None;
@@ -85,6 +85,22 @@ pub(super) fn cover<'a>(metadata: Option<Node<'a, '_>>, manifest: Node<'a, '_>) 
         .map(|(_, href)| href)
 }
 
+pub(super) fn guide<'a>(root: Node<'a, '_>) -> Option<&'a str> {
+    root.descendants()
+        .find(|n| n.has_tag_name("reference") && n.attribute("type") == Some("cover"))?
+        .attribute("href")
+}
+pub(super) fn image_href<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    if node.has_tag_name("img") {
+        node.attribute("src")
+    } else if node.has_tag_name("image") {
+        node.attributes()
+            .find(|a| a.name() == "href")
+            .map(|a| a.value())
+    } else {
+        None
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,7 +141,10 @@ mod tests {
         .unwrap();
         let mut body = String::new();
         for (item, expected) in [
-            ("<item id='other' properties='nav' href='page.xhtml'/>", None),
+            (
+                "<item id='other' properties='nav' href='page.xhtml'/>",
+                None,
+            ),
             ("<item id='page' href='page.png'/>", None),
             ("<item id='chapter' href='cover.xhtml'/>", None),
             (

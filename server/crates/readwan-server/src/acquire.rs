@@ -1,5 +1,7 @@
 //! The acquisition catalogue lives in acquire.db. Only display data and verified
 //! files cross into the library, and only public fields cross the HTTP boundary.
+mod canonical;
+pub(crate) mod covers;
 mod discover;
 mod follows;
 mod requests;
@@ -38,7 +40,7 @@ pub(super) struct Acquisition {
     store: Store,
     auth: Auth,
     // Reverse lookups and server-only bookkeeping absent from the engine's public API.
-    db: SqlitePool,
+    pub(crate) db: SqlitePool,
     metadata: MetadataRouter,
     worker: Worker,
     published: PathBuf,
@@ -102,6 +104,23 @@ impl Acquisition {
         .execute(&db)
         .await?;
         let metadata = MetadataRouter::new(store.clone(), connections.providers);
+        // Cached images can contain artwork supplied by a removed provider.
+        for &provider in Provider::ALL {
+            if metadata.enabled(provider) {
+                continue;
+            }
+            let keys: Vec<String> = sqlx::query_scalar("SELECT work_key FROM canonical_members WHERE provider=?")
+                .bind(provider)
+                .fetch_all(&db)
+                .await?;
+            for key in keys {
+                let path = settings.data_dir.join("covers/discover").join(format!("{key}.jpg"));
+                if path.try_exists()? {
+                    std::fs::remove_file(path)?
+                }
+            }
+            store.purge_provider_cache(provider).await?;
+        }
         // Worker::start calls recover_inflight_jobs once, before any background polls.
         let (worker, _) = Worker::start(store.clone(), &root, connections.sources).await?;
         Ok(Some(Arc::new(Self {
@@ -129,6 +148,32 @@ impl Acquisition {
     }
 
     async fn resolve(&self, app: &App, target: Target) -> Result<Work> {
+        if let Some(key) = target.work_key {
+            let rows = self.members(&key).await?;
+            if let Some(id) = target.work_id {
+                let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM canonical_members WHERE work_id=? AND work_key=coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?2),?2))").bind(&id).bind(&key).fetch_one(&self.db).await?;
+                if !valid {
+                    return Err(conflict());
+                }
+                return self.work(&id).await;
+            }
+            let chosen = rows
+                .iter()
+                .find(|r| {
+                    target.unit_kind.is_none()
+                        || target.unit_kind == r.unit_kind
+                        || r.provider == Provider::MangaUpdates
+                            && matches!(
+                                target.unit_kind,
+                                Some(
+                                    readwan_acquire::types::UnitKind::Volume
+                                        | readwan_acquire::types::UnitKind::Chapter
+                                )
+                            )
+                })
+                .ok_or(ApiError::NOT_FOUND)?;
+            return Ok(self.adopt(app, chosen.provider, &chosen.external_id).await?.0);
+        }
         match (target.work_id, target.provider, target.external_id) {
             (Some(id), None, None) => {
                 let _guard = self.catalogue.lock().await;
@@ -146,15 +191,17 @@ impl Acquisition {
 #[serde(rename_all = "camelCase")]
 struct Target {
     work_id: Option<String>,
+    work_key: Option<String>,
+    unit_kind: Option<readwan_acquire::types::UnitKind>,
     provider: Option<Provider>,
     external_id: Option<String>,
 }
 
-fn manager(role: Role) -> bool {
+pub(crate) fn manager(role: Role) -> bool {
     matches!(role, Role::Owner | Role::Admin)
 }
 
-fn conflict() -> ApiError {
+pub(crate) fn conflict() -> ApiError {
     ApiError::Refused(StatusCode::CONFLICT, "This request has changed. Check its status and try again.")
 }
 
@@ -187,7 +234,14 @@ impl App {
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/discover", get(discover::search))
+        .route("/api/discover/work/{work_key}", get(canonical::details))
+        .route("/api/discover/cover/{work_key}", get(covers::get))
+        .route("/api/discover/{provider}/{external_id}", get(discover::details))
         .route("/api/discover/work/{provider}/{external_id}", get(discover::details))
+        .route("/api/acquire/requests/events", get(requests::events))
+        .route("/api/acquire/requests/{id}/candidates", get(requests::candidates))
+        .route("/api/acquire/requests/{id}/grab", post(requests::grab))
+        .route("/api/owner/editions/{id}/replace", post(requests::replace))
         .route("/api/acquire/requests", get(requests::list).post(requests::create))
         .route("/api/acquire/requests/{id}", delete(requests::cancel))
         .route("/api/acquire/requests/{id}/approve", post(requests::approve))
@@ -195,4 +249,13 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/acquire/requests/{id}/retry", post(requests::retry))
         .route("/api/acquire/follows", get(follows::list).post(follows::create))
         .route("/api/acquire/follows/{id}", patch(follows::update).delete(follows::remove))
+}
+
+fn requested_language(value: Option<&str>) -> Result<Option<&'static str>> {
+    value
+        .map(|s| {
+            let primary = s.split(['-', '_']).next().unwrap_or_default().trim().to_lowercase();
+            readwan_acquire::rules::release::language(&primary).ok_or(ApiError::bad("Unknown language."))
+        })
+        .transpose()
 }

@@ -7,10 +7,12 @@ use std::{
 };
 
 use md5::Md5;
-use readwan_acquire::{types::FormatFamily, verifier::{self, BookDetails, inspect_book}};
+use readwan_acquire::{
+    types::FormatFamily,
+    verifier::{self, BookDetails, inspect_book},
+};
 use readwan_archive::{
-    book_info,
-    ArchiveError, ArchiveLimits, ImportOptions, PageReader, Store,
+    ArchiveError, ArchiveLimits, ImportOptions, PageReader, Store, book_info,
     comic_info::{self, ComicInfo},
     import::ImportError,
     import_file, index_zip,
@@ -142,11 +144,20 @@ pub struct Library {
 }
 
 pub(crate) struct VerifiedBook {
+    pub replaces: Option<String>,
+    pub track: Track,
     pub details: BookDetails,
     pub family: FormatFamily,
     pub series: Option<String>,
 }
 
+pub(crate) struct Track {
+    pub series_id: Option<String>,
+    pub ordinal: f64,
+    pub kind: String,
+    pub tier: Option<String>,
+    pub key: Option<String>,
+}
 struct Facts {
     format: Format,
     direction: ReadingDirection,
@@ -176,7 +187,11 @@ impl Library {
     }
 
     pub(crate) async fn add_with_details(
-        &self, path: &Path, relative: &Path, place: Place, verified: Option<VerifiedBook>,
+        &self,
+        path: &Path,
+        relative: &Path,
+        place: Place,
+        verified: Option<VerifiedBook>,
     ) -> Result<Outcome, AddError> {
         let (library, path, relative) = (self.clone(), path.to_owned(), relative.to_owned());
         let runtime = tokio::runtime::Handle::current();
@@ -210,6 +225,7 @@ impl Library {
         let content_hash = sha256(&mut file)?;
         let id = content_hash[..32].to_owned();
 
+        let swap = verified.as_ref().and_then(|v| v.replaces.as_deref());
         let known = runtime.block_on(self.display_version(&id))?;
         if known == Some(1) {
             if matches!(place, Place::Into(_)) && runtime.block_on(self.has_live_file(&id))? {
@@ -220,6 +236,15 @@ impl Library {
             runtime.block_on(async {
                 let mut write = self.db.begin().await?;
                 link(&mut write, &path, &id, stamp).await?;
+                if let Some(old) = swap
+                    && old != id
+                    && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM server_files WHERE edition_id=?)")
+                        .bind(old)
+                        .fetch_one(&mut *write)
+                        .await?
+                {
+                    crate::manage::retire(&mut write, old, &uuid::Uuid::now_v7().to_string(), Some(&id)).await?;
+                }
                 write.commit().await
             })?;
             return Ok(Outcome::AlreadyKnown(id));
@@ -247,19 +272,23 @@ impl Library {
         }?;
         // Ordinary imports can include books a strict download verifier would decline.
         // Keep their existing reading support and use whatever metadata is available.
-        let details = verified.map(|book| {
-            if facts.series.is_none() {
-                facts.series = book.series.as_deref().and_then(clean);
-            }
-            book.details
-        }).or_else(|| {
-            let format = match kind {
-                Kind::Archive { .. } => return None, // Already indexed by the archive reader.
-                Kind::Pdf => verifier::Format::Pdf,
-                Kind::Epub => verifier::Format::Epub,
-            };
-            inspect_book(path, FormatFamily::Book, Some(format)).ok().map(|(_, book)| book)
-        });
+        let mut track = None;
+        let details = verified
+            .map(|book| {
+                track = Some((book.track, book.replaces));
+                if facts.series.is_none() {
+                    facts.series = book.series.as_deref().and_then(clean);
+                }
+                book.details
+            })
+            .or_else(|| {
+                let format = match kind {
+                    Kind::Archive { .. } => return None, // Already indexed by the archive reader.
+                    Kind::Pdf => verifier::Format::Pdf,
+                    Kind::Epub => return verifier::local_epub(path).ok(),
+                };
+                inspect_book(path, FormatFamily::Book, Some(format)).ok().map(|(_, book)| book)
+            });
         if let Some(book) = details {
             facts.title = Some(book.title);
             facts.creator = book.author;
@@ -268,7 +297,8 @@ impl Library {
             }
         }
         let stem = relative.file_stem().unwrap_or_default().to_string_lossy();
-        let title = facts.title.as_deref().filter(|t| *t != stem && Some(*t) != relative.file_name().and_then(|f| f.to_str()));
+        let title =
+            facts.title.as_deref().filter(|t| *t != stem && Some(*t) != relative.file_name().and_then(|f| f.to_str()));
         let book = book_info::resolve(&stem, title, facts.creator.as_deref());
         facts.creator = book.author.as_deref().and_then(clean);
         facts.cover = facts.cover.and_then(|bytes| images::jpeg_at_most(&bytes, images::COVER_WIDTH));
@@ -280,7 +310,7 @@ impl Library {
         }
         let title = clean(&book.title).unwrap_or_else(|| title_from(relative));
         let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
-        runtime.block_on(self.insert(&id, &content_hash, &partial_md5, &title, facts, &path, stamp))?;
+        runtime.block_on(self.insert(&id, &content_hash, &partial_md5, &title, facts, &path, stamp, track))?;
         Ok(if known.is_some() { Outcome::AlreadyKnown(id) } else { Outcome::Added(id) })
     }
 
@@ -294,6 +324,7 @@ impl Library {
         facts: Facts,
         path: &Path,
         stamp: FileStamp,
+        track: Option<(Track, Option<String>)>,
     ) -> Result<(), AddError> {
         let Facts { format, direction, creator, series, language, sections, cover, archive, page_count, .. } = facts;
         let search_text = [Some(title), creator.as_deref(), series.as_deref()]
@@ -335,6 +366,20 @@ impl Library {
         .execute(&mut *write)
         .await?;
         link(&mut write, path, id, stamp).await?;
+        if let Some((t, old)) = track {
+            sqlx::query("INSERT OR REPLACE INTO server_tracks VALUES(?,?,?,?,?,?)")
+                .bind(id)
+                .bind(t.series_id)
+                .bind(t.ordinal)
+                .bind(t.kind)
+                .bind(t.tier)
+                .bind(t.key)
+                .execute(&mut *write)
+                .await?;
+            if let Some(old) = old {
+                crate::manage::retire(&mut write, &old, &uuid::Uuid::now_v7().to_string(), Some(id)).await?;
+            }
+        }
         write.commit().await?;
         Ok(())
     }
@@ -395,9 +440,8 @@ impl Library {
 
     /// Hide books whose files are gone from `folder`. Their reading progress stays.
     pub async fn mark_missing(&self, folder: &Path) -> sqlx::Result<()> {
-        let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM server_files WHERE missing = 0")
-            .fetch_all(&self.db.read)
-            .await?;
+        let paths: Vec<String> =
+            sqlx::query_scalar("SELECT path FROM server_files WHERE missing = 0").fetch_all(&self.db.read).await?;
         let gone = |path: &String| {
             Path::new(path).starts_with(folder)
                 && matches!(fs::metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
@@ -436,13 +480,14 @@ impl Library {
             ImportError::Store(error) => AddError::Later(error.to_string()),
         })?;
         // The page index is found by content, so a file swapped in the meantime finds nothing.
-        let archive: Option<(i64, i64)> =
-            runtime.block_on(sqlx::query_as("SELECT id, page_count FROM editions WHERE content_hash = ? AND ready = 1")
+        let archive: Option<(i64, i64)> = runtime.block_on(
+            sqlx::query_as("SELECT id, page_count FROM editions WHERE content_hash = ? AND ready = 1")
                 .bind(content_hash)
-                .fetch_optional(&self.db.read))?;
+                .fetch_optional(&self.db.read),
+        )?;
         let archive = archive.ok_or(ArchiveError::FileChanged)?;
-        let (book, cover) = runtime.block_on(self.archive.book_info(archive.0))
-            .map_err(|error| AddError::Later(error.to_string()))?;
+        let (book, cover) =
+            runtime.block_on(self.archive.book_info(archive.0)).map_err(|error| AddError::Later(error.to_string()))?;
         let page = index.pages.get(cover as usize).ok_or(ArchiveError::FileChanged)?;
         let front = read_start(path, index.stamp, page, ArchiveLimits::default().max_entry_bytes)?;
         Ok(Facts {
@@ -517,7 +562,9 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64) -> Result<Facts, AddError> 
         page_count: None,
         archive: None,
     };
-    if len <= 512 << 20 && let Ok(doc) = lopdf::Document::load(path) {
+    if len <= 512 << 20
+        && let Ok(doc) = lopdf::Document::load(path)
+    {
         let text = |dict: &lopdf::Dictionary, key: &[u8]| {
             let value = dict.get_deref(key, &doc).ok()?;
             clean(&lopdf::decode_text_string(value).ok()?)
@@ -536,7 +583,10 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64) -> Result<Facts, AddError> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// `sure` when a folder name says what it is.
-    Archive { format: Format, sure: bool },
+    Archive {
+        format: Format,
+        sure: bool,
+    },
     Epub,
     Pdf,
 }
@@ -621,7 +671,7 @@ fn title_from(relative: &Path) -> String {
 }
 
 /// Lowercase, with numbers padded so volume 2 comes before volume 10.
-fn sort_key(title: &str) -> String {
+pub(crate) fn sort_key(title: &str) -> String {
     let mut key = String::new();
     let mut digits = String::new();
     for c in title.to_lowercase().chars().chain(['\0']) {
@@ -640,7 +690,7 @@ fn sort_key(title: &str) -> String {
 }
 
 /// Volumes of a series share a work, and so do two files of one book.
-fn work_id(title: &str, creator: Option<&str>, series: Option<&str>) -> String {
+pub(crate) fn work_id(title: &str, creator: Option<&str>, series: Option<&str>) -> String {
     let key = match series {
         Some(series) => format!("series\n{}", series.to_lowercase()),
         None => format!("title\n{}\n{}", title.to_lowercase(), creator.unwrap_or_default().to_lowercase()),
@@ -652,7 +702,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256(file: &mut File) -> io::Result<String> {
+pub(crate) fn sha256(file: &mut File) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 256 << 10];
@@ -770,7 +820,7 @@ fn copy_across(from: &Path, parent: &Path, target: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let partial = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     fs::write(&partial, bytes)?;
     fs::rename(partial, path)

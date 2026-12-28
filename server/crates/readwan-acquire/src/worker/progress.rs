@@ -78,33 +78,43 @@ pub async fn on_account_progress(
             }
         }
     }
-    let unit = work.series_unit(holds.spans().map(|span| span.kind()));
-    let current = holds
-        .spans()
-        .filter(|s| s.kind() == unit)
-        .max_by(|a, b| a.end().total_cmp(&b.end()))
-        .unwrap_or(holds.span);
-    if current.kind() == UnitKind::Book {
-        return Ok(vec![]);
-    }
-    let unit = current.kind();
-    let held = store.held(work_id).await?;
-    let active = store.on_the_way(work_id).await?;
-    let collected = editions.iter().map(|e| e.holds.clone()).collect::<Vec<_>>();
-    let numbers = store.catalogue_numbers(&work, unit).await?;
-    let series = Series {
-        unit,
-        latest: work.latest_unit,
-        numbers: &numbers,
-        collected: &collected,
-        held: &held,
-        active: &active,
-    };
     let mut requests = vec![];
+    let collected = editions.iter().map(|e| e.holds.clone()).collect::<Vec<_>>();
     for follow in store.follows_of(work_id).await? {
-        if follow.account_id.as_deref().is_some_and(|a| a != account) {
+        if follow.account_id.as_deref().is_some_and(|a| a != account)
+            || follow
+                .language
+                .as_ref()
+                .zip(edition.language.as_ref())
+                .is_some_and(|(a, b)| a != b)
+        {
             continue;
         }
+        let unit = follow
+            .unit_kind
+            .unwrap_or_else(|| work.series_unit(holds.spans().map(|span| span.kind())));
+        let current = holds
+            .spans()
+            .filter(|s| s.kind() == unit)
+            .max_by(|a, b| a.end().total_cmp(&b.end()));
+        let Some(current) = current.filter(|s| s.kind() != UnitKind::Book) else {
+            continue;
+        };
+        let held = store
+            .held_in_language(work_id, follow.language.as_deref())
+            .await?;
+        let active = store
+            .active_in_language(work_id, follow.language.as_deref())
+            .await?;
+        let numbers = store.catalogue_numbers(&work, unit).await?;
+        let series = Series {
+            unit,
+            latest: work.latest_unit,
+            numbers: &numbers,
+            collected: &collected,
+            held: &held,
+            active: &active,
+        };
         let number = if follow.policy == FollowPolicy::PilotRolling {
             rolling_start(&series, current.end())
         } else {

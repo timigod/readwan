@@ -1,7 +1,9 @@
 //! One owner per store calls `Worker::start`, then drives approved and pending
 //! intents with `run`. A pending remote job yields to the caller between polls.
+mod candidates;
 mod progress;
 mod selection;
+use crate::rules::quality::Quality;
 mod sources;
 pub use progress::{on_account_progress, on_reading_progress};
 pub use sources::Sources;
@@ -43,6 +45,12 @@ impl Drop for Running<'_> {
 #[derive(Serialize, Deserialize)]
 struct Attempt {
     key: String,
+    #[serde(default)]
+    prediction: Quality,
+    #[serde(default)]
+    score: i32,
+    #[serde(default)]
+    runner_up: Option<String>,
     claim: Option<Format>,
     coverage: Option<Collected>,
     ticket: Option<Ticket>,
@@ -88,10 +96,15 @@ impl Worker {
         }
         let _running = Running(&self.running, &seen.id);
         let mut intent = self.current(&seen).await?;
-        let wanted = self
-            .store
-            .wanted(&intent.work_id, intent.span, None)
-            .await?;
+        let wanted = if intent.automatic {
+            self.store
+                .automatic_wanted(&intent.work_id, intent.span, intent.language.as_deref())
+                .await?
+        } else {
+            self.store
+                .wanted(&intent.work_id, intent.span, intent.language.as_deref())
+                .await?
+        };
         let title = &wanted.titles[0];
         let mut history = self.store.jobs_of(&intent.id).await?;
         let mut rejected: HashSet<_> = history
@@ -100,12 +113,22 @@ impl Worker {
             .filter_map(|j| serde_json::from_str::<Attempt>(j.transfer_ref.as_deref()?).ok())
             .map(|a| a.key)
             .collect();
+        let blocked: Vec<String> = sqlx::query_scalar(
+            "SELECT candidate_id FROM blocked_candidates WHERE work_id=?1
+             UNION SELECT candidate_id FROM editions WHERE owned_library_edition_id=?2
+               AND work_id=?1 AND candidate_id IS NOT NULL",
+        )
+        .bind(&intent.work_id)
+        .bind(&intent.replaces)
+        .fetch_all(&self.store.pool)
+        .await?;
+        rejected.extend(blocked);
         if matches!(intent.state, Queued | Downloading) {
             let job = history
                 .pop()
                 .filter(|j| j.outcome.is_none())
                 .ok_or(Error::NotFound("open job"))?;
-            let stage = Stage::new(&self.root, &job.id)?;
+            let stage = Stage::new(&self.root, &job.id)?.tracked(&self.store, &intent.id);
             let attempt = job
                 .transfer_ref
                 .as_deref()
@@ -135,7 +158,7 @@ impl Worker {
         };
         let priority = Priority::for_request(intent.span, backfill);
         intent = self.step(&intent, Move::to(Searching)).await?;
-        let offers = match self.sources.search(&intent.work_id, &wanted).await {
+        let (offers, all) = match self.sources.search(&intent.work_id, &wanted).await {
             Ok(v) => v,
             Err(_) => {
                 return self
@@ -146,8 +169,34 @@ impl Worker {
                     .await;
             }
         };
-        let ranked: Vec<_> = offers.iter().map(|o| o.candidate.clone()).collect();
+        self.snapshots(&intent, &wanted, &all, &rejected).await?;
+        let ranked: Vec<_> = offers
+            .iter()
+            .map(|o| o.candidate.clone())
+            .filter(|c| {
+                intent
+                    .selected_candidate
+                    .as_ref()
+                    .is_none_or(|id| selection::key(&c.id) == *id)
+            })
+            .collect();
+        let prediction = |c: &crate::rules::scoring::Candidate| {
+            crate::rules::scoring::judge(&wanted, c)
+                .ok()
+                .map(|(r, s)| (Quality::predicted(&r), s))
+        };
+        let mut inspected = self
+            .store
+            .jobs_of(&intent.id)
+            .await?
+            .iter()
+            .filter(|j| j.outcome == Some(Quarantined))
+            .count();
+        let mut best = self.reserve(&intent).await?;
         while let Some(candidate) = selection::next(&ranked, &rejected) {
+            if inspected >= 3 && intent.selected_candidate.is_none() {
+                break;
+            }
             let offer = offers
                 .iter()
                 .find(|o| o.candidate.id == candidate.id)
@@ -155,13 +204,30 @@ impl Worker {
             if intent.state != Searching {
                 intent = self.step(&intent, Move::to(Searching)).await?;
             }
+            let (prediction, score) = prediction(candidate).ok_or(Error::Response)?;
+            if best.as_ref().is_some_and(|(tier, _, _)| {
+                tier.as_str() >= prediction.tier(wanted.family, intent.span.kind())
+            }) {
+                break;
+            }
+            rejected.insert(selection::key(&candidate.id));
+            let runner_up = selection::next(&ranked, &rejected)
+                .and_then(|c| crate::rules::scoring::judge(&wanted, c).ok())
+                .map(|(r, _)| {
+                    Quality::predicted(&r)
+                        .tier(wanted.family, intent.span.kind())
+                        .to_owned()
+                });
             let mut attempt = Attempt {
+                prediction,
+                score,
+                runner_up,
                 key: selection::key(&candidate.id),
                 claim: offer.claim,
                 coverage: offer.coverage.clone(),
                 ticket: None,
             };
-            rejected.insert(attempt.key.clone());
+
             let reference = serde_json::to_string(&attempt)?;
             intent = self
                 .step(&intent, Move::to(Queued).transfer(&reference))
@@ -172,7 +238,7 @@ impl Worker {
                 .await?
                 .pop()
                 .ok_or(Error::NotFound("job"))?;
-            let stage = Stage::new(&self.root, &job.id)?;
+            let stage = Stage::new(&self.root, &job.id)?.tracked(&self.store, &intent.id);
             match self.sources.submit(offer, priority).await {
                 Ok(ticket) => attempt.ticket = Some(ticket),
                 Err(Error::DiskFloor) => {
@@ -212,12 +278,61 @@ impl Worker {
             if !matches!(intent.state, Quarantined | FailedRetryable) {
                 return Ok(intent);
             }
+            inspected += usize::from(intent.state == Quarantined);
+            best = self.reserve(&intent).await?;
+        }
+        if let Some((_, saved, mut attempt)) = best {
+            // Recheck the retained bytes behind a fresh generation fence. No second fetch.
+            if intent.state != Searching {
+                intent = self.step(&intent, Move::to(Searching)).await?;
+            }
+            attempt.runner_up = None;
+            attempt.ticket = Some(Ticket::Direct);
+            let reference = serde_json::to_string(&attempt)?;
+            intent = self
+                .step(&intent, Move::to(Queued).transfer(&reference))
+                .await?;
+            let job = self
+                .store
+                .jobs_of(&intent.id)
+                .await?
+                .pop()
+                .ok_or(Error::Storage)?;
+            let stage = Stage::new(&self.root, &job.id)?;
+            stage.copy_from(&saved.file()).await?;
+            intent = self.step(&intent, Move::to(Downloading)).await?;
+            return self
+                .resume(intent, &stage, Some(&attempt), title, wanted.family)
+                .await;
         }
         self.step(
             &intent,
             Move::to(NeedsManual).because("No more matching copies."),
         )
         .await
+    }
+
+    // Only a fully checked copy can enter the reserve. Do not override an explicit pick.
+    async fn reserve(&self, intent: &Intent) -> Result<Option<(String, Stage, Attempt)>> {
+        if intent.selected_candidate.is_some() {
+            return Ok(None);
+        }
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT retained_tier,id,transfer_ref FROM acquisition_jobs
+             WHERE intent_id=? AND outcome='quarantined' AND retained_tier IS NOT NULL
+             ORDER BY retained_tier DESC, attempt LIMIT 1",
+        )
+        .bind(&intent.id)
+        .fetch_optional(&self.store.pool)
+        .await?;
+        let Some((tier, job, reference)) = row else {
+            return Ok(None);
+        };
+        let stage = Stage::new(&self.root, &job)?;
+        if !stage.file().try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some((tier, stage, serde_json::from_str(&reference)?)))
     }
 
     async fn resume(
@@ -248,6 +363,11 @@ impl Worker {
             };
             match self.sources.collect(ticket, stage).await {
                 Ok(true) => (),
+                Err(Error::NotFound("transfer"))
+                    if self.store.now() - intent.updated_at < 30000 =>
+                {
+                    return self.current(&intent).await;
+                }
                 Ok(false) if !matches!(ticket, Ticket::Direct) => {
                     return self.current(&intent).await;
                 }
@@ -268,11 +388,91 @@ impl Worker {
         }
         intent = self.step(&intent, Move::to(Verifying)).await?;
         let copy = stage.clone();
-        let checked = tokio::task::spawn_blocking(move || {
+        let mut checked = tokio::task::spawn_blocking(move || {
             copy.check(published.unwrap_or_else(|| copy.file()), family, claim)
         })
         .await
         .map_err(|_| Error::Storage)??;
+        let mut tier = None;
+        let mut score = 0;
+        if let Ok((_, details)) = &checked.verdict {
+            let claim = attempt.map(|a| a.prediction).unwrap_or_default();
+            let measured = details.quality.measured(claim, details.cover_png.is_some());
+            let kind = attempt
+                .and_then(|a| a.coverage.as_ref())
+                .map_or(intent.span.kind(), |c| c.span.kind());
+            let actual = measured.tier(family, kind);
+            tier = Some(actual);
+            score = attempt.map_or(0, |a| a.score);
+            let wrong_language = intent
+                .language
+                .as_deref()
+                .zip(details.language.as_deref())
+                .is_some_and(|(want, found)| found != want);
+            let short = family == crate::types::FormatFamily::Comic
+                && measured.pages < if kind == UnitKind::Volume { 60 } else { 12 };
+            let same = if let Some(old) = &intent.replaces {
+                let path = checked.path.clone();
+                let digest = tokio::task::spawn_blocking(move || -> Result<String> {
+                    use sha2::{Digest, Sha256};
+                    let mut h = Sha256::new();
+                    use std::io::Read;
+                    let mut f = std::fs::File::open(path)?;
+                    let mut buf = vec![0; 65536];
+                    loop {
+                        let n = f.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        h.update(&buf[..n]);
+                    }
+                    Ok(hex::encode(h.finalize()))
+                })
+                .await
+                .map_err(|_| Error::Storage)??;
+                digest.starts_with(old)
+            } else {
+                false
+            };
+            let retry = actual < claim.tier(family, kind)
+                && attempt
+                    .and_then(|a| a.runner_up.as_deref())
+                    .is_some_and(|next| next > actual)
+                && self
+                    .store
+                    .jobs_of(&intent.id)
+                    .await?
+                    .iter()
+                    .filter(|j| j.outcome == Some(Quarantined))
+                    .count()
+                    < 2;
+            if wrong_language || short || same {
+                checked.verdict = Err(crate::verifier::Failure::Mismatch);
+            } else if retry
+                || self
+                    .reserve(&intent)
+                    .await?
+                    .is_some_and(|(tier, _, _)| tier.as_str() > actual)
+            {
+                let mut tx = self.store.begin().await?;
+                let step = Move::to(Quarantined).because("Checking a higher rated copy.");
+                let result = self
+                    .store
+                    .transition_in(&mut tx, &intent.id, intent.generation, &step)
+                    .await?;
+                sqlx::query("UPDATE acquisition_jobs SET retained_tier=? WHERE id=?")
+                    .bind(actual)
+                    .bind(stage.job_id())
+                    .execute(&mut *tx)
+                    .await?;
+                if let Some(a) = attempt {
+                    sqlx::query("UPDATE candidate_snapshots SET snapshot=json_set(snapshot,'$.tier',?) WHERE intent_id=? AND candidate_id=?")
+                        .bind(actual).bind(&intent.id).bind(&a.key).execute(&mut *tx).await?;
+                }
+                tx.commit().await?;
+                return Ok(result);
+            }
+        }
         let mut tx = self.store.begin().await?;
         let mut step = Move::to(Imported);
         let note;
@@ -286,6 +486,9 @@ impl Worker {
             .store
             .transition_in(&mut tx, &intent.id, intent.generation, &step)
             .await?;
+        if let Some(a) = attempt {
+            sqlx::query("UPDATE candidate_snapshots SET snapshot=json_set(snapshot,'$.current',json(?),'$.blocked',json(?),'$.eligible',json('false'),'$.tier',coalesce(?,json_extract(snapshot,'$.tier'))) WHERE intent_id=? AND candidate_id=?").bind(checked.verdict.is_ok().to_string()).bind(checked.verdict.is_err().to_string()).bind(tier).bind(&intent.id).bind(&a.key).execute(&mut *tx).await?;
+        }
         let outcome = stage.commit(title, &checked)?;
         if let Outcome::Imported(path) = outcome {
             let (_, mut details) = checked.verdict.map_err(|_| Error::Storage)?;
@@ -311,6 +514,10 @@ impl Worker {
                 .find(|e| {
                     e.matches_binding(work.binding)
                         && e.holds == holds
+                        && e.language
+                            .as_ref()
+                            .zip(details.language.as_ref().or(intent.language.as_ref()))
+                            .is_none_or(|(a, b)| a == b)
                         && e.owned_library_edition_id.is_none()
                 });
             let edition_id = if let Some(edition) = existing {
@@ -334,6 +541,14 @@ impl Worker {
                 edition.title = Some(details.title.clone());
                 db::insert_edition(&mut tx, &intent.work_id, &edition, self.store.now()).await?
             };
+            sqlx::query("UPDATE editions SET quality_tier=?,quality_score=?,language=coalesce(?,language),candidate_id=? WHERE id=?")
+                .bind(tier)
+                .bind(score)
+                .bind(details.language.or(intent.language))
+                .bind(attempt.map(|a| &a.key))
+                .bind(&edition_id)
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("INSERT INTO file_details (edition_id, title, author, cover_png) VALUES (?, ?, ?, ?)")
                 .bind(edition_id)
                 .bind(details.title)
@@ -342,6 +557,21 @@ impl Worker {
                 .execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        self.store.notify_phase_change();
+        if result.state == Imported {
+            let retained: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM acquisition_jobs WHERE intent_id=? AND retained_tier IS NOT NULL",
+            )
+            .bind(&result.id)
+            .fetch_all(&self.store.pool)
+            .await
+            .unwrap_or_default();
+            for job in retained {
+                if let Ok(saved) = Stage::new(&self.root, &job) {
+                    let _ = tokio::fs::remove_file(saved.file()).await;
+                }
+            }
+        }
         Ok(result)
     }
 }

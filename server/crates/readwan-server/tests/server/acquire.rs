@@ -149,7 +149,7 @@ async fn discovery_credits_ownership_and_edition_requests() {
     assert_eq!(item["creators"], json!(["Ada"]));
     assert_eq!(item["attributionUrl"], "https://openlibrary.org/works/OL1W");
     assert_eq!(item["alreadyOwned"], false);
-    assert_eq!(item["coverUrl"], "https://covers.openlibrary.org/b/id/22-L.jpg");
+    assert_eq!(item["coverUrl"], format!("/api/discover/cover/{}", item["workKey"].as_str().unwrap()));
     let details = app.json("/api/discover/work/open_library/OL1W", &[]).await;
     let edition = &details["editions"][0];
     assert_eq!(edition["language"], "en");
@@ -414,6 +414,10 @@ async fn trusted_friends_prefetch_only_while_following() {
     let follow = app.send("POST", FOLLOWS, &friend.who(), Some(target)).await.json();
     let ready = wait_for(&app, &friend.who(), "Ready to read").await;
     let url = format!("{FOLLOWS}/{}", follow["id"].as_str().unwrap());
+    let shelf = app.json("/api/library?group=series", &friend.who()).await;
+    let sheet = format!("/api/library/series/{}", shelf["stacks"][0]["seriesId"].as_str().unwrap());
+    assert_eq!(app.json(&sheet, &friend.who()).await["follow"]["id"], follow["id"]);
+    assert!(app.json(&sheet, &owner.who()).await["follow"].is_null());
     let pause = async |paused| app.send("PATCH", &url, &friend.who(), Some(json!({"paused":paused}))).await;
     assert_eq!(pause(true).await.status, StatusCode::OK);
     progress(&app, &friend, &ready["editionId"], 0.6).await;
@@ -454,7 +458,7 @@ async fn restart_resumes_the_existing_transfer_and_recovers_interrupted_search_o
                     json!({"status":true,"nzo_ids":["job1"]})
                 }
                 "queue" if !done.load(Ordering::SeqCst) => {
-                    json!({"queue":{"slots":[{"nzo_id":"job1","status":"Downloading"}]}})
+                    json!({"queue":{"slots":[{"nzo_id":"job1","status":"Downloading","mb":"8","mbleft":"6","bytespersec":1048576,"timeleft":"0:00:06"}]}})
                 }
                 "queue" => json!({"queue":{"slots":[]}}),
                 "history" => json!({"history":{"slots":[{"nzo_id":"job1","status":"Completed","storage":file}]}}),
@@ -495,6 +499,24 @@ async fn restart_resumes_the_existing_transfer_and_recovers_interrupted_search_o
     })
     .await
     .expect("never persisted Downloading state");
+    let measured = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let row = app.json(REQUESTS, &[]).await["requests"][0].clone();
+            if !row["percent"].is_null() {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(measured["phase"], "downloading");
+    assert_eq!(measured["percent"], 25);
+    assert_eq!(measured["bytesDone"], 2 * 1048576);
+    assert_eq!(measured["bytesTotal"], 8 * 1048576);
+    assert_eq!(measured["rateBps"], 1048576);
+    assert_eq!(measured["etaSeconds"], 6);
+    assert_eq!(measured["stalled"], false);
     for task in tasks {
         task.abort();
         let _ = task.await;
@@ -528,7 +550,10 @@ async fn restart_resumes_the_existing_transfer_and_recovers_interrupted_search_o
     let ready = wait_for(&app, &[], "Ready to read").await;
     assert_eq!(ready["id"], active["id"]);
     assert_eq!(submitted.load(Ordering::SeqCst), 1);
-    assert_eq!(app.json("/api/library", &[]).await["items"][0]["editionId"], ready["editionId"]);
+    let shelf = app.json("/api/library", &[]).await;
+    assert_eq!(shelf["items"][0]["editionId"], ready["editionId"]);
+    assert!(shelf["items"][0]["unitLabel"].is_null());
+    assert!(shelf["items"][0]["seriesOrdinal"].is_null());
     assert_eq!(fs::read_dir(library).unwrap().count(), 1);
     for task in tasks {
         task.abort();
@@ -652,31 +677,40 @@ async fn all_catalogues(mirror: Router) -> Instance {
 
 #[tokio::test]
 async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first() {
-    // No catalogue answers until all four searches are in flight. A serial search
+    // No catalogue answers until all three provider searches are in flight. A serial search
     // cannot produce these four families, regardless of machine speed.
-    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
     let mirror = Router::new()
-        .route("/search.json", get(|Query(params): Query<HashMap<String, String>>| async move {
-            assert_eq!(params["q"], "Absolute Batman volumes");
-            Json(json!({"docs":[{"key":"/works/OL1W","title":"Absolute Batman"}]}))
-        }))
-        .route("/series/search", post(|Json(body): Json<Value>| async move {
-            assert_eq!(body["search"], "Absolute Batman");
-            Json(json!({"results":[
-                {"record":{"series_id":7,"title":"Absolute Batman Manga","type":"Manga"}},
-                {"record":{"series_id":8,"title":"Absolute Batman Webtoon","type":"Manhwa"}}
-            ]}))
-        }))
-        .route("/api/series/name/Absolute%20Batman/", get(|headers: HeaderMap| async move {
-            assert!(!headers.contains_key("authorization"));
-            // Put a newer issue run first so the catalogue's default ranking would lose the trade.
-            Json(json!({"results":[
-                {"id":216143, "name":"Absolute Batman", "year_began":2026, "language":"en",
-                 "publishing_format":"ongoing series", "publisher":"/api/publisher/54/",
-                 "issue_descriptors":["1","25"]},
-                batman_trade()
-            ]}))
-        }))
+        .route(
+            "/search.json",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                assert_eq!(params["q"], "Absolute Batman volumes");
+                Json(json!({"docs":[{"key":"/works/OL1W","title":"Absolute Batman"}]}))
+            }),
+        )
+        .route(
+            "/series/search",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["search"], "Absolute Batman");
+                Json(json!({"results":[
+                    {"record":{"series_id":7,"title":"Absolute Batman Manga","type":"Manga"}},
+                    {"record":{"series_id":8,"title":"Absolute Batman Webtoon","type":"Manhwa"}}
+                ]}))
+            }),
+        )
+        .route(
+            "/api/series/name/Absolute%20Batman/",
+            get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                // Put a newer issue run first so the catalogue's default ranking would lose the trade.
+                Json(json!({"results":[
+                    {"id":216143, "name":"Absolute Batman", "year_began":2026, "language":"en",
+                     "publishing_format":"ongoing series", "publisher":"/api/publisher/54/",
+                     "issue_descriptors":["1","25"]},
+                    batman_trade()
+                ]}))
+            }),
+        )
         .layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
             let barrier = barrier.clone();
             async move {
@@ -691,7 +725,7 @@ async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first
     let first = &works[0];
     assert_eq!(first["provider"], "gcd");
     assert_eq!(first["title"], "Absolute Batman");
-    assert_eq!(first["publisher"], "DC Comics · Trade Paperback");
+    assert_eq!(first["publisher"], "DC Comics");
     assert_eq!(first["unitKind"], "volume");
     assert_eq!(first["latestUnit"], 3.);
     assert_eq!(first["unitCount"], 3);
@@ -701,7 +735,9 @@ async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first
     let issues = tokio::time::timeout(
         Duration::from_secs(3),
         app.json("/api/discover?q=Absolute+Batman+issue+1&format=comic", &[]),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     assert_eq!(issues["works"][0]["externalId"], "216143");
     assert_eq!(issues["works"][0]["unitCount"], 2);
     assert_eq!(issues["works"][0]["unitKind"], "issue");
@@ -716,8 +752,10 @@ async fn all_keeps_results_when_a_catalogue_stalls_and_another_fails() {
         .route("/series/search", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
         .route("/api/series/name/Absolute%20Batman/", get(|| async { Json(json!([batman_trade()])) }));
     let app = all_catalogues(mirror).await;
-    let found = tokio::time::timeout(Duration::from_secs(10),
-        app.json("/api/discover?q=Absolute+Batman+TPB&format=", &[])).await.unwrap();
+    let found =
+        tokio::time::timeout(Duration::from_secs(10), app.json("/api/discover?q=Absolute+Batman+TPB&format=", &[]))
+            .await
+            .unwrap();
     assert_eq!(found["works"].as_array().unwrap().len(), 1);
     assert_eq!(found["works"][0]["unitKind"], "volume");
 }
@@ -725,10 +763,13 @@ async fn all_keeps_results_when_a_catalogue_stalls_and_another_fails() {
 #[tokio::test]
 async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
     let mirror = Router::new()
-        .route("/api/series/name/{name}/", get(|headers: HeaderMap| async move {
-            assert!(!headers.contains_key("authorization"));
-            Json(json!({"results":[batman_trade()]}))
-        }))
+        .route(
+            "/api/series/name/{name}/",
+            get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("authorization"));
+                Json(json!({"results":[batman_trade()]}))
+            }),
+        )
         .route("/api/series/226633/", get(|| async { Json(batman_trade()) }))
         .route("/api/issue/81/", get(|| async { StatusCode::TOO_MANY_REQUESTS }));
     let base = listen(mirror).await;
@@ -742,7 +783,7 @@ async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
     assert_eq!(work["provider"], "gcd");
     assert_eq!(work["title"], "Absolute Batman");
     assert_eq!(work["externalId"], "226633");
-    assert_eq!(work["publisher"], "DC Comics · Trade Paperback");
+    assert_eq!(work["publisher"], "DC Comics");
     let details = app.json("/api/discover/work/gcd/226633", &[]).await;
     safe(&details);
     assert_eq!(details["credits"][0]["name"], "Grand Comics Database");
@@ -774,13 +815,20 @@ async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
     }
     let rows: Vec<(String, f64, Option<String>)> = sqlx::query_as(
         "SELECT unit_kind,number_start,follow_id FROM acquisition_intents WHERE work_id=? ORDER BY number_start",
-    ).bind(id.as_str().unwrap()).fetch_all(&database(&app).await).await.unwrap();
+    )
+    .bind(id.as_str().unwrap())
+    .fetch_all(&database(&app).await)
+    .await
+    .unwrap();
     let follow_id = follow.json()["id"].as_str().unwrap().to_owned();
-    assert_eq!(rows, [
-        ("volume".into(),1.,None),
-        ("volume".into(),2.,Some(follow_id.clone())),
-        ("volume".into(),3.,Some(follow_id)),
-    ]);
+    assert_eq!(
+        rows,
+        [
+            ("volume".into(), 1., None),
+            ("volume".into(), 2., Some(follow_id.clone())),
+            ("volume".into(), 3., Some(follow_id)),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -836,9 +884,12 @@ async fn following_unnumbered_trades_and_an_issue_run_agrees_with_add() {
             assert_eq!(again.status, StatusCode::OK);
             assert_eq!(again.json()["id"], first["id"]);
         }
-        let rows: Vec<(String, f64, f64)> = sqlx::query_as(
-            "SELECT unit_kind,number_start,number_end FROM acquisition_intents WHERE work_id=?",
-        ).bind(work.as_str().unwrap()).fetch_all(&db).await.unwrap();
+        let rows: Vec<(String, f64, f64)> =
+            sqlx::query_as("SELECT unit_kind,number_start,number_end FROM acquisition_intents WHERE work_id=?")
+                .bind(work.as_str().unwrap())
+                .fetch_all(&db)
+                .await
+                .unwrap();
         assert_eq!(rows, [(kind.to_string(), 1., 1.)]);
     }
 }
@@ -1131,5 +1182,499 @@ async fn an_unfollowed_request_can_still_be_retried() {
     .unwrap();
     for task in tasks {
         task.abort();
+    }
+}
+
+#[tokio::test]
+async fn golden_089_concurrent_language_admission_and_revoked_event_stream() {
+    use axum::{body::Body, extract::ConnectInfo, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let app = Instance::friends(&["--acquire-enabled", "--friend-active-cap", "6"]).await;
+    let owner = app.owner().await;
+    let reader = app.friend(&owner, "Test Reader").await;
+    let engine = store(app.dir.path()).await;
+    let work = engine.add_work(&NewWork::new(FormatFamily::Manga, "Harbour")).await.unwrap();
+    let ask = async |lang: &str| {
+        app.send("POST", REQUESTS, &reader.who(), Some(json!({"workId":work.id,"number":1,"language":lang}))).await
+    };
+    let (a, b) = tokio::join!(ask("en"), ask("en"));
+    assert_eq!(a.json()["id"], b.json()["id"]);
+    assert_ne!(a.status, b.status);
+    let url = format!("{REQUESTS}/events");
+    assert_eq!(app.get(&url, &[]).await.status, StatusCode::UNAUTHORIZED);
+    app.send("POST", REQUESTS, &owner.who(), Some(json!({"workId":work.id,"number":2}))).await;
+    let (k, v) = reader.who()[0];
+    let mut req =
+        Request::builder().uri(url).header("host", "books.example.com").header(k, v).body(Body::empty()).unwrap();
+    req.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 50000))));
+    let resp = app.web.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-type"], "text/event-stream");
+    let mut stream = resp.into_body();
+    let parse = |bytes: Bytes, kind: &str| -> Value {
+        let s = std::str::from_utf8(&bytes).unwrap();
+        assert!(s.contains(&format!("event: {kind}")));
+        serde_json::from_str(s.split_once("data: ").unwrap().1.trim()).unwrap()
+    };
+    let first = parse(stream.frame().await.unwrap().unwrap().into_data().unwrap(), "snapshot");
+    assert_eq!(first["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(first["requests"][0]["language"], "en");
+    assert!(first["requests"][0]["percent"].is_null());
+    assert!(first["requests"][0].get("accountId").is_none());
+    let fr = ask("fr").await;
+    assert_eq!(fr.status, StatusCode::CREATED);
+    let update = parse(
+        tokio::time::timeout(Duration::from_secs(4), stream.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap(),
+        "update",
+    );
+    assert_eq!(update["request"]["language"], "fr");
+    assert!(update["revision"].as_i64() > first["revision"].as_i64());
+    let id = fr.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(app.get(&format!("{REQUESTS}/{id}/candidates"), &reader.who()).await.status, StatusCode::FORBIDDEN);
+    app.server.auth.revoke_account(&app.identity(&owner).await, &reader.id).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(3), stream.frame()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn canonical_details_keep_available_tracks_and_recognize_one_shots() {
+    let mirror = Router::new()
+        .route(
+            "/api/series/name/{name}/",
+            get(|| async {
+                Json(json!({"results":[
+                    {"id":216143, "name":"Absolute Batman","year_began":2024,"language":"en",
+                     "publisher":"/api/publisher/54/","issue_descriptors":["1","2","25"]},batman_trade()
+                ]}))
+            }),
+        )
+        .route("/api/series/226633/", get(|| async { Json(batman_trade()) }))
+        .route(
+            "/series/7",
+            get(|| async {
+                Json(json!({"series_id":7,"title":"Harbour","type":"Manga",
+            "status":"1 Volume (Complete)","latest_chapter":1}))
+            }),
+        );
+    let app = all_catalogues(mirror).await;
+    let results = app.json("/api/discover?q=Absolute+Batman&format=comic", &[]).await;
+    let key = results["works"][0]["workKey"].as_str().unwrap();
+    let detail = app.json(&format!("/api/discover/work/{key}"), &[]).await;
+    assert_eq!(detail["partial"], true);
+    assert_eq!(detail["sections"], json!(["volume"]));
+    assert_eq!(detail["editions"].as_array().unwrap().len(), 3);
+    let manga = app.json(WORK, &[]).await;
+    assert_eq!(manga["counts"], json!({"volumes":1,"chapters":1}));
+    assert_eq!(manga["standalone"], true);
+}
+
+#[tokio::test]
+async fn golden_052_090_091_093_to_100_canonical_tracks_and_follow_switch() {
+    let run = || json!({"id":216143,"name":"Absolute Batman","year_began":2024,"language":"en","publisher":"/api/publisher/54/","issue_descriptors":["1","2","25"]});
+    let mirror = Router::new()
+        .route("/api/series/226633/", get(|| async { Json(batman_trade()) }))
+        .route("/api/series/216143/", get(move || async move { Json(run()) }))
+        .route("/api/series/name/{name}/", get(move || async move { Json(json!({"results":[run(),batman_trade()]})) }))
+        .route("/api/series/name/{name}/year/2024/", get(move || async move { Json(json!({"results":[run()]})) }))
+        .route(
+            "/api/issue/81/",
+            get(|| async {
+                Json(json!({"isbn":"9781799505259","notes":"Collects Absolute Batman (DC, 2024 series) #1-6."}))
+            }),
+        );
+    let app = all_catalogues(mirror).await;
+    let old = app.json("/api/discover/gcd/226633", &[]).await;
+    let old_key = old["workKey"].as_str().unwrap();
+    let db = database(&app).await;
+    let found = app.json("/api/discover?q=Absolute+Batman&format=comic", &[]).await;
+    let card = &found["works"][0];
+    assert_eq!(found["works"].as_array().unwrap().len(), 1);
+    assert_eq!(card["counts"], json!({"issues":3,"volumes":3}));
+    let key = card["workKey"].as_str().unwrap();
+    assert_ne!(old_key, key);
+    let details = app.json(&format!("/api/discover/work/{old_key}"), &[]).await;
+    assert_eq!(details["sections"], json!(["volume", "issue"]));
+    assert_eq!(details["defaultUnit"], "volume");
+    let editions = details["editions"].as_array().unwrap();
+    assert_eq!(editions.len(), 6);
+    assert_eq!(editions[0]["title"], "The Zoo");
+    assert_ne!(editions[0]["workId"], editions[3]["workId"]);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM works").fetch_one(&db).await.unwrap(), 2);
+    let focused = app.json("/api/discover?q=Absolute+Batman+issues&format=comic", &[]).await;
+    assert_eq!(focused["works"][0]["unitKind"], "issue");
+    let exact = app.json("/api/discover?q=Absolute+Batman+2024&format=comic", &[]).await;
+    assert_eq!(exact["works"][0]["firstYear"], 2024);
+    let engine = store(app.dir.path()).await;
+    let track = old["workId"].as_str().unwrap();
+    let id = app.add("vol1.cbz", &fixtures::comic(2, 8, None)).await;
+    sqlx::query("UPDATE editions SET owned_library_edition_id=? WHERE work_id=? AND number_start=1")
+        .bind(&id)
+        .bind(track)
+        .execute(&db)
+        .await
+        .unwrap();
+    let follow = async || {
+        app.send(
+            "POST",
+            FOLLOWS,
+            &[],
+            Some(json!({"workKey":key,"policy":"all_released","upgrade":true,"language":"en"})),
+        )
+        .await
+    };
+    let f = follow().await.json();
+    assert_eq!(f["unitKind"], "volume");
+    assert_eq!(f["workKey"], key);
+    assert_eq!(requested_numbers(&db, track).await, [2., 3.]);
+    assert_eq!(follow().await.json()["id"], f["id"]);
+    assert_eq!(requested_numbers(&db, track).await, [2., 3.]);
+    let url = format!("{FOLLOWS}/{}", f["id"].as_str().unwrap());
+    let switched = app.send("PATCH", &url, &[], Some(json!({"unitKind":"issue"}))).await.json();
+    assert_eq!(switched["unitKind"], "issue");
+    assert_eq!(switched["id"], f["id"]);
+    assert!(switched["upgrade"].as_bool().unwrap());
+    assert_eq!(app.json(FOLLOWS, &[]).await["follows"].as_array().unwrap().len(), 1);
+    assert_eq!(requested_numbers(&db, track).await, [2., 3.]);
+    assert_eq!(requested_numbers(&db, switched["workId"].as_str().unwrap()).await, [1., 2., 25.]);
+    sqlx::query("UPDATE work_external_refs SET expires_at=0").execute(&db).await.unwrap();
+    engine.purge_expired_refs().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT work_key FROM canonical_members WHERE work_id=?")
+            .bind(track)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        key
+    );
+    let bad = app.send("PATCH", &url, &[], Some(json!({"unitKind":"issue","workId":track,"workKey":key}))).await;
+    assert!(!bad.status.is_success());
+    assert_eq!(app.json(FOLLOWS, &[]).await["follows"][0]["workId"], switched["workId"]);
+    sqlx::query("UPDATE canonical_members SET record=json_set(record,'$.first_year',2016) WHERE external_id='216143'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let disputed = app.json("/api/discover?q=Absolute+Batman&format=comic", &[]).await;
+    assert_eq!(disputed["partial"], true);
+    assert_eq!(app.get(&format!("/api/discover/work/{key}"), &[]).await.status, StatusCode::CONFLICT);
+    assert_eq!(follow().await.status, StatusCode::CONFLICT);
+    assert_eq!(app.json(FOLLOWS, &[]).await["follows"][0]["workId"], switched["workId"]);
+    engine.purge_provider_cache(readwan_acquire::types::Provider::Gcd).await.unwrap();
+    assert_eq!(app.get(&format!("/api/discover/work/{key}"), &[]).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.json("/api/library", &[]).await["total"], 1);
+}
+
+#[tokio::test]
+async fn replacement_waits_for_verified_bytes_and_delete_reconciles_both_databases() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let wait = gate.clone();
+    let search = |headers: HeaderMap, body: Bytes| async move {
+        signed(&headers, &body);
+        Json(json!([
+ {"id":"first","name":"Harbour v01","token":"first","format_hint":"cbz","quality_hints":["digital"]},
+ {"id":"second","name":"Harbour v01","token":"second","format_hint":"cbz"},
+ {"id":"bad","name":format!("Harbour v01 preview https://127.0.0.1/{KEY}"),"token":OPAQUE,"format_hint":"cbz"}]))
+    };
+    let fetch = move |headers: HeaderMap, body: Bytes| {
+        let wait = wait.clone();
+        async move {
+            signed(&headers, &body);
+            let query: Value = serde_json::from_slice(&body).unwrap();
+            let second = query["token"] == "second";
+            if second {
+                wait.notified().await
+            }
+            fixtures::comic(2, if second { 30 } else { 10 }, None)
+        }
+    };
+    let base = listen(metadata().route("/v1/search", post(search)).route("/v1/fetch", post(fetch))).await;
+    let config = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        config.path(),
+        json!({"mangaupdates_url":base,"source_providers":[{"id":"source","url":base,"key_file":"key"}]}),
+    );
+    let app = Instance::local(&["--acquire-config", &path]).await;
+    let work = app.json(WORK, &[]).await;
+    let req = app.send("POST", REQUESTS, &[], Some(json!({"workId":work["workId"],"number":1}))).await.json();
+    let tasks = app.server.start_background();
+    let ready = wait_for(&app, &[], "Ready to read").await;
+    assert_eq!(ready["percent"], 100);
+    assert_eq!(ready["qualityTier"], "M3");
+    let old = ready["editionId"].as_str().unwrap();
+    let url = format!("{REQUESTS}/{}", req["id"].as_str().unwrap());
+    let list = app.json(&format!("{url}/candidates"), &[]).await;
+    safe(&list);
+    let alternatives = list["candidates"].as_array().unwrap();
+    assert_eq!(alternatives.len(), 3);
+    let other = alternatives.iter().find(|r| r["eligible"] == true).unwrap();
+    assert_eq!(
+        app.send("POST", &format!("{url}/grab"), &[], Some(json!({"candidateId":other["candidateId"],"revision":-1})))
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    let start = format!("/api/owner/editions/{old}/replace");
+    let ask = async || app.send("POST", &start, &[], Some(json!({"blacklistCurrent":true}))).await;
+    let (a, b) = tokio::join!(ask(), ask());
+    assert!(
+        a.status == StatusCode::OK && b.status == StatusCode::CONFLICT
+            || b.status == StatusCode::OK && a.status == StatusCode::CONFLICT,
+        "{} {}",
+        a.text(),
+        b.text()
+    );
+    let req = if a.status == StatusCode::OK { a.json() } else { b.json() };
+    assert_ne!(req["request"]["percent"], 100);
+    assert_eq!(app.json("/api/library", &[]).await["items"][0]["editionId"], old);
+    assert_eq!(app.get(&format!("/api/editions/{old}/file"), &[]).await.status, StatusCode::OK);
+    gate.notify_one();
+    let new = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let list = app.json("/api/library", &[]).await;
+            assert_eq!(list["total"], 1);
+            let row = &list["items"][0];
+            if row["editionId"] != old
+                && app.json(REQUESTS, &[]).await["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == req["requestId"] && r["percent"] == 100)
+            {
+                break row["editionId"].as_str().unwrap().to_string();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(app.get(&format!("/api/editions/{old}/file"), &[]).await.status, StatusCode::NOT_FOUND);
+    let db = database(&app).await;
+    sqlx::query("INSERT INTO edition_contents SELECT id,'chapter',1,6 FROM editions WHERE owned_library_edition_id=?")
+        .bind(&new)
+        .execute(&db)
+        .await
+        .unwrap();
+    let removed = app.send("DELETE", &format!("/api/owner/editions/{new}?resetProgress=true"), &[], None).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.text());
+    assert_eq!(removed.json()["deletedEditionId"], new);
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    for query in ["SELECT count(*) FROM server_imports", "SELECT count(*) FROM server_missing"] {
+        assert_eq!(sqlx::query_scalar::<_, i64>(query).fetch_one(&db).await.unwrap(), 0)
+    }
+    assert_eq!(
+        sqlx::query_as::<_, (String, f64, f64)>("SELECT unit_kind,lo,hi FROM removal_suppression ORDER BY unit_kind")
+            .fetch_all(&db)
+            .await
+            .unwrap(),
+        [("chapter".to_owned(), 1., 6.), ("volume".to_owned(), 1., 1.)]
+    );
+    let follow = app.send("POST", FOLLOWS, &[], Some(json!({"workId":work["workId"],"unitKind":"chapter"}))).await;
+    assert_eq!(follow.status, StatusCode::CREATED);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM acquisition_intents WHERE unit_kind='chapter' AND number_start BETWEEN 1 AND 6"
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap(),
+        0
+    );
+    assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(&db).await.unwrap().is_empty());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM editions WHERE owned_library_edition_id IS NOT NULL")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    for task in tasks {
+        task.abort()
+    }
+}
+
+#[tokio::test]
+async fn golden_078_086_087_only_proven_bindings_compete_for_one_job() {
+    use readwan_acquire::{
+        rules::scoring::{Candidate, rank},
+        types::UnitKind,
+    };
+    let mut hc = batman_trade();
+    hc["id"] = json!(226632);
+    hc["binding"] = json!("hardcover");
+    hc["active_issues"] = json!(["/api/issue/91/", "/api/issue/92/", "/api/issue/93/"]);
+    let list = hc.clone();
+    let mirror = Router::new()
+        .route("/api/series/226633/", get(|| async { Json(batman_trade()) }))
+        .route("/api/series/226632/", get(move || async move { Json(hc) }))
+        .route("/api/series/name/{name}/", get(move || async move { Json(json!({"results":[list,batman_trade()]})) }))
+        .route(
+            "/api/issue/{id}/",
+            get(|| async { Json(json!({"notes":"Collects Absolute Batman (DC, 2024 series) #1-6."})) }),
+        );
+    let app = all_catalogues(mirror).await;
+    let card = app.json("/api/discover?q=Absolute+Batman+HC&format=comic", &[]).await;
+    assert_eq!(card["works"][0]["externalId"], "226632");
+    let key = card["works"][0]["workKey"].as_str().unwrap();
+    let details = app.json(&format!("/api/discover/work/{key}"), &[]).await;
+    let track = details["workId"].as_str().unwrap();
+    let store = store(app.dir.path()).await;
+    for (n, best, count) in [(1, "HC", 2), (2, "TPB", 1)] {
+        let span = Span::one(UnitKind::Volume, n as f64).unwrap();
+        let auto = store.automatic_wanted(track, span, None).await.unwrap();
+        let candidates = || {
+            [("TPB", "Scan"), ("HC", "Digital")].map(|(id, q)| Candidate {
+                id: id.into(),
+                name: format!("Absolute Batman {id} {n} ({q}).cbz"),
+                bytes: None,
+            })
+        };
+        let ranked = rank(&auto, candidates());
+        assert_eq!(ranked.len(), count, "{auto:?}");
+        assert_eq!(ranked[0].candidate.id, best);
+        let exact = store.wanted(track, span, None).await.unwrap();
+        assert_eq!(rank(&exact, candidates()).len(), 1);
+    }
+    let post =
+        async || app.send("POST", REQUESTS, &[], Some(json!({"workKey":key,"unitKind":"volume","number":1}))).await;
+    let (a, b) = tokio::join!(post(), post());
+    assert_eq!(a.json()["id"], b.json()["id"]);
+    assert_eq!(requested_numbers(&database(&app).await, track).await, [1.]);
+}
+
+#[tokio::test]
+async fn manual_import_can_be_replaced_and_deletion_cancels_the_pending_swap() {
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let id = app.add("Island.epub", &fixtures::epub("Island", "en", "ltr")).await;
+    let url = format!("/api/owner/editions/{id}");
+    let start = app.send("POST", &format!("{url}/replace"), &[], Some(json!({}))).await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.text());
+    let request = start.json();
+    assert_eq!(request["request"]["language"], "en");
+    assert_eq!(app.json("/api/library", &[]).await["total"], 1);
+    assert_eq!(app.send("DELETE", &url, &[], None).await.status, StatusCode::OK);
+    let rows = app.json(REQUESTS, &[]).await;
+    assert_eq!(rows["requests"][0]["id"], request["requestId"]);
+    assert_eq!(rows["requests"][0]["phase"], "cancelled");
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    let db = database(&app).await;
+    assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(&db).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalogue_covers_require_a_session_and_reject_broken_or_tiny_cache_entries() {
+    let base = listen(metadata()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"mangaupdates_url":base}));
+    let app = Instance::new(dir, &["--mode", "friends", "--acquire-config", &path]).await;
+    let owner = app.owner().await;
+    let card = app.json("/api/discover?q=Harbour&format=manga", &owner.who()).await;
+    let key = card["works"][0]["workKey"].as_str().unwrap();
+    let url = format!("/api/discover/cover/{key}");
+    let path = app.dir.path().join(format!("data/covers/discover/{key}.jpg"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, [255, 216, 1]).unwrap();
+    assert_eq!(app.get(&url, &owner.who()).await.status, StatusCode::NOT_FOUND);
+    for (w, h) in [(16, 40), (40, 16), (32, 48)] {
+        image::RgbImage::new(w, h).save(&path).unwrap();
+        assert_eq!(app.get(&url, &[]).await.status, StatusCode::UNAUTHORIZED);
+        let cover = app.get(&url, &owner.who()).await;
+        if w <= 16 || h <= 16 {
+            assert_eq!(cover.status, StatusCode::NOT_FOUND);
+        } else {
+            assert_eq!(cover.status, StatusCode::OK);
+            assert_eq!(cover.header("cache-control"), "private, max-age=86400");
+            assert_eq!(cover.header("content-type"), "image/jpeg");
+            assert_eq!(cover.body, fs::read(&path).unwrap());
+        }
+    }
+}
+
+#[tokio::test]
+async fn catalogue_art_survives_arrival_and_owner_can_grab_a_different_copy() {
+    let search = |headers: HeaderMap, body: Bytes| async move {
+        signed(&headers, &body);
+        Json(json!([
+            {"id":"a","name":"Island","token":"a","format_hint":"epub"},
+            {"id":"b","name":"Island","token":"b","format_hint":"epub"},
+            {"id":"c","name":"Island (French)","token":"c","format_hint":"epub"}
+        ]))
+    };
+    let fetch = |headers: HeaderMap, body: Bytes| async move {
+        signed(&headers, &body);
+        let data: Value = serde_json::from_slice(&body).unwrap();
+        assert_ne!(data["token"], "c");
+        let text = format!("<html><body>The lighthouse at the edge of the island. {}</body></html>", data["token"]);
+        fixtures::zip(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+            ("book.opf",br#"<package><metadata><title>Island</title><language>en-US</language></metadata><manifest><item id="p" href="text.xhtml"/></manifest><spine><itemref idref="p"/></spine></package>"#),
+            ("text.xhtml",text.as_bytes())
+        ])
+    };
+    let base = listen(metadata().route("/v1/search", post(search)).route("/v1/fetch", post(fetch))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base,"source_providers":[{"id":"source","url":base,"key_file":"key"}]}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let work = app.json("/api/discover/open_library/OL1W", &[]).await;
+    let key = work["workKey"].as_str().unwrap();
+    let path = app.dir.path().join(format!("data/covers/discover/{key}.jpg"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::RgbImage::new(120, 170).save(&path).unwrap();
+    let request = app.send("POST", REQUESTS, &[], Some(json!({"workKey":key,"language":"en-GB"}))).await;
+    assert_eq!(request.status, StatusCode::CREATED, "{}", request.text());
+    let tasks = app.server.start_background();
+    let first = wait_for(&app, &[], "Ready to read").await;
+    let old = first["editionId"].as_str().unwrap();
+    let db = store(app.dir.path()).await;
+    let track = work["workId"].as_str().unwrap();
+    assert_eq!(db.held_in_language(track, Some("en")).await.unwrap(), [Span::BOOK]);
+    assert!(db.held_in_language(track, Some("fr")).await.unwrap().is_empty());
+    let cover = app.get(&format!("/api/editions/{old}/cover"), &[]).await;
+    assert_eq!(cover.status, StatusCode::OK);
+    assert!(image::load_from_memory(&cover.body).unwrap().width() > 16);
+    let url = format!("{REQUESTS}/{}", first["id"].as_str().unwrap());
+    let list = app.json(&format!("{url}/candidates"), &[]).await;
+    safe(&list);
+    let rows = list["candidates"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|c| c["eligible"] == true).count(), 1);
+    assert_eq!(rows.iter().filter(|c| c["current"] == true).count(), 1);
+    let pick = rows.iter().find(|c| c["eligible"] == true).unwrap();
+    let grab = app
+        .send(
+            "POST",
+            &format!("{url}/grab"),
+            &[],
+            Some(json!({"revision":list["revision"],"candidateId":pick["candidateId"]})),
+        )
+        .await;
+    assert_eq!(grab.status, StatusCode::OK, "{}", grab.text());
+    let new_id = grab.json()["requestId"].clone();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows = app.json(REQUESTS, &[]).await;
+            if let Some(next) =
+                rows["requests"].as_array().unwrap().iter().find(|r| r["id"] == new_id && r["phase"] == "ready")
+            {
+                assert_ne!(next["editionId"], old);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let shelf = app.json("/api/library", &[]).await;
+    assert_eq!(shelf["total"], 1);
+    assert_eq!(shelf["items"][0]["hasCover"], true);
+    for task in tasks {
+        task.abort()
     }
 }

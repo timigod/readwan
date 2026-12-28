@@ -366,7 +366,10 @@ async fn pdf_import_counts_pages_cleans_filename_and_caches_rendered_cover() {
     sqlx::query("UPDATE server_editions SET display_version=0, title='Old name', has_cover=0, page_count=NULL")
         .execute(&db).await.unwrap();
     app.server.app.scan_library().await.unwrap();
-    assert_eq!(app.json("/api/library", &[]).await["items"][0], *item);
+    let mut refreshed = app.json("/api/library", &[]).await["items"][0].clone();
+    assert_eq!(refreshed["coverRevision"], item["coverRevision"].as_i64().unwrap() + 1);
+    refreshed["coverRevision"] = item["coverRevision"].clone();
+    assert_eq!(refreshed, *item);
 }
 
 #[tokio::test]

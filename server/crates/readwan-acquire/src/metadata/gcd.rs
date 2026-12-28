@@ -8,8 +8,7 @@ use url::Url;
 
 use super::{
     Connection, Credit, EditionRecord, Limit, MetadataError, MetadataProvider, Result, SearchQuery,
-    Secret, WorkDetails, WorkRecord, comic_publisher, http::Api, numeric_id, plain_text, text,
-    web_url,
+    Secret, WorkDetails, WorkRecord, http::Api, numeric_id, plain_text, text, web_url,
 };
 use crate::{
     clock::{BoxFuture, Clock},
@@ -29,7 +28,10 @@ pub struct Gcd {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum SearchResponse {
-    Page { results: Vec<Series> },
+    Page {
+        results: Vec<Series>,
+        next: Option<String>,
+    },
     List(Vec<Series>),
 }
 
@@ -42,6 +44,7 @@ struct Series {
     year_ended: Option<i64>,
     is_current: Option<bool>,
     language: Option<String>,
+    country: Option<String>,
     publisher: Option<String>,
     publishing_format: Option<String>,
     binding: Option<String>,
@@ -89,10 +92,14 @@ fn edition_kind(format: &str) -> EditionKind {
         .any(|s| format.contains(s))
     {
         EditionKind::Omnibus
-    } else if format.contains("hardcover") || format.contains("hardback") {
+    } else if format.contains("hardcover")
+        || format.contains("hardback")
+        || format.contains("hard cover")
+    {
         EditionKind::Hardcover
     } else if [
         "trade paperback",
+        "softcover",
         "tpb",
         "collected edition",
         "graphic novel",
@@ -115,6 +122,12 @@ struct Entry {
 
 impl Entry {
     fn parse(unit: UnitKind, descriptor: &str, link: Option<&String>) -> Option<Self> {
+        let descriptor = if descriptor.starts_with('[') {
+            descriptor.replacen('[', "", 1).replacen(']', "", 1)
+        } else {
+            descriptor.to_owned()
+        };
+        let descriptor = descriptor.as_str();
         let (primary, variant) = match descriptor.split_once('[') {
             Some((primary, _)) => (primary, true),
             None => (descriptor, false),
@@ -141,7 +154,6 @@ struct Run {
     kind: EditionKind,
     entries: Vec<Entry>,
     language: Option<String>,
-    publisher_id: Option<u64>,
     normalized: String,
     promotion: bool,
 }
@@ -166,12 +178,17 @@ impl Series {
             UnitKind::Volume
         };
         let links = self.active_issues.unwrap_or_default();
-        let mut entries: Vec<_> = self
-            .issue_descriptors
-            .unwrap_or_default()
+        let descriptors = self.issue_descriptors.unwrap_or_default();
+        let specials = descriptors
+            .iter()
+            .filter(|s| Entry::parse(unit, s, None).is_none())
+            .cloned()
+            .collect();
+        let aligned = descriptors.len() == links.len();
+        let mut entries: Vec<_> = descriptors
             .iter()
             .enumerate()
-            .filter_map(|(i, name)| Entry::parse(unit, name, links.get(i)))
+            .filter_map(|(i, name)| Entry::parse(unit, name, links.get(i).filter(|_| aligned)))
             .collect();
         // Stable sorting keeps the earliest cover when every entry has a bracket.
         entries.sort_by(|a, b| {
@@ -193,6 +210,14 @@ impl Series {
             None => WorkStatus::Unknown,
         };
         let work = WorkRecord {
+            evidence: crate::rules::discover::Evidence {
+                language: self.language.as_ref().map(|s| s.to_ascii_lowercase()),
+                country: self.country,
+                publisher_id,
+                specials,
+                labels: entries.iter().filter_map(|e| e.title.clone()).collect(),
+                ..Default::default()
+            },
             provider: PROVIDER,
             external_id: id.to_string(),
             family: FormatFamily::Comic,
@@ -219,7 +244,6 @@ impl Series {
             work,
             kind,
             entries,
-            publisher_id,
             normalized,
             language: text(self.language).map(|s| s.to_ascii_lowercase()),
             promotion: [
@@ -236,22 +260,18 @@ impl Series {
 
 impl Run {
     fn duplicates(&self, other: &Self) -> bool {
-        self.kind == other.kind
-            && (self.work.external_id == other.work.external_id
-                || (self.normalized == other.normalized
-                    && self.work.first_year == other.work.first_year
-                    && self.language == other.language
-                    && self.publisher_id == other.publisher_id
-                    && !self.entries.is_empty()
-                    && self
-                        .entries
-                        .iter()
-                        .map(|e| e.span)
-                        .eq(other.entries.iter().map(|e| e.span))))
-    }
-
-    fn label(&mut self) {
-        self.work.publisher = comic_publisher(self.work.publisher.take(), self.kind);
+        self.work.external_id == other.work.external_id
+            || (self.kind != EditionKind::Issue
+                && self.kind == other.kind
+                && self.normalized == other.normalized
+                && self.work.first_year == other.work.first_year
+                && self.work.evidence == other.work.evidence
+                && !self.entries.is_empty()
+                && self
+                    .entries
+                    .iter()
+                    .map(|e| e.span)
+                    .eq(other.entries.iter().map(|e| e.span)))
     }
 
     fn details(mut self, issue: Option<Issue>) -> WorkDetails {
@@ -267,11 +287,23 @@ impl Run {
                 .work
                 .description
                 .or_else(|| issue.notes.as_deref().and_then(plain_text));
+            if self.kind != EditionKind::Issue
+                && let Some(notes) = issue.notes.as_deref()
+                && let Some((year, issues)) = super::super::rules::discover::collection_note(
+                    notes,
+                    &self.work.title,
+                    self.work.publisher.as_deref(),
+                )
+            {
+                self.work.evidence.source_year = Some(year);
+                self.work.evidence.first_contents = vec![issues];
+            }
             isbn = text(issue.isbn);
+            self.work.evidence.isbns.extend(isbn.clone());
             date = text(issue.on_sale_date);
         }
         let publisher = self.work.publisher.clone();
-        self.label();
+
         let editions = self
             .entries
             .into_iter()
@@ -338,10 +370,40 @@ impl Gcd {
     }
 
     async fn find(&self, query: &SearchQuery) -> Result<Vec<WorkRecord>> {
-        let response = self.get(&["series", "name", query.text.trim(), ""]).await?;
-        let series = match response {
-            SearchResponse::Page { results } | SearchResponse::List(results) => results,
+        let name = query.text.trim();
+        let response = if let Some(year) = query.year {
+            self.get(&["series", "name", name, "year", &year.to_string(), ""])
+                .await?
+        } else {
+            self.get(&["series", "name", name, ""]).await?
         };
+        let mut series = match response {
+            SearchResponse::Page {
+                mut results,
+                next: Some(next),
+            } if next.contains("page=2") && query.year.is_none() => {
+                // A next link is evidence of pagination only. Never follow a supplied host.
+                let mut request = self
+                    .api
+                    .get(&["series", "name", name, ""])?
+                    .query(&[("format", "json"), ("page", "2")]);
+                if let Some((user, password)) = &self.credentials {
+                    request = request.basic_auth(user.expose(), Some(password.expose()));
+                }
+                if let Ok(SearchResponse::Page { results: more, .. }) =
+                    self.api.json_once("gcd", request).await
+                {
+                    results.extend(more)
+                }
+                results
+            }
+            SearchResponse::Page { results, .. } | SearchResponse::List(results) => results,
+        };
+        series.retain(|s| {
+            query
+                .year
+                .is_none_or(|y| s.year_began == Some(i64::from(y)))
+        });
         let title = key(&query.text);
         let mut runs: Vec<_> = series.into_iter().filter_map(Series::parse).collect();
         runs.sort_by_cached_key(|r| {
@@ -365,13 +427,7 @@ impl Gcd {
                 selected.push(run);
             }
         }
-        Ok(selected
-            .into_iter()
-            .map(|mut r| {
-                r.label();
-                r.work
-            })
-            .collect())
+        Ok(selected.into_iter().map(|r| r.work).collect())
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -401,5 +457,31 @@ impl MetadataProvider for Gcd {
     }
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {
         Box::pin(self.details(external_id))
+    }
+}
+
+#[cfg(test)]
+mod golden {
+    use super::*;
+    #[test]
+    fn descriptors_071_to_077() {
+        let parse = |items: Vec<String>| {
+            serde_json::from_value::<Series>(serde_json::json!({"name":"Absolute Batman","id":216143,"issue_descriptors":items,"active_issues":["/issue/7/"]})).unwrap().parse().unwrap()
+        };
+        let run = parse(
+            (0..301)
+                .map(|n| format!("{} [variant {n}]", n % 25 + 1))
+                .collect(),
+        );
+        assert_eq!(run.work.unit_count, Some(25));
+        let list = |s: &str| parse(s.split(',').map(String::from).collect());
+        assert_eq!(list("[1],1 [variant],1").entries.len(), 1);
+        assert_eq!(list("0").entries[0].span.start(), 0.);
+        assert_eq!(list("1/2").entries[0].span.start(), 0.5);
+        let run = list("1,3,Special");
+        assert_eq!(run.work.latest_unit, Some(3.));
+        assert_eq!(run.work.unit_count, Some(2));
+        assert_eq!(run.work.evidence.specials, ["Special"]);
+        assert!(run.entries.iter().all(|e| e.id.is_none()));
     }
 }

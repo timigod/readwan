@@ -8,6 +8,7 @@ mod common;
 mod companion;
 mod fixtures;
 mod library;
+mod manage;
 mod protocols;
 mod requests;
 mod sync;

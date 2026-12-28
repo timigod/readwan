@@ -453,7 +453,7 @@ async fn metron_finds_comics_run_by_run() {
 
     let books = provider.fetch("9").await.unwrap();
     assert_eq!(books.work.unit_kind, Some(UnitKind::Volume));
-    assert_eq!(books.work.publisher.as_deref(), Some("Trade Paperback"));
+    assert_eq!(books.work.publisher.as_deref(), None);
     assert_eq!(
         (books.editions[0].kind, books.editions[0].span.kind()),
         (EditionKind::Tpb, UnitKind::Volume)
@@ -477,12 +477,9 @@ async fn metron_search_labels_collections_and_keeps_unknown_units_optional() {
         .await
         .unwrap();
     assert_eq!(hits.len(), 4);
-    for (work, label) in hits
-        .iter()
-        .zip(["Image Comics · Trade Paperback", "Hardcover", "Omnibus"])
-    {
+    for (work, label) in hits.iter().zip([Some("Image Comics"), None, None]) {
         assert_eq!(work.unit_kind, Some(UnitKind::Volume));
-        assert_eq!(work.publisher.as_deref(), Some(label));
+        assert_eq!(work.publisher.as_deref(), label);
     }
     assert_eq!(hits[3].unit_kind, None);
     let old = serde_json::to_value(&hits[3]).unwrap();
@@ -1194,7 +1191,7 @@ async fn the_second_choice_answers_when_the_first_cannot() {
             .provider,
         Provider::Metron
     );
-    assert_eq!(idle.seen().len(), 0);
+    assert_eq!(idle.seen().len(), 1);
 }
 
 #[tokio::test]
@@ -1330,12 +1327,9 @@ async fn gcd_keeps_overlapping_runs_and_collapses_identical_editions_within_a_bi
         ids,
         ["226633", "226632", "42", "216143", "46", "45", "44", "43"]
     );
-    assert_eq!(
-        hits[0].publisher.as_deref(),
-        Some("DC Comics · Trade Paperback")
-    );
+    assert_eq!(hits[0].publisher.as_deref(), Some("DC Comics"));
     assert_eq!(hits[0].title, "Absolute Batman");
-    assert_eq!(hits[1].publisher.as_deref(), Some("DC Comics · Hardcover"));
+    assert_eq!(hits[1].publisher.as_deref(), Some("DC Comics"));
     assert_eq!(hits[1].latest_unit, Some(7.));
     assert_eq!(hits[3].publisher.as_deref(), Some("DC Comics"));
     assert_eq!(hits[0].unit_kind, Some(UnitKind::Volume));
@@ -1369,15 +1363,15 @@ async fn gcd_labels_bindings_and_major_publishers_without_following_any_links() 
     assert_eq!(hits[0].external_id, "78");
     for (id, label) in [
         ("78", "Marvel"),
-        ("709", "Image Comics · Trade Paperback"),
-        ("273", "Dark Horse Comics · Hardcover"),
-        ("2651", "IDW Publishing · Omnibus"),
-        ("630", "Vertigo · Omnibus"),
-        ("5855", "BOOM! Studios · Omnibus"),
-        ("109", "Dynamite Entertainment · Trade Paperback"),
-        ("1729", "Valiant · Trade Paperback"),
+        ("709", "Image Comics"),
+        ("273", "Dark Horse Comics"),
+        ("2651", "IDW Publishing"),
+        ("630", "Vertigo"),
+        ("5855", "BOOM! Studios"),
+        ("109", "Dynamite Entertainment"),
+        ("1729", "Valiant"),
         ("942", "Oni Press"),
-        ("99999", "Trade Paperback"),
+        ("99999", ""),
     ] {
         assert_eq!(
             hits.iter()
@@ -1385,7 +1379,7 @@ async fn gcd_labels_bindings_and_major_publishers_without_following_any_links() 
                 .unwrap()
                 .publisher
                 .as_deref(),
-            Some(label)
+            (!label.is_empty()).then_some(label)
         );
     }
     assert_eq!(server.seen().len(), 1);
@@ -1416,10 +1410,7 @@ async fn gcd_collects_volume_subtitles_and_enriches_only_the_first() {
     assert_eq!(work.credits.len(), 1);
     assert_eq!(work.credits[0].name, "Grand Comics Database");
     assert_eq!(work.credits[0].url, "https://www.comics.org/");
-    assert_eq!(
-        work.publisher.as_deref(),
-        Some("DC Comics · Trade Paperback")
-    );
+    assert_eq!(work.publisher.as_deref(), Some("DC Comics"));
     assert_eq!(
         work.cover_url.as_deref(),
         Some("https://example.org/zoo.jpg")
@@ -1521,8 +1512,11 @@ async fn gcd_keeps_zero_and_half_issues_even_without_a_cover() {
         client.fetch("../1").await,
         Err(MetadataError::NotFound(Provider::Gcd))
     );
-    assert_eq!(server.seen().len(), 2);
-    assert_eq!(server.seen()[1].path, "/base/issue/45/");
+    assert_eq!(
+        server.seen().len(),
+        1,
+        "unaligned links must not select an issue"
+    );
 }
 
 #[tokio::test]

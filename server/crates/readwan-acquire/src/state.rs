@@ -21,6 +21,10 @@ pub const FRIEND_CAP: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Intent {
+    pub automatic: bool,
+    pub language: Option<String>,
+    pub replaces: Option<String>,
+    pub selected_candidate: Option<String>,
     pub id: String,
     pub work_id: String,
     pub account_id: String,
@@ -39,6 +43,10 @@ pub struct Intent {
 
 #[derive(sqlx::FromRow)]
 struct IntentRow {
+    automatic: bool,
+    language: Option<String>,
+    replaces: Option<String>,
+    selected_candidate: Option<String>,
     id: String,
     work_id: String,
     account_id: String,
@@ -60,6 +68,10 @@ impl TryFrom<IntentRow> for Intent {
 
     fn try_from(row: IntentRow) -> Result<Self> {
         Ok(Self {
+            automatic: row.automatic,
+            language: row.language,
+            replaces: row.replaces,
+            selected_candidate: row.selected_candidate,
             span: span_of(row.unit_kind, row.number_start, row.number_end)?,
             id: row.id,
             work_id: row.work_id,
@@ -164,24 +176,77 @@ pub struct Recovery {
 }
 
 impl Store {
+    /// Server-side commits such as library publication also change the visible phase.
+    pub fn notify_phase_change(&self) {
+        self.phases.send_replace(());
+    }
+
+    pub fn phase_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.phases.subscribe()
+    }
+
     /// Ask for a unit. Everything is checked and written in one transaction, so any number of
     /// simultaneous requests stay under the cap and make one intent between them.
     pub async fn request(&self, new: &NewIntent<'_>) -> Result<Admission> {
+        self.request_in_language(new, None).await
+    }
+    pub async fn request_in_language(
+        &self,
+        new: &NewIntent<'_>,
+        language: Option<&str>,
+    ) -> Result<Admission> {
+        self.request_track(new, language, new.follow_id.is_some())
+            .await
+    }
+    pub async fn request_track(
+        &self,
+        new: &NewIntent<'_>,
+        language: Option<&str>,
+        automatic: bool,
+    ) -> Result<Admission> {
         let now = self.now();
         let mut tx = self.begin().await?;
         let work = work_by_id(&mut tx, new.work_id)
             .await?
             .ok_or(Error::NotFound("work"))?;
-        let editions = editions_of(&mut tx, new.work_id).await?;
+        if automatic && sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT 1 FROM canonical_members JOIN canonical_conflicts USING(work_key) WHERE work_id=?)"
+        ).bind(new.work_id).fetch_one(&mut *tx).await? {
+            return Err(Error::NotFound("unambiguous work"));
+        }
+        let mut editions = editions_of(&mut tx, new.work_id).await?;
+        let lang: Option<String> = if let Some(f) = new.follow_id {
+            let suppressed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM removal_suppression
+                 WHERE work_id=? AND unit_kind=? AND lo<=? AND hi>=?)",
+            )
+            .bind(new.work_id)
+            .bind(new.span.kind())
+            .bind(new.span.end())
+            .bind(new.span.start())
+            .fetch_one(&mut *tx)
+            .await?;
+            if suppressed {
+                return Ok(Admission::AlreadyOwned);
+            }
+            sqlx::query_scalar("SELECT language FROM follows WHERE id=? AND work_id=?")
+                .bind(f)
+                .bind(new.work_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten()
+        } else {
+            language.map(str::to_owned)
+        };
+        editions.retain(|e| lang.is_none() || e.language.is_none() || e.language == lang);
         if satisfied(&new.span, &held_spans(&editions, work.binding)) {
             return Ok(Admission::AlreadyOwned);
         }
         // One on its way that contains this one will bring it.
         let active = active_intents(&mut tx, new.work_id).await?;
-        if let Some(intent) = active
-            .into_iter()
-            .find(|intent| satisfied(&new.span, &[intent.span]))
-        {
+        if let Some(intent) = active.into_iter().find(|intent| {
+            (lang.is_none() || intent.language == lang) && satisfied(&new.span, &[intent.span])
+        }) {
             return Ok(Admission::AlreadyActive(intent));
         }
         if let Some(cap) = new.cap {
@@ -200,7 +265,7 @@ impl Store {
         let id = new_id();
         sqlx::query(
             "INSERT INTO acquisition_intents (id, work_id, account_id, follow_id, unit_kind, number_start, number_end,
-               state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               state, created_at, updated_at,language,automatic) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)",
         )
         .bind(&id)
         .bind(new.work_id)
@@ -211,26 +276,27 @@ impl Store {
         .bind(new.span.end())
         .bind(if new.approved { State::Approved } else { State::Requested })
         .bind(now)
-        .bind(now)
+        .bind(now).bind(lang).bind(automatic)
         .execute(&mut *tx)
         .await?;
         // Only admitted requests advance New only. A full account can retry the same release.
-        if let Some(follow) = new.follow_id
-            && new.span.kind() == work.series_unit(editions.iter().map(|e| e.holds.span.kind()))
-        {
+        if let Some(follow) = new.follow_id {
             sqlx::query(
                 "UPDATE follows SET began_after = ?1 WHERE id = ?2 AND policy = 'ongoing_only'
                  AND (began_after IS NULL OR began_after < ?1)
-                 AND work_id = ?3",
+                 AND work_id = ?3 AND coalesce(unit_kind,?4)=?5",
             )
             .bind(new.span.end())
             .bind(follow)
             .bind(new.work_id)
+            .bind(work.series_unit(editions.iter().map(|e| e.holds.span.kind())))
+            .bind(new.span.kind())
             .execute(&mut *tx)
             .await?;
         }
         let intent = intent_by_id(&mut tx, &id).await?;
         tx.commit().await?;
+        self.notify_phase_change();
         Ok(Admission::Created(intent))
     }
 
@@ -243,8 +309,11 @@ impl Store {
         step: &Move<'_>,
     ) -> Result<Intent> {
         let mut tx = self.begin().await?;
-        let intent = self.transition_in(&mut tx, intent_id, generation, step).await?;
+        let intent = self
+            .transition_in(&mut tx, intent_id, generation, step)
+            .await?;
         tx.commit().await?;
+        self.notify_phase_change();
         Ok(intent)
     }
 
@@ -395,14 +464,37 @@ impl Store {
 
     /// What the library has of a work, for the planner.
     pub async fn held(&self, work_id: &str) -> Result<Vec<Span>> {
+        self.held_in_language(work_id, None).await
+    }
+
+    pub async fn held_in_language(
+        &self,
+        work_id: &str,
+        language: Option<&str>,
+    ) -> Result<Vec<Span>> {
         let binding = self.work(work_id).await?.and_then(|work| work.binding);
-        Ok(held_spans(&self.editions(work_id).await?, binding))
+        let mut rows = self.editions(work_id).await?;
+        rows.retain(|e| {
+            language.is_none() || e.language.is_none() || e.language.as_deref() == language
+        });
+        Ok(held_spans(&rows, binding))
     }
 
     /// What is on its way for a work, for the planner.
     pub async fn on_the_way(&self, work_id: &str) -> Result<Vec<Span>> {
+        self.active_in_language(work_id, None).await
+    }
+    pub async fn active_in_language(
+        &self,
+        work_id: &str,
+        language: Option<&str>,
+    ) -> Result<Vec<Span>> {
         let intents = active_intents(&mut *self.pool.acquire().await?, work_id).await?;
-        Ok(intents.into_iter().map(|intent| intent.span).collect())
+        Ok(intents
+            .into_iter()
+            .filter(|i| language.is_none() || i.language.as_deref() == language)
+            .map(|intent| intent.span)
+            .collect())
     }
 }
 

@@ -85,6 +85,13 @@ impl Client {
 
     /// None while waiting. A failed job is removed from the collection it was found in.
     pub async fn poll(&self, id: &str) -> Result<Option<PathBuf>> {
+        match self.poll_status(id).await? {
+            super::Poll::Complete(v) => Ok(Some(v)),
+            super::Poll::Failed(e) => Err(e),
+            _ => Ok(None),
+        }
+    }
+    pub async fn poll_status(&self, id: &str) -> Result<super::Poll<PathBuf>> {
         valid_id(id)?;
         for mode in ["queue", "history"] {
             let result: Value =
@@ -107,19 +114,21 @@ impl Client {
                 if !removed.status {
                     return Err(Error::Failed);
                 }
-                return Err(reason);
+                return Ok(super::Poll::Failed(reason));
             }
             if mode == "history" && status == "completed" {
-                return Ok(Some(PathBuf::from(
+                return Ok(super::Poll::Complete(PathBuf::from(
                     job["storage"]
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .ok_or(Error::Response)?,
                 )));
             }
-            return Ok(None);
+            return Ok(super::Poll::Pending(super::ProgressSnapshot::sab(
+                job, &status,
+            )));
         }
-        Ok(None)
+        Ok(super::Poll::Missing)
     }
 
     pub async fn collect(&self, storage: &Path, spool: &Path, stage: &Stage) -> Result<PathBuf> {

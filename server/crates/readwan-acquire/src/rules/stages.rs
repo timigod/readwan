@@ -16,6 +16,20 @@ pub fn label(state: State) -> &'static str {
     }
 }
 
+pub fn phase(state: State, published: bool) -> &'static str {
+    match state {
+        State::Requested => "requested",
+        State::Searching | State::Approved => "searching",
+        State::Queued => "queued",
+        State::Downloading => "downloading",
+        State::Verifying => "verifying",
+        State::Imported if published => "ready",
+        State::Imported => "indexing",
+        State::Cancelled => "cancelled",
+        State::NeedsManual | State::FailedRetryable | State::Quarantined => "needs_attention",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS server_koreader (
   PRIMARY KEY (account_id, edition_id)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS server_hidden(account_id TEXT NOT NULL,edition_id TEXT NOT NULL REFERENCES server_editions(id),PRIMARY KEY(account_id,edition_id)) STRICT;
+CREATE TABLE IF NOT EXISTS server_operations(operation_id TEXT NOT NULL,edition_id TEXT NOT NULL,paths TEXT NOT NULL,replacement TEXT,PRIMARY KEY(operation_id,edition_id)) STRICT;
+CREATE TABLE IF NOT EXISTS server_tracks(edition_id TEXT PRIMARY KEY REFERENCES server_editions(id),series_id TEXT,ordinal REAL,unit_kind TEXT,quality_tier TEXT,work_key TEXT) STRICT;
 CREATE TABLE IF NOT EXISTS server_requests (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
@@ -157,7 +160,10 @@ async fn upgrade(write: &SqlitePool) -> sqlx::Result<()> {
     let mut db = write.begin_with("BEGIN IMMEDIATE").await?;
     if !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('server_editions') WHERE name = 'display_version')",
-    ).fetch_one(&mut *db).await? {
+    )
+    .fetch_one(&mut *db)
+    .await?
+    {
         db.execute("ALTER TABLE server_editions ADD COLUMN display_version INTEGER NOT NULL DEFAULT 0").await?;
     }
     let current: bool = sqlx::query_scalar(
@@ -179,7 +185,5 @@ async fn upgrade(write: &SqlitePool) -> sqlx::Result<()> {
 
 /// Milliseconds since the Unix epoch.
 pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
 }

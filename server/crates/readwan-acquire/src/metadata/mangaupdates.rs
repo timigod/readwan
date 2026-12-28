@@ -91,7 +91,7 @@ fn family(kind: &str) -> Option<FormatFamily> {
 
 /// "43 Volumes (Ongoing)": how many volumes are out in the original, and whether more come.
 fn read_status(status: &str) -> (Option<f64>, WorkStatus) {
-    let first = status.lines().next().unwrap_or_default().to_lowercase();
+    let first = status.to_lowercase();
     let words: Vec<_> = first.split_whitespace().collect();
     let volumes = words
         .windows(2)
@@ -130,6 +130,28 @@ impl Series {
             .status
             .as_deref()
             .map_or((None, WorkStatus::Unknown), read_status);
+        let status_text = self.status.as_deref().unwrap_or_default().to_lowercase();
+        let chapters = status_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find(|p| p[1].starts_with("chapter"))
+            .and_then(|p| p[0].replace(',', "").parse::<f64>().ok())
+            .or(self.latest_chapter.filter(|n| *n > 0.));
+        let chapter = (family == FormatFamily::Webtoon
+            && (chapters.is_some() || volumes.is_none()))
+            || (volumes.is_none() && chapters.is_some());
+        let status = if chapter {
+            status_text
+                .lines()
+                .find(|l| l.contains("chapter"))
+                .map(|l| read_status(l).1)
+                .filter(|s| *s != WorkStatus::Unknown)
+                .unwrap_or(status)
+        } else {
+            status
+        };
+        let latest = if chapter { chapters } else { volumes };
         let page = format!("{SITE}/series/{}", base36(self.series_id));
         let mut creators: Vec<_> = self
             .authors
@@ -142,6 +164,12 @@ impl Series {
         creators.retain(|name| seen.insert(name.clone()));
         let publishers = self.publishers.into_iter().flatten();
         Some(WorkRecord {
+            evidence: crate::rules::discover::Evidence {
+                doujinshi: self.kind.as_deref() == Some("Doujinshi"),
+                volumes: volumes.map(|n| n as usize),
+                chapters: chapters.map(|n| n as usize),
+                ..Default::default()
+            },
             provider: PROVIDER,
             external_id: self.series_id.to_string(),
             family,
@@ -156,14 +184,14 @@ impl Series {
             status,
             first_year: self.year.as_deref().and_then(year_in),
             series_volume: None,
-            unit_kind: Some(family.default_unit()),
-            binding: None,
-            unit_count: None,
-            latest_unit: if family == FormatFamily::Manga {
-                volumes
+            unit_kind: Some(if chapter {
+                crate::types::UnitKind::Chapter
             } else {
-                self.latest_chapter.filter(|n| *n > 0.0)
-            },
+                crate::types::UnitKind::Volume
+            }),
+            binding: None,
+            unit_count: latest.map(|n| n as usize),
+            latest_unit: latest,
             publisher: publishers
                 .filter(|publisher| publisher.kind.as_deref() == Some("English"))
                 .find_map(|publisher| text(publisher.publisher_name)),
@@ -200,10 +228,9 @@ impl MangaUpdates {
             .results
             .into_iter()
             .filter_map(|hit| hit.record.record());
-        Ok(records
-            .filter(|record| record.family == query.family)
-            .take(query.limit as usize)
-            .collect())
+        let mut rows: Vec<_> = records.collect();
+        rows.sort_by_key(|r| r.evidence.doujinshi);
+        Ok(rows)
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -221,6 +248,9 @@ impl MangaUpdates {
 }
 
 impl MetadataProvider for MangaUpdates {
+    fn observations<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
+        Box::pin(self.find(q))
+    }
     fn provider(&self) -> Provider {
         PROVIDER
     }
@@ -230,7 +260,15 @@ impl MetadataProvider for MangaUpdates {
     }
 
     fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(self.find(query))
+        Box::pin(async move {
+            Ok(self
+                .find(query)
+                .await?
+                .into_iter()
+                .filter(|r| r.family == query.family)
+                .take(query.limit as usize)
+                .collect())
+        })
     }
 
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {
@@ -267,5 +305,36 @@ mod tests {
     fn site_addresses_count_in_base_36() {
         assert_eq!(base36(51_239_621_230), "njeqwry");
         assert_eq!(base36(0), "0");
+    }
+}
+
+#[cfg(test)]
+mod counts {
+    use super::*;
+    #[test]
+    fn completed_serials_keep_both_counts() {
+        for (kind, status, n, unit) in [
+            (
+                "Manhwa",
+                "200 Chapters (Complete)\n13 Volumes (Ongoing)",
+                200,
+                "chapter",
+            ),
+            ("Manga", "110 Chapters (Complete)", 110, "chapter"),
+            ("Manga", "8 Volumes (Complete)", 8, "volume"),
+        ] {
+            let r = serde_json::from_value::<Series>(
+                serde_json::json!({"type":kind,"status":status,"series_id":1,"title":"Series"}),
+            )
+            .unwrap()
+            .record()
+            .unwrap();
+            assert_eq!(r.unit_kind.unwrap().as_str(), unit);
+            assert_eq!(r.latest_unit, Some(n as f64));
+            assert_eq!(r.status, WorkStatus::Completed);
+            if kind == "Manhwa" {
+                assert_eq!(r.evidence.volumes, Some(13))
+            }
+        }
     }
 }

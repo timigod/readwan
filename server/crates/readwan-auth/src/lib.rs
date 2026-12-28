@@ -56,6 +56,7 @@ pub struct Auth(Arc<Inner>);
 
 pub(crate) struct Inner {
     pub config: AuthConfig,
+    pub changes: tokio::sync::watch::Sender<()>,
     pub write_pool: SqlitePool,
     pub read_pool: SqlitePool,
     pub clock: Clock,
@@ -80,6 +81,7 @@ impl Auth {
         let (write_pool, read_pool) = store::open(path.as_ref()).await?;
         let webauthn = (config.mode == AuthMode::Friends).then(|| passkeys::relying_party(&config));
         let auth = Self(Arc::new(Inner {
+            changes: tokio::sync::watch::channel(()).0,
             webauthn,
             write_pool,
             read_pool,

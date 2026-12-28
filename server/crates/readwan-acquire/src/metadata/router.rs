@@ -17,6 +17,7 @@ const MAX_RESULTS: u32 = 25;
 pub struct MetadataRouter {
     store: Store,
     providers: Vec<Box<dyn MetadataProvider>>,
+    shared: [tokio::sync::Mutex<()>; 32],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,7 +36,11 @@ impl From<Error> for MetadataError {
 impl MetadataRouter {
     /// Providers in order of preference. Leave out the ones nobody has a key for.
     pub fn new(store: Store, providers: Vec<Box<dyn MetadataProvider>>) -> Self {
-        Self { store, providers }
+        Self {
+            store,
+            providers,
+            shared: Default::default(),
+        }
     }
 
     /// The formats that can be searched for.
@@ -45,8 +50,9 @@ impl MetadataRouter {
         FormatFamily::ALL.iter().filter(known).copied().collect()
     }
 
-    /// Search one format. The next provider is only asked when the one before it failed or knew
-    /// nothing, because every question costs someone's allowance.
+    pub fn enabled(&self, name: Provider) -> bool {
+        self.providers.iter().any(|p| p.provider() == name)
+    }
     pub async fn search(&self, query: &SearchQuery) -> Result<Search> {
         let query = SearchQuery {
             limit: query.limit.clamp(1, MAX_RESULTS),
@@ -58,19 +64,34 @@ impl MetadataRouter {
             failed: vec![],
         };
         let mut answered = false;
-        for provider in self
+        let lookups = self
             .providers
             .iter()
             .filter(|p| p.families().contains(&query.family))
-        {
-            match self.search_one(provider.as_ref(), &query).await {
-                Ok(works) if works.is_empty() => answered = true,
-                Ok(works) => {
-                    search.works = works;
-                    return Ok(search);
+            .map(|p| {
+                let query = &query;
+                async move {
+                    let name = p.provider();
+                    let result = tokio::time::timeout(
+                        Duration::from_millis(4800),
+                        self.search_one(p.as_ref(), query),
+                    )
+                    .await
+                    .unwrap_or(Err(MetadataError::Unreachable(name)));
+                    (name, result)
                 }
-                Err(MetadataError::Cache(error)) => return Err(MetadataError::Cache(error)),
-                Err(error) => search.failed.push((provider.provider(), error)),
+            });
+        for (name, result) in futures_util::future::join_all(lookups).await {
+            match result {
+                Ok(rows) => {
+                    answered = true;
+                    search.works.extend(
+                        rows.into_iter()
+                            .filter(|r| r.family == query.family)
+                            .take(query.limit as usize),
+                    );
+                }
+                Err(error) => search.failed.push((name, error)),
             }
         }
         match search.failed.first() {
@@ -92,7 +113,11 @@ impl MetadataRouter {
         }
         let asked = format!(
             "{}|{}|{}|{words}",
-            query.family.as_str(),
+            if name == Provider::MangaUpdates {
+                "strips"
+            } else {
+                query.family.as_str()
+            },
             query.year.unwrap_or(0),
             query.limit
         );
@@ -102,12 +127,21 @@ impl MetadataRouter {
         } else {
             asked
         };
+        // Coalesce the two strip families without serializing unrelated lookups.
+        let _guard = if name == Provider::MangaUpdates {
+            let slot = asked
+                .bytes()
+                .fold(0usize, |a, b| (a * 31 + b as usize) % self.shared.len());
+            Some(self.shared[slot].lock().await)
+        } else {
+            None
+        };
         let kept = self.store.cached_search(name, &asked).await?;
         // Records an older version wrote may be unreadable now. Then the provider is asked again.
         if let Some(works) = kept.and_then(|refs| refs.iter().map(|r| Some(read(r)?.0)).collect()) {
             return Ok(works);
         }
-        let mut works = provider.search(query).await?;
+        let mut works = provider.observations(query).await?;
         // The run that began in the year asked for goes first. The rest keep their order.
         if let Some(year) = query.year {
             works.sort_by_key(|work| work.first_year != Some(year.into()));
@@ -124,6 +158,29 @@ impl MetadataRouter {
         Ok(works)
     }
 
+    pub async fn isbn_cover(&self, number: &str) -> Option<String> {
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.provider() == Provider::OpenLibrary)?;
+        let q = SearchQuery {
+            family: FormatFamily::Book,
+            text: format!("isbn:{number}"),
+            year: None,
+            limit: 3,
+        };
+        self.search_one(provider.as_ref(), &q)
+            .await
+            .ok()?
+            .into_iter()
+            .find(|r| {
+                r.evidence
+                    .isbns
+                    .iter()
+                    .any(|s| crate::rules::discover::isbn(s).as_deref() == Some(number))
+            })?
+            .cover_url
+    }
     /// The full record, from the cache while it is fresh.
     pub async fn fetch(&self, provider: Provider, external_id: &str) -> Result<WorkDetails> {
         let kept = self.store.cached_ref(provider, external_id).await?;
@@ -147,7 +204,8 @@ impl MetadataRouter {
         let WorkDetails { work, editions } = self.fetch(provider, external_id).await?;
         let editions: Vec<_> = editions
             .into_iter()
-            .map(|edition| NewEdition {
+            .enumerate()
+            .map(|(i, edition)| NewEdition {
                 // A catalogue of numbered omnibuses uses each book's own number.
                 collection_number: (edition.kind == crate::types::EditionKind::Omnibus)
                     .then_some(edition.span.start()),
@@ -156,7 +214,11 @@ impl MetadataRouter {
                 language: edition.language,
                 publisher: edition.publisher,
                 release_date: edition.release_date,
-                ..NewEdition::new(edition.kind, edition.span)
+                ..NewEdition::new(edition.kind, edition.span).holding(if i == 0 {
+                    work.evidence.first_contents.clone()
+                } else {
+                    vec![]
+                })
             })
             .collect();
         let new = NewWork {
@@ -214,11 +276,20 @@ impl Store {
     /// for a count-only series must not turn that one file into the entire catalogue.
     pub async fn catalogue_numbers(&self, work: &Work, unit: UnitKind) -> crate::Result<Vec<f64>> {
         let refs = self.refs_of(&work.id).await?;
-        if let Some((_, Some(editions))) = refs
+        if let Some((record, Some(editions))) = refs
             .iter()
             .find(|r| Some(r.provider) == work.details_provider && r.has_editions)
             .and_then(read)
         {
+            if record.unit_kind != Some(unit)
+                && let Some(n) = match unit {
+                    UnitKind::Volume => record.evidence.volumes,
+                    UnitKind::Chapter => record.evidence.chapters,
+                    _ => None,
+                }
+            {
+                return Ok((1..=n.min(10000)).map(|n| n as f64).collect());
+            }
             return Ok(editions
                 .into_iter()
                 .map(|e| e.span)

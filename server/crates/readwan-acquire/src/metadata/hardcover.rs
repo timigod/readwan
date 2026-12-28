@@ -95,6 +95,7 @@ struct Document {
     release_year: Option<i64>,
     #[serde(default)]
     author_names: Vec<String>,
+    isbns: Option<Vec<String>>,
     image: Option<Image>,
 }
 
@@ -148,6 +149,10 @@ impl Document {
         })?;
         let full = text(self.subtitle).map(|subtitle| format!("{title}: {subtitle}"));
         Some(WorkRecord {
+            evidence: crate::rules::discover::Evidence {
+                isbns: self.isbns.unwrap_or_default(),
+                ..Default::default()
+            },
             provider: PROVIDER,
             external_id: match self.id {
                 Id::Number(id) => id.to_string(),

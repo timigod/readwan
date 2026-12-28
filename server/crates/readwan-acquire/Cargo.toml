@@ -20,6 +20,7 @@ percent-encoding = "2"
 rustix = { version = "1", features = ["fs"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "query", "multipart"] }
 serde.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde_json.workspace = true
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive"] }
 thiserror.workspace = true

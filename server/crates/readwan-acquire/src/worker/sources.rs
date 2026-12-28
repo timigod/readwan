@@ -88,7 +88,11 @@ fn targeted_queries(wanted: &Wanted) -> Vec<String> {
 }
 
 impl Sources {
-    pub(super) async fn search(&self, work_id: &str, wanted: &Wanted) -> Result<Vec<Offer<'_>>> {
+    pub(super) async fn search(
+        &self,
+        work_id: &str,
+        wanted: &Wanted,
+    ) -> Result<(Vec<Offer<'_>>, Vec<Candidate>)> {
         let title = &wanted.titles[0];
         let query = Search {
             work_id: work_id.into(),
@@ -153,22 +157,27 @@ impl Sources {
         if unavailable && ranked.is_empty() {
             return Err(Error::Transport);
         }
-        Ok(ranked
-            .into_iter()
-            .filter_map(|r| {
-                let mut offer = offers.remove(&r.candidate.id)?;
-                offer.coverage = Some(coverage(wanted, &r.release).ok()?);
-                if offer.claim.is_none() && r.release.formats.len() == 1 {
-                    offer.claim = match r.release.formats.first()? {
-                        FileFormat::Cbz => Some(Format::Cbz),
-                        FileFormat::Epub => Some(Format::Epub),
-                        FileFormat::Pdf => Some(Format::Pdf),
-                        _ => None,
-                    };
-                }
-                Some(offer)
-            })
-            .collect())
+        let mut all: Vec<_> = offers.values().map(|o| o.candidate.clone()).collect();
+        all.sort_by_key(|c| (!judge(wanted, c).is_ok(), c.id.clone()));
+        Ok((
+            ranked
+                .into_iter()
+                .filter_map(|r| {
+                    let mut offer = offers.remove(&r.candidate.id)?;
+                    offer.coverage = Some(coverage(wanted, &r.release).ok()?);
+                    if offer.claim.is_none() && r.release.formats.len() == 1 {
+                        offer.claim = match r.release.formats.first()? {
+                            FileFormat::Cbz => Some(Format::Cbz),
+                            FileFormat::Epub => Some(Format::Epub),
+                            FileFormat::Pdf => Some(Format::Pdf),
+                            _ => None,
+                        };
+                    }
+                    Some(offer)
+                })
+                .collect(),
+            all,
+        ))
     }
 
     /// Return whether any indexer was unavailable, keeping successful answers.
@@ -252,15 +261,27 @@ impl Sources {
             Ticket::Direct => return Ok(stage.file().is_file()),
             Ticket::Sab(id) => {
                 let (client, spool) = self.sab.as_ref().ok_or(Error::Failed)?;
-                let Some(path) = client.poll(id).await? else {
-                    return Ok(false);
+                let path = match client.poll_status(id).await? {
+                    crate::transfers::Poll::Complete(v) => v,
+                    crate::transfers::Poll::Pending(s) => {
+                        stage.record(&s).await?;
+                        return Ok(false);
+                    }
+                    crate::transfers::Poll::Missing => return Err(Error::NotFound("transfer")),
+                    crate::transfers::Poll::Failed(e) => return Err(e),
                 };
                 client.collect(&path, spool, stage).await?;
             }
             Ticket::Cloud(id) => {
                 let cloud = self.cloud.as_ref().ok_or(Error::Failed)?;
-                let Some(files) = cloud.poll(*id).await? else {
-                    return Ok(false);
+                let files = match cloud.poll_status(*id).await? {
+                    crate::transfers::Poll::Complete(v) => v,
+                    crate::transfers::Poll::Pending(s) => {
+                        stage.record(&s).await?;
+                        return Ok(false);
+                    }
+                    crate::transfers::Poll::Missing => return Err(Error::NotFound("transfer")),
+                    crate::transfers::Poll::Failed(e) => return Err(e),
                 };
                 let mut matches = files.iter().filter(|f| {
                     f.name.rsplit_once('.').is_some_and(|(_, ext)| {

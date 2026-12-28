@@ -15,6 +15,7 @@ pub struct Stage {
     root: PathBuf,
     job: String,
     dir: PathBuf,
+    progress: Option<(sqlx::SqlitePool, String)>,
 }
 
 #[derive(Debug)]
@@ -38,7 +39,7 @@ fn directory(parent: &Path, name: &str) -> Result<PathBuf> {
 
 /// Tie a verdict to the same regular file across the asynchronous database fence.
 pub(crate) struct Checked {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     stamp: Stamp,
     pub(crate) verdict: std::result::Result<(Format, BookDetails), Failure>,
 }
@@ -124,10 +125,25 @@ impl Stage {
         Ok(Self {
             root,
             job: job.to_owned(),
+            progress: None,
             dir,
         })
     }
 
+    pub(crate) fn tracked(mut self, store: &crate::Store, intent: &str) -> Self {
+        self.progress = Some((store.pool.clone(), intent.into()));
+        self
+    }
+    pub(crate) async fn record(&self, s: &crate::transfers::ProgressSnapshot) -> Result<()> {
+        if let Some((pool, intent)) = &self.progress {
+            sqlx::query("INSERT INTO transfer_progress(intent_id,job_id,sequence,sample,sampled_at,advanced_at)
+        SELECT ?1,?2,1,?3,?4,?4 FROM acquisition_jobs WHERE id=?2 AND intent_id=?1 AND finished_at IS NULL
+        ON CONFLICT(intent_id,job_id) DO UPDATE SET sequence=sequence+1,
+        advanced_at=CASE WHEN json_extract(sample,'$.bytesDone') IS NOT json_extract(excluded.sample,'$.bytesDone') OR json_extract(sample,'$.percent') IS NOT json_extract(excluded.sample,'$.percent') OR json_extract(sample,'$.phase')!=json_extract(excluded.sample,'$.phase') THEN excluded.sampled_at ELSE advanced_at END,
+        sample=excluded.sample,sampled_at=excluded.sampled_at").bind(intent).bind(&self.job).bind(serde_json::to_string(s)?).bind((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()) as i64).execute(pool).await?;
+        }
+        Ok(())
+    }
     pub fn job_id(&self) -> &str {
         &self.job
     }
@@ -144,20 +160,51 @@ impl Stage {
         let tmp = self.dir.join(format!(".{}.part", crate::db::new_id()));
         let mut dest = tokio::fs::File::create_new(&tmp).await?;
         let result = async {
-            let size = match &mut input {
-                Input::File(src) => tokio::io::copy(&mut src.take(MAX_FILE + 1), &mut dest).await?,
-                Input::Http(response) => {
-                    let mut n = 0;
-                    while let Some(bytes) = response.chunk().await.map_err(|_| Error::Transport)? {
-                        n += bytes.len() as u64;
-                        if n > MAX_FILE {
-                            return Err(Error::Oversize);
-                        }
-                        dest.write_all(&bytes).await?;
-                    }
-                    n
-                }
+            let total = match &input {
+                Input::File(f) => Some(f.metadata().await?.len()),
+                Input::Http(r) => r.content_length(),
             };
+            let mut buf = vec![0; 65536];
+            let mut size = 0;
+            let mut last = None;
+            let start = std::time::Instant::now();
+            loop {
+                let chunk = match &mut input {
+                    Input::File(f) => {
+                        let n = f.read(&mut buf).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        buf[..n].to_vec()
+                    }
+                    Input::Http(r) => match r.chunk().await.map_err(|_| Error::Transport)? {
+                        Some(b) => b.to_vec(),
+                        None => break,
+                    },
+                };
+                size += chunk.len() as u64;
+                if size > MAX_FILE {
+                    return Err(Error::Oversize);
+                }
+                dest.write_all(&chunk).await?;
+                if last.is_none_or(|at: std::time::Instant| at.elapsed().as_millis() >= 250)
+                    || Some(size) == total
+                {
+                    let mut sample =
+                        crate::transfers::ProgressSnapshot::new("saving", Some(size), total, None);
+                    if start.elapsed().as_millis() >= 250 {
+                        let rate = (size as f64 / start.elapsed().as_secs_f64()) as u64;
+                        sample.rate_bps = Some(rate);
+                        sample.eta_seconds =
+                            total.and_then(|n| n.checked_sub(size)?.checked_div(rate));
+                    }
+                    self.record(&sample).await?;
+                    last = Some(std::time::Instant::now());
+                }
+            }
+            if total.is_some_and(|n| n != size) {
+                return Err(Error::Transport);
+            }
             if size > MAX_FILE {
                 return Err(Error::Oversize);
             }

@@ -1,0 +1,66 @@
+use super::{Worker, selection::key};
+use crate::{
+    Result,
+    rules::{
+        quality::Quality,
+        scoring::{Candidate, Wanted, judge},
+    },
+    state::Intent,
+};
+use serde_json::json;
+use std::collections::HashSet;
+
+impl Worker {
+    pub(super) async fn snapshots(
+        &self,
+        intent: &Intent,
+        wanted: &Wanted,
+        candidates: &[Candidate],
+        excluded: &HashSet<String>,
+    ) -> Result<()> {
+        let mut tx = self.store.begin().await?;
+        sqlx::query("DELETE FROM candidate_snapshots WHERE intent_id=?")
+            .bind(&intent.id)
+            .execute(&mut *tx)
+            .await?;
+        for c in candidates.iter().take(100) {
+            let id = key(&c.id);
+            let result = judge(wanted, c);
+            let blocked = excluded.contains(&id);
+            let (tier, score, format, language) = match &result {
+                Ok((r, score)) => {
+                    let q = Quality::predicted(r);
+                    let f = if q.epub {
+                        "epub"
+                    } else if q.cbz {
+                        "cbz"
+                    } else if r.formats.contains(&crate::rules::release::FileFormat::Pdf) {
+                        "pdf"
+                    } else {
+                        "unknown"
+                    };
+                    (
+                        q.tier(wanted.family, intent.span.kind()),
+                        *score,
+                        f,
+                        r.languages.first().copied(),
+                    )
+                }
+                Err(_) => ("", 0, "unknown", None),
+            };
+            // Never serialize the release name. It can contain a URL, credentials or a private hostname.
+            let snapshot = json!({"candidateId":id,"title":wanted.titles[0],"bytes":c.bytes,"tier":tier,"score":score,
+ "format":format,"language":language,"eligible":result.is_ok()&&!blocked,"blocked":blocked,"current":false,
+ "rejectReason":result.err().map(|e|e.to_string())});
+            sqlx::query("INSERT OR REPLACE INTO candidate_snapshots VALUES(?,?,?,?)")
+                .bind(&intent.id)
+                .bind(intent.generation)
+                .bind(id)
+                .bind(snapshot.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}

@@ -74,12 +74,15 @@ pub enum Sort {
     Added,
     /// Last read first, then unread books by title.
     Recent,
+    Author,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Search {
     #[serde(default)]
     pub q: String,
+    pub group: Option<String>,
+    pub status: Option<String>,
     pub format: Option<Format>,
     #[serde(default)]
     pub sort: Sort,
@@ -105,7 +108,9 @@ pub async fn search(app: &App, principal: &Principal, search: &Search) -> Result
     macro_rules! matching {
         ($columns:literal, $rest:expr) => {
             concat!(
-                "SELECT ", $columns, " FROM server_editions e
+                "SELECT ",
+                $columns,
+                " FROM server_editions e
                  LEFT JOIN server_progress p ON p.edition_id = e.id AND p.account_id = ?1
                  WHERE e.format IN (SELECT value FROM json_each(?2)) AND (?3 IS NULL OR e.format = ?3)
                    AND NOT EXISTS (SELECT 1 FROM json_each(?4) WHERE instr(e.search_text, value) = 0)
@@ -121,6 +126,7 @@ pub async fn search(app: &App, principal: &Principal, search: &Search) -> Result
     }
     let list = match search.sort {
         Sort::Title => page!(""),
+        Sort::Author => page!("e.creator COLLATE NOCASE, "),
         Sort::Added => page!("e.added_at DESC, "),
         Sort::Recent => page!("p.updated_at IS NULL, p.updated_at DESC, "),
     };
@@ -161,18 +167,65 @@ pub async fn edition(app: &App, principal: &Principal, scope: Scope, id: &str) -
     Ok(edition)
 }
 
+fn series_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    let ordinal = |r: &Value| r["seriesOrdinal"].as_f64().unwrap_or(f64::INFINITY);
+    a["unitKind"]
+        .as_str()
+        .cmp(&b["unitKind"].as_str())
+        .then_with(|| ordinal(a).total_cmp(&ordinal(b)))
+        .then_with(|| a["editionId"].as_str().cmp(&b["editionId"].as_str()))
+}
+
 pub async fn list(State(app): State<App>, principal: Principal, Query(query): Query<Search>) -> Result<Json<Value>> {
-    let Found { total, editions } = search(&app, &principal, &query).await?;
+    let mut full = query.clone();
+    full.offset = 0;
+    full.limit = None;
+    let Found { editions, .. } = search(&app, &principal, &full).await?;
+    #[derive(sqlx::FromRow)]
+    struct Track {
+        edition_id: String,
+        series_id: Option<String>,
+        ordinal: Option<f64>,
+        unit_kind: Option<String>,
+        quality_tier: Option<String>,
+        work_key: Option<String>,
+    }
+    let tracks: Vec<Track> = sqlx::query_as("SELECT * FROM server_tracks").fetch_all(&app.library.db.read).await?;
+    let tracks: HashMap<_, _> = tracks.iter().map(|t| (t.edition_id.as_str(), t)).collect();
+    let hidden: Vec<String> = sqlx::query_scalar("SELECT edition_id FROM server_hidden WHERE account_id=?")
+        .bind(principal.account_id())
+        .fetch_all(&app.library.db.read)
+        .await?;
+    let status = query.status.as_deref().unwrap_or("all");
+    if !matches!(status, "all" | "unread" | "reading" | "finished") {
+        return Err(ApiError::bad("Unknown reading status."));
+    }
     let progress: Vec<Progress> = sqlx::query_as("SELECT * FROM server_progress WHERE account_id = ?")
         .bind(principal.account_id())
         .fetch_all(&app.library.db.read)
         .await?;
     let progress: HashMap<&str, &Progress> = progress.iter().map(|p| (p.edition_id.as_str(), p)).collect();
-    let items: Vec<Value> = editions
+    let mut items: Vec<Value> = editions
         .iter()
         .map(|e| {
             let may_see = principal.may(Scope::Progress, e.format.name());
+            let t = tracks.get(e.id.as_str());
+            let series = e.series.as_ref().map(|_| t.and_then(|t| t.series_id.as_ref()).unwrap_or(&e.work_id));
+            let ordinal = series.and_then(|_| t.and_then(|t| t.ordinal).or_else(|| {
+                e.title.split_whitespace().next_back()?.trim_start_matches('#').parse::<f64>().ok()
+            }));
+            let label = ordinal.map(|n| {
+                let prefix = match t.and_then(|t| t.unit_kind.as_deref()) {
+                    Some("issue") => "Issue",
+                    Some("chapter") => "Chapter",
+                    _ => "Vol.",
+                };
+                format!("{prefix} {n}")
+            });
             json!({
+                "seriesId":series,"seriesTitle":e.series,"seriesOrdinal":ordinal,"unitLabel":label,"unitKind":t.and_then(|t|t.unit_kind.as_ref()),
+                "qualityTier":t.and_then(|t|t.quality_tier.as_ref()),"workKey":t.and_then(|t|t.work_key.as_ref()),
+                "nextEditionId":null,"nextTitle":null,"coverRevision":e.manifest_revision,"hidden":hidden.contains(&e.id),
                 "editionId": e.id,
                 "workId": e.work_id,
                 "libraryId": e.format,
@@ -197,7 +250,90 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             })
         })
         .collect();
-    Ok(Json(json!({ "total": total, "offset": query.offset, "items": items })))
+    items.retain(|r| r["hidden"] != true);
+    let matches_status = |r: &Value| {
+        let done = r["progress"]["completed"] == true;
+        let started = r["progress"]["furthestLocator"]["fraction"].as_f64().unwrap_or_default() > 0.;
+        r["hidden"] != true
+            && match status {
+                "reading" => started && !done,
+                "finished" => done,
+                "unread" => !started && !done,
+                _ => true,
+            }
+    };
+    let mut groups: Vec<Vec<usize>> = vec![];
+    let mut indices = HashMap::new();
+    for (i, r) in items.iter().enumerate() {
+        if let Some(key) = r["seriesId"].as_str() {
+            let ix = *indices.entry(key.to_owned()).or_insert_with(|| {
+                groups.push(vec![]);
+                groups.len() - 1
+            });
+            groups[ix].push(i);
+        }
+    }
+    let mut stacks = vec![];
+    for mut group in groups {
+        group.sort_by(|&a, &b| series_order(&items[a], &items[b]));
+        for pair in group.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if let Some((n, m)) = items[a]["seriesOrdinal"].as_f64().zip(items[b]["seriesOrdinal"].as_f64())
+                && items[a]["unitKind"] == items[b]["unitKind"]
+                && m > n
+                && m <= n + 1.
+            {
+                items[a]["nextEditionId"] = items[b]["editionId"].clone();
+                items[a]["nextTitle"] = items[b]["title"].clone();
+            }
+        }
+        if !group.iter().any(|&i| matches_status(&items[i])) {
+            continue;
+        }
+        let first = &items[group[0]];
+        let last = group
+            .iter()
+            .map(|&i| &items[i])
+            .filter(|r| !r["progress"].is_null())
+            .max_by_key(|r| r["progress"]["updatedAt"].as_i64());
+        let unread = group.iter().filter(|&&i| items[i]["progress"]["completed"] != true).count();
+        let active = last.unwrap_or(first);
+        stacks.push(json!({"seriesId":first["seriesId"],"title":first["seriesTitle"],"creator":first["creator"],"format":first["format"],
+            "totalOwned":group.len(),"unreadCount":unread,"coverEditionId":first["editionId"],"coverRevision":first["coverRevision"],
+            "activeEditionId":active["editionId"],"nextEditionId":active["nextEditionId"],"updatedAt":active["progress"].get("updatedAt").unwrap_or(&active["addedAt"]),
+            "addedAt":group.iter().filter_map(|&i|items[i]["addedAt"].as_i64()).max(),"editionIds":group.iter().map(|&i|&items[i]["editionId"]).collect::<Vec<_>>() }));
+    }
+    items.retain(matches_status);
+    let total = items.len();
+    let items = items
+        .into_iter()
+        .skip(query.offset as usize)
+        .take(query.limit.unwrap_or(u32::MAX) as usize)
+        .collect::<Vec<_>>();
+    let mut result = json!({"total":total,"offset":query.offset,"items":items});
+    if query.group.as_deref() == Some("series") {
+        result["stacks"] = json!(stacks);
+    }
+    Ok(Json(result))
+}
+pub async fn series(State(app): State<App>, principal: Principal, Path(id): Path<String>) -> Result<Json<Value>> {
+    let Json(data) = list(
+        State(app.clone()),
+        principal.clone(),
+        Query(Search { group: Some("series".into()), ..Default::default() }),
+    )
+    .await?;
+    let mut stack =
+        data["stacks"].as_array().unwrap().iter().find(|s| s["seriesId"] == id).cloned().ok_or(ApiError::NOT_FOUND)?;
+    let mut items: Vec<_> = data["items"].as_array().unwrap().iter().filter(|r| r["seriesId"] == id).cloned().collect();
+    items.sort_by(series_order);
+    let key = items.iter().find_map(|item| item["workKey"].as_str());
+    stack["workKey"] = json!(key);
+    if let (Principal::Person(person), Some(service), Some(key)) = (principal, &app.acquisition, key) {
+        stack["follow"] = service.series_follow(&person.account_id, key).await?;
+    }
+    stack["items"] = json!(items);
+    Ok(Json(stack))
 }
 
 // --- manifest ---------------------------------------------------------------------------------

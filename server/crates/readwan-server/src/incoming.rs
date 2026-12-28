@@ -144,16 +144,18 @@ impl App {
                     tracing::warn!(file, reason, "import postponed");
                     report.postponed.push(Problem { file, reason });
                 }
-                Err(AddError::Unusable(reason)) => match quarantine(&path, &self.incoming.quarantine(), &relative, &reason) {
-                    Ok(()) => {
-                        tracing::warn!(file, reason, "quarantined");
-                        report.quarantined.push(Problem { file, reason });
+                Err(AddError::Unusable(reason)) => {
+                    match quarantine(&path, &self.incoming.quarantine(), &relative, &reason) {
+                        Ok(()) => {
+                            tracing::warn!(file, reason, "quarantined");
+                            report.quarantined.push(Problem { file, reason });
+                        }
+                        Err(error) => {
+                            tracing::error!(file, reason, %error, "could not quarantine a bad file");
+                            report.postponed.push(Problem { file, reason });
+                        }
                     }
-                    Err(error) => {
-                        tracing::error!(file, reason, %error, "could not quarantine a bad file");
-                        report.postponed.push(Problem { file, reason });
-                    }
-                },
+                }
             }
         }
         self.tell_about_books(report.imported.iter().map(|book| book.edition_id.clone()).collect());
@@ -162,12 +164,34 @@ impl App {
 
     /// Add books that were put straight into the library folder, and hide ones taken out of it.
     pub async fn scan_library(&self) -> io::Result<()> {
-        let handoff = match &self.acquisition {
+        let _scan = self.importing.lock().await;
+        let _handoff = match &self.acquisition {
             Some(service) => Some(service.handoff.lock().await),
             None => None,
         };
-        let files = files_in(self.library_dir.clone()).await?;
-        drop(handoff);
+        // A crash can leave retired files in place or a verified handoff awaiting indexing.
+        let mut reserved: Vec<String> =
+            sqlx::query_scalar("SELECT j.value FROM server_operations o,json_each(o.paths) j")
+                .fetch_all(&self.library.db.read)
+                .await
+                .map_err(io::Error::other)?;
+        if let Some(service) = &self.acquisition {
+            let pending: Vec<String> = sqlx::query_scalar(
+                "SELECT owned_library_edition_id FROM editions WHERE instr(owned_library_edition_id,'/')>0",
+            )
+            .fetch_all(&service.db)
+            .await
+            .map_err(io::Error::other)?;
+            reserved.extend(
+                pending
+                    .iter()
+                    .filter_map(|s| Path::new(s).file_name())
+                    .map(|f| self.library_dir.join(f).to_string_lossy().into_owned()),
+            );
+        }
+        let mut files = files_in(self.library_dir.clone()).await?;
+        files.retain(|p| !reserved.iter().any(|s| Path::new(s) == p));
+
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
         let added = Mutex::new(Vec::new());
         futures_util::stream::iter(files)

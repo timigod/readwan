@@ -113,6 +113,14 @@ fn normalize(points: &str, width: u32, height: u32) -> Option<NormRect> {
     })
 }
 
+impl Frames {
+    pub fn valid_page(&self, name: &str, width: u32, height: u32) -> bool {
+        self.0.get(name).is_some_and(|frames| {
+            (2..=256).contains(&frames.len()) && frames.iter().all(|points| normalize(points, width, height).is_some())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

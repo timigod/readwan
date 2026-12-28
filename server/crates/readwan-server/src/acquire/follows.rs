@@ -28,12 +28,13 @@ use crate::{
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Changes {
+    language: Option<String>,
     policy: Option<FollowPolicy>,
     #[serde(alias = "lookahead_units")]
     lookahead_units: Option<u32>,
     #[serde(alias = "prefetch_threshold_fraction")]
     prefetch_threshold_fraction: Option<f64>,
-    #[serde(alias = "upgrade_chapters_to_volumes")]
+    #[serde(alias = "upgrade_chapters_to_volumes", alias = "upgrade")]
     upgrade_chapters_to_volumes: Option<bool>,
     paused: Option<bool>,
 }
@@ -74,6 +75,7 @@ pub(super) fn view(follow: &Follow, work: &Work) -> Value {
         "id": follow.id, "workId": follow.work_id, "title": work.canonical_title,
         "formatFamily": work.format_family, "policy": follow.policy, "paused": follow.paused,
         "lookaheadUnits": follow.lookahead_units, "prefetchThresholdFraction": follow.prefetch_threshold_fraction,
+        "unitKind":follow.unit_kind.or(work.default_unit),"language":follow.language,"upgrade":follow.upgrade_chapters_to_volumes,
         "upgradeChaptersToVolumes": follow.upgrade_chapters_to_volumes,
     })
 }
@@ -86,7 +88,7 @@ pub(super) async fn list(State(app): State<App>, Person(person): Person) -> Resu
         .await?;
     let mut items = Vec::new();
     for follow in follows {
-        items.push(view(&follow, &service.work(&follow.work_id).await?));
+        items.push(service.follow_view(&follow, &service.work(&follow.work_id).await?).await?);
     }
     Ok(Json(json!({ "follows": items })))
 }
@@ -97,14 +99,17 @@ pub(super) async fn create(
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>)> {
     let service = app.acquire();
-    let settings = from_json::<Changes>(&body)?.apply(None)?;
-    let work = service.resolve(&app, from_json::<Target>(&body)?).await?;
+    let changes = from_json::<Changes>(&body)?;
+    let language = super::requested_language(changes.language.as_deref())?;
+    let settings = changes.apply(None)?;
+    let target = from_json::<Target>(&body)?;
+    let work = service.resolve(&app, target.clone()).await?;
     if work.format_family == FormatFamily::Book {
         return Err(ApiError::bad("Choose a series to follow."));
     }
-    let follow = service.store.follow(&work.id, Some(&person.account_id), &settings).await?;
+    let follow = service.save_follow(&person, &work, &settings, &target, language, None).await?;
     service.plan_for(person.role, &work, &follow, None).await?;
-    Ok((StatusCode::CREATED, Json(view(&follow, &work))))
+    Ok((StatusCode::CREATED, Json(service.follow_view(&follow, &work).await?)))
 }
 
 pub(super) async fn update(
@@ -115,13 +120,26 @@ pub(super) async fn update(
 ) -> Result<Json<Value>> {
     let service = app.acquire();
     let old = service.follow(&person, &id).await?;
-    let settings = from_json::<Changes>(&body)?.apply(Some(&old))?;
-    let work = service.work(&old.work_id).await?;
-    let follow = service.store.follow(&work.id, Some(&person.account_id), &settings).await?;
-    if !follow.paused && (old.paused || old.policy != follow.policy) {
+    let changes = from_json::<Changes>(&body)?;
+    let language = super::requested_language(changes.language.as_deref())?.or(old.language.as_deref());
+    let settings = changes.apply(Some(&old))?;
+    let mut target = from_json::<Target>(&body)?;
+    if target.unit_kind.is_some() && target.work_key.is_none() && target.work_id.is_none() {
+        target.work_key = sqlx::query_scalar("SELECT work_key FROM canonical_members WHERE work_id=? LIMIT 1")
+            .bind(&old.work_id)
+            .fetch_optional(&service.db)
+            .await?;
+    }
+    let work = if target.work_key.is_some() || target.work_id.is_some() {
+        service.resolve(&app, target.clone()).await?
+    } else {
+        service.work(&old.work_id).await?
+    };
+    let follow = service.save_follow(&person, &work, &settings, &target, language, Some(&old)).await?;
+    if !follow.paused && (old != follow || old.paused) {
         service.plan_for(person.role, &work, &follow, None).await?;
     }
-    Ok(Json(view(&follow, &work)))
+    Ok(Json(service.follow_view(&follow, &work).await?))
 }
 
 pub(super) async fn remove(
@@ -136,6 +154,69 @@ pub(super) async fn remove(
 }
 
 impl Acquisition {
+    async fn save_follow(
+        &self,
+        person: &Identity,
+        work: &Work,
+        settings: &FollowSettings,
+        target: &Target,
+        language: Option<&str>,
+        old: Option<&Follow>,
+    ) -> Result<Follow> {
+        let kind = target
+            .unit_kind
+            .or(old.filter(|o| o.work_id == work.id).and_then(|f| f.unit_kind))
+            .or(work.default_unit)
+            .unwrap_or(work.format_family.default_unit());
+        if work.format_family == FormatFamily::Book
+            || kind == readwan_acquire::types::UnitKind::Book
+            || work.format_family == FormatFamily::Comic && work.default_unit.is_some_and(|u| u != kind)
+        {
+            return Err(ApiError::bad("Choose a series track."));
+        }
+        if matches!(work.format_family, FormatFamily::Manga | FormatFamily::Webtoon)
+            && kind == readwan_acquire::types::UnitKind::Issue
+        {
+            return Err(ApiError::bad("Choose a chapter or volume."));
+        }
+        let _lock = self.catalogue.lock().await;
+        Ok(self
+            .store
+            .follow_track(
+                &work.id,
+                Some(&person.account_id),
+                settings,
+                Some(kind),
+                language,
+                old.map(|o| o.id.as_str()),
+            )
+            .await?)
+    }
+    pub(crate) async fn series_follow(&self, account: &str, key: &str) -> Result<Value> {
+        let follow: Option<Follow> = sqlx::query_as(
+            "SELECT f.* FROM follows f JOIN canonical_members m ON m.work_id=f.work_id
+             WHERE f.account_id=?1 AND m.work_key=coalesce(
+                 (SELECT work_key FROM canonical_redirects WHERE old_key=?2),?2)
+             ORDER BY f.created_at DESC, f.id LIMIT 1",
+        )
+        .bind(account)
+        .bind(key)
+        .fetch_optional(&self.db)
+        .await?;
+        let Some(f) = follow else { return Ok(Value::Null) };
+        self.follow_view(&f, &self.work(&f.work_id).await?).await
+    }
+
+    async fn follow_view(&self, f: &Follow, w: &Work) -> Result<Value> {
+        let mut result = view(f, w);
+        let key: Option<String> = sqlx::query_scalar("SELECT work_key FROM canonical_members WHERE work_id=? LIMIT 1")
+            .bind(&w.id)
+            .fetch_optional(&self.db)
+            .await?;
+        result["workKey"] = json!(key);
+        Ok(result)
+    }
+
     async fn follow(&self, person: &Identity, id: &str) -> Result<Follow> {
         sqlx::query_as("SELECT * FROM follows WHERE id=? AND account_id=?")
             .bind(id)
@@ -160,13 +241,12 @@ impl Acquisition {
     // Initial pilots and requests needing review use the same planner as automatic progress.
     async fn plan_for(&self, role: Role, work: &Work, follow: &Follow, at: Option<ReadPoint>) -> Result<()> {
         let Some(account) = follow.account_id.as_deref() else { return Ok(()) };
-        let held = self.store.held(&work.id).await?;
-        let active = self.store.on_the_way(&work.id).await?;
+        let held = self.store.held_in_language(&work.id, follow.language.as_deref()).await?;
+        let active = self.store.active_in_language(&work.id, follow.language.as_deref()).await?;
         let collected: Vec<_> = self.store.editions(&work.id).await?.into_iter().map(|e| e.holds).collect();
-        let unit = at.map_or_else(
-            || work.series_unit(collected.iter().map(|e| e.span.kind())),
-            |p| p.kind,
-        );
+        let unit = follow.unit_kind.unwrap_or_else(|| {
+            at.map_or_else(|| work.series_unit(collected.iter().map(|e| e.span.kind())), |p| p.kind)
+        });
         let numbers = self.store.catalogue_numbers(work, unit).await?;
         let series = Series {
             unit,
@@ -183,7 +263,10 @@ impl Acquisition {
             p
         });
         for span in plan(&follow.rule(), &series, at, self.cap(role)) {
-            if matches!(self.ask(account, role, work, span, Some(&follow.id)).await?, Admission::CapReached { .. }) {
+            if matches!(
+                self.ask(account, role, work, span, Some(&follow.id), (follow.language.as_deref(), true)).await?,
+                Admission::CapReached { .. }
+            ) {
                 break;
             }
         }

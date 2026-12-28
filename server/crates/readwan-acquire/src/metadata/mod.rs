@@ -97,6 +97,8 @@ pub struct SearchQuery {
 /// A work as a provider describes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkRecord {
+    #[serde(default)]
+    pub evidence: crate::rules::discover::Evidence,
     pub provider: Provider,
     pub external_id: String,
     pub family: FormatFamily,
@@ -130,20 +132,6 @@ pub struct WorkRecord {
 pub struct Credit {
     pub name: String,
     pub url: String,
-}
-
-/// Distinguish collections from issue runs without changing the title used for matching.
-fn comic_publisher(publisher: Option<String>, kind: EditionKind) -> Option<String> {
-    let label = match kind {
-        EditionKind::Tpb => "Trade Paperback",
-        EditionKind::Hardcover => "Hardcover",
-        EditionKind::Omnibus => "Omnibus",
-        _ => return publisher,
-    };
-    Some(match publisher {
-        Some(name) => format!("{name} · {label}"),
-        None => label.into(),
-    })
 }
 
 /// A release of a work as a provider describes it.
@@ -184,6 +172,9 @@ pub trait MetadataProvider: Send + Sync {
     fn provider(&self) -> Provider;
     fn families(&self) -> &'static [FormatFamily];
     fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>>;
+    fn observations<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
+        self.search(q)
+    }
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>>;
 }
 

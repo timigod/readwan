@@ -102,7 +102,14 @@ pub fn rank(wanted: &Wanted, candidates: impl IntoIterator<Item = Candidate>) ->
         .collect();
     ranked.sort_by(|a, b| {
         let tie = |r: &Ranked| (r.candidate.name.clone(), r.candidate.id.clone());
-        b.score.cmp(&a.score).then_with(|| tie(a).cmp(&tie(b)))
+        let tier = |r: &Ranked| {
+            super::quality::Quality::predicted(&r.release)
+                .tier(wanted.family, wanted.unit.span.kind())
+        };
+        tier(b)
+            .cmp(tier(a))
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| tie(a).cmp(&tie(b)))
     });
     ranked
 }
@@ -126,6 +133,9 @@ pub fn judge(wanted: &Wanted, candidate: &Candidate) -> Result<(Release, i32), R
         return Err(Rejection::Executable);
     }
     let release = release.ok_or(Rejection::WrongTitle)?;
+    if release.formats.contains(&FileFormat::Other) {
+        return Err(Rejection::Unreadable);
+    }
     let format = readable_format(wanted.family, &release)?;
     if release.hints.contains(&Hint::Protected) {
         return Err(Rejection::Protected);
@@ -199,6 +209,24 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
         .or(release.issue.map(|_| EditionKind::Issue));
     if let (Some(requested), Some(offered)) = (wanted.binding, offered)
         && requested != offered
+    {
+        return Err(Rejection::WrongUnit);
+    }
+    if wanted.family == Comic
+        && wanted.binding.is_none()
+        && wanted.unit.span.kind() == UnitKind::Volume
+        && wanted
+            .collections
+            .iter()
+            .any(|c| c.kind == EditionKind::Tpb)
+        && wanted
+            .collections
+            .iter()
+            .any(|c| c.kind == EditionKind::Hardcover)
+        && !matches!(
+            offered,
+            None | Some(EditionKind::Tpb | EditionKind::Hardcover)
+        )
     {
         return Err(Rejection::WrongUnit);
     }
@@ -430,7 +458,17 @@ fn quality(family: FormatFamily, format: Option<FileFormat>, release: &Release) 
         FormatFamily::Manga if release.chapter.is_none() => score + hint(Hint::WebRip, -30) + 15,
         // A file that knows its panels comes before any other, unless it is a poor copy. Without
         // one, panels are found by looking at the page, which goes best on clean digital art.
-        FormatFamily::Comic => score + hint(Hint::WebRip, -30) + hint(Hint::Panels, 80),
+        FormatFamily::Comic => {
+            score
+                + hint(Hint::WebRip, -30)
+                + if release.hints.contains(&Hint::LowQuality)
+                    || release.hints.contains(&Hint::Scan)
+                {
+                    0
+                } else {
+                    hint(Hint::Panels, 15)
+                }
+        }
         _ => score + hint(Hint::WebRip, -30),
     }
 }
@@ -770,15 +808,15 @@ mod tests {
     #[test]
     fn comics_that_know_their_panels_come_first() {
         let new = |name: &str| score(&batman(2016, 1.0), &format!("Batman 001 (2016) {name}"));
-        assert_eq!(new("(Digital) (Guided View).cbz"), Ok(210));
-        assert_eq!(new("(Guided View).cbz"), Ok(190));
-        assert_eq!(new("(c2c) (ACBF).cbz"), Ok(170));
+        assert_eq!(new("(Digital) (Guided View).cbz"), Ok(145));
+        assert_eq!(new("(Guided View).cbz"), Ok(125));
+        assert_eq!(new("(c2c) (ACBF).cbz"), Ok(90));
         assert_eq!(new("(Digital-HD) (1920px).cbz"), Ok(155));
         assert_eq!(new("(ComiXology).cbz"), Ok(130));
         assert_eq!(new("(PaperScan) (HD) (1920px).cbz"), Ok(115));
         assert_eq!(new("(PaperScan).cbz"), Ok(90));
         // A poor copy is not saved by it, and one Readwan cannot open is still refused.
-        assert_eq!(new("(lq) (Guided View).cbz"), Ok(150));
+        assert_eq!(new("(lq) (Guided View).cbz"), Ok(70));
         assert_eq!(new("(Guided View).cbr"), Err(Unreadable));
         assert_eq!(
             score(&batman(2016, 1.0), "Batman 001.acbf"),
@@ -952,6 +990,39 @@ mod tests {
         assert_eq!(score(&third, "Batman 001.cbz"), Err(Ambiguous));
     }
 
+    #[test]
+    fn disallow_incomplete_releases_without_penalizing_titles() {
+        for word in [
+            "Sample",
+            "Preview",
+            "Excerpt",
+            "Summary",
+            "Study Guide",
+            "CliffsNotes",
+            "Ashcan",
+            "Solicitation",
+            "Audiobook",
+            "MP3",
+            "M4B",
+        ] {
+            assert!(
+                score(&dune(), &format!("Dune ({word}).epub")).is_err(),
+                "{word}"
+            );
+            let book = wanted(
+                FormatFamily::Book,
+                &format!("The {word} Book"),
+                2020,
+                Span::BOOK,
+            );
+            assert!(
+                score(&book, &format!("The {word} Book.epub")).is_ok(),
+                "{word}"
+            );
+        }
+    }
+
+    // Golden 082, 083, 084 and 088.
     #[test]
     fn explicit_comic_bindings_are_not_interchangeable() {
         use EditionKind::{Hardcover, Issue, Omnibus, Tpb};

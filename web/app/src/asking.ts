@@ -1,6 +1,7 @@
 // Whether this person can ask about what they read, and what is kept in the margins of their books.
 import { get, put, type Book, type Snapshot } from './storage';
 import { check, locked, session } from './network';
+import { sampled } from './sample';
 import { CompanionHttpError, fetchCompanionStatus } from './companion/api.ts';
 import { queueMargin, readMargin, syncMargin } from './companion/sync-client.ts';
 import type { MarginChange } from './companion/sync.ts';
@@ -20,9 +21,12 @@ export const connected = () => navigator.onLine && !document.body.dataset.offlin
 export const offered = (book: Book) => enabled && !book.local && !book.file;
 /** Whether Ask belongs beside this book at all. Without a connection it says when it comes back. */
 export const asks = (book: Book) =>
-  offered(book) &&
-  !!known.status?.canAsk &&
-  (['epub', 'pdf'].includes(book.format) || known.status.supportsVision);
+  sampled(book) ||
+  (offered(book) &&
+    !!known.status?.canAsk &&
+    (['epub', 'pdf'].includes(book.format) || known.status.supportsVision));
+/** Whether a question would be answered now. The samples are on the device. */
+export const canAsk = (book: Book) => asks(book) && (sampled(book) || connected());
 
 // Back replaces the view's children. A tab replaces the whole view.
 export function watchAsking(root: HTMLElement, section: HTMLElement, update: () => void) {

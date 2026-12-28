@@ -188,9 +188,13 @@
 
 @media (min-width: 700px) {
   :root {
-    --gutter: 28px;
+    --gutter: 24px;
     --text-2xl: 2rem;       /* 32 */
   }
+}
+
+@media (min-width: 1000px) {
+  :root { --gutter: 28px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

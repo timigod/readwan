@@ -19,11 +19,23 @@ const edits: Record<string, (code: string, file: string) => string> = {
   '/visual/src/engine/strip.ts': (code, file) =>
     swap(file, code, [['`/fixtures/${page.file}`', 'page.file']]),
   '/visual/src/engine/paged.ts': (code, file) =>
+    from('ownKeys', 'rules.ts') +
     swap(file, code, [
       ['`/fixtures/${page.file}`', 'page.file'],
+      // A turn past the last page leads to what comes after the book.
+      [
+        'if (view < 0 || view >= this.#views.length) return;\n    this.#pendingInput',
+        `if (view >= this.#views.length) this.#options.onPastEnd?.();
+    if (view < 0 || view >= this.#views.length) return;
+    this.#pendingInput`,
+      ],
+      [
+        '      this.#settle(from);\n      if (step === 0)',
+        '      this.#settle(from);\n      if (step > 0) this.#options.onPastEnd?.();\n      if (step === 0)',
+      ],
       [
         'if (e.repeat)',
-        'if (e.repeat || e.defaultPrevented || (e.target instanceof Element && e.target.closest("input,button,textarea,select")))',
+        'if (e.repeat || e.defaultPrevented || (e.target instanceof Element && e.target.closest(ownKeys(e.code))))',
       ],
       // Turning the device over keeps the panel being read, not only its page. So does another theme.
       [
@@ -120,6 +132,59 @@ const edits: Record<string, (code: string, file: string) => string> = {
       ],
       ['this.#iframe.src = src', 'chapter.show(this.#iframe)'],
     ]),
+  '/literary/pdf-viewer.ts': (code, file) =>
+    from('paperWidth, printed', 'rules.ts') +
+    swap(file, code, [
+      // On a wide screen a page keeps a width that is comfortable to read, in the middle.
+      [
+        'return (this.#scroller.clientWidth / (page.width * page.crop.w)) * this.#zoom;',
+        `const { clientWidth, clientHeight } = this.#scroller;
+    const wide = page.width * page.crop.w;
+    return (paperWidth(clientWidth, clientHeight, wide / (page.height * page.crop.h)) / wide) * this.#zoom;`,
+      ],
+      [
+        "Object.assign(page.element.style, { top: `${top}px`, left: '0',",
+        "Object.assign(page.element.style, { top: `${top}px`, left: '50%', translate: '-50%',",
+      ],
+      [
+        'const middle = (scrollLeft + clientWidth / 2) / this.#zoom;',
+        'const middle = (scrollLeft + clientWidth / 2 - this.#column.offsetLeft) / this.#zoom;',
+      ],
+      [
+        'this.#scroller.scrollLeft = middle * next - clientWidth / 2;',
+        'this.#scroller.scrollLeft = middle * next - clientWidth / 2 + this.#column.offsetLeft;',
+      ],
+      [
+        'const left = (el.scrollLeft + x) * ratio - x;',
+        'const left = (el.scrollLeft + x - this.#column.offsetLeft) * ratio - x;',
+      ],
+      ['el.scrollLeft = left;', 'el.scrollLeft = left + this.#column.offsetLeft;'],
+      // What comes after the last page is not part of the way through the book.
+      [
+        'fraction * (this.#scroller.scrollHeight - this.#scroller.clientHeight)',
+        'fraction * (this.#column.offsetHeight - this.#scroller.clientHeight)',
+      ],
+      [
+        'const { scrollTop, scrollHeight, clientHeight } = this.#scroller;',
+        'const { scrollTop, clientHeight } = this.#scroller;\n    const scrollHeight = this.#column.offsetHeight;',
+      ],
+      // Print on white can be turned to light on black at night. A picture only gets dimmer.
+      [
+        'page.sheet.prepend(canvas);',
+        'page.sheet.prepend(canvas);\n    page.element.classList.toggle("printed", isPrinted(canvas));',
+      ],
+      [
+        'const FULL_PAGE: Box',
+        `function isPrinted(canvas: HTMLCanvasElement) {
+  const small = document.createElement('canvas');
+  small.width = small.height = 32;
+  const context = small.getContext('2d', { willReadFrequently: true })!;
+  context.drawImage(canvas, 0, 0, 32, 32);
+  return printed(context.getImageData(0, 0, 32, 32).data);
+}
+const FULL_PAGE: Box`,
+      ],
+    ]),
   '/foliate-fork/fixed-layout.js': (code, file) =>
     from('chapterFor', 'chapter.ts') +
     swap(file, code, [
@@ -134,7 +199,23 @@ const edits: Record<string, (code: string, file: string) => string> = {
       ['iframe.src = src', 'page.show(iframe)'],
     ]),
   '/literary/src/epub-renderer.ts': (code, file) =>
+    from('noteFrom, noteGone, showNote as noteShown, withoutWayBack', 'footnote.ts') +
     swap(file, code, [
+      // A note stands beside its mark, as tall as its words, where the engine laid a sheet over the page.
+      [
+        'const shown = footnotes.handle(book, event);',
+        'noteFrom(event.detail.a);\n    const shown = footnotes.handle(book, event);',
+      ],
+      ["  view.renderer.setAttribute('margin', '16px');", "  view.renderer.setAttribute('margin', '6px');"],
+      [
+        "    detail.doc.addEventListener('keydown', (event: KeyboardEvent) => onKeyDown(detail.doc, event));",
+        "    withoutWayBack(detail.doc);\n    detail.doc.addEventListener('keydown', (event: KeyboardEvent) => onKeyDown(detail.doc, event));",
+      ],
+      [
+        '  note.append(view);\n  scrim.hidden = false;',
+        '  scrim.hidden = false;\n  noteShown(note, view);\n  note.querySelector("button")!.onclick = closeNote;',
+      ],
+      ['  noteView?.close();', '  noteGone(note);\n  noteView?.close();'],
       ["from './theme.ts'", 'from ' + JSON.stringify(resolve(import.meta.dirname, 'src/book-theme.ts'))],
     ]),
 };

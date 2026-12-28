@@ -2,7 +2,7 @@
 import { store, type Book } from './storage';
 import { $, action, esc, icon, maybe, notice } from './ui';
 import { send } from './network';
-import { connected } from './asking';
+import { canAsk } from './asking';
 import { lookup, type Lexicon } from './dictionary/index.ts';
 import { NOT_FOUND, UNAVAILABLE } from './dictionary/state.ts';
 import { isName, MEANT, oneWord } from './rules';
@@ -23,18 +23,29 @@ export interface Surface<W extends Words> {
 }
 export type AskAbout<W> = (words: W, id?: string, question?: string) => void;
 
-const GAP = 12;
-/** Under what it belongs to, where the browser has no menu of its own, or over it if that is all there is. */
+const GAP = 10,
+  EDGE = 12;
+/**
+ * Under what it belongs to, where the browser has no menu of its own, or over it if that is all there
+ * is. Over it, the line above is left in sight. It points at the words either way.
+ */
 export function place(pop: HTMLElement, rect: DOMRect | undefined) {
   pop.style.cssText = '';
+  delete pop.dataset.points;
   if (!rect) return;
   const { width, height } = pop.getBoundingClientRect();
   const under = rect.bottom + GAP,
-    over = rect.top - GAP - height,
-    last = innerHeight - GAP - height;
-  const top = under <= last ? under : over >= GAP ? over : last;
-  const left = Math.min(innerWidth - width - GAP, Math.max(GAP, rect.left + rect.width / 2 - width / 2));
+    // About a line of the text, so the one before the words can still be read.
+    line = Math.min(32, rect.height * 1.3),
+    last = innerHeight - EDGE - height;
+  const over = [rect.top - GAP - line - height, rect.top - GAP - height].find((top) => top >= EDGE);
+  const top = under <= last ? under : (over ?? last);
+  const middle = rect.left + rect.width / 2;
+  const left = Math.min(innerWidth - width - EDGE, Math.max(EDGE, middle - width / 2));
+  if (under <= last || over !== undefined) pop.dataset.points = under <= last ? 'up' : 'down';
   Object.assign(pop.style, { top: top + 'px', bottom: 'auto', left: left + 'px', transform: 'none' });
+  pop.style.setProperty('--at', Math.min(width - 20, Math.max(20, middle - left)) + 'px');
+  pop.style.setProperty('--reach', (top < rect.top ? rect.top - top - height : GAP) + 'px');
 }
 export const inkButtons = (current?: string | null) =>
   colors
@@ -104,7 +115,7 @@ export function popover<W extends Words>(
     return (
       lines +
       (asking
-        ? `<button type="button" class="suggest" data-first>${esc(question)}${icon('forward')}</button>`
+        ? `<button type="button" class="suggest" data-first="${esc(question)}">${found.found ? esc(question) : 'Ask about this'}${icon('forward')}</button>`
         : '')
     );
   }
@@ -116,6 +127,8 @@ export function popover<W extends Words>(
     const saved = await find(key);
     if (saved) show(words, saved);
   }
+  /** What was drawn last, and for what. Others write in the same card too. */
+  let drawn: { card: Element; now: string } | undefined;
   function show(words: W, saved?: Awaited<ReturnType<typeof find>>) {
     const el = pop();
     if (!el || !el.isConnected) return;
@@ -124,15 +137,21 @@ export function popover<W extends Words>(
       dismiss();
       return;
     }
-    const asking = ask() && connected();
+    const asking = ask() && canAsk(book);
     const word = saved ? undefined : oneWord(words.exactQuote);
+    const html = `${word ? meaning(word, !!asking) : ''}<div class="inks">${inkButtons(saved?.color)}<button type="button" class="text" id="note">${saved?.conflictBodies.length ? 'Review note' : 'Note'}</button>${asking ? askButton() : ''}${saved ? '<button type="button" class="text" id="erase">Delete</button>' : ''}</div>`;
+    // The browser can report one selection twice. A second drawing would take a button from under a finger.
+    const now = JSON.stringify([words, saved, !!asking]);
+    if (!el.hidden && now === drawn?.now && el.contains(drawn.card)) return;
     el.className = 'sheet pop ' + (word ? 'card' : 'bar');
     el.role = 'dialog';
     el.ariaLabel = word ?? 'Highlight';
-    el.innerHTML = `${word ? meaning(word, !!asking) : ''}<div class="inks">${inkButtons(saved?.color)}<button type="button" class="text" id="note">${saved?.conflictBodies.length ? 'Review note' : 'Note'}</button>${asking ? askButton() : ''}${saved ? '<button type="button" class="text" id="erase">Delete</button>' : ''}</div>`;
+    el.innerHTML = html;
+    drawn = { card: el.firstElementChild!, now };
     el.hidden = false;
     surface.hold(true);
     place(el, rect);
+    el.addEventListener('grown', () => place(el, rect), { once: true });
     el.querySelectorAll<HTMLButtonElement>('.ink').forEach(
       (button) =>
         (button.onclick = action(async () => {
@@ -158,7 +177,7 @@ export function popover<W extends Words>(
     };
     if (asking) $('#ask', el).onclick = () => start();
     const first = maybe('#pop [data-first]');
-    if (first) first.onclick = () => start(first.textContent);
+    if (first) first.onclick = () => start(first.dataset.first);
   }
   async function edit(words: W, existing?: string) {
     const saved = existing ? await find(existing) : undefined;

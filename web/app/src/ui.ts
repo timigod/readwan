@@ -192,7 +192,7 @@ export function sheetDialog(title: string, html: string, closed = () => {}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'sheet';
   dialog.ariaLabel = title;
-  dialog.innerHTML = `<header><h2 class="heading">${esc(title)}</h2><button type="button" class="icon-button" aria-label="Close">${icon('close')}</button></header>${html}`;
+  dialog.innerHTML = `<header><h2 class="heading" tabindex="-1" autofocus>${esc(title)}</h2><button type="button" class="icon-button" aria-label="Close">${icon('close')}</button></header>${html}`;
   $('header button', dialog).onclick = () => dialog.close();
   // The dim page around it closes it too.
   dialog.onclick = (e) => {

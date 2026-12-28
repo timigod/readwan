@@ -93,7 +93,6 @@ export function alertState(
 }
 const members = { owner: 'owner', admin: 'delegated-admin', friend: 'member' } as const;
 export const memberRole = (role: keyof typeof members) => members[role];
-export const pagesLeft = (count: number) => `${count} ${count === 1 ? 'page' : 'pages'} left`;
 /** Which way the pages of a comic are read: a panel at a time, or whole. */
 export type PageView = 'panels' | 'page';
 /**
@@ -318,6 +317,8 @@ export type Work = {
   creators: string[];
   firstYear?: number | null;
   coverUrl?: string | null;
+  /** Whether the server knows its cover is really there. An older one does not say. */
+  coverPresent?: boolean;
   status?: string | null;
   /** What the numbers of the series count, where the catalogue says. A collected comic counts volumes. */
   unitKind?: Span['kind'] | null;
@@ -334,18 +335,41 @@ export type Work = {
   /** There is one thing to read, not a series of them. */
   standalone?: boolean;
   counts?: { volumes?: number; issues?: number; chapters?: number };
+  /** Other forms the same story is known in. */
+  secondaryFormats?: string[];
 };
 /** One book, or a story told in a single volume. */
 export const standsAlone = ({ standalone, formatFamily }: Pick<Work, 'standalone' | 'formatFamily'>) =>
   standalone ?? formatFamily === 'book';
 export const keyOf = ({ workKey, provider, externalId }: Work) => workKey ?? provider + ':' + externalId;
-/** The one line under a title. Runs of a comic share a name and differ by year, so that goes first. */
+/** The length of a series, in short, or nothing where no catalogue counted it. */
+function lengthOf({ formatFamily, unitKind, unitCount, latestUnit }: Work) {
+  const total = unitCount ?? (formatFamily === 'comic' ? null : latestUnit);
+  if (!total) return '';
+  const short: Record<string, string> = {
+    book: 'book',
+    volume: 'vol',
+    issue: total === 1 ? 'issue' : 'issues',
+    chapter: 'ch',
+  };
+  return `${total}\u00a0${short[unitKind ?? COUNTED[formatFamily]]}`;
+}
+/**
+ * The one line under a title: who made it, the year, then how long it is or what it is. `spare` goes
+ * first where there is little room. Runs of a comic share a name and a maker, so they keep the year.
+ */
 export function cardLine(work: Work) {
   const { creators, publisher, firstYear, formatFamily } = work;
   // An older server writes how a comic is bound behind its publisher.
-  const by = creators[0] ?? publisher?.split(' · ')[0];
-  const line = formatFamily === 'comic' && !standsAlone(work) ? [firstYear, by] : [by, firstYear];
-  return line.filter(Boolean).join(' · ');
+  const by = creators[0] ?? publisher?.split(' · ')[0] ?? '',
+    year = firstYear ? String(firstYear) : '',
+    alone = standsAlone(work);
+  const parts = [
+    { text: by, spare: !!year && formatFamily === 'comic' && !alone },
+    { text: year, spare: !!by && (formatFamily !== 'comic' || alone) },
+    { text: (!alone && lengthOf(work)) || FAMILIES[formatFamily], spare: false },
+  ];
+  return parts.filter(({ text }) => text);
 }
 const STATUS: Record<string, string> = { ongoing: 'Ongoing', completed: 'Complete', hiatus: 'On hiatus' };
 /**
@@ -412,24 +436,45 @@ const bare = (text: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
     .toLowerCase();
-/** Words after a title that say which kind or part is wanted. The server reads them the same way. */
-const KIND =
-  /(?: (?:(?:vol|volume|issue) \d+|trade paperback|volumes?|vol|tpb|hardcover|hc|omnibus|issues?|comics?|manga|webtoon))+$/;
-/** The title in what was typed: "Absolute Batman volumes" asks for Absolute Batman. One word alone is a title. */
-export const titleAsked = (query: string) => bare(query).replace(KIND, '');
-/** The answers come one format after another. The title that was asked for goes first, then each in turn. */
-export function ranked(works: Work[], query: string) {
-  const wanted = titleAsked(query),
-    seen: Record<string, number> = {};
-  return works
-    .map((work) => {
-      const title = bare(work.title);
-      const near = title === wanted ? 0 : title.startsWith(wanted) ? 1 : 2;
-      return { work, near, turn: (seen[work.formatFamily] = (seen[work.formatFamily] ?? 0) + 1) };
-    })
-    .sort((a, b) => a.near - b.near || a.turn - b.turn)
-    .map(({ work }) => work);
+/** Whether there is a real cover to show for a work. */
+export const hasArt = ({ coverPresent, coverUrl }: Work) => !!coverUrl && coverPresent !== false;
+/**
+ * The answers in the order the server put them, each work once. Two rows with one title, one maker and
+ * one format are the same work; where nobody is named, the year has to agree too. What is here or coming
+ * stays known, and a row without a cover takes the other's. Real covers stand before bare stubs.
+ */
+export function tidied(works: Work[]) {
+  const rows = new Map<string, Work>();
+  for (const work of works) {
+    const by = bare(work.creators[0] ?? '');
+    const key = [work.formatFamily, bare(work.title) || work.title, by ? 'by ' + by : work.firstYear].join(
+      '|',
+    );
+    const first = rows.get(key);
+    if (!first) {
+      rows.set(key, work);
+      continue;
+    }
+    const { coverUrl, coverPresent } = hasArt(first) ? first : work;
+    rows.set(key, {
+      ...first,
+      ...(hasArt(work) && { coverUrl, coverPresent }),
+      alreadyOwned: first.alreadyOwned || work.alreadyOwned,
+      onTheWay: first.onTheWay || work.onTheWay,
+    });
+  }
+  const list = [...rows.values()];
+  return [...list.filter(hasArt), ...list.filter((work) => !hasArt(work))];
 }
+const SOUGHT = { book: 'books', manga: 'manga', webtoon: 'webtoons', comic: 'comics' };
+/** What to say when nothing came back, about the format that was asked for and no other. */
+export const lookupFailed = (family: Family | '') =>
+  family ? `Could not look up ${SOUGHT[family]}.` : 'Could not search right now.';
+/** Whether a catalogue that matters to this format did not answer. */
+export const unanswered = (
+  { partial, failedFamilies }: { partial?: boolean; failedFamilies?: string[] },
+  family: Family | '',
+) => (failedFamilies?.length ? !family || failedFamilies.includes(family) : !!partial);
 /** The book on this shelf that a single book in the catalogue is. */
 export function onShelf<T extends Named & { format: ReadingFormat }>(work: Work, books: T[]) {
   if (work.formatFamily !== 'book') return undefined;
@@ -496,14 +541,27 @@ const ORDER = ['volume', 'issue', 'chapter'];
 /**
  * The parts of a series in the order they are read, each once: the shelf can add a part that the
  * catalogue lists too. A collection comes before the parts it holds. Volumes, issues and chapters
- * stay apart.
+ * stay apart. A part bound in two ways is one part: the one with a title is asked for, and whichever of
+ * them is here or coming says so for both.
  */
 export function partsOf(units: Unit[]) {
   const found = new Map<string, Unit>();
   for (const unit of units) {
     const name = unitName(unit.span);
     const prior = found.get(name);
-    if (!prior || (!prior.title && unit.title)) found.set(name, unit);
+    if (!prior) {
+      found.set(name, unit);
+      continue;
+    }
+    const [kept, other] = !prior.title && unit.title ? [unit, prior] : [prior, unit];
+    found.set(name, {
+      ...kept,
+      alreadyOwned: kept.alreadyOwned || other.alreadyOwned,
+      onTheWay: kept.onTheWay || other.onTheWay,
+      ownedEditionId: kept.ownedEditionId ?? other.ownedEditionId,
+      containedIn: kept.containedIn ?? other.containedIn,
+      activeRequestId: kept.activeRequestId ?? other.activeRequestId,
+    });
   }
   const all = [...found.values()].sort(({ span: a }, { span: b }) => a.start - b.start || b.end - a.end);
   return ORDER.map((kind) => all.filter(({ span }) => span.kind === kind)).filter((part) => part.length);
@@ -582,6 +640,8 @@ export type Arrival = {
   stalled?: boolean;
   coverUrl?: string | null;
   workKey?: string | null;
+  /** Why it waits or stopped, in words for the reader. */
+  reason?: string | null;
 };
 const MOVING: Record<string, string> = {
   searching: 'Looking for a copy',
@@ -611,6 +671,32 @@ export function transferOf({ phase, stage, percent, etaSeconds, stalled }: Arriv
     ? 'Waiting for more'
     : [at !== undefined && at + '%', left].filter(Boolean).join(' · ');
   return { words, at, detail, left: stalled ? detail : left };
+}
+/**
+ * Why a request stands still, where the server says so. What moves needs no reason, and one that only
+ * repeats the stage says nothing.
+ */
+export function reasonOf({ reason, stage, editionId }: Arrival) {
+  const said = reason?.trim() ?? '';
+  return editionId || stage === 'Cancelled' || bare(said) === bare(stage) ? '' : said;
+}
+/** One copy that was found of a book. */
+export type Release = {
+  eligible?: boolean;
+  blocked?: boolean;
+  current?: boolean;
+  reason?: string | null;
+  rejectReason?: string | null;
+};
+/** What can be done with a copy: it is the one here, it can be had, or it cannot and why. */
+export function releaseState({ eligible, blocked, current, reason, rejectReason }: Release) {
+  if (current) return { state: 'current', why: '' } as const;
+  if (blocked || eligible === false)
+    return {
+      state: 'refused',
+      why: reason || rejectReason || (blocked ? 'Did not work before' : 'Not a match for this book'),
+    } as const;
+  return { state: 'open', why: '' } as const;
 }
 /** What is left of a request once everything that ticks is taken off. */
 const standing = (requests: Arrival[]) =>
@@ -661,7 +747,7 @@ export const readState = ({ progress }: Pick<Shelved, 'progress'>): ReadState =>
   progress?.completed ? 'finished' : progress?.resumeLocator.fraction ? 'reading' : 'unread';
 /** Where someone is in a book, in the words of its own kind. */
 export function placeOf(b: Shelved) {
-  if (b.progress?.completed) return 'Finished';
+  if (b.progress?.completed) return 'Done';
   const fraction = b.progress?.resumeLocator.fraction ?? 0;
   // What a server counts in a book of flowing text are its chapters.
   const flows = b.format === 'epub' ? b.bookPages : undefined;
@@ -735,7 +821,7 @@ export function stackLine<T extends Shelved>(books: T[], part: (b: T) => string)
   if (next && readState(next) === 'reading')
     return `${part(next)} · ${Math.round(next.progress!.resumeLocator.fraction * 100)}%`;
   const kind = { epub: 'books', pdf: 'files', manga: 'volumes', comic: 'comics', webtoon: 'parts' };
-  return `${books.length} ${kind[books[0].format]}${next ? '' : ' · Finished'}`;
+  return `${books.length} ${kind[books[0].format]}${next ? '' : ' · Done'}`;
 }
 /** The series with something that just came in, and the others. Both stay in order. */
 export function apart<T extends Shelved>(stacks: Stack<T>[], came: ReadonlySet<string>) {
@@ -790,13 +876,14 @@ export function sortStacks<T extends Shelved>(stacks: Stack<T>[], by: SortKey) {
     return first || then || byTitle(a.title, b.title);
   });
 }
-export type StatusKey = 'all' | ReadState | 'saved';
+export type StatusKey = 'all' | ReadState | 'saved' | 'hidden';
 export const STATUSES: [StatusKey, string][] = [
   ['all', 'All'],
   ['unread', 'Unread'],
   ['reading', 'Reading'],
   ['finished', 'Finished'],
   ['saved', 'Saved offline'],
+  ['hidden', 'Hidden'],
 ];
 export const hasStatus = (b: Shelved, status: StatusKey) =>
   status === 'all' || (status === 'saved' ? !!b.storage && b.storage !== 'memory' : readState(b) === status);
@@ -808,7 +895,8 @@ export const tierWords = (tier?: string | null) =>
 export type Subject = 'word' | 'passage' | 'panel' | 'page' | 'book';
 export const SO_FAR = 'The story so far';
 export const MEANT = 'What does it mean here?';
-const SAYS = 'What does this say?';
+export const SAYS = 'What does this say?';
+export const HAPPENS = 'What is happening here?';
 const LETTERS = '[\\p{Script=Latin}\\p{M}]+';
 const WORD = new RegExp(`^${LETTERS}(?:[\'’-]${LETTERS})*$`, 'u');
 /** The word that was chosen, when it is only one. The dictionary has words in Latin letters. */
@@ -826,11 +914,9 @@ export function subjectOf({ quote, normRect, pageIndex, locator }: CompanionAnch
 /** Something to begin with, about what was chosen. Never about what comes later. */
 export function openers(subject: Subject, pictures: boolean) {
   if (subject === 'book') return [SO_FAR, 'Who is who so far?'];
-  if (pictures) return [SAYS, 'What is happening here?'];
+  if (pictures) return [SAYS, HAPPENS];
   if (subject === 'word') return [MEANT];
-  return subject === 'page'
-    ? ['What is happening here?']
-    : ['What does this mean?', 'Why does it matter here?'];
+  return subject === 'page' ? [HAPPENS] : ['What does this mean?', 'Why does it matter here?'];
 }
 export function taskOf(subject: Subject, question: string): CompanionTaskKind {
   if (question === SO_FAR) return 'story_so_far';
@@ -906,3 +992,90 @@ export function comparePlaces(a: string, b: string) {
   const i = left.findIndex((step, at) => step !== right[at]);
   return i < 0 ? left.length - right.length : left[i] - (right[i] ?? -1);
 }
+
+/** Says that a line goes on. The stop or comma it was cut at would only look like a mistake. */
+const more = (text: string) => text.replace(/[\s.,;:]+$/, '') + '…';
+/** The first words of something longer. It ends between two words, wherever it has any. */
+export function clipped(text: string, most: number) {
+  const line = text.replace(/\s+/g, ' ').trim();
+  if (line.length <= most) return line;
+  const end = line.lastIndexOf(' ', most);
+  return more(line.slice(0, end === -1 ? most : end));
+}
+/** A match with some of the words before and after it. No word is cut, and a dot row says there is more. */
+export function around(text: string, from: number, to: number, before = 44, after = 62) {
+  let start = Math.max(0, from - before),
+    end = Math.min(text.length, to + after);
+  if (start && /\S/.test(text[start - 1])) {
+    const gap = text.indexOf(' ', start);
+    if (gap <= from) start = Math.max(start, gap);
+  }
+  if (/\S/.test(text.charAt(end))) {
+    const gap = text.lastIndexOf(' ', end);
+    if (gap >= to) end = gap;
+  }
+  return {
+    before: (start ? '…' : '') + (start ? text.slice(start, from).trimStart() : text.slice(0, from)),
+    match: text.slice(from, to),
+    after: end < text.length ? more(text.slice(to, end)) : text.slice(to),
+  };
+}
+/** What a bookmark is called: where it is, the chapter, and how the page begins. */
+export function markName(place: string, chapter = '', page = '') {
+  const words = page.replace(/\s+/g, ' ').trim();
+  // A chapter begins with its own name, which was just said.
+  const rest =
+    chapter && words.toLowerCase().startsWith(chapter.toLowerCase()) ? words.slice(chapter.length) : words;
+  return [place, chapter, clipped(rest, 48)].filter(Boolean).join(' · ');
+}
+
+/** Pages that come before a book begins, by what an outline calls them. */
+const FRONT =
+  /^(?:(?:front |back )?cover|(?:half )?title(?: page)?|copyright.*|(?:table of )?contents|imprint|colophon|dedication|list of (?:figures|illustrations|tables)|.*(?:project gutenberg|licen[cs]e|transcriber).*)$/;
+/** What an author says first, which is only where a book begins if nothing else is. */
+const BEFORE = /^(?:preface|foreword|acknowledge?ments?)\b/;
+const NOTICE =
+  /^\s*(?:table of )?contents\b|project gutenberg|copyright|all rights reserved|\bisbn\b|\bproduced by\b|licen[cs]e|transcriber/i;
+/** Whether a page is one of those in front that only say whose the book is. */
+export const isNotice = (text: string) => NOTICE.test(text);
+/**
+ * The page a PDF first opens on, counted from 0: its first real chapter, or without an outline the first
+ * full page after the notices in front. A file that has neither opens at its beginning.
+ */
+export function openingPage(outline: { title: string; page: number }[], pages: string[]) {
+  const notices = pages.map((text) => isNotice(text));
+  // An outline can begin with the name of the whole book, which stands on its first page.
+  const own = outline.filter(({ title, page }) => !FRONT.test(bare(title)) && !notices[page]);
+  const chapter = own.find(({ title }) => !BEFORE.test(bare(title))) ?? own[0];
+  if (chapter) return chapter.page;
+  return Math.max(
+    0,
+    pages.findIndex(
+      (text, i) => !notices[i] && text.trim().length >= 400 && notices.slice(0, i).includes(true),
+    ),
+  );
+}
+/** Whether an answer kept from before gives away more than was read by now. */
+export const givesAway = (seen: number | undefined, now: number) => (seen ?? 0) > now + 0.005;
+
+/** Beyond this many pixels a line of print is too long to follow. */
+const PAPER = 820;
+/** How wide a page of print is shown. `shape` is its width for each unit of height. */
+export function paperWidth(width: number, height: number, shape: number) {
+  if (width < 900) return width;
+  // A page that lies on its side may use the height there is.
+  return shape > 1 ? Math.min(width, Math.max(PAPER, height * shape)) : PAPER;
+}
+/** Whether a page is dark print on pale paper, from a few of its pixels, and not a picture. */
+export function printed(pixels: ArrayLike<number>) {
+  const dots = Array.from({ length: pixels.length / 4 }, (_, dot) =>
+    [0, 1, 2].map((colour) => pixels[dot * 4 + colour]),
+  );
+  const pale = dots.filter((dot) => Math.min(...dot) >= 190).length,
+    coloured = dots.filter((dot) => Math.max(...dot) - Math.min(...dot) > 70).length;
+  return pale > dots.length / 2 && coloured < dots.length / 12;
+}
+
+/** What keeps a key for itself. A button in the reader's own bars has no use for the arrows, so they still turn. */
+export const ownKeys = (code: string) =>
+  code.startsWith('Arrow') ? 'input,textarea,select,button:not(.hud *)' : 'input,textarea,select,button';

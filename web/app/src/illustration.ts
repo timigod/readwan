@@ -1,3 +1,5 @@
+import { isFootnoteReference } from '../../../packages/foliate-fork/footnotes.js';
+
 let viewer: HTMLDialogElement | undefined;
 
 // While a picture is open the keys belong to it, wherever the browser left the focus. Nothing
@@ -73,6 +75,11 @@ export function observeChapter(doc: Document, onToggle: (open: boolean) => void)
     const img = (target as Element)?.closest?.('img');
     return img && !img.closest('a') && /^(blob:|data:image\/)/.test(img.src) ? img : null;
   };
+  // The mark of a note is a small thing to hit. What a finger gets around it is drawn with the book's styles.
+  for (const link of doc.querySelectorAll('a[href]')) {
+    const { yes, maybe } = isFootnoteReference(link);
+    if ((yes || maybe()) && link.textContent!.trim().length < 6) link.classList.add('readwan-note');
+  }
   for (const img of doc.querySelectorAll('img')) {
     if (!picture(img)) continue;
     img.tabIndex = 0;

@@ -29,8 +29,8 @@ function upgrade(card: HTMLElement, pack: Lexicon) {
   miss.replaceWith(list);
   const question = card.querySelector('[data-first]')?.firstChild;
   if (question) question.textContent = MEANT;
-  const rect = card.getBoundingClientRect();
-  if (rect.bottom > innerHeight - 12) card.style.top = Math.max(12, innerHeight - 12 - rect.height) + 'px';
+  // It is taller now, and has to find its place beside the word again.
+  card.dispatchEvent(new Event('grown'));
 }
 
 // A read from the card starts one request for the spelling and all its possible roots.

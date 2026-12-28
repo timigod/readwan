@@ -2,7 +2,7 @@
 // state and browser profile, so they run side by side.
 // Usage: node e2e/repairs.mjs [pattern matched against "browser walk"]
 import { catalogue } from './catalogue.mjs';
-import { bin, bookPath, books, build, fill, serve, stop } from './harness.mjs';
+import { bin, bookPath, books, build, fill, serve, stop, toLibrary } from './harness.mjs';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -25,22 +25,35 @@ const desktop = { viewport: { width: 1280, height: 820 } },
 
 async function shelf(p, url) {
   await p.goto(url);
-  await p.locator('.shelf').waitFor();
+  await toLibrary(p);
 }
 async function open(p, title) {
+  await toLibrary(p);
   await p.locator('.shelf strong').getByText(title, { exact: true }).first().click();
   await p.locator('#stage[data-ready]').waitFor();
 }
 const press = (p, x, y, touch) => (touch ? p.touchscreen.tap(x, y) : p.mouse.click(x, y));
 const middle = (p) => [p.viewportSize().width / 2, p.viewportSize().height / 2];
 async function controls(p, touch) {
+  // The controls that come with an opening book leave by themselves.
+  await p
+    .waitForFunction(() => !document.querySelector('.controls'), null, { timeout: 3500 })
+    .catch(() => {});
   if (!(await p.locator('.controls').count())) await press(p, ...middle(p), touch);
   await p.locator('.controls .hud.top').waitFor();
 }
 async function back(p, touch) {
   await controls(p, touch);
   await p.locator('#back').click();
-  await p.locator('.shelf').waitFor();
+  await toLibrary(p);
+}
+/** Leaves the panels for the whole page, with the switch in the bar under it. */
+async function wholePage(p, touch = true) {
+  await controls(p, touch);
+  await p.locator('#guided').click();
+  await p.locator('#stage[data-guided=false]').waitFor();
+  await press(p, ...middle(p), touch);
+  await p.locator('.controls').waitFor({ state: 'detached' });
 }
 async function contents(p, touch) {
   await controls(p, touch);
@@ -473,7 +486,7 @@ async function savedThenOffline({ start, context, halt }, title, temporary) {
   await p.getByText('Saved offline', { exact: true }).waitFor();
   await p.locator('.panel header button').click();
   await p.evaluate(() => history.back());
-  await p.locator('.shelf').waitFor();
+  await toLibrary(p);
 
   const read = async (when) => {
     await open(p, title);
@@ -529,7 +542,10 @@ async function apart(
     else
       await p
         .locator('#pdf')
-        .evaluate((el, f) => (el.scrollTop = f * (el.scrollHeight - el.clientHeight)), fraction);
+        .evaluate(
+          (el, f) => (el.scrollTop = f * (el.firstElementChild.offsetHeight - el.clientHeight)),
+          fraction,
+        );
     await until(
       () => at(p),
       (f) => Math.abs(f - fraction) < 0.2,
@@ -606,7 +622,7 @@ async function apart(
     'the jump',
   );
   assert.equal(await chip(b).count(), 0);
-  await b.getByText(/^Back to /).waitFor();
+  await b.locator('.chip', { hasText: /^Back to / }).waitFor();
   const kept = await until(
     place,
     (row) => Math.abs(row.resumeLocator.fraction - y) < 0.02,
@@ -665,26 +681,30 @@ const walks = {
         doc.addEventListener('pointerup', released);
       }
     });
-    const words = () => book(p).evaluate(() => {
-      const { view } = window.readwanRenderer.current;
-      const { doc } = view.renderer.getContents().find(({ index }) => index === view.lastLocation.section.current);
-      const frame = doc.defaultView.frameElement.getBoundingClientRect();
-      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-      const found = [];
-      while (walker.nextNode() && found.filter(Boolean).length < 3) {
-        const node = walker.currentNode;
-        for (const match of node.data.matchAll(/\b[a-z]{4,}\b/g)) {
-          const range = doc.createRange();
-          range.setStart(node, match.index);
-          range.setEnd(node, match.index + match[0].length);
-          const r = range.getBoundingClientRect();
-          const x = frame.x + r.x + r.width / 2, y = frame.y + r.y + r.height / 2;
-          if (!r.width || x < 70 || x > innerWidth - 70 || y < 160 || y > innerHeight - 160) continue;
-          found[Math.floor(x * 3 / innerWidth)] ??= { x, y, word: match[0] };
+    const words = () =>
+      book(p).evaluate(() => {
+        const { view } = window.readwanRenderer.current;
+        const { doc } = view.renderer
+          .getContents()
+          .find(({ index }) => index === view.lastLocation.section.current);
+        const frame = doc.defaultView.frameElement.getBoundingClientRect();
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        const found = [];
+        while (walker.nextNode() && found.filter(Boolean).length < 3) {
+          const node = walker.currentNode;
+          for (const match of node.data.matchAll(/\b[a-z]{4,}\b/g)) {
+            const range = doc.createRange();
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
+            const r = range.getBoundingClientRect();
+            const x = frame.x + r.x + r.width / 2,
+              y = frame.y + r.y + r.height / 2;
+            if (!r.width || x < 70 || x > innerWidth - 70 || y < 160 || y > innerHeight - 160) continue;
+            found[Math.floor((x * 3) / innerWidth)] ??= { x, y, word: match[0] };
+          }
         }
-      }
-      return found;
-    });
+        return found;
+      });
     const targets = await words();
     assert.equal(targets.filter(Boolean).length, 3);
     for (const delay of [130, 320]) {
@@ -701,15 +721,30 @@ const walks = {
         await p.waitForTimeout(550);
         assert.equal(await steady(page), first);
         assert.equal(await pop.getAttribute('aria-label'), word);
-        assert.equal(await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
-          .map(({ doc }) => doc.getSelection().toString().trim()).join('')), word);
+        assert.equal(
+          await book(p).evaluate(() =>
+            window.readwanRenderer.current.view.renderer
+              .getContents()
+              .map(({ doc }) => doc.getSelection().toString().trim())
+              .join(''),
+          ),
+          word,
+        );
         const box = await pop.boundingBox();
         assert(box.x > 0 && box.y > 0 && box.x <= x && box.x + box.width >= x);
         assert(Math.min(Math.abs(box.y - y), Math.abs(box.y + box.height - y)) < 50);
         if (process.env.READWAN_SCREENS)
-          await p.screenshot({ path: join(process.env.READWAN_SCREENS, browser.name() + '-lookup-' + zone + '-' + delay + '.png') });
-        await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
-          .forEach(({ doc }) => doc.getSelection().removeAllRanges()));
+          await p.screenshot({
+            path: join(
+              process.env.READWAN_SCREENS,
+              browser.name() + '-lookup-' + zone + '-' + delay + '.png',
+            ),
+          });
+        await book(p).evaluate(() =>
+          window.readwanRenderer.current.view.renderer
+            .getContents()
+            .forEach(({ doc }) => doc.getSelection().removeAllRanges()),
+        );
         await pop.waitFor({ state: 'hidden' });
       }
     }
@@ -727,19 +762,34 @@ const walks = {
       const before = (await turns()).length;
       const { x, y } = targets[2];
       if (pointer === 'pen') {
-        await book(p).evaluate(({ x, y }) => {
-          const { view } = window.readwanRenderer.current;
-          const { doc } = view.renderer.getContents().find(({ index }) => index === view.lastLocation.section.current);
-          const frame = doc.defaultView.frameElement.getBoundingClientRect();
-          for (const type of ['pointerdown', 'pointerup']) {
-            doc.body.dispatchEvent(new PointerEvent(type, {
-              pointerType: 'pen', isPrimary: true, bubbles: true, button: 0,
-              clientX: x - frame.x, clientY: y - frame.y,
-            }));
-          }
-        }, { x, y });
+        await book(p).evaluate(
+          ({ x, y }) => {
+            const { view } = window.readwanRenderer.current;
+            const { doc } = view.renderer
+              .getContents()
+              .find(({ index }) => index === view.lastLocation.section.current);
+            const frame = doc.defaultView.frameElement.getBoundingClientRect();
+            for (const type of ['pointerdown', 'pointerup']) {
+              doc.body.dispatchEvent(
+                new PointerEvent(type, {
+                  pointerType: 'pen',
+                  isPrimary: true,
+                  bubbles: true,
+                  button: 0,
+                  clientX: x - frame.x,
+                  clientY: y - frame.y,
+                }),
+              );
+            }
+          },
+          { x, y },
+        );
       } else await press(p, x, y, pointer === 'touch');
-      assert.equal(await book(p).evaluate(() => window.atRelease), pointer === 'mouse' ? before : before + 1, pointer);
+      assert.equal(
+        await book(p).evaluate(() => window.atRelease),
+        pointer === 'mouse' ? before : before + 1,
+        pointer,
+      );
       await until(page, (n) => +n > +first, 'a single press to turn forward');
       await steady(page);
       assert.deepEqual((await turns()).slice(before), ['next']);
@@ -776,22 +826,39 @@ const walks = {
       if (pen) {
         for (const type of ['mousePressed', 'mouseReleased'])
           await pen.send('Input.dispatchMouseEvent', {
-            type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1, pointerType: 'pen',
+            type,
+            x,
+            y,
+            button: 'left',
+            buttons: type === 'mousePressed' ? 1 : 0,
+            clickCount: 1,
+            pointerType: 'pen',
           });
         return;
       }
       // WebKit has no pen input driver. Send both events to the document at the tap.
-      await book(p).evaluate(({ x, y, inside }) => {
-        const { view } = window.readwanRenderer.current;
-        const { doc } = view.renderer.getContents().find(({ index }) => index === view.lastLocation.section.current);
-        const frame = doc.defaultView.frameElement.getBoundingClientRect();
-        const target = inside ? doc.body : view;
-        for (const type of ['pointerdown', 'pointerup'])
-          target.dispatchEvent(new PointerEvent(type, {
-            pointerType: 'pen', isPrimary: true, bubbles: true, button: 0,
-            clientX: inside ? x - frame.left : x, clientY: inside ? y - frame.top : y,
-          }));
-      }, { x, y, inside });
+      await book(p).evaluate(
+        ({ x, y, inside }) => {
+          const { view } = window.readwanRenderer.current;
+          const { doc } = view.renderer
+            .getContents()
+            .find(({ index }) => index === view.lastLocation.section.current);
+          const frame = doc.defaultView.frameElement.getBoundingClientRect();
+          const target = inside ? doc.body : view;
+          for (const type of ['pointerdown', 'pointerup'])
+            target.dispatchEvent(
+              new PointerEvent(type, {
+                pointerType: 'pen',
+                isPrimary: true,
+                bubbles: true,
+                button: 0,
+                clientX: inside ? x - frame.left : x,
+                clientY: inside ? y - frame.top : y,
+              }),
+            );
+        },
+        { x, y, inside },
+      );
     };
     for (const pointer of ['mouse', 'touch', 'pen']) {
       for (const inset of [10, 20, 32, 70]) {
@@ -799,12 +866,24 @@ const walks = {
         for (const direction of ['next', 'prev']) {
           const before = (await turns()).length;
           const label = [pointer, inset, direction].join(' ');
-          await book(p).evaluate(() => { window.release = null; });
-          await tap(pointer, direction === 'next' ? desktop.viewport.width - inset : inset, 410, inset === 70);
+          await book(p).evaluate(() => {
+            window.release = null;
+          });
+          await tap(
+            pointer,
+            direction === 'next' ? desktop.viewport.width - inset : inset,
+            410,
+            inset === 70,
+          );
           const release = await book(p).evaluate(() => [window.atRelease, window.release]);
-          assert.deepEqual(release, [before + Number(!inert), [
-            pointer, pointer !== 'pen' || !!pen, inset === 70 ? 'chapter' : 'outer',
-          ]], label);
+          assert.deepEqual(
+            release,
+            [
+              before + Number(!inert),
+              [pointer, pointer !== 'pen' || !!pen, inset === 70 ? 'chapter' : 'outer'],
+            ],
+            label,
+          );
           const position = await steady(page);
           if (inert || direction === 'prev') assert.equal(position, first, label);
           else assert(+position > +first, label);
@@ -877,14 +956,23 @@ const walks = {
       }
       const id = Number(raw?.replace('4050-', '') || url.searchParams.get('filter')?.split(':')[1]);
       const numbers = cases[id - 1];
-      const name = api + ' series ' + id, count = numbers.length ? undefined : 7;
-      res.end(JSON.stringify(api === 'metron'
-        ? tail === 'issue_list'
-          ? { results: numbers.map((n, i) => ({ id: i + 1, number: String(n) })) }
-          : { id, name, issue_count: count, series_type: { name: 'Ongoing Series' } }
-        : { status_code: 1, results: part === 'volume'
-          ? { id, name, count_of_issues: count }
-          : numbers.map((n) => ({ issue_number: String(n) })) }));
+      const name = api + ' series ' + id,
+        count = numbers.length ? undefined : 7;
+      res.end(
+        JSON.stringify(
+          api === 'metron'
+            ? tail === 'issue_list'
+              ? { results: numbers.map((n, i) => ({ id: i + 1, number: String(n) })) }
+              : { id, name, issue_count: count, series_type: { name: 'Ongoing Series' } }
+            : {
+                status_code: 1,
+                results:
+                  part === 'volume'
+                    ? { id, name, count_of_issues: count }
+                    : numbers.map((n) => ({ issue_number: String(n) })),
+              },
+        ),
+      );
     });
     await once(mirror.listen(0, '127.0.0.1'), 'listening');
     let db;
@@ -892,21 +980,30 @@ const walks = {
       const data = join(temp, browser.name() + '-numbered');
       cpSync(join(temp, 'data'), data, { recursive: true });
       const config = join(data, 'settings.json');
-      const source = (name) => ({ url: 'http://127.0.0.1:' + mirror.address().port + '/' + name, key_env: 'TEST_CATALOGUE' });
+      const source = (name) => ({
+        url: 'http://127.0.0.1:' + mirror.address().port + '/' + name,
+        key_env: 'TEST_CATALOGUE',
+      });
       writeFileSync(config, JSON.stringify({ metron: source('metron'), comicvine: source('vine') }));
-      const url = await start({ data, args: ['--acquire-config', config], env: { TEST_CATALOGUE: randomUUID() } });
+      const url = await start({
+        data,
+        args: ['--acquire-config', config],
+        env: { TEST_CATALOGUE: randomUUID() },
+      });
       const p = await context(phone);
       await shelf(p, url);
       db = new DatabaseSync(join(data, 'acquire.db'));
-      await p.locator('nav').getByText('Library', { exact: true }).click();
-      await p.getByText('Find more', { exact: true }).click();
-      await p.locator('.filters').getByText('Comics', { exact: true }).click();
+      await p.locator('nav').getByText('Find', { exact: true }).click();
+      await p.locator('.filters button[value=comic]').click();
       const sheet = p.locator('dialog.work');
       for (const source of ['metron', 'vine']) {
         await p.locator('.finder input').fill(source + ' series');
         await p.keyboard.press('Enter');
         for (const id of [2, 4]) {
-          await p.locator('#found').getByRole('button', { name: source + ' series ' + id, exact: true }).click();
+          await p
+            .locator('#found')
+            .getByRole('button', { name: source + ' series ' + id, exact: true })
+            .click();
           await sheet.locator('[data-part]').first().waitFor();
           assert.equal(await sheet.locator('[data-part]').count(), 3);
           assert.match(await sheet.locator('.facts').innerText(), /\b3\s+issues\b/);
@@ -914,13 +1011,22 @@ const walks = {
           await sheet.waitFor({ state: 'detached' });
         }
       }
-      const read = (path, body) => p.evaluate(async ([path, body]) => {
-        const r = await fetch('/api/' + path, body && {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-        });
-        if (!r.ok) throw Error(path + ' ' + r.status);
-        return r.json();
-      }, [path, body]);
+      const read = (path, body) =>
+        p.evaluate(
+          async ([path, body]) => {
+            const r = await fetch(
+              '/api/' + path,
+              body && {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+              },
+            );
+            if (!r.ok) throw Error(path + ' ' + r.status);
+            return r.json();
+          },
+          [path, body],
+        );
       for (const provider of ['metron', 'comic_vine']) {
         for (const [i, numbers] of cases.entries()) {
           const path = 'discover/work/' + provider + '/' + (i + 1);
@@ -929,13 +1035,19 @@ const walks = {
           assert.equal(latestUnit, numbers.at(-1) ?? 7);
           if (!numbers.length) continue;
           await read('acquire/follows', { workId, policy: 'ongoing_only' });
-          assert.equal(db.prepare('SELECT began_after FROM follows WHERE work_id=?').get(workId).began_after, latestUnit);
+          assert.equal(
+            db.prepare('SELECT began_after FROM follows WHERE work_id=?').get(workId).began_after,
+            latestUnit,
+          );
           numbers.push(latestUnit + 1);
           db.prepare('UPDATE work_external_refs SET expires_at=0 WHERE work_id=?').run(workId);
           assert.equal((await read(path)).latestUnit, latestUnit + 1);
           await read(path);
           const { requests } = await read('acquire/requests');
-          assert.deepEqual(requests.filter((r) => r.workId === workId).map((r) => r.span.start), [latestUnit + 1]);
+          assert.deepEqual(
+            requests.filter((r) => r.workId === workId).map((r) => r.span.start),
+            [latestUnit + 1],
+          );
           numbers.pop();
         }
       }
@@ -953,10 +1065,18 @@ const walks = {
     mkdirSync(library);
     try {
       const title = 'The Salt Road';
-      for (const [id, binding] of [['9', 'omnibus'], ['11', 'trade paperback'], ['12', 'hardcover']]) {
+      for (const [id, binding] of [
+        ['9', 'omnibus'],
+        ['11', 'trade paperback'],
+        ['12', 'hardcover'],
+      ]) {
         source.runs.set(id, {
-          id: Number(id), name: title, language: 'en', year_began: 2016,
-          publishing_format: binding, issue_descriptors: ['1', '2'],
+          id: Number(id),
+          name: title,
+          language: 'en',
+          year_began: 2016,
+          publishing_format: binding,
+          issue_descriptors: ['1', '2'],
         });
       }
       const paperback = title + ' TPB 01 (2016)';
@@ -964,17 +1084,30 @@ const walks = {
       source.offers = [paperback];
       const p = await context(phone);
       const launch = async () => {
-        const url = await start({ data, library, args: ['--acquire-enabled', '--acquire-config', source.settings] });
+        const url = await start({
+          data,
+          library,
+          args: ['--acquire-enabled', '--acquire-config', source.settings],
+        });
         await p.goto(url);
         await p.locator('nav').waitFor();
       };
-      const api = (path, body) => p.evaluate(async ([path, body]) => {
-        const reply = await fetch('/api/' + path, body && {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-        });
-        if (!reply.ok) throw Error(path + ' ' + reply.status);
-        if (reply.status !== 202) return reply.json();
-      }, [path, body]);
+      const api = (path, body) =>
+        p.evaluate(
+          async ([path, body]) => {
+            const reply = await fetch(
+              '/api/' + path,
+              body && {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+              },
+            );
+            if (!reply.ok) throw Error(path + ' ' + reply.status);
+            if (reply.status !== 202) return reply.json();
+          },
+          [path, body],
+        );
       await launch();
       const work = (id) => api('discover/work/gcd/' + id);
       const { workId, editions } = await work(9);
@@ -998,7 +1131,10 @@ const walks = {
         }
         assert.equal((await status()).editionId, ready.editionId);
         assert.deepEqual(source.fetched, [omnibus]);
-        assert.deepEqual((await work(9)).editions.map((e) => e.alreadyOwned), [true, false]);
+        assert.deepEqual(
+          (await work(9)).editions.map((e) => e.alreadyOwned),
+          [true, false],
+        );
         for (const id of [11, 12]) assert.equal((await work(id)).alreadyOwned, false);
       }
     } finally {
@@ -1008,10 +1144,22 @@ const walks = {
 
   async 'collection bindings and search preferences'({ start, halt, context, browser }) {
     const { DatabaseSync } = await import('node:sqlite');
-    const runs = ['trade paperback', 'omnibus', 'ongoing series', 'hardcover'].map((publishing_format, i) => ({
-      id: i + 1, name: 'Harbour', year_began: 2024, language: 'en', publisher: '/api/publisher/54/',
-      publishing_format, issue_descriptors: [['1', '2', '3', '4', '5', '6'], ['1', '2'], ['1', '2', '3'], ['1', '2', '7']][i],
-    }));
+    const runs = ['trade paperback', 'omnibus', 'ongoing series', 'hardcover'].map(
+      (publishing_format, i) => ({
+        id: i + 1,
+        name: 'Harbour',
+        year_began: 2024,
+        language: 'en',
+        publisher: '/api/publisher/54/',
+        publishing_format,
+        issue_descriptors: [
+          ['1', '2', '3', '4', '5', '6'],
+          ['1', '2'],
+          ['1', '2', '3'],
+          ['1', '2', '7'],
+        ][i],
+      }),
+    );
     let searches = 0;
     const mirror = createServer((req, res) => {
       const path = new URL(req.url, 'http://localhost').pathname;
@@ -1023,7 +1171,10 @@ const walks = {
     });
     await once(mirror.listen(0, '127.0.0.1'), 'listening');
     try {
-      const collections = [['Trade Paperback', 'tpb', 6], ['Omnibus', 'omnibus', 2]];
+      const collections = [
+        ['Trade Paperback', 'tpb', 6],
+        ['Omnibus', 'omnibus', 2],
+      ];
       for (const order of [collections, collections.toReversed()]) {
         const data = join(temp, browser.name() + '-' + order[0][1]);
         cpSync(join(temp, 'data'), data, { recursive: true });
@@ -1033,9 +1184,8 @@ const walks = {
         const p = await context(phone);
         const find = async () => {
           await shelf(p, await launch());
-          await p.locator('nav').getByText('Library', { exact: true }).click();
-          await p.getByText('Find more', { exact: true }).click();
-          await p.locator('.filters').getByText('Comics', { exact: true }).click();
+          await p.locator('nav').getByText('Find', { exact: true }).click();
+          await p.locator('.filters button[value=comic]').click();
         };
         await find();
         const search = async (suffix) => {
@@ -1051,27 +1201,52 @@ const walks = {
         searches = 0;
         const first = order === collections ? 'hardcover' : 'TPB';
         await search(first);
-        for (const [suffix] of [['hardcover', 'Hardcover'], ['omnibus', 'Omnibus'], ['TPB', 'Trade Paperback'], ['issues', 'issues'],
-          ['trade paperback', 'Trade Paperback'], ['HC', 'Hardcover'], ['volume', 'volumes']])
+        for (const [suffix] of [
+          ['hardcover', 'Hardcover'],
+          ['omnibus', 'Omnibus'],
+          ['TPB', 'Trade Paperback'],
+          ['issues', 'issues'],
+          ['trade paperback', 'Trade Paperback'],
+          ['HC', 'Hardcover'],
+          ['volume', 'volumes'],
+        ])
           await search(suffix);
         assert.equal(searches, 1);
-        const api = (path, body) => p.evaluate(async ([path, body]) => {
-          const reply = await fetch('/api/' + path, body && {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-          });
-          if (!reply.ok) throw Error(path + ' ' + reply.status);
-          return reply.json();
-        }, [path, body]);
+        const api = (path, body) =>
+          p.evaluate(
+            async ([path, body]) => {
+              const reply = await fetch(
+                '/api/' + path,
+                body && {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(body),
+                },
+              );
+              if (!reply.ok) throw Error(path + ' ' + reply.status);
+              return reply.json();
+            },
+            [path, body],
+          );
         // Distinct per-binding tracks stay separate behind the canonical card.
         const hard = await api('discover/work/gcd/4');
-        assert.deepEqual(hard.editions.map((row) => row.span.start), [1, 2, 7]);
-        assert.deepEqual(hard.editions.map((e) => e.kind), Array(3).fill('hardcover'));
+        assert.deepEqual(
+          hard.editions.map((row) => row.span.start),
+          [1, 2, 7],
+        );
+        assert.deepEqual(
+          hard.editions.map((e) => e.kind),
+          Array(3).fill('hardcover'),
+        );
         const ids = new Map();
         for (const [, kind, count] of order) {
-          const work = await api('discover/work/gcd/' + ({ tpb: 1, omnibus: 2 })[kind]);
+          const work = await api('discover/work/gcd/' + { tpb: 1, omnibus: 2 }[kind]);
           assert.equal(work.follow, null);
           assert.equal(work.editions.length, count);
-          assert.deepEqual(work.editions.map((e) => e.kind), Array(count).fill(kind));
+          assert.deepEqual(
+            work.editions.map((e) => e.kind),
+            Array(count).fill(kind),
+          );
           ids.set(kind, work.workId);
         }
         assert.notEqual(ids.get('tpb'), ids.get('omnibus'));
@@ -1082,7 +1257,9 @@ const walks = {
           await sheet.waitFor({ state: 'detached' });
         };
         const openCanonical = async () => {
-          const result = p.waitForResponse((r) => new URL(r.url()).pathname.startsWith('/api/discover/work/'));
+          const result = p.waitForResponse((r) =>
+            new URL(r.url()).pathname.startsWith('/api/discover/work/'),
+          );
           await p.locator('#found li').first().locator('button').first().click();
           const work = await (await result).json();
           await sheet.locator('[data-part]').first().waitFor();
@@ -1093,7 +1270,7 @@ const walks = {
         await sheet.locator('[data-unit="issue"]').waitFor();
         assert.equal(canonical.follow, null);
         await sheet.locator('[data-key=follow]').click();
-        await sheet.getByText(/^Following /).waitFor();
+        await sheet.locator('#follow .switch[aria-checked=true]').waitFor();
         await close();
         await halt();
         const db = new DatabaseSync(join(data, 'acquire.db'));
@@ -1105,13 +1282,15 @@ const walks = {
         await find();
         await search('volumes');
         for (const [, kind] of order) {
-          const work = await api('discover/work/gcd/' + ({ tpb: 1, omnibus: 2 })[kind]);
+          const work = await api('discover/work/gcd/' + { tpb: 1, omnibus: 2 }[kind]);
           assert.equal(work.workId, ids.get(kind));
         }
         const reopened = await openCanonical();
         assert.equal(reopened.workId, canonical.workId);
         assert.equal(reopened.follow.workId, reopened.workId);
-        const created = p.waitForResponse((r) => r.url().endsWith('/api/acquire/requests') && r.request().method() === 'POST');
+        const created = p.waitForResponse(
+          (r) => r.url().endsWith('/api/acquire/requests') && r.request().method() === 'POST',
+        );
         await sheet.locator('[data-ask="Vol. 6"]').click();
         const request = await (await created).json();
         assert.equal(request.workId, ids.get('tpb'));
@@ -1132,7 +1311,11 @@ const walks = {
       ['Absolute Batman', ['1', '2', '3'], [1, 2, 3]],
       ['Harbour', ['1', '2'], [1, 2]],
     ].map(([name, issue_descriptors, expected], index) => ({
-      id: index + 1, name, issue_descriptors, expected, language: 'en',
+      id: index + 1,
+      name,
+      issue_descriptors,
+      expected,
+      language: 'en',
       publishing_format: index < 2 ? 'ongoing series' : 'trade paperback',
     }));
     let refreshed = 0;
@@ -1154,9 +1337,8 @@ const walks = {
       const url = await start({ data, args: ['--acquire-config', config] });
       const p = await context(phone);
       await shelf(p, url);
-      await p.locator('nav').getByText('Library', { exact: true }).click();
-      await p.getByText('Find more', { exact: true }).click();
-      await p.locator('.filters').getByText('Comics', { exact: true }).click();
+      await p.locator('nav').getByText('Find', { exact: true }).click();
+      await p.locator('.filters button[value=comic]').click();
       await p.locator('.finder input').fill('Harbour');
       await p.keyboard.press('Enter');
       await p.locator('#found[aria-busy=false] li').first().waitFor();
@@ -1171,21 +1353,31 @@ const walks = {
         assert.equal(await sheet.locator('[data-part]').count(), run.expected.length);
         const numbers = async () => {
           const { requests } = await (await fetch(url + '/api/acquire/requests')).json();
-          return requests.filter((r) => r.title === run.name).map((r) => r.span.start).sort((a, b) => a - b);
+          return requests
+            .filter((r) => r.title === run.name)
+            .map((r) => r.span.start)
+            .sort((a, b) => a - b);
         };
         await follow.click();
-        await sheet.getByText(/^Following /).waitFor();
+        await sheet.locator('#follow .switch[aria-checked=true]').waitFor();
         assert.deepEqual(await numbers(), run.expected.slice(0, 1));
         if (run.name === 'Harbour') {
-          await sheet.getByText('New only', { exact: true }).click();
-          await sheet.locator('[value=ongoing_only][aria-pressed=true]').waitFor();
+          await sheet.getByLabel('How to follow').selectOption('ongoing_only');
+          await sheet.locator('option[value=ongoing_only][selected]').waitFor({ state: 'attached' });
           await p.keyboard.press('Escape');
           await sheet.waitFor({ state: 'detached' });
           run.issue_descriptors.push('3');
           const { DatabaseSync } = await import('node:sqlite');
           const db = new DatabaseSync(join(data, 'acquire.db'));
           try {
-            assert.equal(db.prepare("UPDATE work_external_refs SET expires_at=0 WHERE provider='gcd' AND external_id='4'").run().changes, 1);
+            assert.equal(
+              db
+                .prepare(
+                  "UPDATE work_external_refs SET expires_at=0 WHERE provider='gcd' AND external_id='4'",
+                )
+                .run().changes,
+              1,
+            );
           } finally {
             db.close();
           }
@@ -1193,9 +1385,9 @@ const walks = {
           assert.equal(refreshed, 1);
           assert.deepEqual(await numbers(), [1, 3]);
         } else {
-          await sheet.getByText('All released', { exact: true }).click();
+          await sheet.getByLabel('How to follow').selectOption('all_released');
           await p.getByRole('button', { name: 'Get every release', exact: true }).click();
-          await sheet.locator('[value=all_released][aria-pressed=true]').waitFor();
+          await sheet.locator('option[value=all_released][selected]').waitFor({ state: 'attached' });
           assert.deepEqual(await numbers(), run.expected);
           await p.keyboard.press('Escape');
           await sheet.waitFor({ state: 'detached' });
@@ -1218,7 +1410,7 @@ const walks = {
       await p.goto(url);
       await p.locator('#password').fill(password);
       await p.locator('form button').click();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
     };
     const keep = async () => {
       await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
@@ -1264,13 +1456,13 @@ const walks = {
     await p.locator('.shelf strong').getByText(COMIC, { exact: true }).last().click();
     await refused;
     await gone.waitFor();
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
     await gone.waitFor({ state: 'hidden' });
     // The manga is refused page by page, by the worker that decodes them.
     await p.locator('.shelf strong').getByText(MANGA, { exact: true }).click();
     await gone.waitFor();
     await p.evaluate(() => history.back());
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
 
     const after = await held();
     assert.deepEqual(after, before);
@@ -1350,7 +1542,7 @@ const walks = {
       }
       // They are still there after a reload in the same window.
       await p.reload();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       for (const [title, , shown] of samples()) {
         await open(p, title);
         await shown(p);
@@ -1375,7 +1567,7 @@ const walks = {
       await back(p, true);
       assert((await shown(p)).includes('Manifest Destiny'), String(await shown(p)));
       await p.reload();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       await open(p, 'Manifest Destiny');
     });
     // From a server, where the title comes with the book.
@@ -1495,7 +1687,7 @@ const walks = {
       await covers();
       // Kept, not worked out again: nothing is read from the files the second time.
       await p.reload();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       await settled();
       await covers();
       // The name of whoever wrote it is under the title, and can be searched for.
@@ -1529,6 +1721,7 @@ const walks = {
         db.close();
       }, NAME);
       await p.reload();
+      await toLibrary(p);
       await until(
         async () => [await onShelf(p), await p.locator('.shelf .cover img').count()],
         ([titles, count]) =>
@@ -1537,8 +1730,7 @@ const walks = {
       );
 
       // However long, a title stays a caption, and on plain cloth nothing is cut off at the edge.
-      await p.locator('nav').getByText('Library', { exact: true }).click();
-      await p.locator('h1', { hasText: 'Library' }).waitFor();
+      await toLibrary(p);
       await p.locator('.shelf .cover').first().waitFor();
       const caption = p.locator('.shelf strong').getByText(LONG, { exact: true });
       const lines = (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight);
@@ -1575,7 +1767,9 @@ const walks = {
           p
             .getByRole('button', { name: 'Manage ' + title, exact: true })
             .tap()
-            .then(() => p.locator('dialog').getByRole('button', { name: 'Remove from device', exact: true }).tap());
+            .then(() =>
+              p.locator('dialog').getByRole('button', { name: 'Remove from device', exact: true }).tap(),
+            );
         const answer = (words) => p.locator('dialog').getByRole('button', { name: words, exact: true }).tap();
 
         // Asked first, and any other answer is no.
@@ -1607,11 +1801,11 @@ const walks = {
         await contents(p, true);
         await p.locator('#remove').tap();
         await answer('Remove from device');
-        await p.locator('.shelf').waitFor();
+        await toLibrary(p);
         assert.deepEqual(await onShelf(p), ['Moby-Dick']);
         await holds(p, { files: 1, covers: 1, saved: 0 }, 'only what is left');
         await p.reload();
-        await p.locator('.shelf').waitFor();
+        await toLibrary(p);
         assert.deepEqual(await onShelf(p), ['Moby-Dick']);
 
         // What the question promises: the same file again is at the same place, with its notes.
@@ -1634,7 +1828,7 @@ const walks = {
         await contents(p, true);
         await p.locator('#remove').tap();
         await answer('Remove from device');
-        await p.locator('.shelf').waitFor();
+        await toLibrary(p);
         await add(p, moby[1], moby[2]);
         await spots(p);
         await p.locator('.reveal').evaluate((button) => button.click());
@@ -1685,13 +1879,13 @@ const walks = {
     await back(p, true);
     await holds(p, { files: 1, covers: 1, saved: 1 }, 'one file for two books');
     await p.locator('.manage[data-manage^=local]').tap();
-    await p.locator('dialog').getByText('Remove from device', { exact: true }).tap();
-    await p.locator('dialog').getByText('Remove from device', { exact: true }).tap();
+    await p.locator('dialog strong').getByText('Remove from device', { exact: true }).tap();
+    await p.locator('dialog button.button').getByText('Remove from device', { exact: true }).tap();
     await holds(p, { files: 1, covers: 0, saved: 1 }, 'the file of the offline copy');
 
     // It goes while the book is open. The book stays open, at the same place, from the server.
     await open(p, COMIC);
-    await p.locator('.chip').getByText('Show full page').tap();
+    await wholePage(p);
     await press(p, 350, 422, true);
     const on = (page) =>
       until(
@@ -1721,7 +1915,7 @@ const walks = {
     await p.locator('.panel header button').click();
     await free();
     await p.locator('dialog').getByText('Remove offline copy', { exact: true }).tap();
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
     await p.locator('.shelf li.away', { hasText: COMIC }).waitFor();
     await holds(p, { files: 0, covers: 0, saved: 0 }, 'nothing');
   },
@@ -1845,6 +2039,7 @@ const walks = {
       for (const path of status === 502 ? ['/', '/?cold=1', '/books/foo'] : ['/']) {
         await p.goto(url + path, { waitUntil: 'domcontentloaded' });
         await p.locator('.stamp').waitFor();
+        await toLibrary(p);
         await p.locator('.shelf .away').first().waitFor();
       }
       assert.equal(await p.evaluate(async () => (await fetch('/api/library')).status), status);
@@ -1977,12 +2172,12 @@ const walks = {
       await match(p, wanted, 'p. 1', plain, what);
       await press(p, ...next, touch);
       await onPage(p, 1);
-      assert.equal(await label(), 'p. 2');
+      assert.match(await label(), /^Page 2 of \d+$/);
       await match(p, wanted, 'p. 2', plain, what, wanted['p. 1']);
       assert(apartBy(wanted['p. 1'], wanted['p. 2']) > 12, 'the pages look different');
       await press(p, ...prev, touch);
       await onPage(p, 0);
-      assert.equal(await label(), 'p. 1');
+      assert.match(await label(), /^Page 1 of \d+$/);
       await shows(p, wanted['p. 1'], what + ' to show p. 1 again');
       await back(p, touch);
     }),
@@ -1998,16 +2193,14 @@ const walks = {
       );
     /** The page around a panel is quiet, and never the panel itself. */
     const quiet = () => p.locator('.shades').evaluate((el) => el.classList.contains('on'));
-    const pressed = () => p.locator('.views [aria-pressed=true]').textContent();
+    const guided = (on) => p.locator(`#guided[aria-checked=${on}]`).waitFor({ state: 'attached' });
     const { next, prev } = sides(COMIC, phone.viewport);
 
-    // Nobody has to look for it. A comic starts on its first panel and says how to leave.
+    // Nobody has to look for it. A comic starts on its first panel, and one switch leaves it.
     await shelf(p, url + '/?demo=1');
     await open(p, COMIC);
     await at({ guided: 'true', page: '0', panel: '0' });
     assert.equal(await quiet(), true);
-    const leave = p.getByRole('button', { name: 'Panel by panel · Show full page', exact: true });
-    await leave.waitFor();
     // An empty page holds still too.
     await until(
       () => picture(p),
@@ -2015,23 +2208,22 @@ const walks = {
       'the first panel to be drawn',
     );
     const first = await steady(() => picture(p));
-    // The controls have the same choice, and one of them at a time is enough.
+    // The switch is in the bar under the page and nowhere else, so nothing floats over the art.
     await controls(p, true);
-    await p.locator('.views').waitFor();
-    await leave.waitFor({ state: 'hidden' });
+    await p.locator('.hud.bottom #guided').waitFor();
+    assert.equal(await p.locator('#guided').count(), 1);
+    assert.equal(await p.locator('.turns .chip').count(), 0);
     await press(p, ...middle(p), true);
-    await p.locator('.views').waitFor({ state: 'hidden' });
-    await leave.waitFor();
+    await p.locator('#guided').waitFor({ state: 'hidden' });
     await press(p, ...next, true);
     await at({ page: '0', panel: '1' });
-    await leave.waitFor({ state: 'detached' });
     const second = await steady(() => picture(p));
     assert(apartBy(first, second) > 12, 'the next panel looks different');
 
     // The panel stays named whatever else is drawn again, and the way back is beside it.
     await controls(p, true);
     const words = await label();
-    assert.match(words, /^p\. 1 · Panel 2 of \d+$/);
+    assert.match(words, /^Page 1 of \d+ · Panel 2 of \d+$/);
     await p.locator('#mark').click();
     assert.equal(await label(), words);
     const upright = await steady(() => picture(p));
@@ -2047,19 +2239,19 @@ const walks = {
     await p.setViewportSize(phone.viewport);
     await shows(p, upright, 'the same panel upright again');
     assert.equal(await label(), words);
-    assert.equal(await pressed(), 'Panel by panel');
+    await guided(true);
     // The same drawing all along: taking it down would leave the screen empty while it decodes.
     const drawing = await p.locator('canvas.paged').elementHandle();
-    await p.locator('.views').getByText('Full page', { exact: true }).click();
+    await p.locator('#guided').click();
     await at({ guided: 'false', page: '0', panel: 'null' });
-    assert.equal(await label(), 'p. 1');
+    assert.match(await label(), /^Page 1 of \d+$/);
     assert.equal(await quiet(), false);
-    assert.equal(await pressed(), 'Full page');
-    await p.locator('.views').getByText('Panel by panel', { exact: true }).click();
+    await guided(false);
+    await p.locator('#guided').click();
     await at({ guided: 'true', page: '0', panel: '0' });
     assert.equal(await drawing.evaluate((el) => el.isConnected), true);
     await shows(p, first, 'the first panel once more');
-    assert.match(await label(), /^p\. 1 · Panel 1 of \d+$/);
+    assert.match(await label(), /^Page 1 of \d+ · Panel 1 of \d+$/);
 
     // Past the last panel is the next page. Back is the panel before.
     const count = Number(words.split(' ').at(-1));
@@ -2075,36 +2267,28 @@ const walks = {
 
     // What was chosen last is how the next one opens.
     await controls(p, true);
-    await p.locator('.views').getByText('Full page', { exact: true }).click();
+    await p.locator('#guided').click();
     await at({ guided: 'false' });
     await back(p, true);
     await open(p, COMIC);
     await at({ guided: 'false', panel: 'null' });
-    // The way back to the panels is as near as the way out was, and it leaves with the first page.
-    const enter = p.getByRole('button', { name: 'Full page · Go panel by panel', exact: true });
-    await enter.waitFor();
     await press(p, ...next, true);
     await at({ page: '1' });
-    await enter.waitFor({ state: 'detached' });
     assert.equal(await p.locator('.turns .chip').count(), 0);
     await press(p, ...prev, true);
     await at({ page: '0' });
+    // Appearance has no second switch for it.
     await controls(p, true);
     await p.locator('.aa').click();
-    await p.locator('#guided').click();
-    await p.locator('#guided[aria-checked=true]').waitFor();
-    await at({ guided: 'true', panel: '0' });
-    assert.equal(await pressed(), 'Panel by panel');
+    assert.equal(await p.locator('.panel #guided').count(), 0);
     await p.locator('.panel header button').click();
-    await back(p, true);
-    // The controls hold the same choice, so what floats over the page never contradicts them.
-    await open(p, COMIC);
-    await leave.waitFor();
     await controls(p, true);
-    await leave.waitFor({ state: 'hidden' });
-    await p.locator('.views').getByText('Full page', { exact: true }).click();
-    await at({ guided: 'false', panel: 'null' });
-    assert.equal(await p.locator('.turns .chip').count(), 0);
+    await p.locator('#guided').click();
+    await guided(true);
+    await at({ guided: 'true', panel: '0' });
+    await back(p, true);
+    await open(p, COMIC);
+    await at({ guided: 'true' });
     await back(p, true);
     // Manga is drawn to be read whole, whatever was chosen for comics.
     await open(p, MANGA);
@@ -2182,7 +2366,10 @@ const walks = {
     const p = await context(phone);
     await shelf(p, await start({ args: ['--vapid-public-key', 'auto'] }));
     await p.locator('nav').getByText('Account', { exact: true }).click();
-    await p.locator('#devices').getByText('No password is set, so devices are not listed.', { exact: true }).waitFor();
+    await p
+      .locator('#devices')
+      .getByText('No password is set, so devices are not listed.', { exact: true })
+      .waitFor();
     assert.equal(await p.evaluate(async () => (await (await fetch('/api/account')).json()).device_id), null);
     assert.equal(
       await p.locator('#alerts p').textContent(),
@@ -2200,7 +2387,7 @@ const walks = {
       await p.goto(url);
       await p.locator('#password').fill(password);
       await p.locator('form button').click();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       await p.locator('nav').getByText('Account', { exact: true }).click();
       await p.locator('#alerts p').waitFor();
       return p;
@@ -2221,47 +2408,67 @@ const walks = {
     assert.equal(await without.locator('#alerts button').count(), 0);
     // Neither a missing worker nor an unresponsive push service can hold the account open.
     for (const stalled of ['ready', 'getSubscription']) {
-      const p = await visit((p) => p.addInitScript((stalled) => {
-        const pending = new Promise(() => {});
-        Object.defineProperty(window, 'Notification', {
-          value: { permission: 'granted', requestPermission: async () => 'granted' },
-        });
-        Object.defineProperty(window, 'PushManager', { value: class {} });
-        const worker = { pushManager: {
-          getSubscription: () => pending,
-          subscribe: async () => { throw Error(); },
-        } };
-        Object.defineProperty(navigator.serviceWorker, 'ready', {
-          get: () => stalled === 'ready' ? pending : Promise.resolve(worker),
-        });
-      }, stalled));
+      const p = await visit((p) =>
+        p.addInitScript((stalled) => {
+          const pending = new Promise(() => {});
+          Object.defineProperty(window, 'Notification', {
+            value: { permission: 'granted', requestPermission: async () => 'granted' },
+          });
+          Object.defineProperty(window, 'PushManager', { value: class {} });
+          const worker = {
+            pushManager: {
+              getSubscription: () => pending,
+              subscribe: async () => {
+                throw Error();
+              },
+            },
+          };
+          Object.defineProperty(navigator.serviceWorker, 'ready', {
+            get: () => (stalled === 'ready' ? pending : Promise.resolve(worker)),
+          });
+        }, stalled),
+      );
       await words(p, 'Notifications are off.');
       await tap(p, 'Turn on notifications');
       await p.locator('#alerts p').getByText(MISSING).waitFor({ timeout: 4500 });
       await p.locator('nav').getByText('Library', { exact: true }).click();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
     }
     const pair = createECDH('prime256v1');
     pair.generateKeys();
-    const retry = await visit((p) => p.addInitScript((json) => {
-      Object.defineProperty(window, 'Notification', {
-        value: { permission: 'default', requestPermission: async () => 'granted' },
-      });
-      Object.defineProperty(window, 'PushManager', { value: class {} });
-      let calls = 0;
-      const subscription = (endpoint) => ({
-        endpoint, toJSON: () => json, unsubscribe: async () => { window.removed = endpoint; },
-      });
-      const manager = {
-        subscribe: () => ++calls === 1
-          ? new Promise((resolve) => { window.finish = () => resolve(subscription('old')); })
-          : Promise.resolve(subscription(json.endpoint)),
-      };
-      Object.defineProperty(navigator.serviceWorker, 'ready', { value: Promise.resolve({ pushManager: manager }) });
-    }, {
-      endpoint: 'https://fcm.googleapis.com/fcm/send/' + randomUUID(),
-      keys: { p256dh: pair.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') },
-    }));
+    const retry = await visit((p) =>
+      p.addInitScript(
+        (json) => {
+          Object.defineProperty(window, 'Notification', {
+            value: { permission: 'default', requestPermission: async () => 'granted' },
+          });
+          Object.defineProperty(window, 'PushManager', { value: class {} });
+          let calls = 0;
+          const subscription = (endpoint) => ({
+            endpoint,
+            toJSON: () => json,
+            unsubscribe: async () => {
+              window.removed = endpoint;
+            },
+          });
+          const manager = {
+            subscribe: () =>
+              ++calls === 1
+                ? new Promise((resolve) => {
+                    window.finish = () => resolve(subscription('old'));
+                  })
+                : Promise.resolve(subscription(json.endpoint)),
+          };
+          Object.defineProperty(navigator.serviceWorker, 'ready', {
+            value: Promise.resolve({ pushManager: manager }),
+          });
+        },
+        {
+          endpoint: 'https://fcm.googleapis.com/fcm/send/' + randomUUID(),
+          keys: { p256dh: pair.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') },
+        },
+      ),
+    );
     const posts = [];
     retry.on('request', (r) => {
       if (r.url().endsWith('/api/account/push')) posts.push(r.method());
@@ -2577,14 +2784,16 @@ const walks = {
     const length = () => p.evaluate(() => history.length);
     const first = await length();
     for (const [title, tab] of [
-      [COMIC, 'Reading'],
+      ['', 'Reading'],
       [EPUB, 'Library'],
     ]) {
       await p.locator('nav').getByText(tab, { exact: true }).click();
-      await open(p, title);
+      if (tab === 'Library') await open(p, title);
+      else await p.locator('.now a[data-book].button').click();
+      await p.locator('#stage[data-ready]').waitFor();
       assert.equal(await length(), first + 1);
       await p.evaluate(() => history.back());
-      await p.locator('.shelf').waitFor();
+      await p.locator('nav').waitFor();
       assert.equal(new URL(p.url()).origin, url);
       assert.equal(await p.locator('#stage').count(), 0);
       assert.equal(await p.locator('nav [aria-current]').textContent(), tab);
@@ -2606,18 +2815,18 @@ const walks = {
     );
     await steady(() => picture(p));
     await p.reload();
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
     await until(
       () => p.evaluate(() => history.state),
       (s) => s === null,
       'the entry of the open book to be left',
     );
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
     // A book that cannot be opened leaves nothing behind either.
     answers.file = () => [500, ''];
     await p.locator('.shelf strong').getByText(PDF, { exact: true }).first().click();
     await p.getByText('This file could not be opened.').waitFor();
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
     assert.equal(await p.evaluate(() => history.state), null);
     // Switching samples stays on one entry.
     await shelf(p, url + '/?demo=1');
@@ -2627,7 +2836,7 @@ const walks = {
     await p.locator('#stage[data-ready] .strip').waitFor();
     assert.equal(await length(), demo + 1);
     await p.evaluate(() => history.back());
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
   },
 
   async 'comic files on this device'({ context }) {
@@ -2688,7 +2897,7 @@ const walks = {
         await back(p, true);
         assert.equal(await filed('Plain'), shelf);
         await p.reload();
-        await p.locator('.shelf').waitFor();
+        await toLibrary(p);
         assert.equal(await filed('Plain'), shelf, 'after a reload');
       }
 
@@ -2726,7 +2935,7 @@ const walks = {
         await back(p, true);
         assert.equal(await filed('Turned'), shelf);
         await p.reload();
-        await p.locator('.shelf').waitFor();
+        await toLibrary(p);
         assert.equal(await filed('Turned'), shelf, 'after a reload');
       }
 
@@ -2736,7 +2945,7 @@ const walks = {
       assert.equal(await usual.inputValue(), 'comic');
       await usual.selectOption({ label: 'Manga' });
       await p.reload();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       await tab('Settings');
       assert.equal(await usual.inputValue(), 'manga');
       await tab('Library');
@@ -2766,7 +2975,7 @@ const walks = {
         assert.equal(again.page, saved.page);
         const fraction = await p
           .locator('#pdf')
-          .evaluate((el) => el.scrollTop / (el.scrollHeight - el.clientHeight));
+          .evaluate((el) => el.scrollTop / (el.firstElementChild.offsetHeight - el.clientHeight));
         assert(Math.abs(fraction - again.fraction) < 0.002);
       }
       // The outer 20 pixels belong to the hand holding the device.
@@ -2823,7 +3032,7 @@ const walks = {
         assert(Math.abs(top - start) <= 1.5, `part ${part} at ${top}, begins at ${start}`);
         await p.locator('.controls .hud.top').waitFor();
       }
-      await p.getByText(/^Back to \d+%$/).waitFor();
+      await p.locator('.chip', { hasText: /^Back to \d+%$/ }).waitFor({ state: 'attached' });
     }
   },
 
@@ -2835,7 +3044,9 @@ const walks = {
       await shelf(p, url);
       await open(p, EPUB);
       const label = () =>
-        p.locator('.scrub-label').evaluate((el) => [...el.children].map((e) => e.textContent));
+        p
+          .locator('.scrub-label')
+          .evaluate((el) => [el.firstElementChild, el.lastElementChild].map((e) => e.textContent));
       const next = () => book(p).evaluate(() => window.readwanRenderer.current.view.next());
       // The second device resumes at the end, where the first one stopped.
       const start = await label();
@@ -2864,6 +3075,7 @@ const walks = {
       await p.locator('.panel').waitFor({ state: 'hidden' });
       await steady(label);
       await back(p, touch);
+      await p.locator('nav').getByText('Reading', { exact: true }).click();
       const row = p.locator('.now').locator('article, li').filter({ hasText: EPUB });
       assert.match(await row.textContent(), /0% read|Page 1 of \d+/);
       assert.doesNotMatch(await row.textContent(), /[1-9]\d*% read/);
@@ -2884,7 +3096,8 @@ const walks = {
       assert.equal(seen[0], 1);
       assert.equal(chapters.size, 2, 'Cetology and Notes');
       assert(
-        seen.every((n, i) => n > 0 && (!i || n >= seen[i - 1])),
+        // Every screen has a number of its own, one after the other.
+        seen.every((n, i) => !i || n === seen[i - 1] + 1),
         seen.join(' '),
       );
       assert(seen.at(-1) > 1, seen.join(' '));
@@ -2911,7 +3124,8 @@ const walks = {
     await p.locator('nav').getByText('Reading', { exact: true }).click();
     await open(p, MANGA);
     await controls(p, true);
-    assert.equal(await p.locator('.scrub-label span').last().textContent(), '1 page left');
+    assert.match(await p.locator('.scrub-label span').first().textContent(), /^Page 1 of \d+$/);
+    assert.equal(await p.locator('.scrub-label span').last().textContent(), '0%');
     await back(p, true);
     // Only WebKit needs the looser frame. Scripts stay off in both through the content policy.
     await open(p, EPUB);
@@ -3049,14 +3263,16 @@ async function foundPanels({ start, context }, device) {
       (now) => Object.entries(want).every(([key, value]) => now[key] === value),
       JSON.stringify(want),
     );
-  const chip = (name) => p.getByRole('button', { name, exact: true });
-  const leave = chip('Panel by panel · Show full page'),
-    enter = chip('Full page · Go panel by panel');
   const chips = () => p.locator('.turns .chip').count();
   const look = async () => {
     await controls(p, touch);
     await p.locator('.aa').click();
-    await p.locator('#guided').waitFor();
+    await p.locator('.swatches').waitFor();
+  };
+  const swap = async (on) => {
+    await controls(p, touch);
+    await p.locator('#guided').click();
+    await p.locator(`#guided[aria-checked=${on}]`).waitFor({ state: 'attached' });
   };
   const close = () => p.locator('.panel header button').click();
 
@@ -3078,15 +3294,12 @@ async function foundPanels({ start, context }, device) {
   await open(p, COMIC);
   assert(found > 1, 'the server found panels of its own');
   await at({ guided: 'true', page: '0', panel: 'null' });
-  // The two ways look the same here, so nothing is said until there is a panel to see.
   assert.equal(await chips(), 0);
   await press(p, ...next, touch);
   await at({ page: '1', panel: '0' });
-  await leave.waitFor();
   const first = await steady(() => picture(p));
   await press(p, ...next, touch);
   await at({ page: '1', panel: '1' });
-  await leave.waitFor({ state: 'detached' });
   const second = await steady(() => picture(p));
   assert(apartBy(first, second) > 4, 'the next panel looks different');
 
@@ -3101,30 +3314,25 @@ async function foundPanels({ start, context }, device) {
   await close();
   await shows(p, second, 'the same panel in another theme and back, ' + viewport.width);
 
-  // The switch in Appearance and the one in the controls are the same choice, and it is kept.
-  await look();
-  await p.locator('#guided').click();
-  await p.locator('#guided[aria-checked=false]').waitFor();
+  // What was chosen is kept.
+  await swap(false);
   await at({ guided: 'false', page: '1', panel: 'null' });
-  assert.equal(await p.locator('.views [aria-pressed=true]').textContent(), 'Full page');
+  await look();
   // Two pages side by side is only a question for whole pages, where there is room.
   assert.equal(await p.locator('#spread').count(), viewport.width === phone.viewport.width ? 0 : 1);
   await close();
   await back(p, touch);
   await open(p, COMIC);
   await at({ guided: 'false', page: '1', panel: 'null' });
-  await enter.waitFor();
   await press(p, ...prev, touch);
   await at({ page: '0' });
-  await enter.waitFor({ state: 'detached' });
   await press(p, ...next, touch);
   await at({ page: '1' });
   assert.equal(await chips(), 0);
   await back(p, touch);
   await open(p, COMIC);
-  await enter.click();
+  await swap(true);
   await at({ guided: 'true', page: '1', panel: '0' });
-  await leave.waitFor();
   await shows(p, first, 'the first panel again, ' + viewport.width);
 }
 

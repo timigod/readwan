@@ -11,6 +11,7 @@ import type { ReaderFrame } from '../../spikes/literary/src/reader-frame.ts';
 import { fitExcerpts, pagesOf, type AskInput, type Excerpt } from './companion/request.ts';
 import {
   sliceEpubContext,
+  readPaper,
   slicePdfContext,
   sliceVisualRegion,
   sliceWebtoonViewport,
@@ -34,14 +35,26 @@ const roomFor = (subject: Subject, question: string) =>
 
 /* ---------- a book ---------- */
 
-const LOCATION = 1500;
 type Section = { id: string; size: number; linear?: string; createDocument(): Promise<Document> };
 type Target = { index: number; anchor?: (doc: Document) => Range | Element | number | null };
 type OpenBook = {
   view: {
     resolveNavigation(target: string): Target | undefined;
-    lastLocation?: { cfi: string; section: { current: number } };
+    lastLocation?: {
+      cfi: string;
+      section: { current: number };
+      /** Where the page ends. */
+      fraction: number;
+      range?: Range;
+      tocItem?: { href: string; label: string };
+    };
     isFixedLayout?: boolean;
+    /** The page numbers on the screen. */
+    screens: {
+      before(index: number): number;
+      count(index: number): number;
+      find(page: number): { index: number; fraction: number };
+    };
     renderer: { getContents(): { doc: Document; index: number; overlayer?: Overlayer }[] };
   };
   book: { sections: Section[]; pageList?: { label: string; href: string }[] };
@@ -141,15 +154,13 @@ export function bookPages(frame: ReaderFrame) {
     const { book, view } = opened()!;
     if (book.pageList?.length) return (await printedPages()).get(index) ?? [];
     if (view.isFixedLayout) return [{ page: index + 1, at: 0 }];
-    const size = sizes()[index],
-      start = before(index),
-      length = (await textOf(index)).length;
-    if (!size) return [];
-    const first = Math.floor(start / LOCATION);
-    const count = Math.ceil((start + size) / LOCATION) - first;
+    if (!sizes()[index]) return [];
+    const { length } = await textOf(index);
+    const first = view.screens.before(index),
+      count = view.screens.count(index);
     return Array.from({ length: count }, (_, i) => ({
       page: first + i + 1,
-      at: Math.max(0, Math.round((((first + i) * LOCATION - start) / size) * length)),
+      at: Math.round((i / count) * length),
     }));
   }
   async function pageAt(index: number, at: number) {
@@ -215,18 +226,23 @@ export function bookPages(frame: ReaderFrame) {
     target(page: number): { href: string } | { fraction: number } {
       const item = opened()!.book.pageList?.find(({ label }) => Number(label) === page);
       if (item) return { href: item.href };
-      const { sections } = opened()!.book;
-      if (opened()!.view.isFixedLayout) return { fraction: (before(page - 1) + 1) / total() };
-      return { fraction: sections.length ? Math.min(1, ((page - 0.5) * LOCATION) / total()) : 0 };
+      const { view } = opened()!;
+      if (view.isFixedLayout) return { fraction: (before(page - 1) + 1) / total() };
+      const { index, fraction } = view.screens.find(page);
+      // The end of a chapter is also the start of the next one.
+      const inside = Math.min(1 - 1e-6, fraction) * sizes()[index];
+      return { fraction: Math.min(1, (before(index) + inside) / Math.max(1, total())) };
     },
-    async evidence({ anchor, question, scope }: About, reading: string): Promise<Evidence> {
+    /** `shown` is the number under the page, which wins over a count of its letters. */
+    async evidence({ anchor, question, scope }: About, reading: string, shown?: number): Promise<Evidence> {
       const subject = subjectOf(anchor);
       const read = await spot(reading);
       const chosen = anchor.locator ? await spot(cfiOf(anchor)) : undefined;
       // What was chosen may be past the page, after a jump. It has been seen all the same.
       const past = chosen && (chosen.index - read.index || chosen.end - read.end) > 0;
       const limit = past ? chosen : read;
-      const page = await pageAt(limit.index, Math.max(0, limit.end - 1));
+      const counted = await pageAt(limit.index, Math.max(0, limit.end - 1));
+      const page = past || opened()!.book.pageList?.length ? counted : (shown ?? counted);
       const fraction = fractionAt(limit.index, limit.end, limit.text.length);
       const here = { fraction, page, label: page ? `page ${page}` : `${Math.round(fraction * 100)}%` };
       const room = roomFor(subject, question);
@@ -395,16 +411,18 @@ const MOST_PAGES = 200;
 
 export function paperPages(open: () => ReturnType<typeof openPages>, count: () => number) {
   let file: ReturnType<typeof openPages> | undefined;
-  const texts = new Map<number, string>();
+  const texts = new Map<number, ReturnType<typeof readPaper>>();
   const opened = () => {
     file ??= open();
     file.catch(() => (file = undefined));
     return file;
   };
-  async function textOf(page: number) {
-    if (!texts.has(page)) texts.set(page, await (await opened()).text(page));
+  /** The lines of a page in the order they are read: down one column, then down the next. */
+  async function paperOf(page: number) {
+    if (!texts.has(page)) texts.set(page, readPaper(page, await (await opened()).pieces(page)));
     return texts.get(page)!;
   }
+  const textOf = async (page: number) => (await paperOf(page)).text;
   /** Nearest first. Of a very long file, the far part is read here and there. */
   async function gather(numbers: number[], room: number, near: 'first' | 'last') {
     const close = numbers.slice(0, MOST_PAGES / 2),
@@ -466,24 +484,20 @@ export function paperPages(open: () => ReturnType<typeof openPages>, count: () =
       const words = wordsOf(anchor);
       let selection: Evidence['selection'], image: CroppedImage | undefined;
       if (words) {
-        const text = await textOf(own);
-        let letters = 0,
-          at = 0;
-        while (at < text.length && letters < words.at) if (/\S/.test(text[at++])) letters++;
         const [left, top] = [0, 1].map((side) => Math.min(...words.rects.map((r) => r[side])));
         const [right, bottom] = [0, 1].map((side) =>
           Math.max(...words.rects.map((r) => r[side] + r[side + 2])),
         );
         const x = Math.max(0, left - 0.02),
           y = Math.max(0, top - 0.02);
+        const [firstLeft, firstTop, , firstHeight] = words.rects[0];
+        const from = (await paperOf(own)).upTo(firstLeft, firstTop + firstHeight / 2);
         const slice = (size: { width: number; height: number }) =>
           slicePdfContext({
             page: own,
             currentPage: page,
             ...size,
-            lines: [{ page: own, column: 0, order: 0, text: text.slice(0, at) }],
-            column: 0,
-            order: 1,
+            ...from,
             selectedText: words.exactQuote,
             selectionBox: { x, y, w: Math.min(1, right + 0.02) - x, h: Math.min(1, bottom + 0.02) - y },
           });

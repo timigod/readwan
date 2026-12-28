@@ -13,6 +13,22 @@
   overflow: hidden;
   background: #fff;
 }
+/* At night print is light on black. A picture, or a cover, only gets dimmer. */
+[data-theme='oled-dark'] .pdf-page {
+  background: #161616;
+}
+[data-theme='oled-dark'] .pdf-page.printed {
+  background: #000;
+}
+[data-theme='oled-dark'] .pdf-sheet > canvas {
+  filter: brightness(0.82);
+}
+[data-theme='oled-dark'] .printed .pdf-sheet > canvas {
+  filter: invert(1) hue-rotate(180deg) brightness(0.86) sepia(0.12);
+}
+[data-theme='oled-dark'] .textLayer ::selection {
+  background: rgb(120 170 230 / 0.42);
+}
 .pdf-sheet {
   position: absolute;
   transform-origin: 0 0;

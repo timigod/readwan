@@ -11,7 +11,7 @@
 /* Four plain sheets around the panel being read. They only slide and fade, so the page beneath
    is never drawn again for them. */
 .shades {
-  --around: #fff;
+  --around: var(--page);
   position: absolute;
   inset: 0;
   z-index: 1;
@@ -21,16 +21,7 @@
   transition: opacity var(--settle) var(--ease);
 }
 .shades.on {
-  opacity: 0.88;
-}
-[data-theme='warm'] .shades {
-  --around: rgb(250 244 232);
-}
-[data-theme='sepia'] .shades {
-  --around: rgb(240 226 200);
-}
-[data-theme='oled-dark'] .shades {
-  --around: #000;
+  opacity: 1;
 }
 .shades i {
   position: absolute;

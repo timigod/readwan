@@ -8,6 +8,7 @@ import {
   arrange,
   expected,
   onlyMoved,
+  reasonOf,
   transferOf,
   unitName,
   type Arrival,
@@ -39,6 +40,8 @@ export type Host = {
   open: (book: Book) => unknown;
   find: (query?: string) => unknown;
   requests: () => unknown;
+  /** The other copies that were found for a request. */
+  releases: (request: Arrival) => unknown;
 };
 export type Follow = {
   id: string;
@@ -50,6 +53,8 @@ export type Follow = {
   workKey?: string | null;
   unitKind?: 'volume' | 'issue' | 'chapter' | null;
 };
+/** The language books are looked for and asked for in. The app speaks one. */
+export const LANGUAGE = 'en';
 /** An owner or admin answers requests. Everyone else waits for one of them. */
 export const answers = ({ role }: Account) => role !== 'friend';
 
@@ -250,7 +255,8 @@ export function kept(r: Arrival, book?: Book): Card {
   const veil = book
     ? ''
     : `<span class="veil" ${moving ? `role="progressbar" aria-label="${esc(`${r.title}: ${moving.words}`)}" aria-valuemin="0" aria-valuemax="100"${moving.at === undefined ? '' : ` aria-valuenow="${moving.at}" style="--at:${moving.at / 100}"`}` : ''}><b class="num">${percent(moving?.at)}</b></span>`;
-  const inside = `<span class="pile">${place(r, book)}${veil}</span><span class="cap"><strong>${label(r.title)}</strong><span>${esc(r.stage)}</span><small class="num">${under(r)}</small></span>`;
+  const why = book ? '' : reasonOf(r);
+  const inside = `<span class="pile">${place(r, book)}${veil}</span><span class="cap"><strong>${label(r.title)}</strong><span>${esc(r.stage)}</span>${why ? `<small class="why">${label(why)}</small>` : ''}<small class="num">${under(r)}</small></span>`;
   return {
     key: 'r ' + r.id,
     html: book
@@ -317,7 +323,13 @@ export const follow = (
   known?.paused
     ? api<Follow>('acquire/follows/' + known.id, { policy }, 'PATCH')
     : // The server names one setting twice in what it says, and takes it only once.
-      api<Follow>('acquire/follows', { ...known, upgrade: undefined, ...what, policy });
+      api<Follow>('acquire/follows', {
+        ...known,
+        upgrade: undefined,
+        ...what,
+        policy,
+        language: LANGUAGE,
+      });
 
 const LONG = 12;
 export async function requestsScreen(
@@ -355,9 +367,13 @@ export async function requestsScreen(
       r.canApprove && button('decline ' + r.id, 'Decline', 'button line small'),
       book && button('open ' + r.id, 'Open', 'button line small'),
       r.canRetry && button('retry ' + r.id, 'Try again', 'button line small'),
+      r.canRetry &&
+        !r.editionId &&
+        manager &&
+        button('pick ' + r.id, 'Pick another release', 'button line small'),
       r.canCancel && !r.canApprove && button('cancel ' + r.id, 'Cancel'),
     ].filter(Boolean);
-    return `<li class="setting arrival"${of(book)}>${place(r, book)}<div><strong>${label(r.title)}</strong><small>${[about(r) || FAMILIES[r.formatFamily], who && 'Asked by ' + label(who)].filter(Boolean).join(' · ')}</small>${r.canApprove ? '' : stage(r) + progress(r)}</div>${controls.length ? `<div class="answers">${controls.join('')}</div>` : ''}</li>`;
+    return `<li class="setting arrival"${of(book)}>${place(r, book)}<div><strong>${label(r.title)}</strong><small>${[about(r) || FAMILIES[r.formatFamily], who && 'Asked by ' + label(who)].filter(Boolean).join(' · ')}</small>${r.canApprove ? '' : stage(r) + (reasonOf(r) ? `<p class="why">${label(reasonOf(r))}</p>` : '') + progress(r)}</div>${controls.length ? `<div class="answers">${controls.join('')}</div>` : ''}</li>`;
   }
   const part = (title: string, items: string[]) => {
     if (!items.length) return '';
@@ -419,6 +435,7 @@ export async function requestsScreen(
     const id = rest.join(' ');
     const path = 'acquire/requests/' + id;
     if (verb === 'find') void host.find();
+    else if (verb === 'pick') host.releases(arrivals.find((r) => r.id === id)!);
     else if (verb === 'all') {
       long.add(id);
       fill();

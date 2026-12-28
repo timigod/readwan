@@ -27,19 +27,24 @@ import { source, releaseArchive } from './visual';
 import {
   aheadBy,
   furtherAhead,
+  HAPPENS,
+  markName,
+  isNotice,
+  openingPage,
   openingView,
   pageIndex,
-  pagesLeft,
   sameBox,
+  SAYS,
   SO_FAR,
   subjectOf,
   type PageView,
+  ownKeys,
 } from './rules';
-import { asks, connected, home, known as asked } from './asking';
+import { asks, canAsk, home, known as asked } from './asking';
 import { brace, margin, type Margin, type Pages } from './companion-ui';
 import { camera } from './camera';
 import { picking, type Picked, type Sheet } from './pick';
-import { askButton, place as placeBeside, popover, type AskAbout, type Popover, type Words } from './popover';
+import { place as placeBeside, popover, type AskAbout, type Popover, type Words } from './popover';
 import { cfiOf, paperPages, picturePages, type PdfWords } from './evidence';
 import { paper } from './paper';
 import { ensureEnglishPack, loadPack, type Lexicon } from './dictionary/index.ts';
@@ -55,6 +60,8 @@ declare module '../../spikes/visual/src/engine/paged.ts' {
   }
   interface PagedOptions {
     startPanel: number | null;
+    /** A turn past the last page. */
+    onPastEnd(): void;
   }
 }
 
@@ -115,6 +122,9 @@ export async function reader(
   const urls: string[] = [],
     events = new AbortController();
   let ready = false,
+    /** Whether a PDF has an outline, and the page it was opened on instead of its first. */
+    outlined = false,
+    opened = 0,
     disposed = false,
     viewing = false,
     timer = 0;
@@ -127,8 +137,6 @@ export async function reader(
     pop: Pick<Popover<Words>, 'dismiss' | 'writing' | 'writingForm'> | undefined,
     lexicon: Lexicon | undefined;
   let landed: (() => void)[] = [];
-  // Manga says which way it reads instead.
-  let told = format === 'manga';
   const viewKey = 'readwan-view-' + format;
   let face = localStorage.getItem('face') ?? 'literata',
     size = Number(localStorage.getItem('size') ?? 19);
@@ -155,33 +163,26 @@ export async function reader(
   });
 
   document.body.className = 'reader' + (demo.length ? ' has-demo' : '');
+  document.body.dataset.format = format;
   document.body.innerHTML = `
  ${demo.length ? `<header class="demo"><div class="seg">${demo.map((item, i) => `<button value="${i}" aria-pressed="${item === b}">${names[item.format]}</button>`).join('')}</div></header>` : ''}
- <main id="stage" data-engine="${plan.engine}"></main><div class="busy" role="status">Opening…</div>
+ <main id="stage" data-engine="${plan.engine}"></main><section id="end" tabindex="-1" hidden></section><div class="busy" role="status">Opening…</div>
  <button class="reveal">Show controls</button><div class="ribbon" hidden></div>
  ${format === 'epub' ? '<div class="folio"></div>' : ''}
  <header class="hud top"><div><button id="back" class="icon-button back-button" aria-label="Back to library">${icon('back')}<span>Library</span></button></div>
  <button class="title" aria-label="Contents"><strong>${label(b.title)}</strong><span>Contents</span></button>
  <div class="tools">${paged || strip ? '' : `<button class="icon-button" id="find" aria-label="Search in book">${icon('search')}</button>`}<button class="icon-button" id="mark" aria-label="Bookmark">${icon('bookmark')}</button><button class="icon-button aa" aria-label="Appearance">Aa</button></div></header>
- <footer class="hud bottom"><div class="seg views" role="group" aria-label="How to read the page" hidden><button value="panels">${icon('panels')}Panel by panel</button><button value="page">${icon('page')}Full page</button></div><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><span></span></div></footer>
- <div class="float"><div id="end"></div><div id="start"></div><div id="ahead" class="chip" hidden></div><div class="turns"></div></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
+ <footer class="hud bottom"><div class="views setting" hidden>Guided view<button id="guided" class="switch" role="switch" aria-label="Guided view" aria-checked="false"></button></div><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><button class="way" hidden></button><span></span></div></footer>
+ <div class="float"><div id="start"></div><div id="ahead" class="chip" hidden></div><div class="turns"></div></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
   const host = $('#stage'),
     panel = $('.panel'),
     slider = $<HTMLInputElement>('.scrub input'),
     floating = $('.float .turns'),
     offer = $('#ahead');
-  const views = $('.views');
-  const heading = $('.hud .title strong'),
-    subtitle = $('.hud .title span');
-  // Shelf metadata may update the book title after the first page is painted.
-  // Keep that title separate from the chapter shown during the opening fade.
-  const openingChapter = document.createElement('b');
-  openingChapter.style.font = '500 var(--text-lg)/1.2 var(--font-display)';
-  const openingContents = document.createElement('button');
-  openingContents.className = 'text';
-  openingContents.style.cssText =
-    'display:block;max-width:100%;margin:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:var(--touch)';
-  openingContents.onclick = contents;
+  const views = $('.views'),
+    guide = $('#guided'),
+    way = $<HTMLButtonElement>('.scrub-label .way'),
+    end = $('#end');
   // Held, because a resize can still report a page while this screen is being taken away.
   const [spotted, remaining] = host.parentElement!.querySelectorAll<HTMLElement>('.scrub-label span');
   Object.assign($('#back').style, {
@@ -222,18 +223,8 @@ export async function reader(
   let openingTimer = 0;
   let userScroll = false;
   let completedHere = false;
-  function endIntro() {
-    clearTimeout(openingTimer);
-    openingTimer = 0;
-    if (openingContents.isConnected) {
-      openingContents.remove();
-      openingChapter.remove();
-      heading.hidden = false;
-      subtitle.textContent = 'Contents';
-    }
-  }
   function controls(visible: boolean) {
-    endIntro();
+    clearTimeout(openingTimer);
     document.body.classList.toggle('controls', visible);
     book?.frame.send({ type: 'chrome', visible });
   }
@@ -253,8 +244,6 @@ export async function reader(
   const progress = (await store.getProgress(id)) ?? b.progress;
   const resume = progress?.resumeLocator;
   if (resume) here = resume;
-  // Nothing is left to spoil in a book that was read to its end.
-  let finished = !!progress && 'completed' in progress && progress.completed;
   // Everything up to here was read on this screen, or is already on offer.
   let known = progress?.furthestLocator?.fraction ?? 0,
     ahead = progress && furtherAhead(progress, await get<number>('ahead:' + id));
@@ -288,10 +277,19 @@ export async function reader(
     shades.style.setProperty('--across', (box.w / at.source.w) * at.rect.w * z * 0.5 + 2 + 'px');
     shades.style.setProperty('--down', (box.h / at.source.h) * at.rect.h * z * 0.5 + 2 + 'px');
   }
+  /** The chapter of a PDF is in its outline. A book says its own. */
+  const chapterHere = () =>
+    book ? chapter : pdf && outlined ? (toc.findLast((item) => Number(item.href) <= index)?.label ?? '') : '';
   /** The page, and the panel on it when that is how it is being read. */
   const spot = () => {
+    const page = format === 'epub' ? pageLabels.get(here.canonical) : strip ? undefined : index + 1;
     const panel = comic?.panel;
-    return place(here) + (panel == null ? '' : ` · Panel ${panel + 1} of ${panelsOn(index)}`);
+    return [
+      page ? `Page ${page} of ${count}` : percent(here),
+      panel == null ? chapterHere() : `Panel ${panel + 1} of ${panelsOn(index)}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
   };
   let shown: ProgressLocator | undefined;
   function drawOffer() {
@@ -345,28 +343,20 @@ export async function reader(
     line.dir = slider.dir;
     line.style.setProperty('--at', String(here.fraction));
     const pageNumber = pageLabels.get(here.canonical);
-    if (format === 'epub' && pageNumber) {
-      const folio = pageNumber + ' of ' + count;
-      $('.folio').textContent = folio;
-      spotted.textContent = 'Page ' + folio + (chapter ? ' · ' + chapter : '');
-      Object.assign(spotted.style, { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' });
-      remaining.style.whiteSpace = 'nowrap';
-      remaining.textContent = (minutes ? minutes + ' min left · ' : '') + percent(here);
-    } else {
-      spotted.textContent = spot();
-      remaining.textContent = strip
-        ? `${100 - Math.round(here.fraction * 100)}% left`
-        : pagesLeft(count - index - 1);
-    }
+    if (format === 'epub') $('.folio').textContent = pageNumber ? pageNumber + ' of ' + count : '';
+    spotted.textContent = spot();
+    // A strip says how far along it is in place of a page, and once is enough.
+    remaining.textContent = strip ? '' : (minutes ? minutes + ' min left · ' : '') + percent(here);
     const on = marks.some((mark) => mark.canonical === here.canonical);
     $('.ribbon').hidden = !on;
     $('#mark').classList.toggle('on-mark', on);
     $('#mark').ariaPressed = String(on);
     host.dataset.page = String(index);
     host.dataset.fraction = String(here.fraction);
+    way.hidden = !returning;
     if (returning) {
-      floating.innerHTML = `<button class="chip">${icon('return')}Back to ${pdf && pageIndex(returning, count) === index ? percent(returning) : place(returning)}</button>`;
-      $('button', floating).onclick = () => {
+      const words = `Back to ${pdf && pageIndex(returning, count) === index ? percent(returning) : place(returning)}`;
+      const goBack = () => {
         const to = returning!;
         returning = undefined;
         floating.replaceChildren();
@@ -374,6 +364,10 @@ export async function reader(
         jump(to, false, true);
         void arrival.then(() => side?.resume());
       };
+      // With the controls up it stands among them, and at rest in the margin under the page.
+      way.innerHTML = icon('return') + words;
+      floating.innerHTML = `<button class="chip">${icon('return')}${words}</button>`;
+      way.onclick = $('button', floating).onclick = goBack;
     } else if (ready) floating.replaceChildren();
     if (ready) drawOffer();
   }
@@ -390,36 +384,34 @@ export async function reader(
     await put('time:' + id, Date.now());
     send();
   }
-  function showEnd() {
-    const next = extra?.next ?? (series.nextEditionId
-      ? { editionId: series.nextEditionId, title: series.nextTitle }
-      : undefined);
-    const card = $('#end');
+  /** What comes after the last page: the way on, and the way back. */
+  function endPlate() {
+    const next =
+      extra?.next ??
+      (series.nextEditionId ? { editionId: series.nextEditionId, title: series.nextTitle } : undefined);
     const offer = extra?.nextUnowned;
     const unowned = typeof offer === 'string' ? offer : offer?.label;
-    const unownedAction = typeof offer === 'string' ? 'Get ' + offer : offer?.action ?? (unowned ? 'Get ' + unowned : '');
+    const action_ = (typeof offer === 'object' && offer.action) || 'Get ' + unowned;
     const request = !next && unowned && extra?.onRequestNext;
-    const primary = next
-      ? next.title ? 'Continue to ' + next.title : 'Continue'
-      : request ? unownedAction : '';
-    card.style.cssText = 'max-width:100%;min-width:0';
-    card.innerHTML = `<section class="fin sheet" aria-label="End of book" style="pointer-events:auto;padding:16px;border-radius:var(--radius-sheet);gap:8px;width:min(340px,100%);justify-items:stretch">
-      ${primary ? `<button class="button" id="continue" style="white-space:normal;overflow-wrap:anywhere;padding-block:10px">${label(primary)}</button>` : ''}
-      <button class="button ${primary ? 'line' : ''}" id="library">Back to Library</button>
-      <button class="text" id="stay" style="min-height:var(--touch)">Keep reading</button></section>`;
-    if (request) {
-      const getNext = $('#continue');
-      getNext.onclick = action(async () => {
+    const primary = next ? (next.title ? 'Continue to ' + next.title : 'Continue') : request ? action_ : '';
+    const card = document.createElement('section');
+    card.className = 'fin';
+    card.ariaLabel = 'End of book';
+    card.innerHTML = `<p class="quiet">The end</p><h2>${label(b.title)}</h2>
+      ${primary ? `<button class="button" id="continue">${label(primary)}</button>` : ''}
+      <button class="button ${primary ? 'line' : ''}" id="library">Back to Library</button>`;
+    const go = card.querySelector<HTMLButtonElement>('#continue'),
+      library = card.querySelector<HTMLButtonElement>('#library')!;
+    library.onclick = action(back);
+    if (go && request)
+      go.onclick = action(async () => {
         await request();
-        if (!getNext.isConnected) return;
-        getNext.remove();
-        $('#library', card).classList.remove('line');
+        if (!go.isConnected) return;
+        go.remove();
+        library.classList.remove('line');
       });
-    }
-    $('#stay').onclick = () => card.replaceChildren();
-    $('#library').onclick = action(back);
-    if (next)
-      $('#continue').onclick = action(async () => {
+    else if (go && next)
+      go.onclick = action(async () => {
         const items = demo.length
           ? demo
           : b.local
@@ -436,22 +428,55 @@ export async function reader(
           return notice('Connect to open the next title.');
         if (!disposed && !locked) await open(target);
       });
+    // A press on it is about the button, not about the page above.
+    for (const kind of ['pointerdown', 'pointerup', 'click'])
+      card.addEventListener(kind, (e) => (e.target as Element).closest('button') && e.stopPropagation());
+    return card;
   }
+  /** Where the pages scroll it follows the last one. */
+  const putEnd = (scroller: HTMLElement) => scroller.append(endPlate());
+  /** Where they turn it is a page of its own. */
+  function pastEnd() {
+    if (!ready || disposed || locked || !end.hidden) return;
+    finish();
+    void record().catch(() => {});
+    side?.close();
+    controls(false);
+    end.replaceChildren(endPlate());
+    end.hidden = false;
+    end.focus({ preventScroll: true });
+  }
+  function leaveEnd() {
+    if (end.hidden) return false;
+    end.hidden = true;
+    end.replaceChildren();
+    return true;
+  }
+  let pressed: PointerEvent | undefined;
+  end.onpointerdown = (e) => (pressed = e.isPrimary ? e : undefined);
+  end.onpointerup = (e) => {
+    if (!pressed || !e.isPrimary) return;
+    const across = (e.clientX - pressed.clientX) * (rtl ? -1 : 1);
+    const zone = tapZone(e.clientX, innerWidth);
+    pressed = undefined;
+    if (across > 40 || (Math.abs(across) < 10 && zone === (rtl ? 'right' : 'left'))) leaveEnd();
+    else if (Math.abs(across) < 10 && zone === 'center') toggle();
+  };
   function finish() {
     if (completedHere || !ready || disposed || reconfiguring || locked) return;
-    finished = completedHere = true;
+    completedHere = true;
     returning = undefined;
-    showEnd();
     extra?.onComplete?.(id);
   }
-  function move(next: ProgressLocator, reading = false) {
+  /** `there` is false where the same words were only laid out again, on the way to somewhere else. */
+  function move(next: ProgressLocator, reading = false, there = true) {
     // The shelf can be back on screen before this reader is told to close.
     if (disposed || locked || !host.isConnected) return;
     previous = here;
     here = next;
     known = Math.max(known, here.fraction);
     if (format !== 'epub' && !strip) index = pageIndex(here, count);
-    for (const tell of landed.splice(0)) tell();
+    if (there) for (const tell of landed.splice(0)) tell();
     if (!ready || (previous.canonical === here.canonical && previous.fraction === here.fraction)) return;
     if (returning && !jumping && previous.canonical !== here.canonical && ++turns >= 3) {
       returning = undefined;
@@ -462,7 +487,7 @@ export async function reader(
     if (reading || (paged && !reconfiguring)) controls(false);
     if (here.fraction < 1) {
       completedHere = false;
-      $('#end').replaceChildren();
+      leaveEnd();
     } else if (
       reading &&
       previous.fraction < 1 &&
@@ -497,9 +522,7 @@ export async function reader(
     userScroll = false;
     if (rememberPlace) remember(here);
     if (comic) comic.goTo(pageIndex(loc, count));
-    if (scroll)
-      scroll.scroller.scrollTop =
-        loc.fraction * (scroll.scroller.scrollHeight - scroll.scroller.clientHeight);
+    if (scroll) scroll.scroller.scrollTop = loc.fraction * stripTravel();
     if (pdf) {
       if (exact) resumePdf(loc);
       else pdf.goTo(pageIndex(loc, count) + 1);
@@ -514,6 +537,11 @@ export async function reader(
       });
     panel.hidden = true;
   }
+  /** How far a strip scrolls before what comes after it. */
+  const stripTravel = () => {
+    const { boundaries, dpr } = scroll!.layout;
+    return Math.round(boundaries.at(-1)! / dpr) - scroll!.scroller.clientHeight;
+  };
   function page(i: number) {
     return { canonical: 'p:' + i, fraction: i / Math.max(1, count - 1) };
   }
@@ -524,7 +552,8 @@ export async function reader(
   };
   async function changeMark(loc: ProgressLocator) {
     const found = marks.find((mark) => mark.canonical === loc.canonical);
-    const name = place(loc) + (chapter ? ' · ' + chapter : '');
+    const words = book?.text.opened()?.view.lastLocation?.range?.toString().replaceAll('\u00ad', '');
+    const name = markName(place(loc).replace('p. ', 'Page '), chapterHere(), words);
     let next: Bookmark[];
     if (remote) {
       if (found) await Promise.all(found.ids!.map((key) => store.deleteHighlight(key)));
@@ -566,49 +595,25 @@ export async function reader(
     // The way back to an earlier page has the same spot, and is not offered again.
     if (!returning) toggleChip();
   }
-  /** Named where it is read, so nobody has to look for it in a menu. */
-  const viewChip = () => {
-    told = true;
-    floating.innerHTML = `<button class="chip view">${guided ? 'Panel by panel · <u>Show full page</u>' : 'Full page · <u>Go panel by panel</u>'}</button>`;
-    $('button', floating).onclick = () => {
-      chooseView(guided ? 'page' : 'panels');
-      if (!returning) viewChip();
-    };
-  };
-  /** Said once, on the first page with panels. A cover without any looks the same either way. */
-  const tellView = () => {
-    if (!told && !returning && panelsOn(index)) viewChip();
-  };
-  function drawViews() {
-    for (const button of views.querySelectorAll('button'))
-      button.ariaPressed = String((button.value === 'panels') === guided);
-  }
   /** Kept for the next comic too, on this device. */
   function chooseView(view: PageView) {
     if (reconfiguring) return;
     guided = view === 'panels';
-    told = true;
     localStorage.setItem(viewKey, view);
-    floating.querySelector('.view')?.remove();
-    drawViews();
+    guide.ariaChecked = String(guided);
     host.dataset.guided = String(guided);
     comic?.guide(guided);
     draw();
   }
-  views.querySelectorAll('button').forEach(
-    (button) =>
-      (button.onclick = () => {
-        if ((button.value === 'panels') === guided) return;
-        chooseView(button.value as PageView);
-        if (!panel.hidden && panel.ariaLabel === 'Appearance') appearance();
-      }),
-  );
+  guide.onclick = () => chooseView(guided ? 'page' : 'panels');
+  const isCover = (i: number) => !i && count > 1 && !panelsOn(0);
   async function pictures() {
     const kind = b.format as 'manga' | 'comic' | 'webtoon';
     const manifest = {
       id: kind,
       format: kind,
-      pages: night ? pages : pages.map((p) => ({ ...p, isGreyscale: false })),
+      // A cover is a picture, also when it has no colour: it gets dimmer at night, and is never turned.
+      pages: pages.map((p, i) => ({ ...p, isGreyscale: p.isGreyscale && night && !isCover(i) })),
       direction: rtl ? ('rtl' as const) : ('ltr' as const),
     };
     if (strip) {
@@ -627,9 +632,8 @@ export async function reader(
         },
         new Probe(),
       );
-      if (resume)
-        scroll.scroller.scrollTop =
-          resume.fraction * (scroll.scroller.scrollHeight - scroll.scroller.clientHeight);
+      if (resume) scroll.scroller.scrollTop = resume.fraction * stripTravel();
+      putEnd(scroll.scroller);
       return;
     }
     if (reconfiguring) return;
@@ -655,6 +659,7 @@ export async function reader(
           shifted,
           onToggleChrome: toggle,
           onDrag: () => controls(false),
+          onPastEnd: pastEnd,
           onBackCorner: () => {
             if (document.body.classList.contains('controls')) return false;
             controls(true);
@@ -690,7 +695,6 @@ export async function reader(
         // The first step past it answers the chip.
         if (ready && current !== lastPanel && !returning) floating.replaceChildren();
         lastPanel = current;
-        if (ready) tellView();
       };
       lastPanel = comic.panel;
       host.onpointerup = reportPanel;
@@ -754,9 +758,10 @@ export async function reader(
   }
   function sheet(title: string, html: string, heading = title) {
     search?.abort();
-    endIntro();
+    clearTimeout(openingTimer);
     side?.close();
     panel.classList.toggle('left', title !== 'Appearance');
+    panel.dataset.kind = title;
     panel.hidden = false;
     panel.ariaLabel = title;
     panel.innerHTML = `<header><h2 class="heading">${heading}</h2><button class="icon-button" aria-label="Close">${icon('close')}</button></header>${html}`;
@@ -777,9 +782,9 @@ export async function reader(
       `${tabs('Bookmarks')}<div class="actions"><button id="mark-here">${icon('bookmark')}${marked ? 'Remove bookmark' : 'Bookmark this page'}</button></div>
       <div class="toc">${marks
         .map(
-          (mark, i) => `<div style="display:flex;align-items:center">
-      <button data-go="${i}">${label(mark.name ?? place(mark))}</button>
-      <button class="icon-button" style="width:44px" data-delete="${i}" aria-label="Remove bookmark ${i + 1}">${icon('remove')}</button></div>`,
+          (mark, i) => `<div class="mark-row">
+      <button data-go="${i}"><span>${label(mark.name ?? place(mark))}</span></button>
+      <button class="icon-button" data-delete="${i}" aria-label="Remove bookmark ${i + 1}">${icon('remove')}</button></div>`,
         )
         .join('')}</div>`,
       label(b.title),
@@ -809,11 +814,17 @@ export async function reader(
       if (!query) return;
       const delay = window.setTimeout(async () => {
         try {
-          const source = book ? book.search() : pdfSource(count, (n) => pdf!.pageText(n));
+          const source = book
+            ? book.search()
+            : pdfSource(
+                count,
+                (n) => pdf!.pageText(n),
+                (i) => (outlined ? toc.findLast((item) => Number(item.href) <= i)?.label : undefined),
+              );
           const { hits, searchable, skipped } = await searchBook(source, query, signal, (hit) => {
             const button = document.createElement('button');
-            button.style.display = 'block';
-            button.innerHTML = `<strong>${label(hit.label)}</strong><br>${esc(hit.before)}<mark>${esc(hit.match)}</mark>${esc(hit.after)}`;
+            button.className = 'hit';
+            button.innerHTML = `<strong>${label(hit.label)}</strong><span>${esc(hit.before)}<mark>${esc(hit.match)}</mark>${esc(hit.after)}</span>`;
             button.onclick = () => {
               hidePanel();
               controls(false);
@@ -850,18 +861,30 @@ export async function reader(
     bindTabs();
     side.fillList(panel);
   }
+  /** The entry of the list that this page is under. */
+  function tocHere() {
+    if (!book) return outlined ? toc.findLastIndex((item) => Number(item.href) <= index) : index;
+    const item = book.text.opened()?.view.lastLocation?.tocItem;
+    const same = toc.findIndex(({ href, label }) => href === item?.href && label === item?.label);
+    return same < 0 ? toc.findIndex(({ href }) => href === item?.href) : same;
+  }
   function contents() {
     const kept = b.storage && b.storage !== 'memory';
-    const soFar = (book || pdf) && asks(b) && connected();
+    const soFar = (book || pdf) && canAsk(b);
+    const current = tocHere();
     sheet(
       'Contents',
-      `${tabs('Contents')}<div class="actions">${soFar ? `<button id="so-far">${icon('ask')}${SO_FAR}</button>` : ''}${remote ? `<button id="save" ${kept ? 'disabled' : ''}>${icon('saved')}${kept ? 'Saved offline' : 'Save offline'}</button>` : ''}
+      `${tabs('Contents')}<div class="toc">${toc.map((item, i) => `<button value="${i}" style="--depth:${Math.min(3, item.depth)}" ${i === current ? 'aria-current="true"' : ''}><span>${label(item.label)}</span></button>`).join('')}</div>
+ <div class="actions">${soFar ? `<button id="so-far">${icon('ask')}${SO_FAR}</button>` : ''}${remote ? `<button id="save" ${kept ? 'disabled' : ''}>${icon('saved')}${kept ? 'Saved offline' : 'Save offline'}</button>` : ''}
+ ${extra?.onManage && !demo.length ? `<button id="manage">${icon('note')}Manage</button>` : ''}
  ${book || pdf ? `${ui.showSendToKindle ? `<button id="kindle">${icon('kindle')}Send to Kindle</button>` : ''}<button id="apple">${icon('books')}Open in Apple Books</button>` : ''}
- ${extra?.onManage ? '<button id="manage">Manage</button>' : ''}<button id="restart">${icon('scan')}Start over</button>
- ${b.local || (remote && kept) ? `<button id="remove">${icon('remove')}${b.local ? 'Remove from device' : 'Remove offline copy'}</button>` : ''}</div>
- <div class="toc">${toc.map((item, i) => `<button value="${i}" ${(pdf ? Number(item.href) === index : i === index) && !book ? 'aria-current="true"' : ''}><span>${label(item.label)}</span></button>`).join('')}</div>`,
+ <button id="restart">${icon('scan')}Start over</button>
+ ${b.local || (remote && kept) ? `<button id="remove">${icon('remove')}${b.local ? 'Remove from device' : 'Remove offline copy'}</button>` : ''}</div>`,
       label(b.title),
     );
+    const list = $('.toc', panel),
+      now = list.querySelector<HTMLElement>('[aria-current]');
+    if (now) list.scrollTop = now.offsetTop - (list.clientHeight - now.offsetHeight) / 2;
     bindTabs();
     if (soFar)
       $('#so-far').onclick = () => {
@@ -872,14 +895,14 @@ export async function reader(
     if ($('#remove')) $('#remove').onclick = action(() => remove(b));
     if ($('#apple')) $('#apple').onclick = action(() => share(false));
     if ($('#kindle')) $('#kindle').onclick = action(() => share(true));
-    if (extra?.onManage) $('#manage').onclick = () => extra.onManage?.(b);
+    if ($('#manage')) $('#manage').onclick = () => extra!.onManage!(b);
     $('#restart').onclick = action(async () => {
       jump({ canonical: '', fraction: 0 }, false);
       here = page(0);
       if (book) here.canonical = '';
       ahead = undefined;
       known = 0;
-      completedHere = finished = false;
+      completedHere = false;
       await put('ahead:' + id, 0);
       await record('restart');
     });
@@ -903,20 +926,23 @@ export async function reader(
   const setting = (id: string, text: string, on: boolean) =>
     `<div class="setting">${text}<button id="${id}" class="switch" role="switch" aria-label="${text}" aria-checked="${on}"></button></div>`;
   const choice = (key: Choice, title: string, fallback: number) =>
-    `<div class="group"><h3>${title}</h3><div class="seg" role="group" aria-label="${title}">${choices[key]
+    `<div class="setting"><span>${title}</span><div class="seg" role="group" aria-label="${title}">${choices[
+      key
+    ]
       .map(
         (text, i) =>
           `<button data-setting="${key}" aria-pressed="${i === chosen(key, fallback)}">${text}</button>`,
       )
       .join('')}</div></div>`;
   function appearance() {
+    const flows = book && !book.text.opened()?.view.isFixedLayout;
     sheet(
       'Appearance',
       `<div class="group swatches">${['paper', 'warm', 'sepia', 'oled-dark'].map((name, i) => `<button value="${name}" aria-pressed="${theme() === name}"><i data-theme="${name}">Aa</i>${['Paper', 'Warm', 'Sepia', 'Dark'][i]}</button>`).join('')}</div>
  ${book ? `<div class="faces group">${['Literata', 'Newsreader', 'Atkinson', 'Inter'].map((name) => `<button data-face="${name.toLowerCase()}" aria-pressed="${face === name.toLowerCase()}">${name}</button>`).join('')}</div>` : ''}
  ${book || pdf ? `<div class="setting">${book ? 'Text size' : 'Zoom'}<div class="stepper"><button aria-label="Smaller">A</button><output>${book ? size : Math.round(zoom * 100) + '%'}</output><button aria-label="Larger">A</button></div></div>` : ''}
- ${book && !book.text.opened()?.view.isFixedLayout ? setting('scroll', 'Continuous scroll', scrolled) + choice('spacing', 'Line spacing', 1) + choice('gap', 'Margins', 1) + choice('alignment', 'Text alignment', 0) : ''}
- ${paged ? `${!views.hidden ? setting('guided', 'Panel by panel', guided) : ''}${hardware.deviceClass !== 'phone' && !guided ? setting('spread', 'Two pages in landscape', spread) : ''}${setting('shift', 'Shift spread offset', shifted)}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
+ ${flows ? choice('spacing', 'Line spacing', 1) + choice('gap', 'Margins', 1) + choice('alignment', 'Alignment', 0) + setting('scroll', 'Continuous scroll', scrolled) : ''}
+ ${paged ? `${hardware.deviceClass !== 'phone' && !guided ? setting('spread', 'Two pages in landscape', spread) + setting('shift', 'Offset two-page spread', shifted) : ''}${setting('rtl', 'Right to left', rtl)}${theme() === 'oled-dark' && pages[index]?.isGreyscale ? setting('night', 'Night ink', night) : ''}` : ''}
  ${paged || pdf ? setting('crop', 'Trim margins', crop) : ''}`,
     );
     const update = async () => {
@@ -924,6 +950,10 @@ export async function reader(
       if (book) {
         book.frame.send({ type: 'set-theme', theme: style() });
         document.body.dataset.face = face;
+        document.body.classList.toggle('scrolled', scrolled);
+        // Laid out anew, every page has another number.
+        pageLabels.clear();
+        numbered.clear();
         book.tint();
         for (const { id: key, color, anchor } of side?.highlights ?? [])
           if (anchor.includes('cfiRange')) book.surface.draw(key, color, JSON.parse(anchor));
@@ -971,9 +1001,6 @@ export async function reader(
     for (const el of panel.querySelectorAll<HTMLButtonElement>('.switch'))
       el.onclick = action(() => {
         switch (el.id) {
-          case 'guided':
-            chooseView(guided ? 'page' : 'panels');
-            return appearance();
           case 'rtl':
             return changeDirection().then(appearance);
           case 'scroll':
@@ -1048,6 +1075,19 @@ export async function reader(
       })
       .filter((one) => one.top < height && one.top + one.height > 0);
   }
+  /** How much of the book has been on the screen up to there, to the end of the page. */
+  function seen(at: ProgressLocator) {
+    if (scroll) {
+      const { boundaries, dpr } = scroll.layout;
+      const { pageIndex: i, normRect } = art.visible(scroll.scroller.scrollTop * dpr, boundaries);
+      return Math.max(at.fraction, (i + Math.min(1, normRect!.y + normRect!.h)) / count);
+    }
+    if (book)
+      return at === here
+        ? (book.text.opened()?.view.lastLocation?.fraction ?? at.fraction)
+        : at.fraction + 1 / Math.max(1, count);
+    return (at === here && comic ? Math.max(...comic.view) + 1 : pageIndex(at, count) + 1) / count;
+  }
   /** Reading is where the ribbon would be, and not where a jump has led. */
   function reading() {
     const at = returning ?? here;
@@ -1058,7 +1098,7 @@ export async function reader(
           ? [...comic.view]
           : [pageIndex(at, count)];
     const page = strip ? undefined : format === 'epub' ? pageLabels.get(at.canonical) : Math.max(...near) + 1;
-    return { page, near, fraction: at.fraction, label: place(at), done: finished };
+    return { page, near, fraction: at.fraction, seen: seen(at), label: place(at) };
   }
   const labelOf = (i: number) => (strip ? '' : 'p. ' + (i + 1));
   const panelAnchor = ({ page, box }: Picked): CompanionAnchor => {
@@ -1145,7 +1185,10 @@ export async function reader(
     wait();
   }
   const inverted = (i: number) =>
-    night && paged && resolveNightInkMode(format, !!pages[i]?.isGreyscale, theme()) === 'invert';
+    night &&
+    paged &&
+    !isCover(i) &&
+    resolveNightInkMode(format, !!pages[i]?.isGreyscale, theme()) === 'invert';
   /** Draws what is kept beside the text, and highlights that only came with their conversation. */
   function drawMargins() {
     if (!side) return;
@@ -1174,7 +1217,11 @@ export async function reader(
       if (book) {
         const { canonical } = returning ?? here;
         const known = canonical && !canonical.startsWith('koreader:');
-        return book.text.evidence(about, known ? canonical : book.text.opened()!.view.lastLocation!.cfi);
+        return book.text.evidence(
+          about,
+          known ? canonical : book.text.opened()!.view.lastLocation!.cfi,
+          reading().page,
+        );
       }
       if (pdf) return papers.evidence(about, { page }, canSee());
       return art.evidence(about, { page: strip ? 1 : page, fraction });
@@ -1207,6 +1254,10 @@ export async function reader(
     },
     picture: async (anchor) => (await (pdf ? papers : art).crop(anchor)).dataUrl,
     inverted: ({ pageIndex: i }) => inverted(i ?? 0),
+    panelOf({ pageIndex: i = 0, normRect }) {
+      const at = normRect && (pages[i]?.panels?.boxes ?? []).findIndex((box) => sameBox(box, normRect));
+      return at === undefined || at < 0 ? undefined : at;
+    },
     mark: async (anchor, color) =>
       ((book?.pop as Popover<Words> | undefined) ?? (paperPop as Popover<Words> | undefined))?.mark(
         JSON.parse(anchor.locator!),
@@ -1261,16 +1312,16 @@ export async function reader(
     const box = $('#pop');
     box.className = 'sheet pop bar';
     box.role = 'dialog';
-    box.ariaLabel = 'This panel';
-    box.innerHTML = `<div class="inks"><button type="button" class="text" id="note">Note</button>${asks(b) && connected() ? askButton() : ''}</div>`;
+    box.ariaLabel = pdf ? 'This part of the page' : 'This panel';
+    box.innerHTML = `<div class="inks"><button type="button" class="text" id="note">Note</button>${canAsk(b) ? '<button type="button" class="text" data-ask="' + SAYS + '">Read text</button><button type="button" class="text" data-ask="' + HAPPENS + '">' + (pdf ? 'Explain this' : 'Explain panel') + '</button>' : ''}</div>`;
     box.hidden = false;
     placeBeside(box, frame);
     $('#note').onclick = () => {
       side?.about(anchor);
       side?.write();
     };
-    const ask = maybe('#ask');
-    if (ask) ask.onclick = () => side?.about(anchor);
+    for (const ask of box.querySelectorAll<HTMLElement>('[data-ask]'))
+      ask.onclick = () => side?.ask(anchor, undefined, ask.dataset.ask!);
   }
   /** Ask, beside the bookmark: about this page, the panel being read, or what shows of a strip. */
   function askHere() {
@@ -1386,6 +1437,22 @@ export async function reader(
   if ($('#find')) $('#find').onclick = find;
   $('.aa').onclick = appearance;
   $('.hud .title').onclick = contents;
+  /** A PDF opens where its text begins, past the title and the notices. No page is read that is not needed. */
+  async function firstPage() {
+    const front = Math.min(16, count - 1),
+      outline = toc.map((item) => ({ title: item.label, page: Number(item.href) })),
+      texts: string[] = Array(count).fill('');
+    const look = async (i: number) => (texts[i] ||= await pdf!.pageText(i + 1));
+    // A file without notices on its first three pages has none to pass over.
+    for (let i = 0; i < front && (i < 3 || texts.some(isNotice)); i++) {
+      await look(i);
+      const at = openingPage(outline, texts);
+      if (!at) continue;
+      await look(at);
+      if (openingPage(outline, texts) === at) return at;
+    }
+    return 0;
+  }
   function pdfAction(input: Parameters<typeof resolveGesture>[1]) {
     const a = resolveGesture(
       {
@@ -1404,6 +1471,12 @@ export async function reader(
     if (a === 'toggle_chrome') toggle();
     if (a === 'turn_next' || a === 'turn_prev') {
       scrolling();
+      // Opened past the notices in front, one turn back is the first page.
+      if (a === 'turn_prev' && opened && index === opened) {
+        opened = 0;
+        return pdf?.goTo(1);
+      }
+      opened = 0;
       pdf?.scrollByScreen(a === 'turn_next' ? 1 : -1);
     }
     if (a === 'toggle_zoom' || a === 'zoom_reset') pdf?.setZoom((zoom = zoom === 1 ? 2 : 1));
@@ -1419,6 +1492,14 @@ export async function reader(
         return;
       }
       if (side?.key(e)) return e.stopImmediatePropagation();
+      if (!end.hidden && panel.hidden) {
+        if (e.target instanceof Element && e.target.closest('button')) return;
+        if (!['Escape', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.code === 'Escape' || e.code === (rtl ? 'ArrowRight' : 'ArrowLeft')) leaveEnd();
+        return;
+      }
       if (e.key === 'Escape' && !panel.hidden) {
         e.preventDefault();
         hidePanel();
@@ -1429,7 +1510,7 @@ export async function reader(
         e.stopImmediatePropagation();
         return;
       }
-      if (e.target instanceof Element && e.target.closest('button,input,textarea,select')) return;
+      if (e.target instanceof Element && e.target.closest(ownKeys(e.code))) return;
       // Nothing turns while a panel is held.
       if (pick?.held()) return e.stopImmediatePropagation();
       if (pdf && ['Escape', 'ArrowRight', 'ArrowLeft', 'Space'].includes(e.code)) {
@@ -1486,6 +1567,7 @@ export async function reader(
     events.abort();
     clearArt();
     delete document.body.dataset.face;
+    delete document.body.dataset.format;
     void papers.close();
     if (timer && !locked) await record().catch(() => {});
     await Promise.all([comic?.dispose(), scroll?.dispose(), book?.close(), pdf?.destroy()]);
@@ -1504,7 +1586,7 @@ export async function reader(
         const known = pages.some((_, i) => panelsOn(i));
         views.hidden = !known;
         guided = openingView(format, known, localStorage.getItem(viewKey)) === 'panels';
-        drawViews();
+        guide.ariaChecked = String(guided);
       }
       await pictures();
     } else if (plan.engine === 'bounded-pdf-tiles') {
@@ -1547,12 +1629,21 @@ export async function reader(
         },
       });
       count = b.pageCount = (await pdf.open({ size: file.size, read: (a, z) => bytesOf(file, a, z) })).pages;
+      putEnd($('#pdf'));
       if (resume) {
         resumePdf(resume);
         here = resume;
         index = pageIndex(resume, count);
       }
       toc = await pdf.outline().catch(() => []);
+      outlined = toc.length > 0;
+      if (!resume) {
+        opened = await Promise.race([
+          firstPage().catch(() => 0),
+          new Promise<number>((resolve) => setTimeout(resolve, 2500, 0)),
+        ]);
+        if (opened) pdf.goTo(opened + 1);
+      }
     } else {
       book = await epub(
         host,
@@ -1584,7 +1675,7 @@ export async function reader(
               index = event.page - 1;
             }
             if (event.turned && !landed.length) side?.close();
-            move({ canonical: event.position, fraction: event.fraction }, event.reading);
+            move({ canonical: event.position, fraction: event.fraction }, event.reading, !!event.turned);
             drawMargins();
           }
           if (event.type === 'jumped') remember({ ...previous, canonical: event.from });
@@ -1613,6 +1704,9 @@ export async function reader(
       );
       pop = book.pop;
       document.body.dataset.face = face;
+      document.body.classList.toggle('scrolled', scrolled && !book.text.opened()?.view.isFixedLayout);
+      const { view } = book.text.opened()!;
+      (view as unknown as EventTarget).addEventListener('past-end', pastEnd);
     }
     if (!book) extra?.onPageCount?.(id, count);
     if (!book && !toc.length)
@@ -1629,23 +1723,11 @@ export async function reader(
     $('.busy')?.remove();
     host.dataset.ready = 'true';
     if (format === 'manga' || (b.local && paged)) toggleChip();
-    else tellView();
     if (!resume) {
       controls(true);
-      if (book && count) {
-        heading.hidden = true;
-        openingChapter.textContent = chapter || b.title;
-        heading.after(openingChapter);
-        openingContents.textContent = b.title + ' · Contents';
-        subtitle.textContent = 'Page ' + (index + 1) + ' of ' + count;
-        $('.hud.bottom').prepend(openingContents);
-      }
       openingTimer = window.setTimeout(() => controls(false), 3000);
-      for (const hud of document.querySelectorAll('.hud')) {
+      for (const hud of document.querySelectorAll('.hud'))
         hud.addEventListener('pointerdown', () => clearTimeout(openingTimer), { signal: events.signal });
-        for (const type of ['click', 'keydown'])
-          hud.addEventListener(type, endIntro, { signal: events.signal });
-      }
       await record();
     } else await put('time:' + id, Date.now());
     return dispose;

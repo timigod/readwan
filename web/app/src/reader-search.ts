@@ -1,3 +1,4 @@
+import { around } from './rules';
 import type { TocEntry } from '../../spikes/literary/src/bridge.ts';
 
 export type SearchHit = {
@@ -9,14 +10,25 @@ export type SearchHit = {
 };
 type Source = {
   length: number;
-  read(index: number): Promise<{ label: string; text: string; target(offset: number): string | number }>;
+  read(index: number): Promise<{
+    label: string;
+    text: string;
+    target(offset: number): string | number;
+    /** The page a match is on, where the label does not already say so. */
+    page?(offset: number): number;
+  }>;
 };
 
-export function pdfSource(length: number, pageText: (page: number) => Promise<string>): Source {
+export function pdfSource(
+  length: number,
+  pageText: (page: number) => Promise<string>,
+  chapterOf?: (index: number) => string | undefined,
+): Source {
   return {
     length,
     async read(index) {
-      return { label: 'Page ' + (index + 1), text: await pageText(index + 1), target: () => index };
+      const label = ['Page ' + (index + 1), chapterOf?.(index)].filter(Boolean).join(' · ');
+      return { label, text: await pageText(index + 1), target: () => index };
     },
   };
 }
@@ -27,6 +39,7 @@ export function epubSource(
   view: {
     resolveNavigation(href: string): { index: number } | undefined;
     getCFI(index: number, range?: Range): string;
+    screens?: { before(index: number): number; count(index: number): number };
   },
 ): Source {
   const labels = new Map<number, string>();
@@ -59,6 +72,13 @@ export function epubSource(
           doc.querySelector('h1,h2,title')?.textContent?.trim() ||
           'Section ' + (index + 1),
         text,
+        ...(view.screens && {
+          page(offset: number) {
+            const { screens } = view;
+            const inside = Math.floor((offset / Math.max(1, text.length)) * screens!.count(index));
+            return screens!.before(index) + inside + 1;
+          },
+        }),
         target(offset) {
           const pos = positions.findLast((p) => p.start <= offset);
           if (!pos) return view.getCFI(index);
@@ -113,10 +133,8 @@ export async function searchBook(
         const start = offsets[at]!,
           end = offsets[from]!;
         show({
-          label: page.label,
-          before: page.text.slice(Math.max(0, start - 44), start),
-          match: page.text.slice(start, end),
-          after: page.text.slice(end, end + 62),
+          label: (page.page ? `Page ${page.page(start)} · ` : '') + page.label,
+          ...around(page.text, start, end),
           target: page.target(start),
         });
         if (++hits === 200) return { hits, searchable, skipped };

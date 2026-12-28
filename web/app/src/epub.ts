@@ -250,6 +250,7 @@ export async function epub(
         event.toc,
         view as typeof view & {
           getCFI(index: number, range?: Range): string;
+          screens: { before(index: number): number; count(index: number): number };
         },
       );
     };

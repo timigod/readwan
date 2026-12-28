@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { check } from './check.mjs';
+import { toLibrary } from './harness.mjs';
 
 export async function capture({ folder, opened, visitor, api, sizes }) {
   mkdirSync(folder, { recursive: true });
@@ -54,8 +55,7 @@ export async function capture({ folder, opened, visitor, api, sizes }) {
     const down = (p) => p.locator('.scroll').evaluate((el) => el.scrollTo(0, el.scrollHeight));
     const close = (p) => p.keyboard.press('Escape');
     const more = async (p) => {
-      await p.tab('Library');
-      await p.press('Find more');
+      await p.tab('Find');
       await p.locator('.finder').waitFor();
     };
 
@@ -69,7 +69,7 @@ export async function capture({ folder, opened, visitor, api, sizes }) {
     await each('friend', async (p) => {
       await p.unroute('**/api/library');
       await p.reload();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
     });
     await view('friend', 'reading-before');
     await view('friend', 'library', (p) => p.tab('Library'));
@@ -89,17 +89,20 @@ export async function capture({ folder, opened, visitor, api, sizes }) {
     });
     await view('friend', 'find-results');
     await view('friend', 'find-results-end', down);
-    await view('friend', 'find-comics', (p) => p.press('Comics'));
-    await each('friend', (p) => p.press('All'));
+    await view('friend', 'find-comics', (p) => p.format('comic'));
+    await each('friend', (p) => p.format(''));
     await view('friend', 'book-request', (p) => p.title('Walden'));
     await each('friend', close);
     await view('friend', 'book-described', (p) => p.title('Moby-Dick'));
     await each('friend', close);
     await view('friend', 'series', (p) => p.title('Night Ferry'));
     await each('friend', close);
+    // The server spaces what it asks of this catalogue, and three readers at once have used up the start.
+    await each('friend', async (p) => p.setDefaultTimeout(100_000));
     await view('friend', 'series-long', (p) => p.title('Low Orbit'));
+    await each('friend', async (p) => p.setDefaultTimeout(24_000));
     await view('friend', 'series-long-end', (p) =>
-      p.locator('dialog.work #parts > section > .card > footer').scrollIntoViewIfNeeded(),
+      p.locator('dialog.work #parts .rows > li:last-child').scrollIntoViewIfNeeded(),
     );
     await each('friend', close);
     await view('friend', 'series-chapters', (p) => p.title('Moonlit Laundry'));
@@ -166,14 +169,17 @@ export async function capture({ folder, opened, visitor, api, sizes }) {
     await each('owner', (p) => p.search('sea'));
     await view('owner', 'series-followed', (p) => p.title('Harbour Cat'));
     await view('owner', 'follow-everything', async (p) => {
-      await p.press('All released', p.locator('dialog.work'));
+      await p.locator('dialog.work').getByLabel('How to follow').selectOption('all_released');
       await p.getByText('Get every release?').waitFor();
     });
     await each('owner', (p) => p.press('Cancel', p.locator('dialog').last()));
     await view('owner', 'series-paused', async (p) => {
       const sheet = p.locator('dialog.work');
-      const pause = sheet.getByRole('button', { name: 'Pause', exact: true });
-      if (await pause.count()) await pause.click();
+      const { body } = await api(p, 'acquire/follows');
+      const cat = body.follows.find((f) => f.title === 'Harbour Cat');
+      await api(p, 'acquire/follows/' + cat.id, 'PATCH', { paused: true });
+      await close(p);
+      await p.title('Harbour Cat');
       await sheet.getByText('Nothing new comes until you resume.').waitFor();
     });
     await each('owner', close);

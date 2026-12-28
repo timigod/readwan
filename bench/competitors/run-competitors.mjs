@@ -2,7 +2,7 @@
 /**
  * Runs the same probe over each reader and writes reports/comparison.json and reports/comparison.md.
  *
- *   node bench/competitors/run-competitors.mjs [--targets mock,mangareader,komga,kavita,stump] [--browsers chromium,webkit]
+ *   node bench/competitors/run-competitors.mjs [--targets mock,readwan,mangareader,komga,kavita,stump,readest] [--browsers chromium,webkit]
  *        [--viewports 390x844,1024x768,1440x900] [--profile smoke|full] [--mangareader-dist <dir>] [--out <dir>]
  */
 import fs from 'node:fs';

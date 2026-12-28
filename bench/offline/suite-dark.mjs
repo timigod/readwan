@@ -8,8 +8,8 @@ const TURNS = 100;
 const BROWSERS = 2;
 /** Text covers a few percent of a page; a bare white box covers far more. */
 const MAX_LIGHT_SHARE = 0.35;
-/** A page with nothing on it. Any real page has text on well over this share. */
-const MIN_INK_SHARE = 0.002;
+/** A page with nothing on it. A chapter can end on a page of one word, which covers 0.0017 of the screen; that is a page. */
+const MIN_INK_SHARE = 0.0005;
 
 /** Records presented frames while `run` is going. */
 async function record(page, run) {

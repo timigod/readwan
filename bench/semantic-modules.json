@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "modules": {
+    "measured-gate": {
+      "source": "bench/lib/measured-gate.ts",
+      "tests": ["bench/test/measured-gate.test.ts"],
+      "runner": "node"
+    },
+    "companion-verdict": {
+      "source": "bench/companion/verdict.mjs",
+      "tests": ["bench/companion/verdict.test.mjs"],
+      "runner": "node"
+    }
+  }
+}

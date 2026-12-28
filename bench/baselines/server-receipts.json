@@ -1,0 +1,38 @@
+{
+  "environment": "linux-x64-headless-16cpu-shared",
+  "machine": {
+    "system": "Linux 6.8.0-151-generic",
+    "processor": "Intel(R) Xeon(R) E-2388G CPU @ 3.20GHz",
+    "cpus": 16,
+    "load": 38.9
+  },
+  "commit": "92e1c1ebff13+changes",
+  "measuredAt": "2026-12-28T16:08:18.612Z",
+  "command": "node bench/rust/server-receipts.mjs",
+  "conditions": {
+    "cpus": 2,
+    "memoryLimitMiB": 2048,
+    "readers": 8,
+    "pauseMs": 50,
+    "filesGiven": 60
+  },
+  "programMB": 43.107424,
+  "adding": {
+    "startMs": 79.46798000000001,
+    "seconds": 35.026507619,
+    "books": 60,
+    "pages": 4697,
+    "firstByteP50Ms": 2.927617999999711,
+    "firstByteP95Ms": 9.999563000001217,
+    "peakMemoryMiB": 441.66796875
+  },
+  "reading": {
+    "startMs": 73.06535100000474,
+    "seconds": 20.479787098,
+    "books": 60,
+    "pages": 2601,
+    "firstByteP50Ms": 3.8540419999990263,
+    "firstByteP95Ms": 16.932561999994505,
+    "peakMemoryMiB": 37.20703125
+  }
+}

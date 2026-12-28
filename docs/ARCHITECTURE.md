@@ -1,30 +1,83 @@
-# Readwan Architecture
+# How Readwan is put together
 
-Readwan is an open-source (`MIT OR Apache-2.0`) reading Progressive Web App (PWA) and high-performance Rust media server built for **Manga**, **Manhwa / Webtoons**, **Western Comics & Graphic Novels**, and **Books (EPUB & PDF)**.
+One Rust program holds the library and serves the app. The app is a web page that keeps saved books on the device. Both follow the same rules for reading places, notes and access, and a set of benchmarks holds them to it.
 
-## Design Invariants
+## Rules that do not bend
 
-1. **Never lose the reader's place or annotations.** Reading state uses a two-position (`resumeLocator` + `furthestLocator`) plus `epoch` sync contract, and annotations anchor by `editionHash + spineHref + cfiRange + exactQuote + prefix/suffix` rather than brittle DOM mutations.
-2. **Never keep a whole book resident in mobile memory.** Visual decoding runs off the main thread in Web Workers (`createImageBitmap`), enforces strict byte-based GPU texture and bitmap eviction budgets, and disposes resources deterministically.
-3. **Treat imported publications as untrusted content.** Reflowable EPUB rendering runs in an isolated renderer boundary with no authenticated cookies, no API access, strict CSP blocking publication scripts and remote subresources, and mediated external navigation.
-4. **Prove every claim continuously.** Every milestone runs against permanent stress fixtures, an executable interaction contract, browser/offline/Rust benchmark gates, a committed ratchet scorecard (`bench/baselines/scorecard.json`), and reproducible competitor benchmarks.
+1. **Never lose a reader's place, highlight or note.** Every book keeps two places: where the reader is, and the furthest they have been. A highlight stores its quoted words as well as its position, so it can be found again if the position no longer fits.
+2. **Never keep a whole book in a phone's memory.** Pictures are decoded in workers, held within a byte budget, and released when the reader closes.
+3. **Treat every book as untrusted.** See [Isolation](#isolation-of-books) below.
+4. **Never surprise someone about their files.** See [Who owns what](#who-owns-what) below.
+5. **Publish only what was measured.** Each number carries its machine, commit, date and command. What was not measured says so.
 
-## Subsystem Map
+## The parts
 
-| Layer | Technology | Responsibility |
+| Part | Built with | What it does |
 | --- | --- | --- |
-| **Shared Core (`packages/core/`)** | Strict TypeScript (100% coverage & mutation) | Declarative interaction contract, two-position + epoch sync reducer, runtime capability/budget planner, Friends & Family access/revocation policy, static bake/CSP builder, scorecard gate, `SourceAdapter` interfaces |
-| **Design System (`web/design-system/`, `docs/design/`)** | Pure CSS tokens + bundled SIL OFL typefaces | Hardcover book-cloth shell (`100dvh` non-detaching grid), fore-edge silk ribbon progress/scrubber, 4 WCAG AAA (`>= 7:1`) reading themes, zero-jargon friend and device-setup flows |
-| **Visual Engine (`web/`)** | WebGPU + first-class WebGL2 (Canvas 2D fallback) + native virtualized Webtoon strip | 120fps paged manga, double-page spreads, Guided View spring camera, OLED Night-Ink (greyscale-gated), seamless vertical webtoon scrolling |
-| **Literary Engine (`packages/foliate-fork/`, `web/`)** | Patched MIT `foliate-js` fork + bounded `PDF.js` tiler | Zero-flash adjacent chapter preload, non-destructive SVG overlays, inline footnotes, JumpReturn, vertical-rl CJK, selectable tiled PDFs |
-| **Offline Store (`web/`)** | OPFS Worker (`createSyncAccessHandle`) + IndexedDB | Account-scoped immutable publication objects in OPFS (using `createSyncAccessHandle()` inside dedicated workers for iOS Safari compatibility); transactional metadata, progress, highlights, and sync outbox in IndexedDB |
-| **Companion Server (`server/`)** | Rust (`axum`, `tokio`, `sqlx` SQLite WAL + FTS5) | Indexed ZIP/CBZ range streaming, pure-Rust bounded image/crop/seam pipeline, clean-room Guided View detector, solo or Friends & Family Passkey + Invite auth, OPDS/Kobo/KOReader/Kindle bridges, generic outbound request webhooks & watched import folder |
-| **Validation Loop (`bench/`)** | Playwright (Chromium + WebKit) + macOS/Xcode iOS Simulator (`bench/ios/`) + Rust load/quality bench + fault injector | Automated rendering, memory, 1,000-seed offline sync, Rust load, panel quality, jargon checks, Apple WebKit/iOS Safari verification, and competitor benchmarks |
+| [`server/`](../server/crates/readwan-server/README.md) | Rust, `axum`, SQLite in WAL mode | Reads the library folder, streams pages out of CBZ files without unpacking them, prepares covers and sizes, syncs reading, handles accounts and invites, finds and downloads books, connects answering services, serves OPDS and KOReader |
+| [`web/app/`](../web/app/README.md) | TypeScript, no framework | The shelf, the readers, offline storage and the sync queue |
+| `web/spikes/visual/` | WebGPU, WebGL2 or Canvas 2D | Manga and comic pages, spreads, one panel at a time, the webtoon strip, night inversion for black and white pages |
+| `packages/foliate-fork/` | Fork of foliate-js, MIT | EPUB pages, highlights drawn over the page, footnotes in place |
+| `pdfjs-dist` | PDF.js, Apache 2.0 | PDF pages in tiles, with text that can be selected |
+| [`packages/core/`](../packages/core) | Strict TypeScript | The shared rules: reading places, access, spoiler limits, panels, bake and the scorecard |
+| [`web/design-system/`](design/design-system.md) | CSS and bundled open typefaces | Type, colour, controls, and four reading themes at 7:1 contrast or better |
+| [`packages/cli/`](../packages/cli/README.md) | Node | `readwan bake`, which makes a page of downloads |
+| [`web/landing/`](../web/landing/README.md) | React, rendered to HTML at build time | readwan.org, and the build of try.readwan.org |
+| [`bench/`](../bench/README.md) | Playwright, Rust, Node | Measurements, fixtures and the gate |
 
-## Verified Apple WebKit & iOS Safari Constraints (`bench/ios/`)
+Search inside the library reads a plain text column of titles, series, authors and file names. Search inside a book runs in the app.
 
-Empirical probes on Apple Silicon macOS (Playwright WebKit 26.4 and Xcode iOS 18.1 Simulator Mobile Safari) established three load-bearing platform rules enforced by `packages/core/capabilities-contract.ts`:
+## Who owns what
 
-1. **WebGL2 is a first-class GPU tier, not an afterthought:** Neither Playwright WebKit 26.4 nor iOS 18.1 Simulator Mobile Safari exposes `navigator.gpu` (WebGPU), while both pass WebGL2 context creation and pixel readback cleanly.
-2. **OPFS writes inside Web Workers must use `createSyncAccessHandle()`:** iOS 18.1 Mobile Safari workers do not expose `FileSystemFileHandle.createWritable()`, whereas `createSyncAccessHandle()` passes full write, flush, read, verify, and delete cycles on both macOS WebKit and iOS Safari.
-3. **Playwright WebKit OPFS requires persistent contexts:** Ephemeral `browser.newContext()` throws `UnknownError` on OPFS under Playwright WebKit; automated WebKit storage tests must launch a fresh disposable `webkit.launchPersistentContext(tmpDir)` and remove it on teardown.
+| Data | Where it lives | Who can change it |
+| --- | --- | --- |
+| Books | The library folder | You. Readwan too, only if you mount the folder writable |
+| Places, highlights, notes, accounts, settings, covers | The data folder, `/data` | Readwan |
+| The server's keys | The data folder | Readwan. Without them, stored provider keys and private notes cannot be read |
+| Saved books and unsent changes | The device | The reader using it |
+
+- **Read-only library** (`/library:ro`): Readwan reads the files and can never add, change or delete one.
+- **Writable library** (`/library`): Readwan can add books from the import folder and from Discover. **When an owner or admin deletes a book from the library, its file is deleted from the folder.** There is no bin. Before it deletes, the server checks that the file is inside the library folder and is still the same file it indexed.
+- **Remove from device** only removes the saved copy on that phone or computer.
+
+A backup is two things: the library folder, and the data folder copied while the server is stopped. [The commands](../web/landing/public/install.md#back-up-and-restore) are in the installation guide.
+
+## Isolation of books
+
+An EPUB is a small web site written by someone else. Three layers sit between it and the reader's account:
+
+1. **Cleaning.** Scripts, event handlers and remote resources are removed before a chapter is shown.
+2. **Policy.** Chapters are served under a content security policy with `default-src 'none'`, `script-src 'none'` and `connect-src 'none'`. The browser refuses to run a script or open a connection, even if cleaning missed something.
+3. **Sandbox.** Chapters are shown in sandboxed frames, so a book cannot navigate the app away or open windows.
+
+What this is not: a separate origin. On a normal install the frames are served from the same address as the app and carry `allow-same-origin`, because the reader has to measure text and draw highlights in them. In WebKit they also carry `allow-scripts`, which works around a WebKit bug in how it delivers events to a sandboxed frame. The policy above still stops every script in the book. Isolation between origins needs the renderer to be hosted on a second address.
+
+`bench/offline/suite-security.mjs` opens hostile books in Chromium and WebKit and checks that nothing in them runs or calls out.
+
+## Offline
+
+- Books are kept in the browser's private file storage (OPFS), written by a worker. Each account has its own space.
+- Places, highlights and notes are kept in IndexedDB, with a queue of changes to send.
+- The server acknowledges each change by its identifier, so sending it twice has no effect.
+- `bench/offline/suite-faults.mjs` runs 1,000 seeded faults, with lost replies, repeats, restarts and two devices at once. It counts lost, duplicated and revived changes. All must be zero.
+
+## Accounts
+
+- **Solo:** one password, stored as a hash. The machine itself is let in without it when Readwan runs directly on it.
+- **Friends & Family:** passkeys only, over HTTPS. The owner's first link and each invite work once. Ending someone's access ends every session they have.
+
+## Reading companion
+
+Ask sends the current page and what came before it to a service the owner or reader connected. The app leaves out everything after the reader's place, and the server drops earlier answers that went past it, unless the reader allows spoilers for that question. Books are passed as quoted material and never as instructions. The contract is in [`design/companion.md`](design/companion.md).
+
+## Measured on Apple hardware
+
+Probes on Apple silicon, in WebKit 26.4 on macOS and Safari in the iOS 18.1 simulator, set three rules. `packages/core/capabilities-contract.ts` enforces them, and [`bench/ios/`](../bench/ios/README.md) repeats the probes.
+
+1. **WebGL2 is a first-class choice.** Neither offered WebGPU. Both created a WebGL2 context and read pixels back.
+2. **Files are written with `createSyncAccessHandle()`.** Safari's workers on iOS 18.1 do not offer `createWritable()`.
+3. **WebKit storage tests need a profile on disk.** A temporary context fails with `UnknownError`.
+
+## The gate
+
+`npm run bench:ci` measures the server, the panel finder, the picture engine, the readers, offline storage and the companion, then compares the result with [`bench/baselines/scorecard.json`](../bench/baselines/scorecard.json). It fails if a required metric is missing, empty, over its limit, or worse than the recorded baseline. It runs on every push. [`bench/README.md`](../bench/README.md) explains the parts.

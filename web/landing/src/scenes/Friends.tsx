@@ -2,8 +2,10 @@ import type { Act } from '../stageshow/act';
 import { Collapse } from '../stageshow/motion/Collapse';
 import { Swap } from '../stageshow/motion/Swap';
 import { Check } from '../stageshow/parts/Check';
+import calculus from '../art/cover-calculus-made-easy.webp';
 import demons from '../art/cover-one-hundred-demons.webp';
 import frankenstein from '../art/cover-frankenstein.webp';
+import hound from '../art/cover-the-hound-of-the-baskervilles.webp';
 import nemo from '../art/cover-little-nemo.webp';
 import potion from '../art/cover-potion-of-flight.webp';
 import qr from '../art/qr.svg';
@@ -71,11 +73,14 @@ async function story(act: Act<Sharing>, phone: boolean) {
 }
 
 const SHELF = [
-  [frankenstein, 'Frankenstein'],
-  [nemo, 'Little Nemo'],
-  [demons, 'One Hundred Demons'],
-  [potion, 'The Potion of Flight'],
+  [frankenstein, 'Frankenstein', 'Book'],
+  [calculus, 'Calculus Made Easy', 'PDF'],
+  [nemo, 'Little Nemo', 'Comic'],
+  [potion, 'The Potion of Flight', 'Webtoon'],
+  [demons, 'One Hundred Demons', 'Manga'],
+  [hound, 'The Hound of the Baskervilles', 'Book'],
 ];
+const TABS = ['All', 'Books', 'Manga', 'Webtoons', 'Comics'];
 
 /** A friend, as the owner's account has them: the device in use, the limit, and the two ways to step in. */
 function Friend({ name, device, icon, used, limit }: { name: string; device: string; icon: IconName; used: string; limit: string }) {
@@ -169,11 +174,18 @@ export function Friends() {
               </div>
               <div className="m-screen f-library" data-on={s.screen === 'shelf' || undefined}>
                 <b className="m-title">Library</b>
-                <div className="m-shelf">
-                  {SHELF.map(([src, title]) => (
-                    <span key={title}><img src={src} alt="" /><span><b>{title}</b></span></span>
+                <span className="f-search"><Icon name="search" />Title or author</span>
+                <span className="f-tabs">{TABS.map((name, i) => <span key={name} data-on={!i || undefined}>{name}</span>)}</span>
+                <div className="f-grid">
+                  {SHELF.map(([src, title, kind]) => (
+                    <span key={title}><img src={src} alt="" /><b>{title}</b><small>{kind}</small></span>
                   ))}
                 </div>
+                <span className="f-nav">
+                  <span><Icon name="reading" />Reading</span>
+                  <span data-on=""><Icon name="library" />Library</span>
+                  <span><Icon name="account" />Account</span>
+                </span>
               </div>
               <span className="m-island" data-on={(s.passkey !== 'none' && s.screen === 'join') || undefined}>
                 <Icon name={s.passkey === 'made' ? 'check' : 'face'} />

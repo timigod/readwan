@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Stopped, type Act, type Script } from '../stageshow/act';
 import { useReducedMotion } from '../stageshow/reduced-motion';
 import { Stage, type StageProps } from '../stageshow/stage';
-import { Icon } from './parts';
+import { Icon, Try } from './parts';
 
 /*
- * One scene is one Stageshow stage. It waits until a fifth of it is in view, plays once, and rests on
+ * One scene is one Stageshow stage. It waits until two fifths of it are in view, plays once, and rests on
  * its finished picture with a small "Replay". With reduced motion the finished picture is all there
  * is. Nothing in it can be pressed: the words for a screen reader are in `summary`.
  *
@@ -32,11 +32,13 @@ export interface SceneProps<S extends object> {
   /** The scene's own object stands on the page, with no plate under it. */
   bare?: boolean;
   summary: string;
+  /** What a visitor can do about it in the live demo. Left out where the demo has no such thing. */
+  live?: string;
   children: StageProps<S>['children'];
 }
 
 /** How much of a scene, or of the screen if that is shorter, has to be showing before it plays. */
-const SHOWING = 0.2;
+const SHOWING = 0.4;
 
 /** Opens as soon as a visitor has scrolled to the scene. */
 function useSeen(frame: { current: HTMLElement | null }) {
@@ -61,7 +63,7 @@ function useSeen(frame: { current: HTMLElement | null }) {
     });
 }
 
-export function Scene<S extends object>({ name, wide, phone, below = 860, from, end, pointer, speed, story, take = 0, bare, summary, children }: SceneProps<S>) {
+export function Scene<S extends object>({ name, wide, phone, below = 860, from, end, pointer, speed, story, take = 0, bare, summary, live: invite, children }: SceneProps<S>) {
   const reduced = useReducedMotion();
   const frame = useRef<HTMLElement>(null);
   const seen = useSeen(frame);
@@ -131,12 +133,15 @@ export function Scene<S extends object>({ name, wide, phone, below = 860, from, 
         </div>
       </div>
       <figcaption className="sr">{summary}</figcaption>
-      {!reduced && (
-        <button type="button" className="again" disabled={!done} onClick={() => setRun((n) => n + 1)}>
-          <Icon name="replay" />
-          Replay
-        </button>
-      )}
+      <div className="scene-foot">
+        {invite && <Try>{invite}</Try>}
+        {!reduced && (
+          <button type="button" className="again" disabled={!done} onClick={() => setRun((n) => n + 1)}>
+            <Icon name="replay" />
+            Replay
+          </button>
+        )}
+      </div>
     </figure>
   );
 }

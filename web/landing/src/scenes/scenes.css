@@ -1,5 +1,5 @@
 /*
- * The four scenes. Sizes inside a stage are design pixels: the stage scales them to fit.
+ * The five scenes. Sizes inside a stage are design pixels: the stage scales them to fit.
  *
  * A scene stands on a plate, a quiet ground a shade off the page, and what is on it is lifted by
  * shadow in the light themes and by tone in the dark one. The opening scene has no plate: the
@@ -56,7 +56,8 @@
 .scene .ss-stage { font-family: var(--font-ui); color: var(--ink); --ss-font: var(--font-ui); --ss-accent: var(--ink); --ss-success: var(--ink); --ss-surface: var(--sheet); --ss-text-strong: var(--ink); --ss-ink-4: var(--line-strong); }
 .scene .icon { width: 20px; height: 20px; }
 .scene .ss-check__tick { stroke: var(--sheet); }
-.again { display: flex; align-items: center; gap: 7px; min-height: var(--touch); margin: 2px 0 0 auto; padding: 0 var(--s2); color: var(--ink-2); font-size: var(--text-sm); font-weight: 600; transition: opacity var(--settle), color var(--quick); }
+.scene-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); min-height: var(--touch); margin-top: 2px; }
+.again { display: flex; align-items: center; gap: 7px; min-height: var(--touch); margin-left: auto; padding: 0 var(--s2); color: var(--ink-2); font-size: var(--text-sm); font-weight: 600; transition: opacity var(--settle), color var(--quick); }
 .again .icon { width: 16px; height: 16px; }
 .again:disabled { opacity: 0; cursor: default; }
 @media (hover: hover) { .again:hover { color: var(--ink); } }
@@ -77,14 +78,31 @@
 .scene .edge > b { transition: inset-inline-start 0.5s var(--ease-page); }
 
 /* The reader's bar */
-.m-hud { position: relative; z-index: 2; display: grid; grid-template-columns: 60px minmax(0, 1fr) 60px; align-items: center; justify-items: center; height: 58px; background: var(--sheet); border-bottom: 1px solid var(--rule); transition: background-color 0.45s, border-color 0.45s; }
-.m-hud > span:first-child, .m-hud-aa { display: grid; place-items: center; width: 44px; height: 44px; }
-.m-hud-name { max-width: 100%; text-align: center; }
-.m-hud-name b { display: block; overflow: hidden; font: 500 19px/1.2 var(--font-display); letter-spacing: -0.005em; white-space: nowrap; text-overflow: ellipsis; }
-.m-hud-name small { display: block; margin-top: 1px; color: var(--ink-2); font-size: 13px; line-height: 1.2; }
-.m-hud-aa { font: 500 20px/1 var(--font-display); }
-[data-phone] .m-hud { grid-template-columns: 48px minmax(0, 1fr) 48px; height: 54px; }
-[data-phone] .m-hud-name b { font-size: 17px; }
+.m-hud { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(150px, auto) minmax(0, 1fr) minmax(150px, auto); align-items: center; height: 52px; padding: 0 8px; background: var(--sheet); border-bottom: 1px solid var(--rule); transition: background-color 0.45s, border-color 0.45s; }
+.m-back { justify-self: start; display: flex; align-items: center; gap: 1px; height: 44px; padding: 0 10px 0 4px; font-size: 15px; font-weight: 550; }
+.m-hud-name { min-width: 0; max-width: 100%; justify-self: center; text-align: center; }
+.m-hud-name b { display: block; overflow: hidden; font: 500 18px/1.2 var(--font-display); letter-spacing: -0.005em; white-space: nowrap; text-overflow: ellipsis; }
+.m-hud-name small { display: block; margin-top: 1px; color: var(--ink-2); font-size: 12px; font-weight: 500; line-height: 1.2; }
+.m-tools { justify-self: end; display: flex; align-items: center; }
+.m-tools > span { display: grid; place-items: center; width: 44px; height: 44px; }
+.m-tools > .m-ask { display: flex; gap: 6px; width: auto; padding: 0 10px; font-size: 14px; font-weight: 600; }
+.m-hud-aa { font: 500 19px/1 var(--font-display); }
+[data-phone] .m-hud { grid-template-columns: auto minmax(0, 1fr) auto; height: 50px; padding: 0 4px; }
+[data-phone] .m-hud-name b { font-size: 16px; }
+[data-phone] .m-back { padding-right: 8px; font-size: 14px; }
+[data-phone] .m-tools > span { width: 36px; }
+[data-phone] .m-tools > .m-ask { width: auto; padding: 0 6px; }
+/* With Ask in the bar, a phone's title moves to the left and the way back is only its arrow. */
+[data-phone] .m-hud[data-ask] .m-hud-name { justify-self: start; text-align: left; }
+[data-phone] .m-hud[data-ask] .m-back { padding: 0 8px 0 6px; }
+[data-phone] .m-hud[data-ask] .m-back > span { display: none; }
+
+/* The reader's foot: the edge of the book, and under it where you are */
+.m-foot { position: absolute; z-index: 2; inset: auto 28px 13px; }
+.m-foot > span:last-child { display: flex; justify-content: space-between; margin-top: 11px; color: var(--ink-2); font-size: 13px; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; transition: color 0.45s; }
+.m-foot > span:last-child > span:first-child { color: var(--ink); }
+[data-phone] .m-foot { inset: auto 18px 11px; }
+[data-phone] .m-foot > span:last-child { margin-top: 10px; font-size: 12px; }
 
 /* A phone, drawn at its own proportions */
 .m-phone { position: relative; width: 290px; height: 596px; border-radius: 47px; background: var(--bezel); box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.16), inset 0 0 0 4px rgb(0 0 0 / 0.5), var(--lift); }
@@ -112,8 +130,6 @@
 .r-side-right { left: auto; right: 0; }
 .r-view { position: absolute; inset: 0; overflow: hidden; opacity: 0; visibility: hidden; transition: opacity 0.4s, visibility 0s 0.4s; }
 .r-view[data-on] { opacity: 1; visibility: visible; transition-delay: 0s; }
-.r-foot { position: absolute; inset: auto 28px 16px; }
-[data-phone] .r-foot { inset-inline: 18px; }
 
 /* A manga opening, the whole of it on a wide page. The scan's own paper is lifted to white, so the
    night can turn it over to black. */
@@ -160,15 +176,22 @@
 .r-fn { display: inline-grid; place-items: center; min-width: 21px; height: 21px; margin-left: 5px; border-radius: 11px; color: var(--ink); background: var(--well); font: 600 13px/1 var(--font-ui); vertical-align: 0.2em; transition: color 0.2s, background-color 0.2s, scale 0.15s; }
 .r-fn[data-on] { color: var(--page); background: var(--ink); }
 [data-phone] .r-book { display: block; padding: 20px 24px 0; font-size: 16px; line-height: 26px; }
-[data-phone] .r-leaf { height: 494px; }
+[data-phone] .r-leaf { height: 468px; }
 [data-phone] .r-verso { display: none; }
 [data-phone] .r-leaf p { text-align: left; hyphens: manual; -webkit-hyphens: manual; }
 [data-phone] .r-leaf p.r-verse { margin: 26px 0 26px 10px; font-size: 15px; }
 
+/* A PDF: a printed page, white whatever the reader wears. Brought close, it is drawn again and stays sharp. */
+.r-sheet { position: absolute; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 10px 26px -16px rgb(40 34 20 / 0.45); transition: left 0.75s var(--ease-page), top 0.75s var(--ease-page), width 0.75s var(--ease-page), height 0.75s var(--ease-page); }
+.r-sheet img { display: block; width: 100%; height: 100%; }
+.r-spot { position: absolute; width: 2px; height: 2px; }
+.r-line { position: absolute; mix-blend-mode: multiply; }
+.r-line i { position: absolute; inset: 0; border-radius: 2px; background: #cfdcec; transform-origin: left; }
+
 /* Paper laid over the page */
 .r-look, .r-pop { position: absolute; z-index: 5; opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity 0.2s, transform 0.28s var(--ease), visibility 0s 0.28s, background-color 0.45s, color 0.45s; }
 .r-look[data-on], .r-pop[data-on] { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
-.r-look { top: 78px; right: 28px; width: 340px; padding: 18px 20px 12px; }
+.r-look { top: 72px; right: 28px; width: 340px; padding: 18px 20px 12px; }
 .r-themes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0 8px; font-size: 13px; font-weight: 500; text-align: center; }
 .r-themes i { display: grid; place-items: center; height: 54px; margin-bottom: 7px; border-radius: 6px; color: var(--ink); background: var(--page); box-shadow: inset 0 0 0 1px var(--rule-strong); font: 400 22px/1 var(--font-display); outline: 2px solid transparent; outline-offset: 2px; transition: outline-color 0.2s; }
 .r-themes .on { font-weight: 650; }
@@ -241,8 +264,19 @@
 .f-quiet { color: var(--ink-2); font-size: 13px; line-height: 1.45; }
 .f-address { justify-self: center; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px 0 11px; border-radius: 16px; background: rgb(255 255 255 / 0.1); font-size: 13px; font-weight: 500; }
 .scene .f-address .icon { width: 14px; height: 14px; }
-.f-library { padding: 60px 20px 0; color: var(--ink); background: var(--page) var(--grain); }
-.f-library .m-shelf { margin-top: 20px; }
+.f-library { padding: 46px 14px 0; color: var(--ink); background: var(--page) var(--grain); }
+.f-library > .m-title { font-size: 25px; }
+.f-search { display: flex; align-items: center; gap: 7px; height: 34px; margin: 9px 0 11px; padding: 0 10px; border-radius: 6px; color: var(--ink-2); background: var(--sheet); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 13px; }
+.scene .f-search .icon { width: 16px; height: 16px; }
+.f-tabs { display: flex; justify-content: space-between; margin-bottom: 12px; color: var(--ink-2); font-size: 12px; font-weight: 550; line-height: 20px; }
+.f-tabs > [data-on], .d-tabs > [data-on] { color: var(--ink); font-weight: 650; box-shadow: 0 1.5px 0 var(--ink); }
+.f-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 13px; }
+.f-grid img { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; object-position: top; border-radius: 2px; box-shadow: var(--shadow); }
+.f-grid b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; height: 30px; margin-top: 7px; font: 500 11.5px/15px var(--font-display); letter-spacing: -0.01em; }
+.f-grid small { display: block; margin-top: 2px; color: var(--ink-2); font-size: 12px; line-height: 15px; }
+.f-nav { position: absolute; inset: auto 0 0; display: grid; grid-template-columns: repeat(3, 1fr); height: 58px; padding: 7px 14px 0; border-top: 1px solid var(--rule); background: var(--sheet); color: var(--ink-2); font-size: 12px; font-weight: 550; }
+.f-nav > span { display: grid; justify-items: center; align-content: start; gap: 2px; line-height: 15px; }
+.f-nav > [data-on] { color: var(--ink); font-weight: 650; }
 
 /* On a phone there is one screen at a time, and the marker above says whose it is. */
 [data-phone] .f-label { display: none; }
@@ -282,12 +316,10 @@
 .o-text > div { width: 456px; height: 308px; margin: 0 auto; overflow: hidden; font: 400 17px/28px "Literata", Georgia, serif; font-variant-numeric: oldstyle-nums; }
 .o-text p { text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
 .o-text p + p { text-indent: 1.4em; }
-.o-place { position: absolute; inset: auto 30px 18px; font-size: 13px; }
-.o-place > span:last-child { display: flex; justify-content: space-between; margin-top: 18px; color: var(--ink-2); }
 .o-line { position: absolute; top: 66px; left: 50%; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 14px 0 11px; border-radius: 15px; background: var(--well); font-size: 13px; font-weight: 600; white-space: nowrap; opacity: 0; transform: translate(-50%, -6px); transition: opacity 0.3s, transform 0.4s var(--ease); }
 .o-line[data-on] { opacity: 1; transform: translate(-50%, 0); }
 .scene .o-line .icon, .scene .o-stamp .icon { width: 16px; height: 16px; }
-.o-veil { position: absolute; inset: 58px 0 0; background: rgb(20 18 12 / 0.3); opacity: 0; transition: opacity 0.3s; }
+.o-veil { position: absolute; z-index: 2; inset: 52px 0 0; background: rgb(20 18 12 / 0.3); opacity: 0; transition: opacity 0.3s; }
 .o-veil[data-on] { opacity: 1; }
 [data-theme="oled-dark"] .o-veil { background: rgb(0 0 0 / 0.62); }
 .o-contents { position: absolute; z-index: 3; top: 70px; left: 50%; width: 480px; margin-left: -240px; padding: 18px 20px 8px; opacity: 0; visibility: hidden; transform: translateY(-8px); transition: opacity 0.2s, transform 0.3s var(--ease), visibility 0s 0.3s; }
@@ -309,8 +341,7 @@
 [data-phone] .o-text { padding-top: 46px; }
 [data-phone] .o-text > div { width: 268px; height: 364px; font-size: 16px; line-height: 26px; }
 [data-phone] .o-text p { text-align: left; hyphens: manual; -webkit-hyphens: manual; }
-[data-phone] .o-place { inset-inline: 20px; }
-[data-phone] .o-veil { top: 54px; }
+[data-phone] .o-veil { top: 50px; }
 [data-phone] .o-line { top: 62px; }
 [data-phone] .o-contents { top: 64px; left: 14px; right: 14px; width: auto; margin: 0; }
 [data-phone] .o-library { gap: 20px; padding: 0 26px; }
@@ -326,19 +357,14 @@
 
 .a-stage { display: grid; place-items: center; height: 100%; }
 .a-case { width: 1064px; height: 644px; }
-.a-reader { display: grid; grid-template-rows: 58px minmax(0, 1fr) 44px; }
-.a-hud { position: relative; z-index: 2; display: grid; grid-template-columns: 168px minmax(0, 1fr) 168px; align-items: center; background: var(--sheet); border-bottom: 1px solid var(--rule); }
-.a-hud > span:first-child { display: grid; place-items: center; width: 60px; height: 44px; }
-.a-tools { display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; }
-.a-tools > span { display: grid; place-items: center; width: 44px; height: 44px; }
-.a-tools > .a-ask { display: flex; gap: 6px; width: auto; padding: 0 10px; font-size: 14px; font-weight: 600; }
+.a-reader { display: grid; grid-template-rows: 52px minmax(0, 1fr) 58px; }
+.a-reader > .m-hud { grid-template-columns: 200px minmax(0, 1fr) 200px; }
 .a-room { position: relative; overflow: hidden; }
 .a-view { position: absolute; inset: 0; overflow: hidden; opacity: 0; visibility: hidden; transition: opacity 0.4s, visibility 0s 0.4s; }
 .a-view[data-on] { opacity: 1; visibility: visible; transition-delay: 0s; }
-.a-foot { display: grid; align-content: center; padding: 0 28px; }
 
 /* Two pages on the reader's line grid. The left one ends on the lines being read. */
-.a-book { position: absolute; inset: 0; display: grid; grid-template-columns: 400px 400px; justify-content: center; gap: 96px; padding-top: 48px; font: 400 17px/28px "Literata", Georgia, serif; font-variant-numeric: oldstyle-nums; transition: transform 0.55s var(--ease-page); }
+.a-book { position: absolute; inset: 0; display: grid; grid-template-columns: 400px 400px; justify-content: center; gap: 96px; padding-top: 44px; font: 400 17px/28px "Literata", Georgia, serif; font-variant-numeric: oldstyle-nums; transition: transform 0.55s var(--ease-page); }
 .a-leaf { height: 420px; overflow: hidden; }
 .a-verso { display: flex; flex-direction: column; justify-content: flex-end; }
 .a-leaf p { margin: 0; text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
@@ -394,7 +420,7 @@
 .a-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font: 400 18px/1.45 "Literata", Georgia, serif; text-wrap: balance; }
 .a-quote mark { padding: 0.1em 0; color: inherit; background: var(--wash); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .a-heading { display: block; font: 500 24px/1.15 var(--font-display); letter-spacing: -0.01em; }
-.a-cue { display: block; margin-top: 6px; white-space: nowrap; color: var(--ink-2); font-size: 14px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.a-cue { display: block; width: max-content; margin-top: 6px; white-space: nowrap; color: var(--ink-2); font-size: 14px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .a-limit { text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }
 .a-shut { position: absolute; top: 9px; right: 8px; display: grid; place-items: center; width: 44px; height: 44px; }
 .a-crop { display: block; width: 128px; aspect-ratio: var(--ar); border-radius: 2px; background-color: #fff; background-repeat: no-repeat; box-shadow: 0 0 0 1px var(--line); }
@@ -420,14 +446,8 @@
 /* On a phone there is one page, the title stands to the left to make room for Ask, and the slip
    comes up from the foot. It never takes the whole screen. */
 [data-phone] .a-case { width: 326px; height: 604px; }
-[data-phone] .a-reader { grid-template-rows: 54px minmax(0, 1fr) 40px; }
-[data-phone] .a-hud { grid-template-columns: 44px minmax(0, 1fr) auto; }
-[data-phone] .a-hud > span:first-child { width: 44px; }
-[data-phone] .a-hud .m-hud-name { justify-self: start; padding-left: 2px; text-align: left; }
-[data-phone] .a-tools { padding-right: 4px; }
-[data-phone] .a-tools > span { width: 38px; }
-[data-phone] .a-tools > .a-ask { width: auto; padding: 0 6px; }
-[data-phone] .a-foot { padding: 0 18px; }
+[data-phone] .a-reader { grid-template-rows: 50px minmax(0, 1fr) 52px; }
+[data-phone] .a-reader > .m-hud { grid-template-columns: auto minmax(0, 1fr) auto; }
 [data-phone] .a-book { display: block; padding: 20px 24px 0; font-size: 16px; line-height: 26px; }
 [data-phone] .a-leaf { height: 468px; }
 [data-phone] .a-verso { display: block; }
@@ -452,7 +472,99 @@
 [data-phone] .a-a { font-size: 15px; }
 [data-phone] .a-write { padding: 10px 16px 14px; }
 [data-phone] .a-line { padding: 0 12px; font-size: 14px; }
-@media (prefers-reduced-motion: reduce) { .a-looking i, .a-line[data-has]::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .d-way > [data-idle]::after, .a-looking i, .a-line[data-has]::after { animation: none; } }
+
+/* 5. Find. The app itself, open at its library: one field, one cover, and the shelf it goes to. */
+.d-stage { display: grid; place-items: center; height: 100%; }
+.d-case { width: 1100px; height: 560px; }
+.d-app { display: grid; grid-template-columns: 76px minmax(0, 1fr); }
+.d-spine { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; padding: 0 5px 14px; color: var(--on-cloth); background: var(--weave), var(--cloth); font-size: 12px; font-weight: 550; }
+.d-spine > b { margin: 22px 0 auto; font: 400 25px/1 var(--font-display); letter-spacing: -0.01em; writing-mode: vertical-rl; }
+.d-spine > span { display: grid; justify-items: center; gap: 3px; width: 66px; padding: 8px 0 7px; border-radius: 3px; }
+.d-spine > [data-on] { color: var(--ink); background: var(--sheet); font-weight: 650; }
+.d-main { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); padding: 26px 50px 0; }
+.d-head { display: grid; grid-template-columns: auto 262px minmax(0, 1fr); align-items: center; gap: 14px 22px; }
+.d-head .m-title { font-size: 30px; }
+.d-halves { position: relative; display: grid; grid-template-columns: 1fr 1fr; height: 40px; padding: 3px; border-radius: 8px; color: var(--ink-2); background: var(--well); font-size: 14px; font-weight: 600; }
+.d-halves::before { content: ""; position: absolute; inset: 3px 50% 3px 3px; border-radius: 6px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / 0.1); transition: transform 0.4s var(--ease); }
+.d-halves[data-second]::before { transform: translateX(100%); }
+.d-halves > span { position: relative; display: grid; place-items: center; }
+.d-halves > [data-on] { color: var(--ink); }
+.d-field { display: flex; align-items: center; gap: 9px; height: 42px; padding: 0 13px; border-radius: 7px; color: var(--ink-2); background: var(--sheet); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 16px; white-space: nowrap; overflow: hidden; }
+.scene .d-field.m-press[data-pressed] { scale: 1; }
+.d-field[data-has] { color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.d-tabs { grid-column: 1 / -1; display: flex; gap: 26px; color: var(--ink-2); font-size: 13px; font-weight: 550; line-height: 24px; }
+.d-body { position: relative; margin-top: 20px; }
+.d-view { position: absolute; inset: 0; opacity: 0; visibility: hidden; transition: opacity 0.35s, visibility 0s 0.35s; }
+.d-view[data-on] { opacity: 1; visibility: visible; transition-delay: 0s; }
+
+.d-found { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 34px; align-items: center; opacity: 0; transform: translateY(12px); transition: opacity 0.3s, transform 0.5s var(--ease); }
+.d-found[data-on] { opacity: 1; transform: none; }
+.d-cover img, .d-pile img { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; object-position: top; border-radius: 2px; box-shadow: var(--shadow); }
+.d-facts > b { display: block; font: 500 34px/1.1 var(--font-display); letter-spacing: -0.018em; text-wrap: balance; }
+.d-facts > span { display: block; margin-top: 12px; font-size: 17px; }
+.d-facts > small { display: block; margin-top: 4px; color: var(--ink-2); font-size: 15px; }
+.d-act { position: relative; height: 46px; margin-top: 26px; }
+.d-act .m-button { height: 46px; padding: 0 22px; font-size: 15px; transition: opacity 0.2s, scale 0.15s; }
+.d-act .m-button[data-gone] { opacity: 0; }
+.d-way { position: absolute; inset: 0 auto 0 0; display: grid; align-content: center; gap: 9px; width: 280px; font-size: 15px; font-weight: 600; opacity: 0; transition: opacity 0.25s 0.15s; }
+.d-way[data-on] { opacity: 1; }
+.d-way > i { position: relative; display: block; height: 4px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--ink) 14%, transparent); }
+.d-way > i > i { position: absolute; inset: 0; border-radius: 2px; background: var(--ink); transform-origin: left; transition: transform 0.5s linear; }
+/* Before anything is measured the bar says nothing but that it is working. */
+.d-way > [data-idle]::after { content: ""; position: absolute; inset: 0 70% 0 0; background: var(--ink-2); animation: d-look 1.1s ease-in-out infinite alternate; }
+@keyframes d-look { to { transform: translateX(233%); } }
+
+.d-shelf { position: relative; height: 100%; }
+.d-book { position: absolute; top: 4px; left: 0; opacity: 1; transition: transform 0.75s var(--ease-page), opacity 0.35s; }
+.d-book[data-out] { opacity: 0; }
+.d-pile { position: relative; display: block; }
+.d-cap { display: block; padding-top: 11px; }
+.d-cap b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font: 500 15px/18px var(--font-display); }
+.d-cap small { display: block; margin-top: 3px; color: var(--ink-2); font-size: 13px; line-height: 17px; }
+.d-coming { z-index: 0; }
+.d-coming .d-cap { transition: opacity 0.25s; }
+.d-coming[data-landed] .d-cap { opacity: 0; }
+.d-coming[data-landed] { opacity: 0; transition: transform 0.75s var(--ease-page), opacity 0.2s 0.6s; }
+.d-veil { position: absolute; inset: 0; overflow: hidden; border-radius: 2px; }
+.d-veil::before { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--page) 68%, transparent); transform: scaleY(calc(1 - var(--at))); transform-origin: top; transition: transform 0.45s linear; }
+.d-veil b { position: absolute; left: 7px; bottom: 7px; padding: 2px 7px; border-radius: 4px; background: var(--sheet); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; transition: opacity 0.2s; }
+.d-coming[data-landed] .d-veil b { opacity: 0; }
+/* The books under the first one show their edges. */
+.d-stack { z-index: 1; }
+.d-stack .d-pile { isolation: isolate; }
+.d-stack .d-pile::before, .d-stack .d-pile::after { content: ""; position: absolute; border-radius: 2px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line-strong); }
+.d-stack .d-pile::before { z-index: -1; inset: -3px -3px 3px 3px; }
+.d-stack .d-pile::after { z-index: -2; inset: -6px -6px 6px 6px; }
+.d-count { position: absolute; top: 7px; right: 7px; display: grid; place-items: center; min-width: 24px; height: 24px; border-radius: 12px; color: var(--page); background: var(--ink); box-shadow: 0 0 0 1.5px var(--page); font-size: 13px; font-weight: 700; line-height: 1; }
+.d-toast { position: absolute; z-index: 3; left: 50%; bottom: 22px; display: flex; align-items: center; gap: 22px; height: 46px; padding: 0 20px; border-radius: 8px; color: var(--page); background: var(--ink); font-size: 14px; font-weight: 550; white-space: nowrap; opacity: 0; transform: translate(-50%, 12px); transition: opacity 0.3s 0.35s, transform 0.45s var(--ease) 0.35s; }
+.d-toast[data-on] { opacity: 1; transform: translate(-50%, 0); }
+.d-toast b { font-weight: 700; text-decoration: underline 1px; text-underline-offset: 4px; }
+
+[data-phone] .d-case { width: 326px; height: 584px; }
+[data-phone] .d-app { display: block; }
+[data-phone] .d-spine { display: none; }
+[data-phone] .d-main { height: 100%; padding: 16px 16px 0; }
+[data-phone] .d-head { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+[data-phone] .d-head .m-title { font-size: 25px; }
+[data-phone] .d-halves { height: 36px; font-size: 13px; }
+[data-phone] .d-field { height: 40px; font-size: 15px; }
+[data-phone] .d-tabs { justify-content: space-between; gap: 0; }
+[data-phone] .d-body { margin-top: 14px; }
+[data-phone] .d-found { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+[data-phone] .d-cover { width: 132px; }
+[data-phone] .d-facts > b { font-size: 23px; }
+[data-phone] .d-facts > span { margin-top: 6px; font-size: 15px; }
+[data-phone] .d-facts > small { margin-top: 2px; font-size: 13px; }
+[data-phone] .d-act { margin-top: 14px; }
+[data-phone] .d-act .m-button { width: 100%; }
+[data-phone] .d-way { width: 100%; }
+[data-phone] .d-cap { padding-top: 7px; }
+[data-phone] .d-cap b { font-size: 13px; line-height: 15px; }
+[data-phone] .d-cap small { margin-top: 2px; font-size: 12px; line-height: 15px; }
+[data-phone] .d-toast { bottom: 14px; gap: 18px; height: 42px; padding: 0 16px; }
+/* A message goes away. On a phone it would rest on the names under the books. */
+[data-done] [data-phone] .d-toast { opacity: 0; transition-delay: 0s; }
 
 /* The kit gives paragraphs back their browser margins. These are laid out by hand. */
 .scene p:not([class]) { margin: 0; }

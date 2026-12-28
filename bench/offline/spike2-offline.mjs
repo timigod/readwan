@@ -120,6 +120,15 @@ const worst = (suite, pick) => {
   const values = Object.values(detail[suite] ?? {}).map(({ totals }) => pick(totals));
   return values.length ? Math.max(...values.map((value) => (Number.isFinite(value) ? value : NaN))) : undefined;
 };
+// A slide with no reader in it has to hold the limit too, before and after the reader's own. Where it does not, the computer is what was measured, and
+// that browser does not count. If none does, the metric is missing, and a gate that requires it fails.
+const { hardLimit: turnLimit } = JSON.parse(fs.readFileSync(path.join(root, 'bench/baselines/scorecard.json'), 'utf8')).metrics['browser.cachedPageTurnP95Ms'];
+const coped = Object.entries(detail.timing ?? {}).filter(([browser, { totals }]) => {
+  const slow = (totals.plainSlides ?? []).filter(({ p95Ms }) => p95Ms > turnLimit);
+  if (!slow.length) return true;
+  console.log(`     ${browser} page turn not counted: a plain page took ${slow.map(({ p95Ms }) => p95Ms).join(' and ')} ms here, over the ${turnLimit} ms limit. Reader: ${totals.pageTurn?.p95Ms} ms`);
+  return false;
+}).map(([, { totals }]) => totals.pageTurn?.p95Ms ?? NaN);
 const darkWhiteFrames = (t) => {
   const controlsValid =
     typeof t.captureRate === 'number' &&
@@ -132,7 +141,7 @@ const darkWhiteFrames = (t) => {
 };
 const metrics = {
   'browser.offlineResumeP95Ms': worst('timing', (t) => t.offlineResume?.p95Ms),
-  'browser.cachedPageTurnP95Ms': worst('timing', (t) => t.pageTurn?.p95Ms),
+  'browser.cachedPageTurnP95Ms': coped.length ? Math.max(...coped) : undefined,
   'browser.cachedChapterBoundaryP95Ms': worst('timing', (t) => t.chapterBoundary?.p95Ms),
   'browser.epubDarkWhiteFrames': worst('dark', darkWhiteFrames),
   'browser.leakedImageResources': worst('pdf', (t) => t.leaked),

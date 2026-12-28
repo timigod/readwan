@@ -161,8 +161,9 @@ const builders = {
     return { bytes: zip(entries), geometry: [], cover: await cover(sharp(Buffer.from(files['epub/images/cover.svg']))) };
   },
 
-  async copy(_book, [file]) {
-    return { bytes: file, geometry: [], cover: null };
+  /** A PDF carries no cover, so its title page stands on the shelf. The picture is kept in src/art, where --art draws it. */
+  async copy(book, [file]) {
+    return { bytes: file, geometry: [], cover: await cover(sharp(join(root, book.build.cover))) };
   },
 };
 
@@ -209,7 +210,25 @@ function assemble(demo) {
 const started = performance.now();
 mkdirSync(cache, { recursive: true });
 await Promise.all(manifest.books.map(checkLicense)); // before any slow work
+if (has('--art')) {
+  const { drawArt } = await import('./scene-art.mjs');
+  const from = async (items) => {
+    const files = [];
+    for (const item of items) files.push(await download(item));
+    return files;
+  };
+  await drawArt({
+    books: await Promise.all(manifest.books.map(async (book) => ({ book, files: await from(book.downloads) }))),
+    pictured: await Promise.all(manifest.pictured.map(async (book) => ({ book, file: await download(book.download) }))),
+    folder: join(root, 'src/art'),
+  });
+}
 const built = await Promise.all(manifest.books.map(build));
+for (const { book, cover: front } of built) if (!front) throw new Error(`${book.title} has no cover for the shelf`);
+if (has('--art')) {
+  const { drawCovers } = await import('./scene-art.mjs');
+  await drawCovers(built, join(root, 'src/art'));
+}
 
 const demo = join(cache, 'demo');
 rmSync(demo, { recursive: true, force: true });
@@ -259,9 +278,5 @@ if (has('--pin'))
     manifestFile,
     JSON.stringify(manifest, null, 2).replace(/\[\s+((?:-?[\d.]+,?\s*)+)\]/g, (_, list) => '[' + list.trim().split(/,\s*/).join(', ') + ']') + '\n',
   );
-if (has('--art')) {
-  const { drawArt } = await import('./scene-art.mjs');
-  await drawArt(built, join(root, 'src/art'));
-}
 console.log(`${built.length} books, ${mb(total)} in all, in ${((performance.now() - started) / 1000).toFixed(1)} s.`);
 console.log(whole ? `Site ready in ${out}` : `Books only, in ${out}. Build web/app first for a complete site.`);

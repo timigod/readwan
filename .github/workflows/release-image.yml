@@ -15,7 +15,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Nothing is built or published until every check in ci.yml has passed on this commit.
+  quality:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: [quality]
     strategy:
       fail-fast: false
       matrix:

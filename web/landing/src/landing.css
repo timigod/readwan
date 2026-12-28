@@ -14,7 +14,8 @@
   --shadow-sheet: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 60px -24px #000;
 }
 
-html { scroll-behavior: smooth; scroll-padding-top: var(--s5); }
+:root { --between: clamp(72px, 11vw, 160px); }
+html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 body { font-size: 1.0625rem; line-height: 1.5; }
 .bounds { width: min(1200px, 100% - 2 * var(--gutter)); margin-inline: auto; }
@@ -38,7 +39,9 @@ a { text-underline-offset: 4px; text-decoration-thickness: 1px; }
 h1 { font: 400 clamp(2.875rem, 7.4vw, 5.75rem)/0.96 var(--font-display); letter-spacing: -0.036em; text-wrap: balance; }
 h2 { font: 400 clamp(2.125rem, 4.2vw, 3.25rem)/1.05 var(--font-display); letter-spacing: -0.024em; text-wrap: balance; }
 h3 { font: 500 1.375rem/1.2 var(--font-display); letter-spacing: -0.005em; }
-section { padding-top: clamp(88px, 11vw, 160px); }
+section { padding-top: var(--between); }
+/* A link to a section arrives at its words, not at the space above them. */
+section[id] { scroll-margin-top: calc(var(--s6) - var(--between)); }
 
 /* The opening: the name of the thing, then the thing. */
 .opening { padding-top: clamp(28px, 5vw, 72px); }
@@ -49,19 +52,35 @@ section { padding-top: clamp(88px, 11vw, 160px); }
 .button.line { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 42%, transparent); }
 @media (hover: hover) { .button.line:hover { opacity: 1; background: var(--well); } }
 
-/* The four kinds of book the reader opens. */
-.formats { display: grid; grid-template-columns: repeat(4, 1fr); width: min(460px, 100%); margin: 0 auto var(--s5); padding: 4px; border-radius: 28px; background: var(--well); }
+/* The five kinds of book the reader opens. */
+.formats { display: grid; grid-template-columns: repeat(5, 1fr); width: min(520px, 100%); margin: 0 auto var(--s5); padding: 4px; border-radius: 28px; background: var(--well); }
 .formats button { min-height: 44px; border-radius: 24px; color: var(--ink-2); font-size: 0.9375rem; font-weight: 600; transition: color var(--settle), background-color var(--settle); }
 .formats [aria-pressed="true"] { color: var(--page); background: var(--ink); }
 .formats button:focus-visible { outline-offset: 2px; border-radius: 24px; }
 @media (hover: hover) { .formats [aria-pressed="false"]:hover { color: var(--ink); } }
 
-.lead { display: grid; gap: var(--s5); margin-bottom: clamp(32px, 4vw, 56px); }
+.lead { display: grid; gap: var(--s4); margin-bottom: clamp(28px, 3.4vw, 48px); }
 .lead p { max-width: 32rem; font-size: 1.1875rem; line-height: 1.45; text-wrap: pretty; }
-.lead p + p { margin-top: var(--s3); }
+/* The heading and the first line of the words beside it stand on one line. */
 @media (min-width: 860px) {
-  .lead { grid-template-columns: 7fr 5fr; gap: var(--s7); align-items: end; }
+  .lead { grid-template-columns: 7fr 5fr; column-gap: var(--s7); row-gap: var(--s3); align-items: first baseline; }
+  .lead h2 { grid-row: span 2; }
+  .lead p { grid-column: 2; }
 }
+/* On a narrow page the scene comes right after the first words, so a link to it shows it. */
+@media (max-width: 859.98px) {
+  section:has(> .lead) { display: flex; flex-direction: column; }
+  .lead { display: contents; }
+  .lead h2 { margin-bottom: var(--s3); }
+  .lead p { margin-bottom: var(--s5); font-size: 1.0625rem; }
+  .lead .after { order: 1; margin: var(--s3) 0 0; }
+  .lead ~ .who, .beside > .ways { order: 2; }
+  .lead ~ .who > p { font-size: 1.0625rem; }
+}
+.quiet-try { display: inline-flex; align-items: center; gap: 5px; min-height: var(--touch); font-size: 0.9375rem; font-weight: 600; text-decoration-color: color-mix(in srgb, var(--ink) 45%, transparent); }
+.quiet-try .icon { width: 15px; height: 15px; }
+@media (hover: hover) { .quiet-try:hover { text-decoration-color: currentColor; } }
+.heading-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--s5); }
 
 /* The scene, and beside it three other places a book can go. */
 .beside { display: grid; gap: var(--s5); }
@@ -111,7 +130,8 @@ section { padding-top: clamp(88px, 11vw, 160px); }
 }
 
 /* What was measured. */
-.receipt { margin-top: clamp(48px, 6vw, 88px); padding: clamp(24px, 3.4vw, 44px); border-radius: 20px; background: var(--well); }
+.receipt h3 { margin-bottom: var(--s6); }
+.receipt { margin-top: clamp(28px, 3.4vw, 44px); padding: clamp(24px, 3.4vw, 44px); border-radius: 20px; background: var(--well); }
 dd { margin: 0; }
 .numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s6) var(--s5); margin: 0; }
 .numbers dt { font: 400 clamp(2.25rem, 3.6vw, 3rem)/1 var(--font-display); letter-spacing: -0.025em; font-variant-numeric: lining-nums; }
@@ -145,14 +165,21 @@ pre { margin: 0; padding: 11px 0; overflow-x: auto; }
 code { font: 400 0.875rem/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 @media (min-width: 700px) { .install { padding: var(--s7); } .prompt { padding: var(--s6); } }
 
-footer { padding: var(--s7) 0 calc(var(--s6) + var(--safe-b)); font-size: 0.9375rem; }
-.colophon { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s2) var(--s5); margin-bottom: var(--s4); }
+footer { padding: clamp(48px, 6vw, 80px) 0 calc(var(--s6) + var(--safe-b)); font-size: 0.9375rem; }
+.colophon { display: grid; gap: var(--s6); padding-bottom: var(--s6); }
+.colophon .wordmark { font-size: clamp(2.25rem, 4.4vw, 3.25rem); letter-spacing: -0.025em; }
+.colophon p { margin-top: var(--s3); }
+.colophon nav { display: grid; grid-template-columns: repeat(2, auto); justify-content: start; gap: 0 var(--s7); }
+.colophon nav a { display: flex; align-items: center; min-height: var(--touch); }
+@media (min-width: 860px) { .colophon { grid-template-columns: minmax(0, 1fr) auto; align-items: end; } }
+.legal, footer details { border-top: 1px solid color-mix(in srgb, var(--on-cloth) 26%, transparent); }
+footer details { padding: var(--s2) 0; }
 summary { display: flex; align-items: center; gap: 12px; width: fit-content; min-height: var(--touch); cursor: pointer; font-weight: 600; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary::before { content: ""; width: 8px; height: 8px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform var(--quick) var(--ease); }
 [open] > summary::before { transform: translateY(-2px) rotate(45deg); }
 details li { max-width: 60rem; padding: var(--s2) 0; }
-.legal { display: flex; flex-wrap: wrap; gap: 0 var(--s5); }
+.legal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--s5); padding-top: var(--s3); }
 .legal a, details a { display: inline-block; padding: 3px 0; }
 .legal a { padding: 10px 0; }
 
@@ -161,9 +188,10 @@ details li { max-width: 60rem; padding: var(--s2) 0; }
   .command .button { justify-self: start; }
   .prompt { padding: var(--s4); }
   .prompt p { font-size: 1rem; }
-  .bar { gap: var(--s3); min-height: 64px; }
-  .bar nav { display: none; }
+  .bar { flex-wrap: wrap; gap: 0 var(--s3); padding-top: 10px; }
+  .bar nav { order: 1; flex: 1 0 100%; justify-content: space-between; gap: 0; margin: 0; }
   .themes { margin-left: auto; }
+  .formats button { font-size: 0.875rem; }
   .themes button { width: 32px; }
   .actions { width: 100%; }
   .actions .button { flex: 1 1 0; padding: 0 var(--s3); }

@@ -2,7 +2,7 @@
 #
 #   node bench/fixtures/fetch-and-verify.mjs --all
 #   docker compose -f bench/competitors/docker-compose.yml up -d --wait
-#   node bench/competitors/run-competitors.mjs --profile full --targets komga,kavita,stump,mangareader
+#   node bench/competitors/run-competitors.mjs --profile full --targets readwan,komga,kavita,stump,readest,mangareader
 #   docker compose -f bench/competitors/docker-compose.yml down -v
 #
 # Images are pinned by digest so a published table can be reproduced. Ports bind to loopback only, and every server
@@ -36,6 +36,12 @@ services:
     ports: ["127.0.0.1:25602:10801"]
     tmpfs: [/config]
     volumes: ["../fixtures/cache:/fixtures:ro"]
+
+  # The web app alone. It keeps books in the browser; the accounts and sync of its full setup are not started.
+  readest: # 0.12.26
+    <<: *reader
+    image: ghcr.io/readest/readest@sha256:21584233aefe2055617c04b1139640d0ed99235f1b592951470879f2d56f8cb7
+    ports: ["127.0.0.1:25604:3000"]
 
   # A static page with no server side: the probe hands it fixture files through its file picker.
   mangareader: # 7b5c12d

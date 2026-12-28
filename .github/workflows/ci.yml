@@ -1,12 +1,18 @@
 name: CI
 
+# Every push runs all of this. On main and on tags it runs inside release-image.yml, which publishes only if it passes.
 on:
   push:
-    branches: [main]
+    branches-ignore: [main]
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
-  core-and-gate:
+  core:
+    name: Core checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,12 +29,15 @@ jobs:
       # verify:task includes the app's tests, which skip what is not installed or built.
       - run: npm ci --prefix web/app
       - run: npm run build --prefix web/app
+      # test:companion replays the reading companion in a real browser.
+      - run: npx playwright install --with-deps chromium
+        working-directory: web/app
       - run: npm run typecheck
       - run: npm run check:attribution
       - run: npm run verify:task
-      - run: npm run bench:gate
 
   web-app:
+    name: App
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,13 +50,37 @@ jobs:
       - run: npm run build --prefix web/app
       - run: npm test --prefix web/app
 
+  landing:
+    name: readwan.org, ${{ matrix.browser }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    defaults:
+      run:
+        working-directory: web/landing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/landing/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: node scripts/verify.mjs ${{ matrix.browser }}
+
   rust-workspace:
+    name: Server
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
       # The server's sync rules are checked against the TypeScript ones.
       - uses: actions/setup-node@v4
         with:
@@ -56,3 +89,58 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: node bench/rust/licences.mjs
       - run: node bench/rust/rust-notices.mjs target/RUST-THIRD-PARTY-NOTICES.txt
+
+  # Measures Readwan and holds the result against bench/baselines/scorecard.json. A metric that a part should bring
+  # back and did not fails its job. These machines are not the one the baselines come from, so times and memory are
+  # held to their hard limits here, and counts and ratios to their baselines.
+  bench:
+    name: Bench, ${{ matrix.parts }}${{ matrix.browser && format(', {0}', matrix.browser) }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { parts: 'companion,words' }
+          - { parts: rust }
+          - { parts: visual, browser: chromium }
+          - { parts: visual, browser: webkit }
+          - { parts: offline, browser: chromium }
+          - { parts: offline, browser: webkit }
+          - { parts: timing }
+          - { parts: faults, browser: chromium }
+          - { parts: faults, browser: webkit }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/app/package-lock.json
+            web/spikes/visual/package-lock.json
+            web/spikes/literary/package-lock.json
+            bench/offline/package-lock.json
+      - run: npm ci
+      - if: matrix.parts == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.parts == 'rust'
+        uses: Swatinem/rust-cache@v2
+      - if: matrix.parts != 'rust'
+        run: |
+          npm ci --prefix web/app
+          npm run build --prefix web/app
+          npm ci --prefix web/spikes/visual
+          npm ci --prefix web/spikes/literary
+          npm ci --prefix bench/offline
+      - if: matrix.parts != 'rust'
+        run: npx playwright install --with-deps ${{ matrix.browser || 'chromium webkit' }}
+        working-directory: bench/offline
+      - run: npm run bench:ci -- --parts ${{ matrix.parts }} ${{ matrix.browser && format('--browser {0}', matrix.browser) }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ strategy.job-index }}
+          path: bench/reports
+          if-no-files-found: ignore
+          retention-days: 14

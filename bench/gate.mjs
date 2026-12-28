@@ -1,63 +1,67 @@
+/**
+ * Holds a measured report against bench/baselines/scorecard.json. It fails when a required metric is missing or has
+ * no number, when any metric breaks its hard limit, and when one is worse than its baseline allows.
+ *
+ *   node --import tsx bench/gate.mjs --report <file> [--require all|name,name] [--ratchet]
+ *
+ * Exit 0: every metric in the report holds, and every required one is in it. 1: something does not. 2: nothing to judge.
+ */
 import fs from 'node:fs';
-import path from 'node:path';
-import { evaluateScorecard } from '../packages/core/scorecard.ts';
+import { parseArgs } from 'node:util';
+import { gateReport, readReport, requiredMetrics } from './lib/measured-gate.ts';
 
-const args = process.argv.slice(2);
-const scorecardPath = path.resolve('bench/baselines/scorecard.json');
-const scorecard = JSON.parse(fs.readFileSync(scorecardPath, 'utf8'));
-
-const reportArgIdx = args.indexOf('--report');
-const requireArgIdx = args.indexOf('--require');
-const ratchet = args.includes('--ratchet');
-
-if (reportArgIdx === -1) {
-  console.log(
-    `Readwan scorecard loaded cleanly: ${Object.keys(scorecard.metrics).length} hard gates configured in bench/baselines/scorecard.json.`,
-  );
-  process.exit(0);
-}
-
-const reportPath = args[reportArgIdx + 1];
-if (!reportPath || !fs.existsSync(reportPath)) {
-  console.error(`Report file not found: ${reportPath ?? '(missing)'}`);
+const SCORECARD = new URL('./baselines/scorecard.json', import.meta.url);
+const stop = (message) => {
+  console.error(message);
   process.exit(2);
-}
+};
 
-const measurements = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-if (!measurements || typeof measurements !== 'object' || Array.isArray(measurements) || Object.keys(measurements).length === 0) {
-  console.error('Readwan benchmark gate FAILED: report contains zero metrics.');
-  process.exit(1);
+let args;
+try {
+  ({ values: args } = parseArgs({ options: { report: { type: 'string' }, require: { type: 'string' }, ratchet: { type: 'boolean', default: false } } }));
+} catch (error) {
+  stop(error.message);
 }
+const scorecard = JSON.parse(fs.readFileSync(SCORECARD, 'utf8'));
+const known = Object.keys(scorecard.metrics);
 
-if (requireArgIdx !== -1) {
-  const required = (args[requireArgIdx + 1] ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const missing = required.filter((m) => !(m in measurements));
-  if (missing.length > 0) {
-    console.error(`Readwan benchmark gate FAILED: missing required metrics: ${missing.join(', ')}`);
-    process.exit(1);
-  }
+// A gate with nothing to judge used to pass. It no longer does.
+if (!args.report) stop('Usage: npm run bench:gate -- --report <file> [--require all|name,name] [--ratchet]\n`npm run bench:ci` measures a report and gates it.');
+if (!fs.existsSync(args.report)) stop(`Report file not found: ${args.report}`);
+
+let raw, required;
+try {
+  raw = JSON.parse(fs.readFileSync(args.report, 'utf8'));
+  required = args.require === undefined ? [] : requiredMetrics(args.require, known);
+} catch (error) {
+  stop(error.message);
 }
-
-const result = evaluateScorecard(scorecard, measurements);
+const report = readReport(raw);
+const result = gateReport(scorecard, report, required);
 
 if (!result.passed) {
   console.error('Readwan benchmark gate FAILED:');
-  for (const failure of result.failures) {
-    console.error(`  - ${failure.metric}: actual=${failure.actual}, reason=${failure.reason}, limit=${failure.limit}`);
-  }
+  if (!result.checkedCount) console.error('  - the report has no metric with a number');
+  for (const name of result.missing) console.error(`  - ${name}: required, and not measured`);
+  for (const { metric, actual, reason, limit } of result.failures) console.error(`  - ${metric}: actual=${actual}, reason=${reason}, limit=${limit}`);
   process.exit(1);
 }
 
-if (ratchet && Object.keys(result.ratcheted).length > 0) {
-  for (const [metric, value] of Object.entries(result.ratcheted)) {
-    scorecard.metrics[metric].baseline = value;
+if (args.ratchet) {
+  if (!report.environment || !raw.commit || !raw.measuredAt || !raw.command) stop('Only a report that says where, when and how it was measured can move a baseline.');
+  for (const [name, value] of Object.entries(result.ratcheted)) {
+    const spec = scorecard.metrics[name];
+    spec.baseline = value;
+    spec.measured = { environment: report.environment, commit: raw.commit, date: raw.measuredAt.slice(0, 10), command: raw.command };
   }
-  scorecard.updatedAt = new Date().toISOString();
-  fs.writeFileSync(scorecardPath, JSON.stringify(scorecard, null, 2) + '\n');
-  console.log(`Ratcheted ${Object.keys(result.ratcheted).length} baseline metric(s).`);
+  const moved = Object.keys(result.ratcheted).length;
+  if (moved) {
+    scorecard.updatedAt = raw.measuredAt;
+    fs.writeFileSync(SCORECARD, JSON.stringify(scorecard, null, 2) + '\n');
+  }
+  console.log(`Moved ${moved} baseline(s).`);
 }
 
-console.log(`Readwan benchmark gate PASSED (${result.checkedCount} metrics verified).`);
+if (result.limitOnly.length) console.log(`Hard limit only, because the baseline is from another machine: ${result.limitOnly.join(', ')}`);
+if (result.notMeasured.length) console.log(`Not in this report: ${result.notMeasured.join(', ')}`);
+console.log(`Readwan benchmark gate PASSED: ${result.checkedCount} of ${known.length} metrics measured and held, ${required.length} of them required.`);

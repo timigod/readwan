@@ -76,7 +76,7 @@ export async function reader(
   connect: () => Promise<void>,
   extra?: {
     next?: { editionId: string; title: string };
-    nextUnowned?: { label: string } | string;
+    nextUnowned?: { label: string; action?: string } | string;
     onRequestNext?: () => void | Promise<void>;
     onComplete?: (editionId: string) => void;
     onPageCount?: (editionId: string, totalPages: number) => void;
@@ -397,10 +397,11 @@ export async function reader(
     const card = $('#end');
     const offer = extra?.nextUnowned;
     const unowned = typeof offer === 'string' ? offer : offer?.label;
+    const unownedAction = typeof offer === 'string' ? 'Get ' + offer : offer?.action ?? (unowned ? 'Get ' + unowned : '');
     const request = !next && unowned && extra?.onRequestNext;
     const primary = next
       ? next.title ? 'Continue to ' + next.title : 'Continue'
-      : request ? 'Get ' + unowned : '';
+      : request ? unownedAction : '';
     card.style.cssText = 'max-width:100%;min-width:0';
     card.innerHTML = `<section class="fin sheet" aria-label="End of book" style="pointer-events:auto;padding:16px;border-radius:var(--radius-sheet);gap:8px;width:min(340px,100%);justify-items:stretch">
       ${primary ? `<button class="button" id="continue" style="white-space:normal;overflow-wrap:anywhere;padding-block:10px">${label(primary)}</button>` : ''}
@@ -1627,8 +1628,7 @@ export async function reader(
     draw();
     $('.busy')?.remove();
     host.dataset.ready = 'true';
-    if (finished && here.fraction === 1) showEnd();
-    else if (format === 'manga' || (b.local && paged)) toggleChip();
+    if (format === 'manga' || (b.local && paged)) toggleChip();
     else tellView();
     if (!resume) {
       controls(true);

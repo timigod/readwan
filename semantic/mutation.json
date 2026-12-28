@@ -3,7 +3,7 @@
   "modules": {
     "interaction-contract": {
       "source": "packages/core/interaction-contract.ts",
-      "tests": ["packages/core/test/interaction-contract.test.ts"],
+      "tests": ["packages/core/test/interaction-contract.test.ts", "web/app/src/app.test.ts"],
       "runner": "node"
     },
     "sync-contract": {
@@ -128,7 +128,7 @@
     },
     "app-rules": {
       "source": "web/app/src/rules.ts",
-      "tests": ["web/app/test/rules.test.ts"],
+      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
       "runner": "node"
     },
     "dictionary-lemmas": {

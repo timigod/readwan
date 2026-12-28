@@ -88,13 +88,17 @@ const byOf = (work: Work) => work.creators[0] ?? work.publisher?.split(' · ')[0
 const jacket = (work: Work) => coverOf(work.formatFamily, work.title, null, '', byOf(work));
 /** What stands on this shelf, set by whoever opens these screens. */
 let shelf: Host['books'] = () => [];
-/** The picture a catalogue has, or else the one of a part that is already here. */
-const pictureOf = ({ coverUrl, workKey, workId }: Work) =>
-  coverUrl && !broken.has(coverUrl)
-    ? coverUrl
-    : shelf().find(
-        (b) => b.cover && ((b.workKey && b.workKey === workKey) || (b.workId && b.workId === workId)),
-      )?.cover;
+const ownedCover = (work: Work) =>
+  shelf().find(
+    (b) =>
+      b.cover &&
+      ((b.workKey && b.workKey === work.workKey) ||
+        (b.workId && b.workId === work.workId) ||
+        (work.alreadyOwned && b.title.toLowerCase() === work.title.toLowerCase())),
+  )?.cover;
+/** The picture of a part already here, or else what the catalogue has. */
+const pictureOf = (work: Work) =>
+  ownedCover(work) ?? (work.coverUrl && !broken.has(work.coverUrl) ? work.coverUrl : undefined);
 const art = (work: Work, attributes = '') =>
   coverOf(
     work.formatFamily,
@@ -110,8 +114,13 @@ function mend(root: HTMLElement, titled: (el: Element) => Work | undefined) {
     if (img.tagName !== 'IMG' || (e.type === 'load' && img.naturalWidth > 16)) return;
     const work = titled(img);
     if (!work) return;
-    broken.add(img.getAttribute('src')!);
-    img.closest('.cover')!.outerHTML = jacket(work);
+    const src = img.getAttribute('src');
+    if (src) broken.add(src);
+    const local = ownedCover(work);
+    img.closest('.cover')!.outerHTML =
+      local && local !== src
+        ? coverOf(work.formatFamily, work.title, local, 'decoding="async"', byOf(work))
+        : jacket(work);
   };
   root.addEventListener('error', check, true);
   root.addEventListener('load', check, true);
@@ -139,6 +148,9 @@ addEventListener('locked', () => {
   asking?.abort();
   held = undefined;
   recent = [];
+});
+addEventListener('library-changed', () => {
+  held = undefined;
 });
 
 export function find(root: HTMLElement, host: Host, query?: string) {

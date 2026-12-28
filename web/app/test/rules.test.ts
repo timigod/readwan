@@ -847,7 +847,8 @@ test('every part is listed once, in order, with volumes, issues and chapters apa
     unit(span('chapter', 1)),
     unit(span('issue', 2)),
     unit(span('issue', 1)),
-    unit(span('volume', 2)),
+    unit(span('volume', 2), { editionId: 'preferred' }),
+    unit(span('volume', 2), { editionId: 'fallback' }),
     unit(span('volume', 4)),
     unit(span('volume', 4, 6)),
     unit(span('volume', 1, 3)),
@@ -861,6 +862,7 @@ test('every part is listed once, in order, with volumes, issues and chapters apa
     [['Vol. 1 to 3', 'Vol. 1', 'Vol. 2', 'Vol. 4 to 6', 'Vol. 4'], ['Issue #1', 'Issue #2'], ['Chapter 1']],
   );
   assert.equal(parts[0][1].editionId, 'named');
+  assert.equal(parts[0][2].editionId, 'preferred');
   assert.deepEqual(partsOf([]), []);
 });
 test('a long series opens at the first part that is missing', () => {

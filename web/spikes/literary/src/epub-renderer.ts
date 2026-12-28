@@ -394,7 +394,7 @@ function onTap(doc: Document, tap: (event: PointerEvent, selecting: boolean) => 
   doc.addEventListener('pointerdown', (event) => {
     cancelMouseTurn();
     const point = pointerPoint(event);
-    down = event.isPrimary && event.button === 0 && point.x > EDGE_GUTTER_PX && point.x < innerWidth - EDGE_GUTTER_PX
+    down = event.isPrimary && event.button === 0 && (popoverOpen || (point.x > EDGE_GUTTER_PX && point.x < innerWidth - EDGE_GUTTER_PX))
       ? { ...point, t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
       : null;
   });

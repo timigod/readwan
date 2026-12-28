@@ -76,8 +76,19 @@ pub struct Inner {
     resizing: Semaphore,
     importing: tokio::sync::Mutex<()>,
     rescan: Notify,
+    shutdown: tokio::sync::watch::Sender<bool>,
     /// Files in the library folder that cannot be read, so each is reported once and not retried.
     refused: Mutex<HashMap<PathBuf, FileStamp>>,
+}
+
+impl App {
+    pub fn begin_shutdown(&self) {
+        let _ = self.shutdown.send(true);
+    }
+
+    pub(crate) fn shutdown_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown.subscribe()
+    }
 }
 
 impl Deref for App {
@@ -244,6 +255,7 @@ impl Server {
             resizing: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 4)),
             importing: Default::default(),
             rescan: Notify::new(),
+            shutdown: tokio::sync::watch::channel(false).0,
             refused: Default::default(),
         }));
         manage::recover(&app).await?;

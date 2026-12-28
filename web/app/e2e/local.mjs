@@ -59,7 +59,7 @@ try {
       // These bundled pages have known panel boxes, independent of the server's detector.
       await p.locator('.shelf strong').getByText('Harbour Cat').click();
       await p.locator('#stage[data-ready]').waitFor();
-      await p.mouse.click(195, 422);
+      if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
       await p.getByLabel('Appearance', { exact: true }).click();
       await p.locator('#guided').click();
       await p.locator('#stage[data-panel="0"]').waitFor();
@@ -67,16 +67,19 @@ try {
       await p.evaluate(() => document.activeElement.blur());
       await p.keyboard.press('ArrowLeft');
       await p.locator('#stage[data-panel="1"][data-page="0"]').waitFor();
+      if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
       await p.locator('.aa').click();
       await p.locator('#guided').click();
       await p.locator('#stage[data-guided=false]').waitFor();
       assert.equal(await p.locator('.scrub-label span').first().textContent(), 'p. 1');
       await p.locator('.panel header button').click();
+      if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
       await p.locator('.hud .title').click();
       await p.locator('.toc button').nth(1).click();
       await p.locator('#stage[data-page="1"]').waitFor();
       await p.getByText('Back to p. 1', { exact: true }).click();
       await p.locator('#stage[data-page="0"]').waitFor();
+      if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
       await p.locator('#back').click();
       await p.locator('.shelf').waitFor();
       for (const fixed of [true, false]) {

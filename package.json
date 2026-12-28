@@ -11,7 +11,7 @@
     "test:visual": "node --import tsx --test web/spikes/visual/test/*.test.ts",
     "test:literary": "node --import tsx --test web/spikes/literary/test/*.test.ts",
     "test:cli": "node --import tsx --test packages/cli/test/*.test.ts",
-    "test:app": "node --import tsx --test web/app/test/*.test.ts",
+    "test:app": "node --import tsx --test web/app/test/*.test.ts web/app/src/app.test.ts",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit",
     "bench:gate": "node --import tsx bench/gate.mjs",
     "check:attribution": "node scripts/quality/check-no-attribution.mjs",

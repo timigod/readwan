@@ -84,7 +84,7 @@ export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic',
 type ReaderExtra = {
   next?: { editionId: string; title: string };
   /** The part after this one, when it is out but not here, and what asks for it. */
-  nextUnowned?: { label: string };
+  nextUnowned?: { label: string; action?: string };
   onRequestNext?: () => Promise<void>;
   onComplete?: (editionId: string) => void;
   onPageCount?: (editionId: string, totalPages: number) => void;
@@ -354,6 +354,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   /** Which cover each book wears, by the name it is kept under. */
   const worn = new Map<string, string>();
   const fetching = new Map<string, Promise<void>>();
+  const unloaded = new AbortController();
+  for (const type of ['beforeunload', 'pagehide'] as const)
+    addEventListener(type, () => unloaded.abort(), { once: true });
   /**
    * Brings the cover of a book to every place it stands. The work belongs to the book and not to
    * the screen that asked, so turning to another screen never loses it.
@@ -370,30 +373,37 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     return run;
   }
   async function bringCover(b: Book, key: string) {
+    const leaving = () => locked || unloaded.signal.aborted;
     const kept = await getBlob(key).catch(() => undefined);
+    if (leaving()) return;
     const held = kept && (await picture(kept));
+    if (leaving()) return;
     if (held) {
       worn.set(b.editionId, key);
       return wear(b, held);
     }
     if (kept) await drop(key);
-    if (b.local) return;
+    if (b.local || leaving()) return;
     // The cover from before stays on until the new one is here.
     for (const old of b.cover ? [] : await coversOf(b.editionId)) {
+      if (leaving()) return;
       const before = await getBlob(old),
         url = before && (await picture(before));
+      if (leaving()) return;
       if (url) {
         wear(b, url);
         break;
       }
     }
-    if (offline) return;
+    if (offline || leaving()) return;
     const path = `editions/${b.editionId}/cover${b.coverRevision ? '?v=' + b.coverRevision : ''}`;
     for (const again of [true, false]) {
+      if (leaving()) return;
       try {
-        const blob = await (await request(path)).blob();
+        const blob = await (await request(path, { signal: unloaded.signal })).blob();
+        if (leaving()) return;
         const url = await picture(blob);
-        if (locked) return;
+        if (leaving()) return;
         if (!url) throw Error();
         worn.set(b.editionId, key);
         wear(b, url);
@@ -401,7 +411,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         for (const old of await coversOf(b.editionId)) if (old !== key) await drop(old);
         return;
       } catch (e) {
-        if (locked || !again || e instanceof Unavailable) return;
+        if (leaving() || !again || e instanceof Unavailable) return;
         await pause(900);
       }
     }
@@ -848,6 +858,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     if (inside) await back();
     else if (books.length) redraw();
     else await show();
+    window.dispatchEvent(new Event('library-changed'));
     void bring();
   }
   function edit(b: Book) {
@@ -1248,7 +1259,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const next = following(b, piles());
     const extra: ReaderExtra = {
       next: next && { editionId: next.editionId, title: next.title },
-      nextUnowned: missing(b) && { label: missing(b)!.label },
+      nextUnowned: missing(b) && {
+        label: missing(b)!.label,
+        action: (state?.account.role === 'friend' ? 'Request ' : 'Get ') + missing(b)!.label,
+      },
       onRequestNext: missing(b) && (() => getNext(b)),
       onComplete(id) {
         const done = byId(id);

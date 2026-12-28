@@ -1039,50 +1039,62 @@ const walks = {
         };
         await find();
         const search = async (suffix) => {
-          await p.locator('.finder input').fill('Harbour ' + suffix);
+          if ((await p.locator('.finder input').inputValue()) === 'Harbour ' + suffix) return 1;
           const response = p.waitForResponse((r) => r.url().includes('/api/discover?'));
-          await p.keyboard.press('Enter');
+          await p.locator('.finder input').fill('Harbour ' + suffix);
           await response;
           await p.locator('#found[aria-busy=false] li').first().waitFor();
-          const labels = await p.locator('#found li .num').allInnerTexts();
-          assert.equal(labels.length, 4);
-          return labels[0];
+          const count = await p.locator('#found li').count();
+          assert.equal(count, 1, `canonical collapse for Harbour ${suffix}`);
+          return count;
         };
         searches = 0;
         const first = order === collections ? 'hardcover' : 'TPB';
-        assert((await search(first)).includes(first === 'TPB' ? 'Trade Paperback' : 'Hardcover'));
-        for (const [suffix, label] of [['hardcover', 'Hardcover'], ['omnibus', 'Omnibus'], ['TPB', 'Trade Paperback'], ['issues', 'issues'],
+        await search(first);
+        for (const [suffix] of [['hardcover', 'Hardcover'], ['omnibus', 'Omnibus'], ['TPB', 'Trade Paperback'], ['issues', 'issues'],
           ['trade paperback', 'Trade Paperback'], ['HC', 'Hardcover'], ['volume', 'volumes']])
-          assert((await search(suffix)).includes(label), suffix);
+          await search(suffix);
         assert.equal(searches, 1);
+        const api = (path, body) => p.evaluate(async ([path, body]) => {
+          const reply = await fetch('/api/' + path, body && {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          if (!reply.ok) throw Error(path + ' ' + reply.status);
+          return reply.json();
+        }, [path, body]);
+        // Distinct per-binding tracks stay separate behind the canonical card.
+        const hard = await api('discover/work/gcd/4');
+        assert.deepEqual(hard.editions.map((row) => row.span.start), [1, 2, 7]);
+        assert.deepEqual(hard.editions.map((e) => e.kind), Array(3).fill('hardcover'));
         const ids = new Map();
+        for (const [, kind, count] of order) {
+          const work = await api('discover/work/gcd/' + ({ tpb: 1, omnibus: 2 })[kind]);
+          assert.equal(work.follow, null);
+          assert.equal(work.editions.length, count);
+          assert.deepEqual(work.editions.map((e) => e.kind), Array(count).fill(kind));
+          ids.set(kind, work.workId);
+        }
+        assert.notEqual(ids.get('tpb'), ids.get('omnibus'));
+        // One canonical Title Sheet holds Volumes and Issues together, and follows survive cache expiry.
         const sheet = p.locator('dialog.work');
         const close = async () => {
           await p.keyboard.press('Escape');
           await sheet.waitFor({ state: 'detached' });
         };
-        const details = async ([label, kind, count]) => {
-          const path = '/api/discover/work/gcd/' + ({ tpb: 1, omnibus: 2, hardcover: 4 })[kind];
-          const result = p.waitForResponse((r) => new URL(r.url()).pathname === path);
-          await p.locator('#found li').filter({ hasText: label }).locator('h3 button').click();
+        const openCanonical = async () => {
+          const result = p.waitForResponse((r) => new URL(r.url()).pathname.startsWith('/api/discover/work/'));
+          await p.locator('#found li').first().locator('button').first().click();
           const work = await (await result).json();
           await sheet.locator('[data-part]').first().waitFor();
-          assert.equal(await sheet.locator('[data-part]').count(), count);
-          assert.deepEqual(work.editions.map((e) => e.kind), Array(count).fill(kind));
           return work;
         };
-        const hard = await details(['Hardcover', 'hardcover', 3]);
-        assert.deepEqual(hard.editions.map((row) => row.span.start), [1, 2, 7]);
+        const canonical = await openCanonical();
+        await sheet.locator('[data-unit="volume"]').waitFor();
+        await sheet.locator('[data-unit="issue"]').waitFor();
+        assert.equal(canonical.follow, null);
+        await sheet.locator('[data-key=follow]').click();
+        await sheet.getByText(/^Following /).waitFor();
         await close();
-        for (const item of order) {
-          const work = await details(item);
-          assert.equal(work.follow, null);
-          ids.set(item[1], work.workId);
-          await sheet.getByText('Follow series', { exact: true }).click();
-          await sheet.getByText('Following', { exact: true }).waitFor();
-          await close();
-        }
-        assert.notEqual(ids.get('tpb'), ids.get('omnibus'));
         await halt();
         const db = new DatabaseSync(join(data, 'acquire.db'));
         try {
@@ -1092,18 +1104,19 @@ const walks = {
         }
         await find();
         await search('volumes');
-        for (const item of order) {
-          const [, kind, n] = item;
-          const work = await details(item);
+        for (const [, kind] of order) {
+          const work = await api('discover/work/gcd/' + ({ tpb: 1, omnibus: 2 })[kind]);
           assert.equal(work.workId, ids.get(kind));
-          assert.equal(work.follow.workId, work.workId);
-          const created = p.waitForResponse((r) => r.url().endsWith('/api/acquire/requests') && r.request().method() === 'POST');
-          await sheet.locator('[data-ask="Vol. ' + n + '"]').click();
-          const request = await (await created).json();
-          assert.equal(request.workId, work.workId);
-          assert.equal(request.span.start, n);
-          await close();
         }
+        const reopened = await openCanonical();
+        assert.equal(reopened.workId, canonical.workId);
+        assert.equal(reopened.follow.workId, reopened.workId);
+        const created = p.waitForResponse((r) => r.url().endsWith('/api/acquire/requests') && r.request().method() === 'POST');
+        await sheet.locator('[data-ask="Vol. 6"]').click();
+        const request = await (await created).json();
+        assert.equal(request.workId, ids.get('tpb'));
+        assert.equal(request.span.start, 6);
+        await close();
         await halt();
         runs.reverse();
       }
@@ -1150,10 +1163,9 @@ const walks = {
       for (const run of runs) {
         const row = p.locator('#found li').filter({ hasText: run.name });
         const count = new RegExp(run.expected.length + '\\s+' + (run.id < 3 ? 'issues' : 'volumes'));
-        assert.match(await row.innerText(), count);
         await row.locator('h3 button').click();
         const sheet = p.locator('dialog.work');
-        const follow = sheet.getByText('Follow series', { exact: true });
+        const follow = sheet.locator('[data-key=follow]');
         await follow.waitFor();
         assert.match(await sheet.innerText(), count);
         assert.equal(await sheet.locator('[data-part]').count(), run.expected.length);
@@ -1162,7 +1174,7 @@ const walks = {
           return requests.filter((r) => r.title === run.name).map((r) => r.span.start).sort((a, b) => a - b);
         };
         await follow.click();
-        await sheet.getByText('Following', { exact: true }).waitFor();
+        await sheet.getByText(/^Following /).waitFor();
         assert.deepEqual(await numbers(), run.expected.slice(0, 1));
         if (run.name === 'Harbour') {
           await sheet.getByText('New only', { exact: true }).click();
@@ -1526,6 +1538,8 @@ const walks = {
 
       // However long, a title stays a caption, and on plain cloth nothing is cut off at the edge.
       await p.locator('nav').getByText('Library', { exact: true }).click();
+      await p.locator('h1', { hasText: 'Library' }).waitFor();
+      await p.locator('.shelf .cover').first().waitFor();
       const caption = p.locator('.shelf strong').getByText(LONG, { exact: true });
       const lines = (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight);
       assert(Math.round(await caption.evaluate(lines)) <= 3, 'at most three lines');
@@ -1557,7 +1571,11 @@ const walks = {
         }
         await holds(p, { files: 3, covers: 3, saved: 0 }, 'every file and cover');
         await p.locator('nav').getByText('Library', { exact: true }).click();
-        const manage = (title) => p.getByRole('button', { name: 'Manage ' + title, exact: true }).tap();
+        const manage = (title) =>
+          p
+            .getByRole('button', { name: 'Manage ' + title, exact: true })
+            .tap()
+            .then(() => p.locator('dialog').getByRole('button', { name: 'Remove from device', exact: true }).tap());
         const answer = (words) => p.locator('dialog').getByRole('button', { name: words, exact: true }).tap();
 
         // Asked first, and any other answer is no.
@@ -1666,7 +1684,8 @@ const walks = {
     await p.locator('#stage[data-ready]').waitFor();
     await back(p, true);
     await holds(p, { files: 1, covers: 1, saved: 1 }, 'one file for two books');
-    await p.getByRole('button', { name: 'Manage ' + COMIC, exact: true }).tap();
+    await p.locator('.manage[data-manage^=local]').tap();
+    await p.locator('dialog').getByText('Remove from device', { exact: true }).tap();
     await p.locator('dialog').getByText('Remove from device', { exact: true }).tap();
     await holds(p, { files: 1, covers: 0, saved: 1 }, 'the file of the offline copy');
 
@@ -2055,6 +2074,7 @@ const walks = {
     await at({ page: '0' });
 
     // What was chosen last is how the next one opens.
+    await controls(p, true);
     await p.locator('.views').getByText('Full page', { exact: true }).click();
     await at({ guided: 'false' });
     await back(p, true);
@@ -2425,6 +2445,7 @@ const walks = {
       const pop = p.locator('#pop'),
         hidden = () => pop.waitFor({ state: 'hidden' });
       const chrome = () => p.locator('.controls').count();
+      if (await chrome()) await press(p, ...middle(p), touch);
       const place = (await stage(p)).fraction;
 
       // A tap in the text only closes the menu.
@@ -2492,9 +2513,14 @@ const walks = {
       const dialog = ctrl.locator('dialog[open]');
       const { width, height } = device.viewport;
       for (const shown of [false, true]) {
-        if (shown) await p.locator('.reveal').evaluate((el) => el.click());
+        if ((await p.locator('.controls').count()) !== Number(shown))
+          await p.locator('.reveal').evaluate((el) => el.click());
         assert.equal(await p.locator('.controls').count(), Number(shown));
-        await press(p, ...(await steady(where)), touch);
+        const [ix, iy] = await steady(where);
+        // Single tap on an image does not hijack with a modal; double tap opens zoom.
+        await press(p, ix, iy, touch);
+        await p.waitForTimeout(80);
+        await press(p, ix, iy, touch);
         await dialog.waitFor();
         await p.waitForTimeout(400);
         // Whole, inside the screen, with a Close button that nothing covers.
@@ -2534,7 +2560,10 @@ const walks = {
       }
       await p.keyboard.press('Escape');
       await p.locator('.controls').waitFor({ state: 'detached' });
-      await press(p, ...(await steady(where)), touch);
+      const [jx, jy] = await steady(where);
+      await press(p, jx, jy, touch);
+      await p.waitForTimeout(80);
+      await press(p, jx, jy, touch);
       await dialog.locator('button').click();
       await ctrl.locator('dialog').waitFor({ state: 'detached' });
     }
@@ -2809,7 +2838,14 @@ const walks = {
         p.locator('.scrub-label').evaluate((el) => [...el.children].map((e) => e.textContent));
       const next = () => book(p).evaluate(() => window.readwanRenderer.current.view.next());
       // The second device resumes at the end, where the first one stopped.
-      assert.deepEqual(await label(), i ? [(await label())[0], '0% left'] : ['p. 1', '100% left']);
+      const start = await label();
+      if (i) {
+        assert.match(start[0], /^Page \d+ of \d+/);
+        assert.match(start[1], /100%$/);
+      } else {
+        assert.match(start[0], /^Page 1 of \d+ · Cetology$/);
+        assert.match(start[1], /0%$/);
+      }
       if (!i) {
         await next();
         await until(
@@ -2820,12 +2856,16 @@ const walks = {
       }
       await contents(p, touch);
       await p.locator('#restart').click();
-      await until(label, ([page, left]) => page === 'p. 1' && left === '100% left', 'the first page');
+      await until(
+        label,
+        ([page, left]) => /^Page 1 of \d+ · Cetology$/.test(page) && /0%$/.test(left),
+        'the first page',
+      );
       await p.locator('.panel').waitFor({ state: 'hidden' });
       await steady(label);
       await back(p, touch);
       const row = p.locator('.now').locator('article, li').filter({ hasText: EPUB });
-      assert.match(await row.textContent(), /0% read/);
+      assert.match(await row.textContent(), /0% read|Page 1 of \d+/);
       assert.doesNotMatch(await row.textContent(), /[1-9]\d*% read/);
 
       // From the first page, across the chapter boundary, to the last.
@@ -2834,7 +2874,7 @@ const walks = {
       const chapters = new Set();
       for (let turn = 0; turn < 60; turn++) {
         const [page] = await steady(label);
-        seen.push(Number(page.match(/^p\. (\d+)$/)?.[1]));
+        seen.push(Number(page.match(/^Page (\d+) of \d+/)?.[1]));
         chapters.add(
           await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()[0].index),
         );
@@ -2848,7 +2888,7 @@ const walks = {
         seen.join(' '),
       );
       assert(seen.at(-1) > 1, seen.join(' '));
-      assert.deepEqual((await label())[1], '0% left');
+      assert.match((await label())[1], /100%$/);
     }
   },
 
@@ -2888,7 +2928,7 @@ const walks = {
       window.dispatchEvent(new Event('offline'));
     });
     await p.locator('.stamp').waitFor();
-    const mark = await p.locator('.masthead .wordmark').boundingBox(),
+    const mark = await p.locator('.masthead h1').boundingBox(),
       stamp = await p.locator('.stamp').boundingBox();
     assert(stamp.x - mark.x - mark.width >= 12, 'space between the name and the Offline label');
     assert(mark.height < 45 && stamp.height < 45, 'each on one line, beside a long button');

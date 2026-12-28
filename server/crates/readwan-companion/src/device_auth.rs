@@ -32,7 +32,7 @@ use uuid::Uuid;
 const CLIENT: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 const ENVELOPE: &str = "subscription-v1:";
-const NOTE: &str = "This server uses your own account under the provider's subscription terms, and you can also use a secret key or local model.";
+const NOTE: &str = "This server uses your own account under your service's subscription terms, and you can also use a secret key or local model.";
 
 pub(crate) enum Access {
     Key(String),

@@ -502,7 +502,8 @@ export function partsOf(units: Unit[]) {
   const found = new Map<string, Unit>();
   for (const unit of units) {
     const name = unitName(unit.span);
-    if (!found.get(name)?.title) found.set(name, unit);
+    const prior = found.get(name);
+    if (!prior || (!prior.title && unit.title)) found.set(name, unit);
   }
   const all = [...found.values()].sort(({ span: a }, { span: b }) => a.start - b.start || b.end - a.end);
   return ORDER.map((kind) => all.filter(({ span }) => span.kind === kind)).filter((part) => part.length);

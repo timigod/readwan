@@ -100,12 +100,7 @@ export function observeChapter(doc: Document, onToggle: (open: boolean) => void)
   return (event: PointerEvent, single: () => void) => {
     const img = picture(event.target);
     if (!img || !event.isPrimary || doc.getSelection()?.type === 'Range') return false;
-    const { width, height } = img.getBoundingClientRect();
-    if (
-      width * height > (innerWidth * innerHeight) / 2 ||
-      (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim().length < 80
-    )
-      return false;
+    if ((doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim().length < 80) return false;
     const { clientX: x, clientY: y } = event;
     const twice = pending?.img === img && Math.hypot(x - pending.x, y - pending.y) <= 16;
     cancel();

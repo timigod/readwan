@@ -65,7 +65,7 @@ async function read(engine, type, [view, width, height]) {
     await picture('shelf');
 
     // Manga: the left arrow is forwards.
-    await page.locator('[data-book="0"]').first().evaluate((link) => link.click());
+    await page.locator(`[data-book="${books[0].editionId}"]`).first().evaluate((link) => link.click());
     await wait('#stage[data-ready] .paged');
     assert.equal(await stage('page'), '0');
     for (let i = 0; i < 4; i++) {
@@ -164,7 +164,7 @@ async function read(engine, type, [view, width, height]) {
     assert.deepEqual(problems, [], where);
     await page.goto(site.url + '/?demo=1', { waitUntil: 'domcontentloaded' });
     await wait('[data-book]');
-    await page.locator('[data-book="1"]').first().evaluate((link) => link.click());
+    await page.locator(`[data-book="${books[1].editionId}"]`).first().evaluate((link) => link.click());
     await wait('#stage[data-ready] .paged');
     await drawn('comic without a connection');
     console.log(`PASS ${where}: shelf, manga, comic (${panels.join(' ')}), webtoon, book with footnote, PDF text, offline`);

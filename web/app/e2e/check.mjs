@@ -138,6 +138,7 @@ export async function check(p) {
   });
   assert.deepEqual(problems, []);
   assert(!text.includes('\u2014'));
+  assert(!text.includes('\u2013'));
   assert.deepEqual(checkFriendCopyForBannedJargon(text), []);
   assert(width <= 1, 'horizontal overflow ' + width);
   assert(contrast >= 7, 'contrast ' + contrast);

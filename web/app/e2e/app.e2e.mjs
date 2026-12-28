@@ -137,6 +137,7 @@ async function run(browser, viewport, url, friends) {
       await p.keyboard.press('ArrowLeft');
       await wait('#stage[data-panel="1"]');
     }
+    await controls();
     await p.locator('.hud .title').click();
     await click('Save offline');
     await wait('#save:disabled');
@@ -260,13 +261,50 @@ async function run(browser, viewport, url, friends) {
     await ctrl.evaluate(() =>
       window.readwanRenderer.current.view.renderer.getContents()[0].doc.getSelection().removeAllRanges(),
     );
-    await ctrl.evaluate(() => {
+    // Single tap on an inline image does not hijack reading; double tap opens zoom.
+    await ctrl.evaluate(async () => {
+      const { view } = window.readwanRenderer.current;
+      const [{ index, doc }] = view.renderer.getContents();
+      const img = doc.querySelector('img');
+      await view.renderer.goTo({ index, anchor: () => img });
+      const r = img.getBoundingClientRect();
+      const opts = {
+        bubbles: true,
+        isPrimary: true,
+        button: 0,
+        pointerType: 'touch',
+        clientX: r.left + r.width / 2,
+        clientY: r.top + r.height / 2,
+      };
+      img.dispatchEvent(new PointerEvent('pointerdown', opts));
+      img.dispatchEvent(new PointerEvent('pointerup', opts));
+    });
+    await p.waitForTimeout(320);
+    assert.equal(await ctrl.locator('dialog[open] img').count(), 0);
+    await ctrl.evaluate(async () => {
       const doc = window.readwanRenderer.current.view.renderer.getContents()[0].doc;
-      doc.querySelector('img').dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      const img = doc.querySelector('img');
+      const r = img.getBoundingClientRect();
+      const opts = {
+        bubbles: true,
+        isPrimary: true,
+        button: 0,
+        pointerType: 'touch',
+        clientX: r.left + r.width / 2,
+        clientY: r.top + r.height / 2,
+      };
+      img.dispatchEvent(new PointerEvent('pointerdown', opts));
+      img.dispatchEvent(new PointerEvent('pointerup', opts));
+      await new Promise((done) => setTimeout(done, 60));
+      img.dispatchEvent(new PointerEvent('pointerdown', opts));
+      img.dispatchEvent(new PointerEvent('pointerup', opts));
     });
     await ctrl.locator('dialog[open] img').waitFor();
     await ctrl.locator('dialog button').click();
-    await ctrl.evaluate(() => window.readwanRenderer.current.view.next());
+    await ctrl.evaluate(async () => {
+      await window.readwanRenderer.current.view.goTo(0);
+      await window.readwanRenderer.current.view.next();
+    });
     await p.waitForFunction(() => +document.querySelector('#stage').dataset.fraction > 0);
     assert(
       await ctrl.evaluate(async () => {

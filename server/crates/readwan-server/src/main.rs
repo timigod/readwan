@@ -57,8 +57,12 @@ async fn serve(settings: Settings) -> Result<(), StartError> {
     let background = server.start_background();
     // The line scripts wait for. Everything else goes to the log.
     println!("listening on http://{address}");
+    let stop_app = server.app.clone();
     axum::serve(listener, server.router().into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(asked_to_stop())
+        .with_graceful_shutdown(async move {
+            asked_to_stop().await;
+            stop_app.begin_shutdown();
+        })
         .await?;
     background.iter().for_each(|task| task.abort());
     server.auth.close().await;

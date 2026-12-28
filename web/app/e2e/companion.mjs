@@ -553,7 +553,7 @@ const walks = {
     };
     const demoBook = async () => {
       // Imported copies come first and have a Manage button, even on the demo shelf.
-      await p.locator('.shelf li:not(:has(.manage)) strong').getByText('Moby-Dick', { exact: true }).click();
+      await p.locator('.shelf li:not(:has([data-manage^="local-"])) strong').getByText('Moby-Dick', { exact: true }).click();
       await p.locator('#stage[data-ready]').waitFor();
     };
     const spleen = () => meaning('spleen', 'A feeling of resentful anger.');
@@ -741,7 +741,7 @@ const walks = {
     await clean(p, '3-brace');
     await p.locator('.hud .title').click();
     await p.locator('#so-far').waitFor();
-    assert.deepEqual(await p.locator('.panel > .seg button').allInnerTexts(), ['Contents', 'Margin']);
+    assert.deepEqual(await p.locator('.panel > .seg button').allInnerTexts(), ['Contents', 'Bookmarks', 'Margin']);
     await clean(p, '5-contents');
     await p.locator('[data-tab=Margin]').click();
     const kept = p.locator('.kept-list button');

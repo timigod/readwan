@@ -362,11 +362,15 @@ pub(super) async fn events(State(app): State<App>, Person(person): Person) -> im
     use axum::response::sse::{Event, KeepAlive, Sse};
     let auth = app.acquire().auth.changes();
     let phases = app.acquire().store.phase_changes();
+    let shutdown = app.shutdown_signal();
     let tick = tokio::time::Instant::now();
     let stream = futures_util::stream::unfold(
-        (app, person, None::<Vec<Value>>, Vec::<Value>::new(), 0i64, auth, phases, tick),
-        |(app, person, mut last, mut pending, mut revision, mut auth, mut phases, mut tick)| async move {
+        (app, person, None::<Vec<Value>>, Vec::<Value>::new(), 0i64, auth, phases, shutdown, tick),
+        |(app, person, mut last, mut pending, mut revision, mut auth, mut phases, mut shutdown, mut tick)| async move {
             loop {
+                if *shutdown.borrow() {
+                    return None;
+                }
                 let service = app.acquire();
                 if !service.auth.still_authorized(&person).await.ok()? {
                     return None;
@@ -378,6 +382,7 @@ pub(super) async fn events(State(app): State<App>, Person(person): Person) -> im
                         tokio::pin!(timer);
                         loop {
                             tokio::select! {
+                                _ = shutdown.changed() => return None,
                                 _ = &mut timer => break,
                                 _ = phases.changed() => break,
                                 _ = auth.changed() => {
@@ -422,7 +427,7 @@ pub(super) async fn events(State(app): State<App>, Person(person): Person) -> im
                         }
                         return Some((
                             Ok::<_, std::convert::Infallible>(event),
-                            (app, person, last, pending, revision, auth, phases, tick),
+                            (app, person, last, pending, revision, auth, phases, shutdown, tick),
                         ));
                     }
                 }
@@ -433,7 +438,7 @@ pub(super) async fn events(State(app): State<App>, Person(person): Person) -> im
                     if !service.auth.still_authorized(&person).await.ok()? {
                         return None;
                     }
-                    return Some((Ok(event), (app, person, last, pending, revision, auth, phases, tick)));
+                    return Some((Ok(event), (app, person, last, pending, revision, auth, phases, shutdown, tick)));
                 }
             }
         },

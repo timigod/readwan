@@ -128,7 +128,7 @@ const record = (id, s, full = false) => ({
 });
 
 /** A picture of its own for every number, so that no two files are the same. */
-const page = (name, number) =>
+const page = (name, number, quality = 90) =>
   sharp(covers + name + '.jpg')
     .resize(600, 900)
     .composite([
@@ -138,13 +138,21 @@ const page = (name, number) =>
         top: 0,
       },
     ])
-    .jpeg({ quality: 90 })
+    .jpeg({ quality })
     .toBuffer();
 const zip = (files) => Buffer.from(zipSync(files, { level: 0 }));
 const text = (markup) => Buffer.from('<?xml version="1.0" encoding="UTF-8"?>' + markup);
 /** A comic whose cover is one of the samples. */
-export async function comic(name, number, info = '') {
-  const pages = { '1.jpg': await page(name, number), '2.jpg': await page(name, number + 200) };
+export async function comic(name, number, info = '', count = 2) {
+  const first = await page(name, number);
+  const rest =
+    count > 2
+      ? await sharp({ create: { width: 120, height: 180, channels: 3, background: '#e8e0d0' } })
+          .jpeg({ quality: 50 })
+          .toBuffer()
+      : await page(name, number + 200);
+  const pages = { '001.jpg': first };
+  for (let i = 2; i <= count; i++) pages[`${String(i).padStart(3, '0')}.jpg`] = rest;
   if (info) pages['ComicInfo.xml'] = text(`<ComicInfo>${info}</ComicInfo>`);
   return zip(pages);
 }
@@ -200,23 +208,26 @@ export async function catalogue(folder) {
         world.searches.push(body);
         const { title, edition, format } = body;
         if (world.offers) return world.offers.map((name) => ({
-          id: name, name, token: JSON.stringify([title, edition.start, name]), format_hint: 'cbz',
+          id: name, name, token: JSON.stringify([title, edition.start, name, format, edition.kind]), format_hint: 'cbz',
         }));
         if (!world.copies.get(title)?.includes(edition.start)) return [];
         const number = String(edition.start).padStart(2, '0');
         const mark = { volume: ' v', issue: ' ', chapter: ' ch' }[edition.kind];
         const name = format === 'book' ? title : title + mark + number;
-        const token = JSON.stringify([title, edition.start]);
+        const token = JSON.stringify([title, edition.start, undefined, format, edition.kind]);
         return [{ id: name, name, token, format_hint: format === 'book' ? 'epub' : 'cbz' }];
       }
       await world.gates.fetch;
-      const [title, number, offered] = JSON.parse(body.token);
+      const [title, number, offered, format, kind] = JSON.parse(body.token);
       world.fetched.push(offered);
       const book = Object.values(books).find((b) => b.title === title);
       if (book) return epub(book);
+      const pages = format === 'comic' ? (kind === 'volume' ? 60 : 12) : 2;
       return comic(
         [...Object.values(series), ...Object.values(comics)].find((s) => s.title === title).art,
         number,
+        '',
+        pages,
       );
     }
     world.asked.push(path + (query.get('q') ?? body?.search ?? ''));

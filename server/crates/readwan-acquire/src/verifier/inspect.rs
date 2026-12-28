@@ -362,6 +362,60 @@ pub(super) fn xml(data: &[u8]) -> Check<Document<'_>> {
     .map_err(|_| Failure::Package)
 }
 
+/// Strip external DOCTYPE declarations (refusing internal DTD subsets) and expand
+/// non-XML HTML named entities so retail EPUB 2 XHTML parses cleanly without DTD execution.
+fn sanitize_xhtml(input: &str) -> Check<String> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("<!") {
+        let after = &rest[pos..];
+        if after.len() >= 9 && after[..9].eq_ignore_ascii_case("<!doctype") {
+            out.push_str(&rest[..pos]);
+            let end = after.find('>').ok_or(Failure::Package)?;
+            if after[..end].contains('[') {
+                return Err(Failure::Package);
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[..pos + 2]);
+            rest = &rest[pos + 2..];
+        }
+    }
+    out.push_str(rest);
+
+    let mut clean = String::with_capacity(out.len());
+    let mut s = out.as_str();
+    while let Some(amp) = s.find('&') {
+        clean.push_str(&s[..amp]);
+        let tail = &s[amp + 1..];
+        if let Some(semi) = tail.find(';').filter(|&n| (2..=32).contains(&n)) {
+            let name = &tail[..semi];
+            if name.starts_with('#')
+                || matches!(name, "amp" | "lt" | "gt" | "quot" | "apos")
+            {
+                clean.push('&');
+                clean.push_str(name);
+                clean.push(';');
+                s = &tail[semi + 1..];
+                continue;
+            }
+            if name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                if name.eq_ignore_ascii_case("copy") {
+                    clean.push('©');
+                } else {
+                    clean.push(' ');
+                }
+                s = &tail[semi + 1..];
+                continue;
+            }
+        }
+        clean.push('&');
+        s = tail;
+    }
+    clean.push_str(s);
+    Ok(clean)
+}
+
 fn epub(
     index: &ZipIndex,
     read: impl Fn(&IndexedEntry) -> Check<Vec<u8>>,
@@ -448,7 +502,7 @@ fn epub(
         }
         let bytes = read(page)?;
         let raw = std::str::from_utf8(&bytes).map_err(|_| Failure::Package)?;
-        let raw = raw.replace("<!DOCTYPE html>", "").replace("&nbsp;", " ");
+        let raw = sanitize_xhtml(raw)?;
         let section = Document::parse_with_options(
             &raw,
             ParsingOptions {
@@ -654,5 +708,24 @@ mod tests {
         }
         assert!(!executable(b"%PDF-1.7"));
         assert!(!executable(b"PK\x03\x04"));
+    }
+
+    #[test]
+    fn sanitize_xhtml_allows_retail_epub2_and_refuses_internal_dtd_subsets() {
+        let epub2 = r#"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Copyright &copy; 1991 &mdash; &ldquo;Hello&rdquo; &amp; welcome.</p></body></html>"#;
+        let clean = sanitize_xhtml(epub2).unwrap();
+        let doc = Document::parse(&clean).unwrap();
+        let text: String = doc
+            .descendants()
+            .filter(|n| n.is_text())
+            .filter_map(|n| n.text())
+            .collect();
+        assert!(text.contains("Copyright \u{00a9} 1991"));
+        assert!(text.contains("& welcome."));
+
+        let xxe = r#"<!DOCTYPE html [<!ENTITY lol "lol">]><html><body><p>&lol;</p></body></html>"#;
+        assert_eq!(sanitize_xhtml(xxe), Err(Failure::Package));
     }
 }

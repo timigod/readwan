@@ -37,7 +37,8 @@ impl FileFormat {
             "epub" | "epub3" => Self::Epub,
             "pdf" => Self::Pdf,
             "cbz" => Self::Cbz,
-            "cbr" | "cb7" | "cbt" => Self::Cbr,
+            "cbr" => Self::Cbr,
+            "cb7" | "cbt" => Self::Other,
             "mobi" => Self::Mobi,
             "azw" | "azw3" | "kfx" => Self::Azw3,
             "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" | "m4b" | "mp3" | "flac"
@@ -59,7 +60,7 @@ impl FileFormat {
 
     /// Whether Readwan can open it.
     pub fn is_readable(self) -> bool {
-        matches!(self, Self::Epub | Self::Pdf | Self::Cbz)
+        matches!(self, Self::Epub | Self::Pdf | Self::Cbz | Self::Cbr)
     }
 }
 
@@ -1182,9 +1183,13 @@ mod tests {
         for archive in ["zip", "rar", "7z", "tar", "gz"] {
             assert_eq!(formats(&format!("Dune.{archive}")), [Archive], "{archive}");
         }
-        assert!([Epub, Pdf, Cbz].iter().all(|format| format.is_readable()));
         assert!(
-            ![Cbr, Mobi, Azw3, Archive, Other, Executable]
+            [Epub, Pdf, Cbz, Cbr]
+                .iter()
+                .all(|format| format.is_readable())
+        );
+        assert!(
+            ![Mobi, Azw3, Archive, Other, Executable]
                 .iter()
                 .any(|format| format.is_readable())
         );

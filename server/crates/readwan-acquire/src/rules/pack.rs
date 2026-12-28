@@ -5,7 +5,7 @@ pub fn supported(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
         matches!(
             ext.to_ascii_lowercase().as_str(),
-            "cbz" | "epub" | "pdf" | "zip"
+            "cbz" | "cbr" | "epub" | "pdf" | "zip"
         )
     })
 }
@@ -59,10 +59,10 @@ mod tests {
     #[test]
     fn exact_member_or_nothing() {
         let w = wanted();
-        for ext in ["EPUB", "cbz", "Zip", "PDF"] {
+        for ext in ["EPUB", "cbz", "CBR", "Zip", "PDF"] {
             assert!(supported(&format!("a.{ext}")))
         }
-        for f in ["file", "a.exe", "a.rar", "a.cbr"] {
+        for f in ["file", "a.exe", "a.rar", "a.cb7"] {
             assert!(!supported(f))
         }
         let one = "folder/Tide v01.cbz";
@@ -92,14 +92,14 @@ mod tests {
             )
         };
         let missing = "No matching copy was found yet.";
-        let unsupported = "Only unsupported formats (such as CBR) were found.";
+        let unsupported = "Only unsupported formats (such as MOBI or AZW3) were found.";
         let language = "Found copies were in a different language.";
         assert_eq!(explain(&[]), missing);
-        assert_eq!(explain(&["Tide v01.cbr"]), unsupported);
+        assert_eq!(explain(&["Tide v01.cb7"]), unsupported);
         for lang in ["French", "Japanese", "Russian"] {
             assert_eq!(explain(&[&format!("Tide v01 ({lang}).cbz")]), language);
         }
-        assert_eq!(explain(&["Tide v01.cbr", "Other"]), missing);
+        assert_eq!(explain(&["Tide v01.cb7", "Other"]), missing);
         for note in [stages::PACK, stages::INCOMPLETE, language, unsupported] {
             assert_eq!(reason(NeedsManual, Some(note)), Some(note));
         }

@@ -58,8 +58,11 @@ fn record(v: &Value) -> Option<WorkRecord> {
     };
     let count = |field: &str| v[field].as_u64().map(|n| n as usize);
     let (chapters, volumes) = (count("chapters"), count("volumes"));
+    // Ongoing manga on AniList omit volume counts until finished; volumes remain the primary unit.
     let (unit, n) = match (family, chapters, volumes) {
-        (FormatFamily::Webtoon, Some(_), _) | (_, _, None) => (UnitKind::Chapter, chapters),
+        (FormatFamily::Webtoon, Some(_), _) => (UnitKind::Chapter, chapters),
+        (FormatFamily::Webtoon, None, Some(_)) => (UnitKind::Volume, volumes),
+        (FormatFamily::Webtoon, None, None) => (UnitKind::Chapter, None),
         _ => (UnitKind::Volume, volumes),
     };
     let cover_url = ["extraLarge", "large"]
@@ -166,5 +169,34 @@ impl MetadataProvider for AniList {
                 editions: vec![],
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ongoing_manga_without_volume_count_still_uses_volumes() {
+        let raw = json!({
+            "id": 30002,
+            "format": "MANGA",
+            "countryOfOrigin": "JP",
+            "startDate": { "year": 1989 },
+            "status": "RELEASING",
+            "chapters": null,
+            "volumes": null,
+            "popularity": 250000,
+            "title": { "english": "Berserk", "romaji": "Berserk", "native": "ベルセルク" },
+            "synonyms": [],
+            "description": null,
+            "coverImage": { "extraLarge": "https://s4.anilist.co/berserk.jpg" },
+            "siteUrl": "https://anilist.co/manga/30002",
+            "staff": { "edges": [] }
+        });
+        let rec = record(&raw).unwrap();
+        assert_eq!(rec.family, FormatFamily::Manga);
+        assert_eq!(rec.unit_kind, Some(UnitKind::Volume));
+        assert_eq!(rec.unit_count, None);
     }
 }

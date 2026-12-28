@@ -40,7 +40,7 @@ impl Quality {
             height: pixels,
             searchable: !has(Hint::Scan),
             epub: r.formats.contains(&FileFormat::Epub),
-            cbz: r.formats.contains(&FileFormat::Cbz),
+            cbz: r.formats.contains(&FileFormat::Cbz) || r.formats.contains(&FileFormat::Cbr),
             retail: digital,
             navigation: true,
             pages: 0,

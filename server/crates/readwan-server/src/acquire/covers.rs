@@ -187,8 +187,7 @@ pub(super) fn subject(rows: &[WorkRecord]) -> Option<&WorkRecord> {
 
 fn term(r: &WorkRecord) -> String {
     match r.family {
-        FormatFamily::Book => r.title.clone(),
-        FormatFamily::Comic => format!("{} {}", r.title, r.first_year.unwrap_or_default()),
+        FormatFamily::Book | FormatFamily::Comic => r.title.clone(),
         _ => format!("{} Vol. 1", r.title),
     }
 }
@@ -329,7 +328,7 @@ impl Books {
             .append_pair("term", &term(row))
             .append_pair("media", "ebook")
             .append_pair("country", "us")
-            .append_pair("limit", "5");
+            .append_pair("limit", "15");
         let mut response = self.client.get(url).send().await.ok()?;
         if response.status().as_u16() == 429 {
             let delay = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(60);
@@ -351,7 +350,7 @@ impl Books {
             data["results"]
                 .as_array()?
                 .iter()
-                .take(5)
+                .take(15)
                 .filter_map(|item| serde_json::from_value::<Listing>(item.clone()).ok())
                 .filter(|item| item.matches(row))
                 .filter_map(|item| item.artwork())

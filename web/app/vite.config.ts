@@ -240,7 +240,15 @@ function readers(main = false): Plugin {
 }
 export default defineConfig({
   base: '/',
-  resolve: { dedupe: ['@zip.js/zip.js', 'pdfjs-dist', '@noble/hashes'] },
+  resolve: {
+    alias: [
+      {
+        find: /^pdfjs-dist$/,
+        replacement: resolve(import.meta.dirname, 'node_modules/pdfjs-dist/legacy/build/pdf.mjs'),
+      },
+    ],
+    dedupe: ['@zip.js/zip.js', 'pdfjs-dist', '@noble/hashes'],
+  },
   plugins: [readers(true)],
   // Each is one file: a worker or the EPUB page cannot go back for more without a connection.
   worker: {

@@ -273,7 +273,25 @@ impl Stage {
         family: FormatFamily,
         claim: Option<Format>,
     ) -> Result<Checked> {
-        let stamp = regular(&path)?;
+        let mut stamp = regular(&path)?;
+        if family != FormatFamily::Book && super::cbr::is_rar_file(&path) {
+            let converted = self.dir.join(format!(".{}.cbz", crate::db::new_id()));
+            let repacked = super::cbr::repack_to_cbz(&path, &converted);
+            match repacked {
+                Ok(()) => {
+                    fs::rename(&converted, &path)?;
+                    stamp = regular(&path)?;
+                }
+                Err(failure) => {
+                    let _ = fs::remove_file(&converted);
+                    return Ok(Checked {
+                        path,
+                        stamp,
+                        verdict: Err(failure),
+                    });
+                }
+            }
+        }
         // Neither the staging name nor a publication UUID is a book title.
         let verdict = inspect_as(&path, family, claim, "");
         Ok(Checked {

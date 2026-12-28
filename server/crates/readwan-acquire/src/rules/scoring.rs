@@ -423,6 +423,7 @@ fn format_score(family: FormatFamily, format: Option<FileFormat>) -> i32 {
         (FormatFamily::Book, Some(_)) => -40,
         (FormatFamily::Book, None) => 10,
         (_, Some(Cbz)) => 100,
+        (_, Some(Cbr)) => 95,
         (_, Some(Pdf)) => 30,
         (_, Some(_)) => 10,
         (_, None) => 60,
@@ -592,6 +593,10 @@ mod tests {
         assert_eq!(score(&dune(), "Dune (2010).zip"), Ok(10));
         assert_eq!(
             score(&batman(2016, 1.0), "Batman 001 (2016).cbr"),
+            Ok(105)
+        );
+        assert_eq!(
+            score(&batman(2016, 1.0), "Batman 001 (2016).cb7"),
             Err(Unreadable)
         );
     }
@@ -817,7 +822,8 @@ mod tests {
         assert_eq!(new("(PaperScan).cbz"), Ok(90));
         // A poor copy is not saved by it, and one Readwan cannot open is still refused.
         assert_eq!(new("(lq) (Guided View).cbz"), Ok(70));
-        assert_eq!(new("(Guided View).cbr"), Err(Unreadable));
+        assert_eq!(new("(Guided View).cbr"), Ok(120));
+        assert_eq!(new("(Guided View).cb7"), Err(Unreadable));
         assert_eq!(
             score(&batman(2016, 1.0), "Batman 001.acbf"),
             Err(Unreadable)
@@ -929,7 +935,8 @@ mod tests {
             ("Absolute Batman (2026) v01.cbz", Err(WrongYear)),
             ("DC.Comics-Absolute.Batman.Vol.02.cbz", Err(WrongUnit)),
             ("DC.Comics-Absolute.Superman.Vol.01.cbz", Err(WrongTitle)),
-            ("DC.Comics-Absolute.Batman.Vol.01.cbr", Err(Unreadable)),
+            ("DC.Comics-Absolute.Batman.Vol.01.cbr", Ok(95)),
+            ("DC.Comics-Absolute.Batman.Vol.01.cb7", Err(Unreadable)),
             ("DC.Comics-Absolute.Batman.Vol.01.cbz.exe", Err(Executable)),
         ] {
             assert_eq!(score(&trade, name), result, "{name}");

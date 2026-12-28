@@ -2040,7 +2040,7 @@ async fn apple_art_is_last_after_primary_and_isbn_and_never_uses_another_run() {
                 match uri.path() {
                     "/search" => {
                         assert_eq!(p["country"],"us");
-                        assert_eq!(p["limit"],"5");
+                        assert_eq!(p["limit"],"15");
                         assert_eq!(p["media"],"ebook");
                         let hits = match p["term"].as_str() {
                             "Xenocide" => json!([
@@ -2049,7 +2049,7 @@ async fn apple_art_is_last_after_primary_and_isbn_and_never_uses_another_run() {
                                 {"kind":"ebook","trackName":"Xenocide","artistName":"Orson Scott Card","genres":["Books"],
                                     "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/right/100x100bb.jpg"}
                             ]),
-                            "Absolute Batman 2024" => json!([
+                            "Absolute Batman" => json!([
                                 {"kind":"ebook","trackName":"Absolute Batman (2025-) #1","genres":["Comics & Graphic Novels"],
                                     "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/wrong/100x100bb.jpg"}
                             ]),

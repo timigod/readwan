@@ -205,7 +205,7 @@ fn manga() -> Vec<Case> {
                 format!("{title} v05 (Spanish) (Digital).cbz"),
                 WrongLanguage,
             ),
-            (format!("{title} v05.cbr"), Unreadable),
+            (format!("{title} v05.cb7"), Unreadable),
             (format!("{title} v05.cbz.exe"), Executable),
             (format!("{title} v05 (preview).cbz"), Sample),
             (format!("{title} Gaiden v05.cbz"), WrongTitle),
@@ -349,7 +349,8 @@ fn comics() -> Vec<Case> {
                 (format!("{title} 001.cbz"), Some(Ambiguous)),
                 (format!("{title} 002 ({year}).cbz"), Some(WrongUnit)),
                 (format!("{title} Annual 001 ({year}).cbz"), Some(WrongTitle)),
-                (format!("{title} 001 ({year}).cbr"), Some(Unreadable)),
+                (format!("{title} 001 ({year}).cb7"), Some(Unreadable)),
+                (format!("{title} 001 ({year}).cbr"), None),
                 (
                     format!("{title} 001 ({year}) (Digital) (Guided View).cbz"),
                     None,
@@ -588,6 +589,7 @@ fn the_best_release_comes_first() {
         &batman,
         &[
             "Batman 001 (2016) (Digital).cbz",
+            "Batman 001 (2016) (Digital).cbr",
             "Batman 001 (Digital).cbz",
             "Batman 001 (2016).cbz",
             "Batman 001.cbz",

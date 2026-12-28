@@ -6,7 +6,7 @@ use super::scoring::{Candidate, Rejection, Wanted, judge};
 pub const PACK: &str = "Found a multi-book pack without a clear single volume.";
 pub const INCOMPLETE: &str = "The downloaded file could not be verified as a complete book.";
 const LANGUAGE: &str = "Found copies were in a different language.";
-const UNSUPPORTED: &str = "Only unsupported formats (such as CBR) were found.";
+const UNSUPPORTED: &str = "Only unsupported formats (such as MOBI or AZW3) were found.";
 const MISSING: &str = "No matching copy was found yet.";
 
 pub fn no_match(wanted: &Wanted, all: &[Candidate]) -> &'static str {

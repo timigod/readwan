@@ -32,8 +32,10 @@ impl Worker {
                     let q = Quality::predicted(r);
                     let f = if q.epub {
                         "epub"
-                    } else if q.cbz {
+                    } else if r.formats.contains(&crate::rules::release::FileFormat::Cbz) {
                         "cbz"
+                    } else if r.formats.contains(&crate::rules::release::FileFormat::Cbr) {
+                        "cbr"
                     } else if r.formats.contains(&crate::rules::release::FileFormat::Pdf) {
                         "pdf"
                     } else {

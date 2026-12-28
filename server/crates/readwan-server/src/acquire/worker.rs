@@ -230,7 +230,7 @@ impl Acquisition {
         if details.cover_png.is_none()
             && let Some(key) = &file.work_key
         {
-            details.cover_png = super::covers::cached(&app.library.cover_path(&format!("discover/{key}"))).await;
+            details.cover_png = super::covers::load(app, key).await;
         }
         if details.cover_png.is_none()
             && let Some(old) = &file.replaces

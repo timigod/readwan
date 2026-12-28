@@ -133,6 +133,96 @@ fn depth(r: &WorkRecord) -> usize {
     .unwrap()
 }
 
+/// If a book title names a single issue or volume of a series (e.g. "Absolute Batman #4",
+/// "Absolute Batman Vol. 1", "Solo Leveling, Vol. 4 (comic)", "ONE PIECE 1",
+/// "Omniscient Reader's Viewpoint, Vol. 1"), returns the normalized base series key.
+fn numbered_series_stem(title: &str) -> Option<String> {
+    let mut s = title.trim();
+    let mut stripped = false;
+
+    loop {
+        let before = s;
+        // Strip trailing parenthetical format or volume qualifiers such as "(comic)" or "(light Novel Vol1)".
+        if let Some(open) = s.rfind('(')
+            && s.ends_with(')')
+        {
+            let inside = s[open + 1..s.len() - 1].trim().to_ascii_lowercase();
+            let qualifier = matches!(
+                inside.as_str(),
+                "comic" | "comics" | "manga" | "manhwa" | "webtoon" | "graphic novel" | "novel" | "light novel"
+            ) || inside.contains("vol")
+                || inside.contains("book ")
+                || inside.contains("part ")
+                || inside.contains('#');
+            if qualifier {
+                if inside.contains("vol")
+                    || inside.contains("book ")
+                    || inside.contains("part ")
+                    || inside.contains('#')
+                    || matches!(inside.as_str(), "comic" | "comics" | "manga" | "manhwa" | "webtoon")
+                {
+                    stripped = true;
+                }
+                s = s[..open].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+            }
+        }
+        // Strip trailing `#N` single-issue markers.
+        if let Some((head, num)) = s.rsplit_once('#') {
+            let num = num.trim();
+            if !num.is_empty() && num.len() <= 4 && num.bytes().all(|b| b.is_ascii_digit()) {
+                s = head.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+                stripped = true;
+            }
+        }
+        // Strip trailing `Vol. N` / `Volume N` / `Book N` / `Part N` / `Issue N` / `vN` markers.
+        let lower = s.to_ascii_lowercase();
+        let mut trimmed_vol = false;
+        for marker in [" volume ", " vol. ", " vol ", " book ", " part ", " issue ", " no. ", " v"] {
+            if let Some(idx) = lower.rfind(marker) {
+                let tail = s[idx + marker.len()..].trim();
+                let digits = tail.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+                let rest = tail[digits.len()..].trim();
+                let clean_tail = !digits.is_empty()
+                    && digits.len() <= 3
+                    && (rest.is_empty() || rest.starts_with(':') || rest.starts_with('-') || rest.starts_with('('));
+                if clean_tail {
+                    s = s[..idx].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+                    stripped = true;
+                    trimmed_vol = true;
+                    break;
+                }
+            }
+        }
+        if !trimmed_vol {
+            // Strip trailing bare volume number `1..=999` (never 4-digit years like 1984).
+            if let Some((head, last)) = s.rsplit_once(|c: char| c.is_whitespace())
+                && !last.is_empty()
+                && last.len() <= 3
+                && last.bytes().all(|b| b.is_ascii_digit())
+            {
+                let head = head.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+                if !head.is_empty() {
+                    s = head;
+                    stripped = true;
+                }
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+
+    if !stripped {
+        return None;
+    }
+    let k = key(s);
+    (!k.is_empty()).then_some(k)
+}
+
+fn card_has_title(a: &WorkRecord, target: &str) -> bool {
+    key(&a.title) == target || a.aliases.iter().any(|al| key(al) == target)
+}
+
 pub fn present(
     mut rows: Vec<WorkRecord>,
     query: &str,
@@ -176,11 +266,21 @@ pub fn present(
             c.push(track);
             continue;
         }
+        let numbered = (r.family == Book).then(|| numbered_series_stem(&r.title)).flatten();
         if r.family == Book
             && !derivative(r)
             && cards.iter().any(|c| {
                 let a = &c[0][0];
-                if key(&a.title) != key(&r.title) || derivative(a) {
+                if derivative(a) {
+                    return false;
+                }
+                if let Some(stem) = &numbered
+                    && a.family != Book
+                    && card_has_title(a, stem)
+                {
+                    return true;
+                }
+                if !card_has_title(a, &key(&r.title)) {
                     return false;
                 }
                 match a.family {
@@ -204,8 +304,11 @@ pub fn present(
     }
     let adaptations: HashSet<_> = cards
         .iter()
-        .filter(|c| strip(&c[0][0]))
-        .map(|c| key(&c[0][0].title))
+        .filter(|c| strip(&c[0][0]) || c[0][0].family == Comic)
+        .flat_map(|c| {
+            let a = &c[0][0];
+            std::iter::once(key(&a.title)).chain(a.aliases.iter().map(|s| key(s)))
+        })
         .collect();
     cards.sort_by_cached_key(|c| {
         let r = &c[0][0];

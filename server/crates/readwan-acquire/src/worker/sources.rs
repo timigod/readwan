@@ -185,7 +185,7 @@ impl Sources {
                     offer.coverage = Some(coverage(wanted, &r.release).ok()?);
                     if offer.claim.is_none() && r.release.formats.len() == 1 {
                         offer.claim = match r.release.formats.first()? {
-                            FileFormat::Cbz => Some(Format::Cbz),
+                            FileFormat::Cbz | FileFormat::Cbr => Some(Format::Cbz),
                             FileFormat::Epub => Some(Format::Epub),
                             FileFormat::Pdf => Some(Format::Pdf),
                             _ => None,

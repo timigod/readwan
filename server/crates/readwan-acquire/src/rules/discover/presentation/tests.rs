@@ -309,3 +309,65 @@ fn reordering_book_credits_keeps_the_lead_but_a_shared_editor_is_not_enough() {
     b.creators.clear();
     assert!(!matches(&a, &b));
 }
+
+#[test]
+fn numbered_book_entries_collapse_under_their_canonical_series_and_comics_beat_novelizations() {
+    let mut batman = named(1, Comic, "Absolute Batman");
+    batman.first_year = Some(2024);
+    batman.creators.clear();
+    let mut issue4 = named(2, Book, "Absolute Batman #4");
+    issue4.provider = Provider::Hardcover;
+    let mut vol1 = named(3, Book, "Absolute Batman Vol. 1: The Zoo");
+    vol1.provider = Provider::Hardcover;
+    let out = present(
+        vec![batman, issue4, vol1],
+        "Absolute Batman",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0][0][0].external_id, "1");
+
+    let mut solo = named(4, Webtoon, "Solo Leveling");
+    solo.first_year = Some(2018);
+    let mut solo_vol = named(5, Book, "Solo Leveling, Vol. 4 (comic)");
+    solo_vol.provider = Provider::Hardcover;
+    let out = present(
+        vec![solo, solo_vol],
+        "Solo Leveling",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0][0][0].family, Webtoon);
+
+    let mut op = named(6, Manga, "One Piece");
+    op.first_year = Some(1997);
+    let mut op1 = named(7, Book, "ONE PIECE 1");
+    op1.provider = Provider::Hardcover;
+    let out = present(vec![op, op1], "One Piece", Some("en"), None, None, None);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0][0][0].family, Manga);
+
+    let mut spidey_comic = named(8, Comic, "Ultimate Spider-Man");
+    spidey_comic.first_year = Some(2000);
+    spidey_comic.creators.clear();
+    let mut spidey_book = named(9, Book, "The ultimate Spider-Man");
+    spidey_book.first_year = Some(1994);
+    spidey_book.creators = vec!["Stan Lee".into()];
+    spidey_book.cover_url = Some("cover".into());
+    spidey_book.evidence.subjects.push("Fiction".into());
+    let out = present(
+        vec![spidey_book, spidey_comic],
+        "Ultimate Spider-Man",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(out[0][0][0].family, Comic);
+}

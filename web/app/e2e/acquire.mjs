@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
-import { bin, build, fill, serve, stop } from './harness.mjs';
+import { bin, build, fill, serve, stop, toLibrary } from './harness.mjs';
 import { catalogue, comic, pictures } from './catalogue.mjs';
 import { check } from './check.mjs';
 import { newcomer, secure } from './people.mjs';
@@ -92,7 +92,7 @@ async function visitor(browser, viewport, { origin, people }, who, errors, only 
     if (url.pathname.startsWith('/api/')) calls.push(r.method() + ' ' + url.pathname + url.search);
   });
   await p.goto(origin);
-  await p.locator('.shelf').waitFor();
+  await toLibrary(p);
   return Object.assign(p, {
     who,
     calls,
@@ -104,6 +104,8 @@ async function visitor(browser, viewport, { origin, people }, who, errors, only 
       p.waitForResponse(
         (r) => r.request().method() === method && new URL(r.url()).pathname.startsWith('/api/' + path),
       ),
+    /** One format of what was found. */
+    format: (family) => p.locator(`.filters button[value="${family}"]`).click(),
     async search(words) {
       await p.locator('.finder input').fill(words);
       await p.keyboard.press('Enter');
@@ -166,14 +168,23 @@ async function walk(browser, viewport) {
     assert.equal(await found.count(), 12);
     const line = (title) => found.filter({ hasText: title });
     await line('Moby-Dick').getByText('In library').waitFor();
-    assert.equal(await line('Harbour Cat').locator('.pill').getByText('In library').count(), 0);
+    assert.equal(await line('Harbour Cat').locator('.tag').getByText('In library').count(), 0);
     await check(f);
     const asked = f.calls.filter((c) => c.includes('/api/discover')).length;
-    await f.press('Manga');
-    assert.equal(await found.count(), 3);
-    await f.press('Comics');
-    assert.equal(await found.count(), 2);
-    await f.press('All');
+    // Each format says how many it has, and shows as many.
+    for (const [family, many] of [
+      ['', 12],
+      ['manga', 3],
+      ['comic', 2],
+    ]) {
+      assert.match(
+        await f.locator(`.filters button[value="${family}"]`).textContent(),
+        new RegExp(` ${many}$`),
+      );
+      await f.format(family);
+      assert.equal(await found.count(), many);
+    }
+    await f.format('');
     // Live debounced search-as-you-type runs without a Search button.
     const live = f.waitForResponse((r) => r.url().includes('/api/discover?') && r.url().includes('zzz'));
     await f.locator('.finder input').fill('zzz');
@@ -182,7 +193,7 @@ async function walk(browser, viewport) {
     await f.getByText('Nothing found').waitFor();
     world.down = true;
     await f.search('sea of trouble');
-    await f.getByText('Could not search').waitFor();
+    await f.getByText('Could not search right now').waitFor();
     await check(f);
     world.down = false;
     await f.locator('.finder input').fill('sea');
@@ -192,7 +203,10 @@ async function walk(browser, viewport) {
     say('a book, asked for and approved');
     let sheet = await f.title('Moby-Dick');
     await sheet.getByText('In library').waitFor();
-    await sheet.getByRole('button', { name: /^(Read|Continue)/ }).first().waitFor();
+    await sheet
+      .getByRole('button', { name: /^(Read|Continue)/ })
+      .first()
+      .waitFor();
     await sheet.getByRole('link', { name: 'Open Library' }).waitFor();
     await f.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached' });
@@ -228,7 +242,10 @@ async function walk(browser, viewport) {
     release.fetch();
     await coming.getByText('Ready to read').waitFor();
     await coming.getByRole('button', { name: 'Read Middlemarch' }).waitFor();
+    const cut = await coming.locator('.cap > span').evaluate((el) => el.scrollWidth > el.clientWidth);
+    assert.equal(cut, false, 'its stage is cut short');
     // It stands on the shelf too, without a reload.
+    await f.tab('Library');
     await f.locator('.shelf strong').getByText('Middlemarch', { exact: true }).waitFor();
     await f.requests();
     const ready = f.entry('Middlemarch', 'Earlier');
@@ -241,8 +258,7 @@ async function walk(browser, viewport) {
     await f.locator('nav').waitFor();
 
     say('a series, and what a collection holds');
-    await f.tab('Library');
-    await f.press('Find more');
+    await f.tab('Find');
     await f.search('sea');
     sheet = await f.title('Night Ferry');
     for (const n of [1, 2, 3])
@@ -256,7 +272,10 @@ async function walk(browser, viewport) {
     // Someone else was first with the next one, which is not a mistake of anyone.
     const { body: work } = await api(o, 'discover/work/mangaupdates/72');
     const span = { kind: 'volume', start: 6, end: 6 };
-    assert.equal((await api(o, 'acquire/requests', 'POST', { workId: work.workId, span })).status, 201);
+    assert.equal(
+      (await api(o, 'acquire/requests', 'POST', { workId: work.workId, span, language: 'en' })).status,
+      201,
+    );
     const late = f.reply('POST', 'acquire/requests');
     await f.press('Request Vol. 6', sheet);
     assert.equal((await late).status(), 409);
@@ -271,19 +290,27 @@ async function walk(browser, viewport) {
     say('following');
     const kept = async () => (await api(f, 'acquire/follows')).body.follows.map((x) => [x.policy, x.paused]);
     await sheet.locator('[data-key=follow]').click();
-    await sheet.getByText(/^Following /).waitFor();
+    const switched = (on) => sheet.locator(`#follow .switch[aria-checked=${on}]`).waitFor();
+    await switched(true);
     assert.deepEqual(await kept(), [['pilot_rolling', false]]);
-    await sheet.getByRole('button', { name: 'As you read', pressed: true }).waitFor();
-    await f.press('Pause', sheet);
-    await sheet.getByText('Nothing new comes until you resume.').waitFor();
-    assert.deepEqual(await kept(), [['pilot_rolling', true]]);
+    const how = sheet.getByLabel('How to follow', { exact: true });
+    assert.equal(await how.inputValue(), 'pilot_rolling');
+    const room = await how.evaluate((el) => {
+      const pen = document.createElement('canvas').getContext('2d');
+      const { font, paddingLeft, paddingRight } = getComputedStyle(el);
+      pen.font = font;
+      const words = pen.measureText(el.selectedOptions[0].text).width;
+      return el.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - words;
+    });
+    assert.ok(room >= 0, `the way of following is cut short by ${-room}px`);
+    // Nothing new comes out of a series that is complete.
+    assert.equal(await how.locator('option[value=ongoing_only]').count(), 0);
     await check(f);
-    await f.press('Resume', sheet);
-    await sheet.getByText(/^Following /).waitFor();
-    assert.equal(await sheet.getByRole('button', { name: 'New only' }).count(), 0);
-    await f.press('Unfollow', sheet);
+    await sheet.locator('[data-key=stop]').click();
+    await switched(false);
+    assert.deepEqual(await kept(), []);
     await sheet.locator('[data-key=follow]').click();
-    await sheet.getByText(/^Following /).waitFor();
+    await switched(true);
     await f.keyboard.press('Escape');
     await f.requests();
     const followed = f.entry('Night Ferry', 'Following');
@@ -293,19 +320,27 @@ async function walk(browser, viewport) {
     await followed.getByText('Paused').waitFor();
     assert.deepEqual(await kept(), [['ongoing_only', true]]);
     await check(f);
+    // A series that is paused can be resumed where it is shown.
+    await f.tab('Find');
+    sheet = await f.title('Night Ferry');
+    await sheet.getByText('Nothing new comes until you resume.').waitFor();
+    await f.press('Resume', sheet);
+    await sheet.getByText('Nothing new comes until you resume.').waitFor({ state: 'detached' });
+    assert.deepEqual(await kept(), [['ongoing_only', false]]);
+    await f.keyboard.press('Escape');
+    await f.requests();
     await f.press('Stop following', followed);
     await followed.waitFor({ state: 'detached' });
     assert.deepEqual(await kept(), []);
 
     say('as many as one friend may ask for');
-    await f.tab('Library');
-    await f.press('Find more');
+    await f.tab('Find');
     await f.title('Low Orbit');
     sheet = f.locator('dialog.work');
     assert.equal(await sheet.locator('li').count(), 25);
     await sheet.locator('#parts .pills button[value="19"]').click();
     await f.part('Issue #500').waitFor();
-    await sheet.getByText(/^Asks for the first issue,/).waitFor();
+    await sheet.locator('[data-key=follow]').waitFor();
     await sheet.locator('#parts .pills button[value="0"]').click();
     // What is here and was not read yet counts too.
     const mine = async () =>
@@ -351,15 +386,14 @@ async function walk(browser, viewport) {
     await o.entry('Vol. 5', 'Earlier').getByText('Ready to read').waitFor();
 
     say('following collected comic volumes');
-    await o.tab('Library');
-    await o.press('Find more');
+    await o.tab('Find');
     await o.search('The Salt Road');
     const trade = await o.title('The Salt Road');
     await trade.getByText(/^Gets the first volume,/).waitFor();
     await trade.locator('[data-key=follow]').click();
     await o.part('Vol. 1').getByText('On the way').waitFor();
     await trade.getByText(/^Gets the first volume,/).waitFor();
-    await o.press('New only', trade);
+    await trade.getByLabel('How to follow', { exact: true }).selectOption('ongoing_only');
     await trade.getByText('Gets only the volumes that come out from now on.').waitFor();
     await o.keyboard.press('Escape');
 
@@ -373,22 +407,36 @@ async function walk(browser, viewport) {
         const { workId } = (await api(o, path)).body;
         const follow = { workId, policy: 'ongoing_only', lookaheadUnits: 1 };
         assert.equal((await api(o, 'acquire/follows', 'POST', follow)).status, 201);
-        const issues = async () => (await api(o, 'acquire/requests')).body.requests
-          .filter((r) => r.title === world.ongoing.title).sort((a, b) => a.span.start - b.span.start);
+        const issues = async () =>
+          (await api(o, 'acquire/requests')).body.requests
+            .filter((r) => r.title === world.ongoing.title)
+            .sort((a, b) => a.span.start - b.span.start);
         const refresh = async (n) => {
           world.ongoing.count = n;
           db.prepare('UPDATE work_external_refs SET expires_at=0 WHERE work_id=?').run(workId);
           assert.equal((await api(o, path)).body.latestUnit, n);
-          assert.equal(db.prepare('SELECT default_unit FROM works WHERE id=?').get(workId).default_unit, null);
-          assert.equal(db.prepare('SELECT began_after FROM follows WHERE work_id=?').get(workId).began_after, n);
+          assert.equal(
+            db.prepare('SELECT default_unit FROM works WHERE id=?').get(workId).default_unit,
+            null,
+          );
+          assert.equal(
+            db.prepare('SELECT began_after FROM follows WHERE work_id=?').get(workId).began_after,
+            n,
+          );
         };
         await refresh(3);
         await refresh(4);
         const list = await issues();
-        assert.deepEqual(list.map((r) => r.span.start), [3, 4]);
+        assert.deepEqual(
+          list.map((r) => r.span.start),
+          [3, 4],
+        );
         assert.equal((await api(o, 'acquire/requests/' + list[0].id, 'DELETE')).status, 200);
         await refresh(4);
-        assert.deepEqual((await issues()).map((r) => r.id), list.map((r) => r.id));
+        assert.deepEqual(
+          (await issues()).map((r) => r.id),
+          list.map((r) => r.id),
+        );
       } finally {
         db.close();
       }
@@ -400,23 +448,33 @@ async function walk(browser, viewport) {
     const from = items.find((b) => b.nextUnowned && /Night Ferry/.test(b.title));
     assert(from, 'nothing to ask for');
     await o.tab('Library');
-    await o.locator('.halves button').first().click().catch(() => {});
     await o.locator('#shelf').waitFor();
     await o.evaluate(
-      (id) => (document.querySelector(`#shelf [data-book="${id}"]`) ?? document.querySelector('.cap[data-stack]')).click(),
+      (id) =>
+        (
+          document.querySelector(`#shelf [data-book="${id}"]`) ?? document.querySelector('.cap[data-stack]')
+        ).click(),
       from.editionId,
     );
     await o.waitForTimeout(400);
-    if (await o.locator('dialog.series').count()) await o.locator(`dialog [data-book="${from.editionId}"]`).click();
+    if (await o.locator('dialog.series').count())
+      await o.locator(`dialog [data-book="${from.editionId}"]`).click();
     await o.locator('#stage[data-ready]').waitFor();
-    for (let i = 0; i < 6 && !(await o.locator('#end .button').count()); i++) {
+    // The end is a page of its own, past the last one.
+    for (let i = 0; i < 9 && !(await o.locator('#end .button').count()); i++) {
       await o.keyboard.press('ArrowLeft');
       await o.waitForTimeout(350);
     }
     const next = o.reply('POST', 'acquire/requests');
-    await o.locator('#end').getByRole('button', { name: 'Get ' + from.nextUnowned.label }).click();
+    await o
+      .locator('#end')
+      .getByRole('button', { name: 'Get ' + from.nextUnowned.label })
+      .click();
     assert.equal((await next).status(), 201);
-    await o.locator('.notice').getByText(from.nextUnowned.label + ' is on').waitFor();
+    await o
+      .locator('.notice')
+      .getByText(from.nextUnowned.label + ' is on')
+      .waitFor();
 
     say('a server that can only look');
     assert.deepEqual(f.referred, [], 'cover sites are not told where they are shown');
@@ -426,8 +484,7 @@ async function walk(browser, viewport) {
     await f.tab('Account');
     await f.locator('#devices .setting').first().waitFor();
     assert.equal(await f.locator('[data-key=arrivals], [data-key=requests]').count(), 0);
-    await f.tab('Library');
-    await f.press('Find more');
+    await f.tab('Find');
     await f.search('sea');
     sheet = await f.title('Night Ferry');
     await f.part('Vol. 1').getByRole('button', { name: /^Open/ }).waitFor();
@@ -468,11 +525,10 @@ async function without(browser) {
     await p.goto(url);
     await p.locator('#password').fill('only-for-this-test');
     await p.getByText('Sign in', { exact: true }).click();
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
     const { body } = await api(p, 'capabilities');
     assert.equal(Boolean(body.discoverEnabled || body.acquireEnabled), false);
     assert.equal(await p.locator('#coming').count(), 0);
-    await p.locator('nav').getByText('Library', { exact: true }).click();
     await p.locator('.search input').fill('nothing like this');
     await p.getByText('No matching titles.').waitFor();
     for (const words of ['Find more', 'Not on your shelf?'])

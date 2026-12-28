@@ -3,9 +3,11 @@ import {
   getDocument,
   PDFDataRangeTransport,
   PDFWorker,
+  Util,
   type PageViewport,
   type PDFDocumentProxy,
 } from 'pdfjs-dist';
+import type { PdfPiece } from './companion/slice.ts';
 import type { PdfSource } from '../../spikes/literary/pdf-viewer.ts';
 export { PdfViewer } from '../../spikes/literary/pdf-viewer.ts';
 
@@ -96,13 +98,28 @@ export async function openPages(
   const file = await Promise.race([task.promise, failed.promise]);
   const within = <T>(work: Promise<T>) => Promise.race([work, failed.promise]);
   return {
-    text: (number: number) =>
+    /** The words of a page and where they stand on it, as parts of its width and height. */
+    pieces: (number: number) =>
       within(
-        (async () => {
+        (async (): Promise<PdfPiece[]> => {
           const page = await file.getPage(number);
           const { items } = await page.getTextContent();
+          const { width, height, transform } = page.getViewport({ scale: 1 });
           page.cleanup();
-          return items.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : '')).join('');
+          return items.flatMap((item) => {
+            if (!('str' in item) || !item.str.trim()) return [];
+            const [, , , , x, y] = Util.transform(transform, item.transform);
+            const tall = Math.hypot(item.transform[2], item.transform[3]);
+            return [
+              {
+                text: item.str,
+                x: x / width,
+                y: (y - tall) / height,
+                w: item.width / width,
+                h: tall / height,
+              },
+            ];
+          });
         })(),
       ),
     picture: (number: number) =>

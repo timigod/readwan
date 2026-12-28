@@ -142,6 +142,88 @@ export function slicePdfContext(
   return { page, text, before, crop: raster ? crop : undefined };
 }
 
+/** A run of letters on a page, in parts of its width and height. */
+export type PdfPiece = { text: string; x: number; y: number; w: number; h: number };
+
+/** Pieces that stand on one line, and close enough to be read as one. */
+function printedLines(pieces: readonly PdfPiece[]) {
+  const lines: PdfPiece[] = [];
+  for (const piece of pieces) {
+    const near = lines.filter(
+      (line) =>
+        Math.abs(line.y + line.h / 2 - piece.y - piece.h / 2) < Math.min(line.h, piece.h) / 2 &&
+        // The page is taller than it is wide, so a letter is wider here than it is high.
+        Math.max(piece.x - line.x - line.w, line.x - piece.x - piece.w) < piece.h * 1.5,
+    );
+    const line = { ...piece };
+    // What came between two runs of letters joins them.
+    for (const other of near) {
+      lines.splice(lines.indexOf(other), 1);
+      const [first, last] = other.x <= line.x ? [other, { ...line }] : [{ ...line }, other];
+      const right = Math.max(first.x + first.w, last.x + last.w),
+        bottom = Math.max(first.y + first.h, last.y + last.h);
+      line.text = first.text.trimEnd() + ' ' + last.text.trimStart();
+      line.x = first.x;
+      line.y = Math.min(first.y, last.y);
+      line.w = right - line.x;
+      line.h = bottom - line.y;
+    }
+    lines.push(line);
+  }
+  return lines.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+const lettersIn = (lines: readonly PdfPiece[]) => lines.reduce((sum, line) => sum + line.text.length, 0);
+/** Two columns where hardly a line crosses the strip between them, and both sides have a fair share. */
+function columnsOf(lines: PdfPiece[]): PdfPiece[][] {
+  const left = Math.min(...lines.map((line) => line.x)),
+    right = Math.max(...lines.map((line) => line.x + line.w));
+  for (const part of [0.5, 0.46, 0.54, 0.42, 0.58, 0.34, 0.66]) {
+    const at = left + (right - left) * part;
+    const first = lines.filter((line) => line.x + line.w <= at),
+      second = lines.filter((line) => line.x >= at),
+      across = lines.filter((line) => !first.includes(line) && !second.includes(line));
+    const all = lettersIn(lines);
+    if (Math.min(lettersIn(first), lettersIn(second)) <= all / 5 || lettersIn(across) > all / 6) continue;
+    // A title over both is read first, and what stands under both last.
+    const body = Math.min(...second.map((line) => line.y));
+    return [
+      ...columnsOf(first).map((column, i) =>
+        i ? column : [...across.filter((line) => line.y < body), ...column],
+      ),
+      ...columnsOf(second),
+      across.filter((line) => line.y >= body),
+    ];
+  }
+  return [lines];
+}
+/** A page of a PDF in the order it is read, and what comes before a point on it. */
+export function readPaper(page: number, pieces: readonly PdfPiece[]) {
+  const columns = columnsOf(printedLines(pieces));
+  const lines = columns.flatMap((column, index) =>
+    column.map((line, order) => ({ ...line, page, column: index, order })),
+  );
+  const far = (line: PdfPiece, x: number, y: number) =>
+    Math.max(line.x - x, 0, x - line.x - line.w) + Math.max(line.y - y, 0, y - line.y - line.h);
+  return {
+    text: lines.map((line) => line.text).join('\n'),
+    upTo(x: number, y: number): { lines: PdfLine[]; column: number; order: number } {
+      const [at] = [...lines].sort((a, b) => far(a, x, y) - far(b, x, y));
+      if (!at) return { lines: [], column: 0, order: 0 };
+      // The words of the same line that stand before it.
+      const cut = Math.round((Math.max(0, x - at.x) / at.w) * at.text.length);
+      const start = at.text.slice(0, at.text.lastIndexOf(' ', cut) + 1).trim();
+      return {
+        lines: [
+          ...lines.map(({ text, page, column, order }) => ({ text, page, column, order })),
+          ...(start ? [{ text: start, page, column: at.column, order: at.order - 0.5 }] : []),
+        ],
+        column: at.column,
+        order: at.order,
+      };
+    },
+  };
+}
+
 /** Stacked strips use a common pixel width. Drop partially visible boundary rows. */
 export function sliceWebtoonViewport({
   segments,

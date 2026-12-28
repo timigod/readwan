@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { bin, books, build, fill, serve, stop } from './harness.mjs';
+import { bin, books, build, fill, serve, stop, toLibrary } from './harness.mjs';
 import { friendWalk } from './friends.mjs';
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -66,7 +66,7 @@ async function run(browser, viewport, url, friends) {
   const back = async () => {
     await controls();
     await p.locator('#back').click();
-    await wait('.shelf');
+    await toLibrary(p);
   };
   const open = async (title) => {
     await p.locator('.shelf strong').getByText(title, { exact: true }).first().click();
@@ -82,7 +82,7 @@ async function run(browser, viewport, url, friends) {
     await p.goto(url + '/books/foo');
     await p.locator('#password').fill(password);
     await click('Sign in');
-    await wait('.shelf');
+    await toLibrary(p);
     await check(p);
     await click('Account');
     await wait('#devices .setting');
@@ -126,12 +126,12 @@ async function run(browser, viewport, url, friends) {
     await controls();
     await p.locator('.aa').click();
     await check(p);
-    await wait('#guided');
-    {
-      await p.locator('#guided').click();
-      await wait('#stage[data-guided=true]');
-    }
+    // The one switch for it is in the bar under the page.
+    assert.equal(await p.locator('.panel #guided').count(), 0);
     await p.locator('.panel header button').click();
+    await controls();
+    await p.locator('#guided').click();
+    await wait('#stage[data-guided=true]');
     await p.evaluate(() => document.activeElement.blur());
     if (await p.locator('#stage[data-panel="0"]').count()) {
       await p.keyboard.press('ArrowLeft');
@@ -153,9 +153,9 @@ async function run(browser, viewport, url, friends) {
       return s.progress.some((row) => row.resumeLocator.canonical === 'p:1');
     });
     await p.goto(url + '/signin.html', { waitUntil: 'commit' });
-    await wait('.shelf');
+    await toLibrary(p);
     await p.reload();
-    await wait('.shelf');
+    await toLibrary(p);
     await open(books[0]);
     await wait('#stage[data-page="1"]');
     await back();
@@ -166,7 +166,8 @@ async function run(browser, viewport, url, friends) {
     // mounting so a progress callback can't silently reintroduce forced layout.
     await p.locator('.strip canvas').nth(1).waitFor();
     const expected = await p.locator('.strip').evaluate((s) => {
-      const range = s.scrollHeight - s.clientHeight;
+      // What comes after the last picture is not a part of the story.
+      const range = s.querySelector('.column').offsetHeight - s.clientHeight;
       const top = Math.min(600, Math.floor(range / 2));
       s.dataset.reads = '0';
       for (const key of ['scrollHeight', 'clientHeight']) {
@@ -210,7 +211,8 @@ async function run(browser, viewport, url, friends) {
     await open(books[2]);
     // The server found these panels. Every screen starts on the first, and one press brings back the page.
     await wait('#stage[data-guided=true][data-panel="0"]');
-    await click('Show full page');
+    await controls();
+    await p.locator('#guided').click();
     await wait('#stage[data-guided=false][data-panel=null]');
     await p.evaluate(() => document.activeElement.blur());
     await p.keyboard.press('ArrowRight');
@@ -309,6 +311,11 @@ async function run(browser, viewport, url, friends) {
     assert(
       await ctrl.evaluate(async () => {
         const view = window.readwanRenderer.current.view;
+        // The chapter after this one is laid out ahead of time, as soon as there is time for it.
+        for (const end = performance.now() + 10000; view.renderer.getContents().length < 2;) {
+          if (performance.now() > end) throw Error('Nothing was laid out ahead of time');
+          await new Promise(requestAnimationFrame);
+        }
         const next = view.renderer.getContents()[1].doc;
         await view.goTo('note.xhtml');
         const current = view.renderer.getContents()[0];
@@ -344,7 +351,7 @@ async function run(browser, viewport, url, friends) {
     await stop(children.at(-1));
     if (browser === chromium) await context.setOffline(true);
     await p.goto(url + '/?cold=1', { waitUntil: 'domcontentloaded' });
-    await wait('.shelf');
+    await toLibrary(p);
     await open(books[0]);
     await wait('#stage[data-page="1"]');
     await p.keyboard.press('ArrowRight');
@@ -352,7 +359,7 @@ async function run(browser, viewport, url, friends) {
     await back();
     const startDemo = calls.length;
     await p.goto(url + '/?demo=1');
-    await wait('.shelf');
+    await toLibrary(p);
     await open(books[0]);
     await wait('.paged');
     if (viewport.width === 390) {
@@ -379,7 +386,7 @@ async function run(browser, viewport, url, friends) {
     await back();
     assert.equal(calls.length, startDemo);
     await p.goto(url + '/?local=1');
-    await wait('.shelf');
+    await toLibrary(p);
     await p.locator('input[type=file]').first().setInputFiles('dist/assets/demo/moonlit-laundry.cbz');
     await wait('.strip canvas');
     await back();
@@ -387,7 +394,7 @@ async function run(browser, viewport, url, friends) {
     await server(false, undefined, name + '-data', new URL(url).port);
     if (browser === chromium) await context.setOffline(false);
     await p.goto(url);
-    await wait('.shelf');
+    await toLibrary(p);
     await p.waitForFunction(async () => {
       const state = await (await fetch('/api/sync/state')).json();
       return state.progress.some(

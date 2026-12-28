@@ -1,5 +1,5 @@
 // A plain static host with no Readwan endpoints and a completely fresh profile.
-import './harness.mjs';
+import { toLibrary } from './harness.mjs';
 import { preview } from 'vite';
 import { webkit, chromium } from 'playwright';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -53,37 +53,42 @@ try {
         if (new URL(r.url()).pathname.startsWith('/api/')) errors.push('Unexpected server request');
       });
       await p.goto(origin + '/?demo=1');
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       assert.equal(await p.locator('.shelf li').count(), 5);
       await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
       // These bundled pages have known panel boxes, independent of the server's detector.
       await p.locator('.shelf strong').getByText('Harbour Cat').click();
       await p.locator('#stage[data-ready]').waitFor();
       if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
+      // There is one switch for it, in the bar under the page.
+      const controls = async () => {
+        if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
+      };
       await p.getByLabel('Appearance', { exact: true }).click();
+      assert.equal(await p.locator('.panel #guided').count(), 0);
+      await p.locator('.panel header button').click();
+      await controls();
       await p.locator('#guided').click();
       await p.locator('#stage[data-panel="0"]').waitFor();
-      await p.locator('.panel header button').click();
-      await p.evaluate(() => document.activeElement.blur());
+      // The arrows still turn after a button in the bars was used.
       await p.keyboard.press('ArrowLeft');
       await p.locator('#stage[data-panel="1"][data-page="0"]').waitFor();
-      if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
-      await p.locator('.aa').click();
+      await controls();
       await p.locator('#guided').click();
       await p.locator('#stage[data-guided=false]').waitFor();
-      assert.equal(await p.locator('.scrub-label span').first().textContent(), 'p. 1');
-      await p.locator('.panel header button').click();
-      if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
+      assert.match(await p.locator('.scrub-label span').first().textContent(), /^Page 1 of \d+/);
+      await controls();
       await p.locator('.hud .title').click();
       await p.locator('.toc button').nth(1).click();
       await p.locator('#stage[data-page="1"]').waitFor();
-      await p.getByText('Back to p. 1', { exact: true }).click();
+      await p.locator('.chip', { hasText: 'Back to p. 1' }).click();
       await p.locator('#stage[data-page="0"]').waitFor();
       if (!(await p.locator('body.controls').count())) await p.mouse.click(195, 422);
       await p.locator('#back').click();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       for (const fixed of [true, false]) {
         await p.goto(origin + '/?local=1');
+        await p.locator('nav').getByText('Library', { exact: true }).click();
         await p.locator('input[type=file]').first().setInputFiles(fixture(fixed));
         await p.locator('#stage[data-ready]').waitFor();
         const ctrl = p.frames().find((f) => f.url() === 'about:srcdoc');

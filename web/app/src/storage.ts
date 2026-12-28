@@ -45,6 +45,8 @@ export type Book = {
   nextUnowned?: NextUnowned | null;
   /** Goes up whenever the cover changes. */
   coverRevision?: number;
+  /** Goes up whenever anything about the book changes. */
+  manifestRevision?: number;
   qualityTier?: string | null;
   language?: string | null;
   byteLength?: number;
@@ -79,6 +81,7 @@ export type Snapshot = {
   caps: ServerCapabilities;
   items: Book[];
   stacks?: LibraryStack[];
+  hiddenCount?: number;
 };
 /** What a file of pictures is when nothing in it says so. Each person's own choice, on this device. */
 export const usualFormat = {

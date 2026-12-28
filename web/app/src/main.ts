@@ -64,9 +64,9 @@ async function start() {
       identify(session);
       const [caps, library] = await Promise.all([
         api<ServerCapabilities>('capabilities'),
-        api<{ items: Book[] }>('library'),
+        api<{ items: Book[]; hiddenCount?: number }>('library'),
       ]);
-      state = { session, caps, account, items: library.items };
+      state = { session, caps, account, items: library.items, hiddenCount: library.hiddenCount };
       await put('server', state);
     } else if (!offline) state = undefined;
   } else state = undefined;

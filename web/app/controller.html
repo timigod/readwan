@@ -23,31 +23,121 @@
         display: block;
         overflow: hidden;
       }
+      /* Clear, so the page stays as it is. It only takes the tap that closes the note. */
       #note-scrim {
         position: fixed;
         inset: 0;
         z-index: 10;
-        display: flex;
-        align-items: flex-end;
-        justify-content: center;
-        background: rgb(0 0 0 / 0.35);
       }
       #note-scrim[hidden] {
         display: none;
       }
       #note {
-        width: min(100%, 640px);
-        height: min(42%, 340px);
-        overflow: hidden;
+        position: absolute;
+        width: min(360px, calc(100% - 24px));
+        color: var(--ink);
         background: var(--page-background);
-        border-radius: 16px 16px 0 0;
-        box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent);
+        border-radius: 12px;
+        box-shadow:
+          0 0 0 1px color-mix(in srgb, var(--ink) 24%, transparent),
+          0 14px 34px -10px rgb(0 0 0 / 0.42);
+        opacity: 0;
+      }
+      #note.shown {
+        opacity: 1;
+        transition: opacity 0.12s;
+      }
+      #note.loose {
+        left: 50%;
+        bottom: 24px;
+        transform: translateX(-50%);
+      }
+      /* Points at the mark. */
+      #note:not(.loose)::after {
+        content: '';
+        position: absolute;
+        top: -6px;
+        left: var(--at);
+        width: 11px;
+        height: 11px;
+        margin-left: -6px;
+        background: inherit;
+        box-shadow: -1px -1px 0 color-mix(in srgb, var(--ink) 24%, transparent);
+        transform: rotate(45deg);
+      }
+      #note.over::after {
+        top: auto;
+        bottom: -6px;
+        transform: rotate(225deg);
+      }
+      #note header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 40px;
+        padding-left: 22px;
+        font:
+          600 13px/1 system-ui,
+          sans-serif;
+      }
+      #note h2 {
+        margin: 0;
+        font: inherit;
+      }
+      #note button {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 40px;
+        padding: 0;
+        border: 0;
+        border-radius: 12px;
+        color: inherit;
+        background: none;
+        cursor: pointer;
+      }
+      #note button::after {
+        content: '';
+        position: absolute;
+        inset: -4px 0 0;
+      }
+      #note:focus {
+        outline: 0;
+      }
+      #note button:focus-visible {
+        outline: 2px solid;
+        outline-offset: -6px;
+      }
+      #note div {
+        overflow: hidden;
+        border-radius: 0 0 12px 12px;
       }
     </style>
   </head>
   <body>
     <div id="book"></div>
-    <div id="note-scrim" hidden><section id="note" role="dialog" aria-label="Note"></section></div>
+    <div id="note-scrim" hidden>
+      <section id="note" role="dialog" aria-label="Note" tabindex="-1">
+        <header>
+          <h2>Note</h2>
+          <button type="button" aria-label="Close">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            >
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </header>
+        <div></div>
+      </section>
+    </div>
     <script type="module" nonce="__NONCE__">
       __CONTROLLER__;
     </script>

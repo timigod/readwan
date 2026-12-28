@@ -75,3 +75,12 @@ export async function stop(child) {
   child.kill('SIGTERM');
   await once(child, 'exit');
 }
+
+/** The whole library has a tab of its own. This goes there from wherever the app stands. */
+export async function toLibrary(p) {
+  // Pressed again, the tab would draw the shelf a second time under whatever comes next.
+  if (!(await p.locator('nav a[href="#library"][aria-current=page]').count()))
+    await p.locator('nav').getByText('Library', { exact: true }).click();
+  await p.locator('nav a[href="#library"][aria-current=page]').waitFor();
+  await p.locator('.shelf').first().waitFor();
+}

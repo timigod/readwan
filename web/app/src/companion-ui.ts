@@ -11,11 +11,31 @@ import { streamCompanionAsk } from './companion/api.ts';
 import { createCompanionSlip } from './companion/request.ts';
 import { newId } from './companion/sync-client.ts';
 import type { Evidence } from './evidence';
-import { asks, connected, known, notesIn, offered, refreshAsking, writeNote } from './asking';
+import {
+  asks,
+  canAsk as answers,
+  connected,
+  known,
+  notesIn,
+  offered,
+  refreshAsking,
+  writeNote,
+} from './asking';
+import { SAMPLE, sampleAnswer, sampled } from './sample';
 import { store, type Book } from './storage';
 import { check, locked, send } from './network';
 import { inkButtons } from './popover';
-import { comparePlaces, isNote, linkPages, openers, SO_FAR, subjectOf, taskOf, writingLine } from './rules';
+import {
+  comparePlaces,
+  givesAway,
+  isNote,
+  linkPages,
+  openers,
+  SO_FAR,
+  subjectOf,
+  taskOf,
+  writingLine,
+} from './rules';
 import { $, busy, edge, esc, icon, notice } from './ui';
 
 type Highlight = Awaited<ReturnType<typeof store.listHighlights>>[number];
@@ -24,8 +44,9 @@ export type Reading = {
   /** The pages in view there, counted from nought. */
   near: number[];
   fraction: number;
+  /** How much of the book has been on the screen, to the end of that page. */
+  seen: number;
   label: string;
-  done: boolean;
 };
 /** The book the slip lies in. */
 export interface Pages {
@@ -42,6 +63,8 @@ export interface Pages {
   /** What a panel or a page looks like. */
   picture(anchor: CompanionAnchor): Promise<string>;
   inverted(anchor: CompanionAnchor): boolean;
+  /** Which panel of its page it is, in the order they are read. */
+  panelOf(anchor: CompanionAnchor): number | undefined;
   /** Highlights the words for good, and names the highlight. */
   mark(anchor: CompanionAnchor, color: string): Promise<string | undefined>;
   draw(anchor: CompanionAnchor, id: string, color: string): void;
@@ -106,11 +129,14 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
   let aside: { open: Open; allowed: boolean } | undefined;
   let lift = 0;
   const drafts = new Map<string, string>();
+  /** Answers that go further than the page, and were asked for or opened since this book was. */
+  const revealed = new Set<string>();
 
   const highlightOf = (id: string) => highlights.find((one) => one.id === id);
   const written = ({ thread, highlight }: Open) => thread.turns.length > 0 || !!highlight?.body;
-  const canAsk = () => asks(book) && connected();
-  const scope = (): SpoilerScope => (allowed || pages.reading().done ? 'spoilers_allowed' : 'through_here');
+  const sample = sampled(book);
+  const canAsk = () => answers(book);
+  const scope = (): SpoilerScope => (allowed ? 'spoilers_allowed' : 'through_here');
   async function read() {
     [threads, highlights] = await Promise.all([notesIn(book), store.listHighlights(book.editionId)]);
   }
@@ -136,20 +162,17 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
   }
   const pageName = ({ pageIndex, placeLabel }: CompanionAnchor) =>
     book.format === 'webtoon' ? `Part ${pageIndex! + 1}` : (placeLabel?.replace(/^p\. /, 'Page ') ?? '');
-  /** The line that states the limit also lifts it, for this slip and only until it is closed. */
+  /** The line that states the limit has the way past it beside it, for this slip and only until it is closed. */
   function cue() {
     const { anchor } = now!.thread;
-    const { page, near, done } = pages.reading();
+    const { page, label } = pages.reading();
     const place = anchor.quote ? pageName(anchor) : '';
-    if (done || !asks(book)) return esc(place);
-    const here = page === undefined || near.includes(anchor.pageIndex!);
-    const words = allowed
-      ? 'Spoilers allowed until you close this'
-      : `No spoilers past ${here ? 'here' : 'page ' + page}`;
-    const limit = connected()
-      ? `<button type="button" class="limit" data-do="limit" aria-label="${words}. ${allowed ? 'Stop at your place' : 'Allow spoilers'}">${words}</button>`
-      : words;
-    return (place && !allowed ? esc(place) + ' · ' : '') + limit;
+    if (!asks(book)) return esc(place);
+    const limit = 'No spoilers past ' + (page === undefined ? label : 'page ' + page);
+    // A sample never gives anything away, so there is nothing to allow.
+    if (sample || !canAsk()) return limit;
+    const change = (words: string) => `<button type="button" class="limit" data-do="limit">${words}</button>`;
+    return allowed ? `Spoilers allowed · ${change(limit)}` : `${limit} · ${change('Allow spoilers')}`;
   }
   function drawHead() {
     const { thread, highlight } = now!;
@@ -177,14 +200,13 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const cite = (page: number, words: string) =>
       `<button type="button" class="cite" data-cite="${page}" aria-label="Go to page ${page}">${words}</button>`;
     const body = linkPages(paragraphs(answer).map(esc), citedPages, cite);
-    return `<div class="a">${pastLimit && limitLabel ? `<p class="past num">Past ${esc(limitLabel)}</p>` : ''}${body.map((words) => `<p>${words}</p>`).join('')}</div>`;
+    return `<div class="a">${pastLimit && limitLabel ? `<p class="past num">Spoilers past ${esc(limitLabel)}</p>` : ''}${body.map((words) => `<p>${words}</p>`).join('')}${sample ? `<p class="past sampled">${SAMPLE}</p>` : ''}</div>`;
   };
   function drawTalk(scroll = false) {
     const open = now!;
     const { thread, highlight, live, failed } = open;
     const { turns } = thread;
-    const { page } = pages.reading();
-    const past = page === undefined ? 'here' : 'page ' + page;
+    const { seen } = pages.reading();
     const own = highlight?.body
       ? `<article class="turn own">${icon('note')}<p>${esc(highlight.body)}</p><button type="button" class="text-button" data-do="edit">${highlight.conflictBodies.length ? 'Review' : 'Edit'}</button></article>`
       : '';
@@ -194,7 +216,9 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       const more =
         turn.pastLimit && i > 0 && !isNote(turns[i - 1]) && turns[i - 1].question === turn.question;
       const offer = turn.turnId === open.unsettled && !live && !failed && canAsk();
-      return `<article class="turn ${more ? 'more' : ''}">${more ? '' : `<p class="q">${esc(turn.question)}</p>`}${answer(turn)}${offer ? `<button type="button" class="text-button num" data-do="past">Look past ${past}</button>` : ''}</article>`;
+      if (givesAway(turn.evidenceFraction, seen) && !revealed.has(turn.turnId))
+        return `<article class="turn"><p class="q">${esc(turn.question)}</p><button type="button" class="text-button hidden-reply" data-reveal="${turn.turnId}">Spoiler reply · Reveal</button></article>`;
+      return `<article class="turn ${more ? 'more' : ''}">${more ? '' : `<p class="q">${esc(turn.question)}</p>`}${answer(turn)}${offer ? `<button type="button" class="text-button num" data-do="past">Allow spoilers</button>` : ''}</article>`;
     });
     const question = (words: string, again: boolean) => (again ? '' : `<p class="q">${esc(words)}</p>`);
     const doing = live
@@ -393,6 +417,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     }
     const seq = (thread.turns.at(-1)?.seq ?? -1) + 1;
     const added: Turn = { ...turn, turnId: newId(), seq, createdAt: Date.now() };
+    revealed.add(added.turnId);
     open.thread = { ...thread, turns: [...thread.turns, added] };
     threads = await writeNote(
       book,
@@ -432,6 +457,17 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     open.live = live;
     if (allow) allowed = true;
     draw(true);
+    if (sample) {
+      // Long enough to see that a question was asked.
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      if (live.stop.signal.aborted) return;
+      open.live = undefined;
+      const { fraction } = pages.reading();
+      const answer = sampleAnswer(book, thread.anchor, question, pages.panelOf(thread.anchor));
+      await keep(open, { question, answer, citedPages: [], pastLimit: false, evidenceFraction: fraction });
+      if (now === open) draw(true);
+      return;
+    }
     const fail = (code: string) => {
       if (now !== open || open.live !== live) return;
       open.live = undefined;
@@ -448,7 +484,6 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       draw(true);
     };
     try {
-      const reading = pages.reading();
       const wanted = resolveTurnScope(scope(), question).scope;
       const evidence = await pages.evidence({ anchor: thread.anchor, question, scope: wanted });
       if (live.stop.signal.aborted) return;
@@ -466,7 +501,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
         history: thread.turns.filter((turn) => !isNote(turn)),
       });
       const free = request.scope === 'spoilers_allowed';
-      allowed = free && !reading.done;
+      allowed = free;
       limitOf.set(live, {
         pastLimit: allowed,
         limitLabel: allowed ? evidence.here.label : undefined,
@@ -477,7 +512,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       await streamCompanionAsk(request, {
         signal: live.stop.signal,
         onScope(event) {
-          allowed = event.scope === 'spoilers_allowed' && !reading.done;
+          allowed = event.scope === 'spoilers_allowed';
           drawHead();
         },
         onDelta(text) {
@@ -588,7 +623,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
               return `<li><button type="button" value="${i}">${anchor.normRect || (pictures && !anchor.quote) ? thumb(anchor) : ''}<span class="said">${anchor.quote ? `<span class="quote"><mark data-hl="${esc(color ?? 'straw')}">${esc(anchor.quote)}</mark></span>` : ''}<span class="first">${esc(first)}</span></span><span class="quiet num">${esc(place)}</span></button></li>`;
             })
             .join('')}</ul>`
-        : '<p class="nothing">Nothing here yet.</p>',
+        : `<div class="nothing">${brace()}<div><h3>Notes you write stand in the margin</h3><p>${pictures ? 'Press and hold a panel' : 'Select a few words'} to ${asks(book) ? `ask about ${pictures ? 'it' : 'them'} or ` : ''}write a note. It is kept here, with its place.</p></div></div>`,
     );
     root.querySelectorAll<HTMLButtonElement>('.kept-list button').forEach((button) => {
       const { anchor, id } = kept[Number(button.value)];
@@ -633,7 +668,10 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     if (!el || el.type === 'submit') return;
     e.preventDefault();
     if ('ask' in el.dataset) void ask(el.textContent);
-    else if (el.dataset.cite) {
+    else if (el.dataset.reveal) {
+      revealed.add(el.dataset.reveal);
+      drawTalk();
+    } else if (el.dataset.cite) {
       aside = { open: now!, allowed };
       const kept = aside;
       close();

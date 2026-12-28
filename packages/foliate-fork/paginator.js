@@ -887,7 +887,8 @@ export class Paginator extends HTMLElement {
     }
     #preload() {
         if (this.#destroyed || this.hasAttribute('no-preload')) return
-        const index = this.#adjacentIndex(this.#direction)
+        // Readwan patch: at either end of the book the only neighbour is the one on the other side
+        const index = this.#adjacentIndex(this.#direction) ?? this.#adjacentIndex(-this.#direction)
         if (this.#preloaded?.index === index || this.#preloading?.index === index) return
         if (this.#preloading) {
             this.#preloading.promise.then(chapter => this.#discard(chapter), () => {})
@@ -896,7 +897,7 @@ export class Paginator extends HTMLElement {
         this.#discard(this.#preloaded)
         this.#preloaded = null
         if (index == null) return
-        const promise = this.#prepare(index, this.#direction < 0 ? 1 : 0)
+        const promise = this.#prepare(index, index < this.#chapter.index ? 1 : 0)
         const entry = this.#preloading = { index, promise }
         promise.then(chapter => {
             // `#take` clears the entry when navigation has claimed this chapter
@@ -1238,7 +1239,26 @@ export class Paginator extends HTMLElement {
             detail.fraction = (page - 1) / (pages - 2)
             detail.size = 1 / (pages - 2)
         }
+        detail.screen = this.#screen(chapter)
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
+    }
+    // Readwan patch: which screen of its chapter this is, and what the count depends on
+    #screen(chapter) {
+        const { size, viewSize, start, end, page, pages, document: doc } = chapter
+        if (!(size > 0 && viewSize > 0)) return
+        const type = getComputedStyle(doc.body ?? doc.documentElement)
+        const { width, height } = chapter.container.getBoundingClientRect()
+        const font = parseFloat(getComputedStyle(doc.documentElement).fontSize)
+        const count = this.scrolled ? Math.max(1, Math.ceil((viewSize - 2) / size)) : Math.max(1, pages - 2)
+        const at = !this.scrolled ? page - 1
+            : viewSize - end <= 2 ? count - 1 : Math.floor((start + 1) / size)
+        return {
+            page: Math.max(0, Math.min(count - 1, at)), pages: count,
+            shape: [width, height, this.scrolled, font, type.lineHeight, type.fontFamily,
+                this.getAttribute('gap')].join(),
+            // letters are about half as wide as they are tall, and the file has marks between them
+            room: Math.max(200, width * height * 0.8 / (font * font * 0.6)),
+        }
     }
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
@@ -1340,7 +1360,8 @@ export class Paginator extends HTMLElement {
         return this.#adjacentIndex(-1) == null && (this.scrolled ? this.start <= 1 : this.page <= 1)
     }
     get atEnd() {
-        return this.#adjacentIndex(1) == null && this.page >= this.pages - 2
+        return this.#adjacentIndex(1) == null && (this.scrolled
+            ? this.viewSize - this.end <= 2 : this.page >= this.pages - 2)
     }
     // The opening plate and the first prose page are neighbours until the
     // reader chooses another place. Contents and the scrubber retain the full spine.

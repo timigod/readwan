@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 import sharp from 'sharp';
-import { bin, bookPath, books, build, fill, serve, stop } from './harness.mjs';
+import { bin, bookPath, books, build, fill, serve, stop, toLibrary } from './harness.mjs';
 import { check } from './check.mjs';
 import { newcomer, secure } from './people.mjs';
 import { ENDING, spouter, TITLE } from './spouter.mjs';
@@ -31,8 +31,11 @@ const PHRASE = 'Whenever I find myself growing grim about the mouth';
 const book = (p) => p.frames().find((f) => f.url() === 'about:srcdoc');
 const slip = (p) => p.locator('.slip');
 const pop = (p) => p.locator('#pop');
+/** What the head of the slip says about spoilers. The way to change it is a button beside it. */
+const limit = (p) => p.locator('.slip > header .quiet');
 const box = (locator) => locator.evaluate((el) => el.getBoundingClientRect().toJSON());
 async function open(p, title) {
+  await toLibrary(p);
   await p.locator('.shelf strong').getByText(title, { exact: true }).first().click();
   await p.locator('#stage[data-ready]').waitFor();
 }
@@ -45,6 +48,10 @@ async function controls(p) {
   // A place reached on another device is offered where the tap would land.
   const ahead = p.locator('#ahead:not([hidden]) button').last();
   if (await ahead.isVisible()) await ahead.click();
+  // The controls that come with an opening book leave by themselves.
+  await p
+    .waitForFunction(() => !document.querySelector('.controls'), null, { timeout: 3500 })
+    .catch(() => {});
   // A tap can hit a mark or just clear the previous EPUB selection.
   if (!(await p.locator('.controls').count())) {
     if (book(p)) await p.getByRole('button', { name: 'Show controls' }).evaluate((button) => button.click());
@@ -57,7 +64,7 @@ async function back(p) {
   await slip(p).waitFor({ state: 'hidden' });
   await controls(p);
   await p.locator('#back').click();
-  await p.locator('.shelf').waitFor();
+  await toLibrary(p);
 }
 /** Chooses words on a page in view, like a finger does. Returns where they are. */
 const select = (p, words) =>
@@ -205,7 +212,7 @@ async function signIn(p, url) {
   await p.goto(url);
   await p.locator('#password').fill(password);
   await p.getByText('Sign in', { exact: true }).first().click();
-  await p.locator('.shelf').waitFor();
+  await toLibrary(p);
 }
 async function account(p) {
   await p.locator('nav').getByText('Account', { exact: true }).click();
@@ -250,7 +257,10 @@ const walks = {
       await p.locator('#nearby .button').click();
       await p.locator('#choose button.button').click();
     }
-    const choices = [['model', 1], ['friends-model', 2]];
+    const choices = [
+      ['model', 1],
+      ['friends-model', 2],
+    ];
     for (const [key, index] of choices) {
       await p.locator('[data-key=' + key + ']').click();
       const save = p.locator('#choose button.button');
@@ -261,13 +271,19 @@ const walks = {
       } else assert.equal(await p.getByText(restartNote).count(), 0);
       await p.locator('#choose label').filter({ hasText: MODELS[index].display_name }).click();
       await save.click();
-      await p.locator('[data-key=' + key + ']').getByText(new RegExp(MODELS[index].display_name)).waitFor();
+      await p
+        .locator('[data-key=' + key + ']')
+        .getByText(new RegExp(MODELS[index].display_name))
+        .waitFor();
     }
     await restart();
     await p.context().clearCookies();
     await settings();
     for (const [key, index] of choices)
-      await p.locator('[data-key=' + key + ']').getByText(new RegExp(MODELS[managed ? 0 : index].display_name)).waitFor();
+      await p
+        .locator('[data-key=' + key + ']')
+        .getByText(new RegExp(MODELS[managed ? 0 : index].display_name))
+        .waitFor();
   },
   async presets(args) {
     await walks.choices({ ...args, managed: true });
@@ -292,7 +308,10 @@ const walks = {
       const allowed = question !== limited;
       assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
       assert.equal(up.asked.at(-1).instructions.includes('explicitly allows spoilers'), allowed);
-      assert.equal(await p.locator('.limit').innerText(), allowed ? 'Spoilers allowed until you close this' : 'No spoilers past here');
+      assert.match(
+        await limit(p).innerText(),
+        allowed ? /^Spoilers allowed · No spoilers past/ : /^No spoilers past .+ · Allow spoilers$/,
+      );
       if (screens && allowed) await clean(p, p.context().browser().browserType().name() + '-spoiler-opt-in');
     }
     const previous = up.asked.length;
@@ -333,7 +352,11 @@ const walks = {
       const request = (await sent).request().postDataJSON();
       await answered(p);
       const allowed = question === 'Tell me the ending.';
-      assert.equal(up.asked[previous + index].instructions.includes('explicitly allows spoilers'), allowed, question);
+      assert.equal(
+        up.asked[previous + index].instructions.includes('explicitly allows spoilers'),
+        allowed,
+        question,
+      );
       assert.equal(up.asked[previous + index].question, question);
       assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
       for (const body of [request, up.asked[previous + index]]) {
@@ -345,7 +368,7 @@ const walks = {
       }
       const shown = await p.locator('.talk .turn .a').last().innerText();
       assert.equal(shown.includes('The ship is lost'), allowed, question);
-      assert.match(await p.locator('.limit').innerText(), allowed ? /^Spoilers allowed/ : /^No spoilers past/);
+      assert.match(await limit(p).innerText(), allowed ? /^Spoilers allowed/ : /^No spoilers past/);
     }
   },
 
@@ -373,10 +396,15 @@ const walks = {
       await page.locator('[data-key=asking]').click();
       await page.locator('.asking [data-key=friends-model] small').waitFor();
     };
-    const refresh = (kind) => other.evaluate((kind) => new Promise((done) => {
-      window.addEventListener('asking', () => done(true), { once: true });
-      (kind === 'pageshow' ? window : document).dispatchEvent(new Event(kind));
-    }), kind);
+    const refresh = (kind) =>
+      other.evaluate(
+        (kind) =>
+          new Promise((done) => {
+            window.addEventListener('asking', () => done(true), { once: true });
+            (kind === 'pageshow' ? window : document).dispatchEvent(new Event(kind));
+          }),
+        kind,
+      );
     await account(p);
     await panel(p);
     await panel(other);
@@ -388,19 +416,31 @@ const walks = {
       await p.locator('#choose').getByText(label, { exact: true }).click();
       if (long) await p.locator('#time [value=long]').click();
       await p.locator('#choose button.button').click();
-      await p.locator('[data-key=' + key + ']').getByText(label + (long ? ' · Long' : ''), { exact: true }).waitFor();
+      await p
+        .locator('[data-key=' + key + ']')
+        .getByText(label + (long ? ' · Long' : ''), { exact: true })
+        .waitFor();
     };
     await save('friends-model', 'Harbour Small');
     await save('model', 'Harbour Small');
     await refresh('visibilitychange');
-    await other.locator('.asking').getByText(/^Words only/).waitFor();
+    await other
+      .locator('.asking')
+      .getByText(/^Words only/)
+      .waitFor();
     assert.equal(await other.locator('[data-key=model] small').textContent(), 'Harbour Small');
     assert.equal(await row.textContent(), 'Harbour Small');
     await save('friends-model', 'Harbour Pro', true);
     await save('model', 'Harbour Pro', true);
     await refresh('pageshow');
     assert.equal(await row.textContent(), 'Harbour Pro · Long');
-    assert.equal(await other.locator('.asking').getByText(/^Words only/).isVisible(), false);
+    assert.equal(
+      await other
+        .locator('.asking')
+        .getByText(/^Words only/)
+        .isVisible(),
+      false,
+    );
     assert.equal(await other.locator('[data-key=model] small').textContent(), 'Harbour Pro · Long');
     assert(await original.evaluate((el) => el.isConnected));
     await clean(other, engine + '-asking-refresh');
@@ -411,7 +451,7 @@ const walks = {
       await count(1);
       await panel(other);
       await other.locator('a[href="#library"]').click();
-      await other.locator('.shelf').waitFor();
+      await toLibrary(other);
       await count(0);
       await account(other);
       await panel(other);
@@ -432,7 +472,7 @@ const walks = {
     const library = await context.newPage();
     await library.goto(server.url + '/#library');
     await library.locator('a[href="#library"][aria-current=page]').waitFor();
-    await library.locator('.shelf').waitFor();
+    await toLibrary(library);
     await library.close();
   },
 
@@ -441,20 +481,30 @@ const walks = {
     const panel = async () => {
       await account(p);
       await p.locator('[data-key=asking]').click();
-      await p.locator('[data-key=friends-model]').getByText(MODELS[0].display_name + ' · Short').waitFor();
+      await p
+        .locator('[data-key=friends-model]')
+        .getByText(MODELS[0].display_name + ' · Short')
+        .waitFor();
     };
     await panel();
-    await p.locator('[data-key=model]').getByText(MODELS[0].display_name + ' · Medium').click();
+    await p
+      .locator('[data-key=model]')
+      .getByText(MODELS[0].display_name + ' · Medium')
+      .click();
     await p.locator('#time [value=medium][aria-pressed=true]').waitFor();
     await p.locator('#time [value=long]').click();
     await p.locator('#choose button.button').click();
     const mine = p.locator('[data-key=model]').getByText(MODELS[0].display_name + ' · Long');
     await mine.waitFor();
     const engine = p.context().browser().browserType().name();
-    for (const [width, height] of [[390, 844], [768, 1024], [960, 720]]) {
+    for (const [width, height] of [
+      [390, 844],
+      [768, 1024],
+      [960, 720],
+    ]) {
       await p.setViewportSize({ width, height });
       await p.reload();
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       await panel();
       await mine.waitFor();
       await clean(p, engine + '-depth-summary');
@@ -491,7 +541,9 @@ const walks = {
     await p.reload();
     await open(p, 'Moby-Dick');
     await reach(p, 'Already');
-    await pop(p).getByText(/Prior to a specified or implied time/i).waitFor();
+    await pop(p)
+      .getByText(/Prior to a specified or implied time/i)
+      .waitFor();
     assert.equal(downloads.length, 1);
   },
 
@@ -523,7 +575,9 @@ const walks = {
     p.offline = true;
     await stop(server.child);
     await reach(p, 'Already');
-    await pop(p).getByText(/Prior to a specified or implied time/i).waitFor();
+    await pop(p)
+      .getByText(/Prior to a specified or implied time/i)
+      .waitFor();
   },
 
   async missingDictionary({ p, server }) {
@@ -552,8 +606,12 @@ const walks = {
       await pop(p).waitFor({ state: 'hidden' });
     };
     const demoBook = async () => {
+      await toLibrary(p);
       // Imported copies come first and have a Manage button, even on the demo shelf.
-      await p.locator('.shelf li:not(:has([data-manage^="local-"])) strong').getByText('Moby-Dick', { exact: true }).click();
+      await p
+        .locator('.shelf li:not(:has([data-manage^="local-"])) strong')
+        .getByText('Moby-Dick', { exact: true })
+        .click();
       await p.locator('#stage[data-ready]').waitFor();
     };
     const spleen = () => meaning('spleen', 'A feeling of resentful anger.');
@@ -630,7 +688,8 @@ const walks = {
       'Ask',
     ]);
     const card = await box(pop(p));
-    assert(Math.abs(card.top - word.bottom - 12) < 2, 'clear of the menu of the browser');
+    assert(Math.abs(card.top - word.bottom - 10) < 2, 'beside the word');
+    assert.equal(await pop(p).getAttribute('data-points'), 'up', 'it points at the word');
     await clean(p, '1-word');
     await p.keyboard.press('Escape');
     await pop(p).waitFor({ state: 'hidden' });
@@ -650,10 +709,7 @@ const walks = {
     // The slip leaves what was chosen in sight.
     await p.locator('#ask').click();
     await slip(p).waitFor();
-    await p
-      .locator('.limit')
-      .getByText(/^No spoilers past/)
-      .waitFor();
+    await limit(p).getByText('Allow spoilers', { exact: true }).waitFor();
     const inSight = async () => {
       const [sheet, stage] = [await box(slip(p)), p.viewportSize()];
       if (phone) assert(sheet.height <= stage.height * 0.66 + 1, 'no higher than two thirds');
@@ -705,29 +761,25 @@ const walks = {
 
     // Nothing past the page, until the reader says so.
     await ask(p, 'Does he survive to the ending?');
-    await p
-      .locator('[data-do=past]')
-      .getByText(/^Look past page \d$/)
-      .waitFor();
+    await p.locator('[data-do=past]').getByText('Allow spoilers', { exact: true }).waitFor();
     await clean(p, '3-not-settled');
     assert(!JSON.stringify(up.asked).includes(ENDING));
     await p.locator('[data-do=past]').click();
     await p
       .locator('.turn .past')
-      .getByText(/^Past page \d$/)
+      .getByText(/^Spoilers past page \d$/)
       .waitFor();
     await answered(p);
     assert(up.asked.at(-1).later.join(' ').includes(ENDING));
-    assert.equal(await p.locator('.limit').innerText(), 'Spoilers allowed until you close this');
+    assert.match(await limit(p).innerText(), /^Spoilers allowed · No spoilers past page \d$/);
     await clean(p, '3-past');
     // One tap takes it back, and closing does so by itself.
     await p.locator('.limit').click();
-    await p
-      .locator('.limit')
+    await limit(p).getByText('Allow spoilers', { exact: true }).waitFor();
+    await p.locator('.limit').click();
+    await limit(p)
       .getByText(/^No spoilers past/)
       .waitFor();
-    await p.locator('.limit').click();
-    await p.locator('.limit').getByText('Spoilers allowed until you close this').waitFor();
     await p.locator('[data-do=close]').click();
     await slip(p).waitFor({ state: 'hidden' });
 
@@ -741,7 +793,11 @@ const walks = {
     await clean(p, '3-brace');
     await p.locator('.hud .title').click();
     await p.locator('#so-far').waitFor();
-    assert.deepEqual(await p.locator('.panel > .seg button').allInnerTexts(), ['Contents', 'Bookmarks', 'Margin']);
+    assert.deepEqual(await p.locator('.panel > .seg button').allInnerTexts(), [
+      'Contents',
+      'Bookmarks',
+      'Margin',
+    ]);
     await clean(p, '5-contents');
     await p.locator('[data-tab=Margin]').click();
     const kept = p.locator('.kept-list button');
@@ -750,12 +806,14 @@ const walks = {
     await clean(p, '5-margin');
     await kept.click();
     await slip(p).waitFor();
-    assert.match(await p.locator('.limit').innerText(), /^No spoilers past/);
+    assert.match(await limit(p).innerText(), /^No spoilers past/);
     assert.equal(await p.locator('.turn').count(), 3);
 
     // Saying it in words opens it too, for as long as the slip is open.
     await ask(p, "I don't mind spoilers, just tell me the ending.");
-    await p.locator('.limit').getByText('Spoilers allowed until you close this').waitFor();
+    await limit(p)
+      .getByText(/^No spoilers past/)
+      .waitFor();
     await until(
       () =>
         p
@@ -778,7 +836,7 @@ const walks = {
     assert.equal(up.asked.at(-1).question, question);
     assert(!('later' in up.asked.at(-1)));
     assert(!JSON.stringify(up.asked.at(-1)).includes(ENDING));
-    assert.match(await p.locator('.limit').innerText(), /^No spoilers past/);
+    assert.match(await limit(p).innerText(), /^No spoilers past/);
     await p.keyboard.press('Escape');
     await slip(p).waitFor({ state: 'hidden' });
 
@@ -797,7 +855,7 @@ const walks = {
     // Later in the book: a name, and a page to look back at.
     await reach(p, 'Queequeg');
     await pop(p).getByText('Not in the dictionary.', { exact: true }).waitFor();
-    await pop(p).getByText('Who is Queequeg?', { exact: true }).waitFor();
+    await pop(p).getByText('Ask about this', { exact: true }).waitFor();
     await clean(p, '1-name');
     await pop(p).locator('[data-first]').click();
     await answered(p);
@@ -810,7 +868,7 @@ const walks = {
     await book(p).waitForFunction(
       () => window.readwanRenderer.current.view.lastLocation.section.current === 0,
     );
-    const pill = p.getByText(/^Back to p\. \d$/);
+    const pill = p.locator('.chip', { hasText: /^Back to p\. \d$/ });
     await pill.waitFor();
     await clean(p, '3-cited');
     await pill.click();
@@ -856,7 +914,7 @@ const walks = {
       const q = await other.newPage();
       q.setDefaultTimeout(WAIT);
       await q.goto(server.url);
-      await q.locator('.shelf').waitFor();
+      await toLibrary(q);
       await open(q, TITLE);
       await controls(q);
       await q.locator('.hud .title').click();
@@ -870,7 +928,14 @@ const walks = {
         'the list on another device',
       );
       await q.locator('.kept-list button').getByText(PHRASE, { exact: true }).click();
-      await slip(q).getByText('The ship is lost, and only Ishmael is left to tell it.').first().waitFor();
+      // This one is at the start of the book, so a reply that tells the end waits to be asked for.
+      const told = slip(q).getByText('The ship is lost, and only Ishmael is left to tell it.').first();
+      const reveal = slip(q).getByRole('button', { name: 'Spoiler reply · Reveal' }).first();
+      await reveal.waitFor();
+      assert.equal(await told.isVisible(), false);
+      await clean(q, '3-spoiler-gate');
+      await reveal.click();
+      await told.waitFor();
       // Gone there, gone here.
       await q.locator('[data-do=remove]').click();
       await slip(q).waitFor({ state: 'hidden' });
@@ -879,7 +944,7 @@ const walks = {
       await other.close();
     }
     await p.reload();
-    await p.locator('.shelf').waitFor();
+    await toLibrary(p);
     await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await open(p, TITLE);
     await controls(p);
@@ -957,14 +1022,8 @@ const walks = {
         assert.equal(up.asked.at(-1).format, 'comic');
         await p.keyboard.press('Escape');
         await slip(p).waitFor({ state: 'hidden' });
-        await p
-          .getByText('Show full page', { exact: true })
-          .click()
-          .catch(() => {});
-        if (await p.locator('#stage[data-guided=true]').count()) {
-          await controls(p);
-          await p.getByText('Full page', { exact: true }).click();
-        }
+        await controls(p);
+        await p.locator('#guided').click();
         await p.locator('#stage[data-guided=false]').waitFor();
         await p.waitForTimeout(500);
       }
@@ -984,7 +1043,11 @@ const walks = {
         const { width, height } = await box(corner);
         assert.deepEqual([width, height], [44, 44]);
       }
-      assert.deepEqual(await pop(p).locator('button').allInnerTexts(), ['Note', 'Ask']);
+      assert.deepEqual(await pop(p).locator('button').allInnerTexts(), [
+        'Note',
+        'Read text',
+        'Explain panel',
+      ]);
       await clean(p, `4-${tag}-held`);
       // Drawn tighter around one part of it.
       const before = await box(frame);
@@ -997,10 +1060,9 @@ const walks = {
       const after = await box(frame);
       assert(after.width < before.width - 8 && after.height < before.height - 8, 'the frame is smaller');
       await pop(p).waitFor();
-      await p.locator('#ask').click();
+      await pop(p).getByText('Explain panel', { exact: true }).click();
       await slip(p).waitFor();
       await p.locator('.about-panel .crop').waitFor();
-      await p.locator('.suggest').first().click();
       await answered(p);
       await p.waitForTimeout(500);
       const [sheet, chosen] = [await box(slip(p)), await box(frame)];
@@ -1042,8 +1104,7 @@ const walks = {
     await open(p, WEBTOON);
     await hold(p, width / 2, height * 0.4);
     await clean(p, '4-webtoon-held');
-    await p.locator('#ask').click();
-    await p.locator('.suggest').first().click();
+    await pop(p).getByText('Read text', { exact: true }).click();
     await answered(p);
     await clean(p, '4-webtoon-asked');
     assert.equal(up.asked.at(-1).focus.kind, 'region');
@@ -1088,8 +1149,7 @@ const walks = {
     });
     await hold(p, width / 2, between);
     await clean(p, '4-pdf-held');
-    await p.locator('#ask').click();
-    await p.locator('.suggest').first().click();
+    await pop(p).getByText('Explain this', { exact: true }).click();
     await answered(p);
     assert(up.asked.at(-1).image.startsWith('data:image/'));
     assert(up.asked.at(-1).earlier.join(' ').includes('A still pond at dawn.'));
@@ -1353,19 +1413,20 @@ const walks = {
     await account(p);
     assert.equal(await p.locator('[data-key=asking]').count(), 0);
     await p.locator('nav').getByText('Library', { exact: true }).click();
-    const plain = async () => {
+    // The samples have answers of their own to show. Everywhere else there is nothing to ask.
+    const plain = async (samples = false) => {
       await select(p, 'whale').catch(() => select(p, 'sail'));
       await pop(p).locator('.senses li').first().waitFor();
-      assert.equal(await pop(p).locator('#ask, [data-first], .quiet').count(), 0);
+      assert.equal(await pop(p).locator('#ask, [data-first]').count(), samples ? 2 : 0);
       await clean(p, '1-without');
       await pop(p).locator('#note').click();
       await p.locator('#pop textarea').fill('Seen');
       await p.getByText('Save note', { exact: true }).click();
       await pop(p).waitFor({ state: 'hidden' });
       await controls(p);
-      assert.equal(await p.locator('.ask-page').count(), 0);
+      assert.equal(await p.locator('.ask-page').count(), samples ? 1 : 0);
       await p.locator('.hud .title').click();
-      assert.equal(await p.locator('#so-far').count(), 0);
+      assert.equal(await p.locator('#so-far').count(), samples ? 1 : 0);
       await p.locator('[data-tab=Margin]').click();
       await p.locator('.kept-list').getByText('Seen', { exact: true }).waitFor();
       await clean(p, '5-without');
@@ -1386,7 +1447,7 @@ const walks = {
           .setInputFiles(bookPath(join(temp, 'library'), 3));
         await p.locator('#stage[data-ready]').waitFor();
       }
-      await plain();
+      await plain(place.includes('demo'));
     }
     assert.deepEqual(calls, [], 'nothing about them leaves this device');
   },
@@ -1395,14 +1456,16 @@ const walks = {
 async function modelSwitches(owner, friend, up, body, engine) {
   const panel = async () => {
     await owner.reload();
-    await owner.locator('.shelf').waitFor();
+    await toLibrary(owner);
     await account(owner);
     await owner.locator('[data-key=asking]').click();
   };
   const wire = async (p, model, effort) => {
     const complete = await p.evaluate(async (body) => {
       const reply = await fetch('/api/companion/ask', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
       });
       return reply.ok && (await reply.text()).includes('"type":"complete"');
     }, body);
@@ -1414,10 +1477,16 @@ async function modelSwitches(owner, friend, up, body, engine) {
   };
   await panel();
   const pro = 'harbour-vision-pro';
-  for (const [key, reader, other] of [['model', owner, friend], ['friends-model', friend, owner]]) {
+  for (const [key, reader, other] of [
+    ['model', owner, friend],
+    ['friends-model', friend, owner],
+  ]) {
     const row = owner.locator('[data-key=' + key + ']');
-    for (const [id, label, depth] of [[pro, 'Harbour Pro', 'long'], ['harbour-small', 'Harbour Small', null],
-      [pro, 'Harbour Pro', key === 'model' ? 'medium' : 'long']]) {
+    for (const [id, label, depth] of [
+      [pro, 'Harbour Pro', 'long'],
+      ['harbour-small', 'Harbour Small', null],
+      [pro, 'Harbour Pro', key === 'model' ? 'medium' : 'long'],
+    ]) {
       await row.click();
       await owner.getByText('Another model', { exact: true }).click();
       await owner.locator('#named input').fill(id);
@@ -1473,7 +1542,7 @@ async function modelSwitches(owner, friend, up, body, engine) {
   const other = await owner.context().newPage();
   other.setDefaultTimeout(WAIT);
   await other.goto(new URL(owner.url()).origin);
-  await other.locator('.shelf').waitFor();
+  await toLibrary(other);
   await account(other);
   await other.locator('[data-key=asking] small').waitFor();
   await save('Harbour Pro', 'long', 'Harbour Pro · Long');
@@ -1491,7 +1560,10 @@ async function modelSwitches(owner, friend, up, body, engine) {
   const after = String(before !== 'true');
   await owner.locator('#askers [data-key=new-friends][aria-checked=' + after + ']').waitFor();
   await other.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await until(async () => (await model.textContent()) === 'Harbour Small', 'the new model in the second window');
+  await until(
+    async () => (await model.textContent()) === 'Harbour Small',
+    'the new model in the second window',
+  );
   assert.equal(await other.locator('#askers [data-key=new-friends]').getAttribute('aria-checked'), after);
   assert(await input.evaluate((el) => el.isConnected));
   assert.equal(await draft.inputValue(), 'Test draft friend');
@@ -1506,12 +1578,24 @@ async function localDepth(owner, friend, up) {
   const check = async (page, think, budget) => {
     const ok = await page.evaluate(async () => {
       const response = await fetch('/api/companion/ask', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          threadId: 'mark', editionId: 'book', editionHash: 'hash', format: 'manga',
-          direction: 'rtl', task: 'discuss', horizonFraction: 0.4, horizonLabel: 'p. 2',
-          currentPage: 2, bookTitle: 'A book', focus: { kind: 'panel', text: 'Opening page' },
-          before: ['earlier'], question: 'Who is speaking?', history: [], scope: 'through_here',
+          threadId: 'mark',
+          editionId: 'book',
+          editionHash: 'hash',
+          format: 'manga',
+          direction: 'rtl',
+          task: 'discuss',
+          horizonFraction: 0.4,
+          horizonLabel: 'p. 2',
+          currentPage: 2,
+          bookTitle: 'A book',
+          focus: { kind: 'panel', text: 'Opening page' },
+          before: ['earlier'],
+          question: 'Who is speaking?',
+          history: [],
+          scope: 'through_here',
         }),
       });
       return response.ok && (await response.text()).includes('"type":"complete"');
@@ -1522,12 +1606,22 @@ async function localDepth(owner, friend, up) {
   };
   await owner.locator('[data-key=back]').click();
   await owner.locator('[data-key=asking]').click();
-  for (const [key, reader, other] of [['model', owner, friend], ['friends-model', friend, owner]]) {
-    for (const [depth, think, budget] of [['short', false, 512], ['medium', true, 1024], ['long', true, 2048]]) {
+  for (const [key, reader, other] of [
+    ['model', owner, friend],
+    ['friends-model', friend, owner],
+  ]) {
+    for (const [depth, think, budget] of [
+      ['short', false, 512],
+      ['medium', true, 1024],
+      ['long', true, 2048],
+    ]) {
       await owner.locator('[data-key=' + key + ']').click();
       await owner.locator('#time [value=' + depth + ']').click();
       await owner.locator('#choose button.button').click();
-      await owner.locator('[data-key=' + key + ']').getByText(new RegExp(depth, 'i')).waitFor();
+      await owner
+        .locator('[data-key=' + key + ']')
+        .getByText(new RegExp(depth, 'i'))
+        .waitFor();
       await check(reader, think, budget);
       await check(other, key === 'friends-model', key === 'model' ? 512 : 2048);
     }
@@ -1541,15 +1635,17 @@ async function localDepth(owner, friend, up) {
 }
 
 async function responsiveAccount(page) {
-  const beats = [];
-  const record = (message) => {
-    if (message.text() === 'tick') beats.push(Date.now());
-  };
-  page.on('console', record);
-  await page.evaluate(() => { window.beat = setInterval(() => console.log('tick'), 100); });
+  // The page keeps its own time: this process has other walks to run meanwhile.
+  await page.evaluate(() => {
+    window.beats = [performance.now()];
+    window.beat = setInterval(() => window.beats.push(performance.now()), 100);
+  });
   const began = Date.now();
   await page.locator('a.tab[href="#account"]').click({ timeout: 2000 });
-  await page.locator('#view h1').filter({ hasText: /^Account$/ }).waitFor({ timeout: 2000 });
+  await page
+    .locator('#view h1')
+    .filter({ hasText: /^Account$/ })
+    .waitFor({ timeout: 2000 });
   assert(Date.now() - began < 2000);
   await page.locator('#alerts').waitFor();
   await page.locator('[data-key=asking]').click();
@@ -1558,11 +1654,13 @@ async function responsiveAccount(page) {
   await page.locator('[data-key=friends]').click();
   await page.locator('#askers').waitFor();
   await page.waitForTimeout(550);
-  await page.evaluate(() => clearInterval(window.beat));
-  page.off('console', record);
-  assert(beats.length >= 5);
-  const times = [began, ...beats, Date.now()];
-  assert(times.slice(1).every((time, i) => time - times[i] < 500), 'Account stalled the main thread');
+  const beats = await page.evaluate(() => {
+    clearInterval(window.beat);
+    return [...window.beats, performance.now()];
+  });
+  assert(beats.length >= 7);
+  const longest = Math.max(...beats.slice(1).map((time, i) => time - beats[i]));
+  assert(longest < 500, `Account stalled the main thread for ${Math.round(longest)}ms`);
 }
 
 /** The owner shares it, a friend asks without setting anything up, and access ends. */
@@ -1578,12 +1676,26 @@ async function friends(browser, width, up, local = false) {
   try {
     const args = ['--data-dir', data, '--mode', 'friends', '--public-url', origin];
     const link = execFileSync(bin, ['owner-link', ...args], { encoding: 'utf8' }).trim();
-    const connection = (kind) => local ? {
-      [`READWAN_${kind}_PROVIDER`]: 'local', [`READWAN_${kind}_MODEL`]: 'harbour',
-      [`READWAN_${kind}_URL`]: up.url,
-    } : CONNECTED(up, kind);
-    server = await serve(['--bind', '127.0.0.1:0', ...args, '--library-dir', join(temp, 'library'),
-      '--vapid-public-key', 'auto'], { ...connection('ASK'), ...connection('ASK_FRIENDS') });
+    const connection = (kind) =>
+      local
+        ? {
+            [`READWAN_${kind}_PROVIDER`]: 'local',
+            [`READWAN_${kind}_MODEL`]: 'harbour',
+            [`READWAN_${kind}_URL`]: up.url,
+          }
+        : CONNECTED(up, kind);
+    server = await serve(
+      [
+        '--bind',
+        '127.0.0.1:0',
+        ...args,
+        '--library-dir',
+        join(temp, 'library'),
+        '--vapid-public-key',
+        'auto',
+      ],
+      { ...connection('ASK'), ...connection('ASK_FRIENDS') },
+    );
     front.upstream = server.url;
     /** Passkeys need Chromium here. What follows happens in the browser that is walked. */
     const person = async (url, name) => {
@@ -1598,7 +1710,7 @@ async function friends(browser, width, up, local = false) {
       p.on('pageerror', (e) => errors.push(e.message));
       await p.addInitScript((theme) => localStorage.setItem('readwan-theme', theme), theme);
       await p.goto(origin);
-      await p.locator('.shelf').waitFor();
+      await toLibrary(p);
       return p;
     };
     const owner = await person(link, 'Test Owner');
@@ -1616,8 +1728,10 @@ async function friends(browser, width, up, local = false) {
     const friend = await person((await (await invite).json()).url, 'Test Friend');
     await owner.locator('dialog button').first().click();
     await account(friend);
-    await friend.locator('[data-key=asking]')
-      .getByText(auto ? 'Included with this library' : 'Not connected', { exact: true }).waitFor();
+    await friend
+      .locator('[data-key=asking]')
+      .getByText(auto ? 'Included with this library' : 'Not connected', { exact: true })
+      .waitFor();
     await owner.locator('[data-key=back]').click();
     await owner.getByText('Friends & invites').click();
     const entry = owner.locator('#friends > section').filter({ hasText: 'Test Friend' });
@@ -1641,7 +1755,7 @@ async function friends(browser, width, up, local = false) {
 
     // Nothing to set up.
     await friend.reload();
-    await friend.locator('.shelf').waitFor();
+    await toLibrary(friend);
     await account(friend);
     await friend
       .locator('[data-key=asking]')
@@ -1689,22 +1803,38 @@ async function friends(browser, width, up, local = false) {
     await owner.getByText('Friends & invites').click();
     await entry.getByText('1 question', { exact: true }).waitFor();
 
-    const count = () => owner.evaluate(async () =>
-      (await (await fetch('/api/account/companion/status')).json()).ownerSharing.sharedFriendCount);
+    const count = () =>
+      owner.evaluate(
+        async () =>
+          (await (await fetch('/api/account/companion/status')).json()).ownerSharing.sharedFriendCount,
+      );
     if (auto) {
-      const direct = await owner.evaluate(async () => (await (await fetch('/api/owner/invites', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: 'Test manager', role: 'admin' }),
-      })).json()).url);
+      const direct = await owner.evaluate(
+        async () =>
+          (
+            await (
+              await fetch('/api/owner/invites', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ label: 'Test manager', role: 'admin' }),
+              })
+            ).json()
+          ).url,
+      );
       const manager = await person(direct, 'Test manager');
       const shared = async (p) => {
-        const result = await p.evaluate(async (body) => {
-          const status = await (await fetch('/api/account/companion/status')).json();
-          const reply = await fetch('/api/companion/ask', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-          });
-          return [status.source, reply.status, (await reply.text()).includes('"type":"complete"')];
-        }, (await question).request().postData());
+        const result = await p.evaluate(
+          async (body) => {
+            const status = await (await fetch('/api/account/companion/status')).json();
+            const reply = await fetch('/api/companion/ask', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body,
+            });
+            return [status.source, reply.status, (await reply.text()).includes('"type":"complete"')];
+          },
+          (await question).request().postData(),
+        );
         assert.deepEqual(result, ['shared', 200, true]);
         assert.equal(up.asked.at(-1).effort, 'low');
       };
@@ -1762,26 +1892,30 @@ async function run(browser, width, name) {
   const up = await upstream();
   let server, launched;
   try {
-    if (name === 'friends' || name === 'localDepth') return await friends(browser, width, up, name === 'localDepth');
+    if (name === 'friends' || name === 'localDepth')
+      return await friends(browser, width, up, name === 'localDepth');
     const data = join(temp, `${browser.name()}-${width}-${name}`);
     cpSync(join(temp, 'data'), data, { recursive: true });
-    const launch = () => serve(
-      [
-        '--bind',
-        '127.0.0.1:0',
-        '--data-dir',
-        data,
-        '--library-dir',
-        join(temp, 'library'),
-        ...(name === 'without' ? ['--companion-enabled=false'] : []),
-      ],
-      {
-        READWAN_PASSWORD: password,
-        READWAN_ASK_PKCE_RUNTIME_URL: up.url,
-        ...(['words', 'pictures', 'depth', 'refresh', 'refusal', 'sheets', 'presets'].includes(name) ? CONNECTED(up) : {}),
-        ...(['depth', 'refresh', 'presets'].includes(name) ? CONNECTED(up, 'ASK_FRIENDS') : {}),
-      },
-    );
+    const launch = () =>
+      serve(
+        [
+          '--bind',
+          '127.0.0.1:0',
+          '--data-dir',
+          data,
+          '--library-dir',
+          join(temp, 'library'),
+          ...(name === 'without' ? ['--companion-enabled=false'] : []),
+        ],
+        {
+          READWAN_PASSWORD: password,
+          READWAN_ASK_PKCE_RUNTIME_URL: up.url,
+          ...(['words', 'pictures', 'depth', 'refresh', 'refusal', 'sheets', 'presets'].includes(name)
+            ? CONNECTED(up)
+            : {}),
+          ...(['depth', 'refresh', 'presets'].includes(name) ? CONNECTED(up, 'ASK_FRIENDS') : {}),
+        },
+      );
     server = await launch();
     const restart = async () => {
       await stop(server.child);

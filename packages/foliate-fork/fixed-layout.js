@@ -276,6 +276,12 @@ export class FixedLayout extends HTMLElement {
         const { index, side } = this.getSpreadOf(section)
         await this.goToSpread(index, side)
     }
+    // Readwan patch: like the paginator, says when nothing comes after this
+    get atEnd() {
+        return this.#index >= this.#spreads.length - 1
+            && !(this.#portrait && this.#side !== (this.rtl ? 'left' : 'right')
+                && this.#spreads[this.#index]?.left && this.#spreads[this.#index]?.right)
+    }
     async next() {
         const s = this.rtl ? this.#goLeft() : this.#goRight()
         if (!s) return this.goToSpread(this.#index + 1, this.rtl ? 'right' : 'left', 'page')

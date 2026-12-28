@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { check } from './check.mjs';
+import { toLibrary } from './harness.mjs';
 import { newcomer, secure } from './people.mjs';
 
 // Disposable loopback TLS and software authenticators. No accounts outside the test instance.
@@ -114,7 +115,7 @@ export async function friendWalk({ temp, bin, server }) {
       });
     const manage = async () => {
       await friend.reload();
-      await friend.locator('.shelf').waitFor();
+      await toLibrary(friend);
       await account(friend);
       await friend.getByText('Friends & invites').click();
       await friend.locator('#friends').waitFor({ state: 'attached' });
@@ -247,7 +248,7 @@ export async function friendWalk({ temp, bin, server }) {
     await friend.locator('#devices .setting').first().waitFor();
     assert.equal(await friend.getByText('Friends & invites').count(), 0);
     await intact();
-    await friend.locator('nav').getByText('Reading', { exact: true }).click();
+    await toLibrary(friend);
     await friend.locator('.shelf strong').getByText('Low orbit', { exact: true }).click();
     await friend.locator('#stage[data-ready] .paged').waitFor();
     console.log('Out of date admin PASS: claimed invite and lost role keep files, databases and caches');

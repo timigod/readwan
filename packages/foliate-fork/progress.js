@@ -1,3 +1,4 @@
+// Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
 // assign a unique ID for each TOC item
 const assignIDs = toc => {
     let id = 0
@@ -111,5 +112,90 @@ export class SectionProgress {
         const fractionInSection = (fraction - this.sectionFractions[index])
             / (this.sizes[index] / sizeTotal)
         return [index, fractionInSection]
+    }
+}
+
+/**
+ * Readwan: the page numbers of a book whose pages are screens. Every turn is one page, so two
+ * screens never share a number. Chapters that were laid out count what they hold; the others are
+ * estimated from those. The estimate of a chapter that is behind the reader never changes again,
+ * so a number only moves when the text is laid out anew.
+ */
+export class ScreenPages {
+    #sizes
+    #real = new Map()
+    #held = new Map()
+    #shape
+    #room = 1500
+    #index = 0
+    constructor(sizes) {
+        this.#sizes = sizes
+    }
+    /** What a screen holds, from the chapters long enough to tell. */
+    get #each() {
+        let size = 0, pages = 0
+        for (const [index, count] of this.#real) {
+            if (count < 3 || !this.#sizes[index]) continue
+            size += this.#sizes[index]
+            pages += count
+        }
+        return pages ? size / pages : this.#room
+    }
+    count(index, each = this.#each) {
+        const size = this.#sizes[index]
+        return this.#real.get(index) ?? this.#held.get(index)
+            ?? (size ? Math.max(1, Math.round(size / each)) : 0)
+    }
+    before(index) {
+        const each = this.#each
+        let pages = 0
+        for (let i = 0; i < index; i++) pages += this.count(i, each)
+        return pages
+    }
+    get total() {
+        return this.before(this.#sizes.length)
+    }
+    /** Called for every screen: `page` from 0 of the `pages` its chapter has. */
+    see({ index, page, pages, shape, room }) {
+        if (shape !== this.#shape) {
+            this.#real.clear()
+            this.#held.clear()
+            this.#shape = shape
+            this.#room = room
+            this.#index = index
+        }
+        const guess = this.count(index)
+        const back = index < this.#index
+        this.#real.set(index, pages)
+        this.#index = index
+        const each = this.#each
+        for (let i = 0; i < index; i++)
+            if (!this.#real.has(i) && !this.#held.has(i)) this.#held.set(i, this.count(i, each))
+        // Read backwards, a chapter ends where the next one began. What it has more or less
+        // than was thought is taken from the chapters before it.
+        let more = back ? pages - guess : 0
+        for (let i = index - 1; more && i >= 0; i--) {
+            if (!this.#held.has(i)) continue
+            const was = this.#held.get(i)
+            const now = Math.max(1, was - more)
+            this.#held.set(i, now)
+            more -= was - now
+        }
+        const current = this.before(index) + page
+        return { current, total: Math.max(this.total, current + 1) }
+    }
+    /** The chapter that has a page, counted from 1, and how far into it. */
+    find(number) {
+        const each = this.#each
+        let at = 0, last = 0
+        for (let i = 0; i < this.#sizes.length; i++) {
+            const pages = this.count(i, each)
+            if (!pages) continue
+            last = i
+            if (number <= at + pages)
+                return { index: i, fraction: pages > 1 ? Math.max(0, number - at - 1) / (pages - 1) : 0 }
+            at += pages
+        }
+        return { index: last, fraction: 1 }
     }
 }

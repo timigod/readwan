@@ -1,6 +1,7 @@
 // Finding what is not on the shelf yet, and the sheet about one title. Only loaded where the server
 // can look for books.
 import {
+  LANGUAGE,
   answers,
   arrivals,
   everything,
@@ -15,23 +16,25 @@ import {
 import { Refused, Unavailable, api } from './network';
 import {
   FAMILIES,
-  POLICIES,
   brings,
   cardLine,
   cataloguesOf,
   creditsOf,
   followWords,
+  hasArt,
   holderName,
   keyOf,
+  lookupFailed,
   onShelf,
   ownTitle,
   paragraphs,
   partsOf,
   policiesFor,
-  ranked,
   readState,
   standsAlone,
   stretches,
+  tidied,
+  unanswered,
   unitName,
   unitState,
   unitTabs,
@@ -39,12 +42,26 @@ import {
   workFacts,
   type Arrival,
   type Family,
+  type FollowPolicy,
   type Span,
   type Unit,
   type Work,
 } from './rules';
 import { get, put, type Book } from './storage';
-import { $, bind, busy, button, coverOf, esc, label, searchField, searching, sheetDialog } from './ui';
+import {
+  $,
+  bind,
+  busy,
+  button,
+  chooser,
+  coverOf,
+  esc,
+  icon,
+  label,
+  searchField,
+  searching,
+  sheetDialog,
+} from './ui';
 
 type Source = { name: string; url?: string | null; license?: string | null };
 type Details = Work & {
@@ -85,7 +102,12 @@ const credits = (sources: Source[], before: string) => {
 /** Covers that did not arrive, or were only a dot. They are not asked for again in this visit. */
 const broken = new Set<string>();
 const byOf = (work: Work) => work.creators[0] ?? work.publisher?.split(' · ')[0];
-const jacket = (work: Work) => coverOf(work.formatFamily, work.title, null, '', byOf(work));
+const MARKS: Record<Family, string> = { book: 'books', manga: 'page', webtoon: 'phone', comic: 'panels' };
+/** Where a catalogue has no cover: a quiet plate. The title stands beside it already. */
+const plate = (work: Work) => {
+  const by = byOf(work);
+  return `<span class="cover plain"><span class="plate">${icon(MARKS[work.formatFamily])}${by ? `<small>${label(by)}</small>` : ''}</span></span>`;
+};
 /** What stands on this shelf, set by whoever opens these screens. */
 let shelf: Host['books'] = () => [];
 const ownedCover = (work: Work) =>
@@ -98,16 +120,14 @@ const ownedCover = (work: Work) =>
   )?.cover;
 /** The picture of a part already here, or else what the catalogue has. */
 const pictureOf = (work: Work) =>
-  ownedCover(work) ?? (work.coverUrl && !broken.has(work.coverUrl) ? work.coverUrl : undefined);
-const art = (work: Work, attributes = '') =>
-  coverOf(
-    work.formatFamily,
-    work.title,
-    pictureOf(work),
-    `referrerpolicy="no-referrer" decoding="async" ${attributes}`,
-    byOf(work),
-  );
-/** A cover that does not arrive, or is only a dot in the place of one, becomes a printed jacket. */
+  ownedCover(work) ?? (hasArt(work) && !broken.has(work.coverUrl!) ? work.coverUrl! : undefined);
+const art = (work: Work) => {
+  const src = pictureOf(work);
+  return src
+    ? coverOf(work.formatFamily, work.title, src, 'referrerpolicy="no-referrer" decoding="async"')
+    : plate(work);
+};
+/** A cover that does not arrive, or is only a dot in the place of one, becomes a plain plate. */
 function mend(root: HTMLElement, titled: (el: Element) => Work | undefined) {
   const check = (e: Event) => {
     const img = e.target as HTMLImageElement;
@@ -119,15 +139,25 @@ function mend(root: HTMLElement, titled: (el: Element) => Work | undefined) {
     const local = ownedCover(work);
     img.closest('.cover')!.outerHTML =
       local && local !== src
-        ? coverOf(work.formatFamily, work.title, local, 'decoding="async"', byOf(work))
-        : jacket(work);
+        ? coverOf(work.formatFamily, work.title, local, 'decoding="async"')
+        : plate(work);
   };
   root.addEventListener('error', check, true);
   root.addEventListener('load', check, true);
 }
 
 /** The last answer stays while someone looks at a title, reads something or changes the tab. */
-let held: { query: string; format: Family | ''; works: Work[]; sources: Source[] } | undefined;
+let held:
+  | {
+      query: string;
+      works: Work[];
+      sources: Source[];
+      /** Formats that were asked for on their own, because the first answer had none of them. */
+      alone: Set<Family>;
+      partial?: boolean;
+      failedFamilies?: string[];
+    }
+  | undefined;
 let filter: Family | '' = '';
 let shown = SCREENFUL;
 let generation = 0;
@@ -158,9 +188,16 @@ export function find(root: HTMLElement, host: Host, query?: string) {
   const asks = host.ui.showAcquire;
   if (query !== undefined) filter = '';
   root.innerHTML = `<div class="finder" role="search">${searchField('Title, series, or author', 'Find books', 'name="q" maxlength="100" enterkeyhint="search"')}</div>
-<div class="filters" role="group" aria-label="Show">${FILTERS.map(([value, name]) => `<button type="button" value="${value}" aria-pressed="${value === filter}">${name}</button>`).join('')}</div><div id="found"></div>`;
+<div class="filters" role="group" aria-label="Show">${FILTERS.map(([value, name]) => `<button type="button" value="${value}" aria-pressed="${value === filter}">${name}<b class="num"></b></button>`).join('')}</div><div id="found"></div>`;
   const box = $('#found', root);
-  const works = () => held?.works.filter((w) => !filter || w.formatFamily === filter) ?? [];
+  const works = (family = filter) => held?.works.filter((w) => !family || w.formatFamily === family) ?? [];
+  /** How many of each format there are, beside its name. */
+  function count() {
+    root.querySelectorAll<HTMLButtonElement>('.filters button').forEach((el) => {
+      const many = held?.works.length ? works(el.value as Family | '').length : undefined;
+      $('b', el).textContent = many === undefined ? '' : ` ${many}`;
+    });
+  }
   mend(box, (el) => {
     const key = el.closest<HTMLElement>('li')?.dataset.workKey;
     return held?.works.find((work) => keyOf(work) === key);
@@ -177,6 +214,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
   function idle() {
     rest();
     held = undefined;
+    count();
     box.innerHTML = `${recent.length ? `<section class="recent"><header><h2 class="heading">Recent</h2>${button('forget', 'Clear', 'text-button')}</header><div class="pills">${recent.map((words) => `<button type="button" value="${esc(words)}">${label(words)}</button>`).join('')}</div></section>` : `<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i><i></i></div><h2 class="heading">What would you like to read?</h2></section>`}${asks ? button('requests', 'Requests &amp; following', 'button line') : ''}`;
     bind(box, 'requests', host.requests);
     bind(box, 'forget', () => {
@@ -197,11 +235,14 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     box.innerHTML = `<section class="empty" role="status"><h2 class="heading">${title}</h2><p>${esc(words)}</p>${again ? button('again', 'Try again', 'button line') : ''}</section>`;
     bind(box, 'again', () => search(held!.query));
   }
+  /** Nothing came back, because nobody answered. It is said about the format that was asked for. */
+  const failed = (words = 'The catalogues did not answer. Try again in a moment.') =>
+    said(lookupFailed(filter).replace(/\.$/, ''), words, true);
   /** One cover, made once. What changes about it later is written on the same one. */
   function card(li: HTMLElement, work: Work) {
     if (!li.firstChild) {
       li.dataset.workKey = keyOf(work);
-      li.innerHTML = `<div class="framed"></div><h3><button type="button"></button></h3><p class="by num"></p><b class="pill"></b>`;
+      li.innerHTML = `<div class="framed"></div><div class="words"><h3><button type="button"><span></span></button></h3><p class="by num"></p></div>`;
       $('h3 button', li).onclick = () => {
         const { workKey } = li.dataset;
         const now = held?.works.find((one) => keyOf(one) === workKey);
@@ -216,7 +257,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     }
     const frame = $('.framed', li),
       picture = pictureOf(work) ?? '';
-    if (li.dataset.art !== picture) {
+    if (li.dataset.art !== picture || !frame.firstChild) {
       li.dataset.art = picture;
       frame.innerHTML = art(work);
     }
@@ -225,29 +266,40 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       frame.querySelector('.tag')?.remove();
       frame.insertAdjacentHTML('beforeend', tag(words));
     }
-    $('h3 button', li).textContent = work.title;
-    $('.by', li).textContent = cardLine(work);
-    $('.pill', li).textContent = FAMILIES[work.formatFamily];
-    $('.pill', li).hidden = !!filter;
+    $('h3 span', li).textContent = work.title;
+    $('.by', li).innerHTML = cardLine(work)
+      .map(({ text, spare }) => `<span${spare ? ' class="spare"' : ''}>${label(text)}</span>`)
+      .join('<i> · </i>');
   }
   function fill() {
     const list = works();
     box.ariaBusy = 'false';
     box.classList.remove('stale');
-    if (!list.length) return said('Nothing found', 'Check the spelling, or try the author’s name.');
-    const count = Math.min(shown, list.length);
+    count();
+    const gaps = unanswered(held!, filter);
+    if (!list.length)
+      return gaps ? failed() : said('Nothing found', 'Check the spelling, or try the author’s name.');
+    const most = Math.min(shown, list.length);
     let grid = box.querySelector<HTMLElement>('.catalog-grid:not(.waiting)');
     if (!grid) {
       box.innerHTML =
-        '<p class="sr" role="status"></p><ul class="catalog-grid"></ul><div class="closing"></div>';
+        '<p class="sr" role="status"></p><div class="partial" role="status" hidden></div><ul class="catalog-grid"></ul><div class="closing"></div>';
       grid = $('.catalog-grid', box);
     }
     const total = `${list.length} found`;
     if ($('[role=status]', box).textContent !== total) $('[role=status]', box).textContent = total;
+    const missed = $('.partial', box);
+    if (missed.hidden === gaps) {
+      missed.hidden = !gaps;
+      missed.innerHTML = gaps
+        ? `<span>Some catalogues did not answer.</span>${button('again', 'Try again', 'text-button')}`
+        : '';
+      bind(missed, 'again', () => search(held!.query));
+    }
     const drawn = new Map(
       [...grid.children].map((li) => [(li as HTMLElement).dataset.workKey, li as HTMLElement]),
     );
-    list.slice(0, count).forEach((work, i) => {
+    list.slice(0, most).forEach((work, i) => {
       const li = drawn.get(keyOf(work)) ?? document.createElement('li');
       drawn.delete(keyOf(work));
       card(li, work);
@@ -258,56 +310,71 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     const after = $('.closing', box);
     const sources = held!.sources.length ? held!.sources : cataloguesOf(list);
     after.innerHTML =
-      (list.length > count ? button('more', 'Show more', 'button line more') : '') +
+      (list.length > most ? button('more', 'Show more', 'button line more') : '') +
       credits(sources, 'Catalogue records from');
     bind(after, 'more', () => {
       shown += SCREENFUL;
       fill();
-      grid.children[count]?.querySelector('button')?.focus();
+      grid.children[most]?.querySelector('button')?.focus();
     });
   }
-  /** Asks the catalogues. The answer to an earlier question never lands on a later one. */
-  async function search(words: string) {
+  /**
+   * Asks the catalogues for every format at once, so each tab knows how many it has. `only` asks for
+   * one format more, and adds it to what is known. The answer to an earlier question never lands on a
+   * later one.
+   */
+  async function search(words: string, only?: Family) {
     rest();
     const token = generation,
-      format = filter,
       { signal } = (asking = new AbortController());
     const fresh = !works().length;
-    held = { query: words, format, works: held?.works ?? [], sources: held?.sources ?? [] };
+    const before = held;
+    held = { alone: new Set(), sources: [], works: [], ...(before ?? {}), query: words };
     shown = SCREENFUL;
     box.ariaBusy = 'true';
     // The last answer stays in sight, a little faded, until there is a better one.
     if (fresh)
-      box.innerHTML = `<p class="sr" role="status">Searching</p><ul class="catalog-grid waiting" aria-hidden="true">${'<li><div class="framed"><i></i></div><i></i><i></i></li>'.repeat(6)}</ul>`;
+      box.innerHTML = `<p class="sr" role="status">Searching</p><ul class="catalog-grid waiting" aria-hidden="true">${'<li><div class="framed"><i></i></div><i></i><i></i></li>'.repeat(9)}</ul>`;
     else box.classList.add('stale');
     try {
-      const reply = await api<{ works: Work[]; providers?: Source[] }>(
-        'discover?' + new URLSearchParams({ q: words, ...(format && { format }) }),
+      const reply = await api<{
+        works: Work[];
+        providers?: Source[];
+        partial?: boolean;
+        failedFamilies?: string[];
+      }>(
+        'discover?' + new URLSearchParams({ q: words, ...(only && { format: only }), lang: LANGUAGE }),
         undefined,
         'GET',
         signal,
       );
       if (token !== generation) return;
+      const { partial, failedFamilies } = reply;
+      const known = only ? held.works.filter((work) => work.formatFamily !== only) : [];
       held = {
         query: words,
-        format,
-        works: ranked(reply.works, words),
+        works: tidied([...known, ...reply.works]),
         sources: reply.providers?.filter(({ name }) => name) ?? [],
+        alone: new Set([...(only ? [...held.alone, only] : [])]),
+        partial,
+        failedFamilies,
       };
+      // An answer for everything can leave out a format that has something of its own.
+      if (!only && filter && !works().length && !unanswered(held, filter)) return search(words, filter);
       if (box.isConnected) fill();
     } catch (e) {
       if (token !== generation) return;
       if (!box.isConnected) held = undefined;
       else {
-        held.works = [];
-        if (e instanceof Refused) said('Could not search', e.message, true);
-        else said('Could not search', 'Check your connection and try again.', true);
+        if (!only) held.works = [];
+        count();
+        if (e instanceof Refused) failed();
+        else failed('Check your connection and try again.');
       }
     }
   }
   /** The same question twice asks the catalogues for nothing new. */
-  const already = (words: string) =>
-    held?.query === words && (box.ariaBusy === 'true' || held.works.length > 0);
+  const already = (words: string) => held?.query === words && (box.ariaBusy === 'true' || works().length > 0);
   const field = searching(
     root,
     (text) => {
@@ -333,9 +400,10 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     root.querySelectorAll('.filters button').forEach((el) => (el.ariaPressed = String(el === control)));
     shown = SCREENFUL;
     if (!held) return;
+    if (box.ariaBusy === 'true') return;
     // An answer for every format holds this one's too. If it holds none, that format is asked alone.
-    if (box.ariaBusy !== 'true' && ((!held.format && works().length) || held.format === filter)) fill();
-    else void search(held.query);
+    if (works().length || !held.works.length || !filter || held.alone.has(filter)) fill();
+    else void search(held.query, filter);
   };
   /** What came in meanwhile is marked on its cover. */
   const heard = () => {
@@ -432,6 +500,18 @@ function details(summary: Work, host: Host, closed: () => void) {
     for (const id of [unit?.ownedEditionId, unit?.containedIn?.editionId, requestFor(span, unit)?.editionId])
       if (id && host.book(id)) return host.book(id);
   };
+  /**
+   * The part of a series to ask for next: the one after everything that is here or coming. A single
+   * part goes before a collection that holds it.
+   */
+  const nextPart = () => {
+    const units = group()?.units ?? [];
+    const singles = units.filter(({ span }) => span.start === span.end);
+    const list = singles.length ? singles : units;
+    const gone = (unit: Unit) => unitState(unit) !== 'missing';
+    const after = list.slice(list.findLastIndex(gone) + 1);
+    return after[0] ?? list.find((unit) => !gone(unit));
+  };
   /** The parts of a series that are on this shelf, in order. */
   const shelved = () => {
     const units = group()?.units ?? [];
@@ -449,10 +529,16 @@ function details(summary: Work, host: Host, closed: () => void) {
       unit = only();
     const span = unit?.span ?? { kind: 'book', start: 1, end: 1 };
     const own = single ? (ready(span, unit) ?? onShelf(work, host.books())) : undefined;
-    const coming = single && !own ? requestFor(span, unit) : undefined;
     const next = single ? undefined : upNext(shelved());
+    const under = single ? undefined : (group()?.units ?? []).find((part) => unitState(part) === 'coming');
+    const coming = single && !own ? requestFor(span, unit) : under && !next && requestFor(under.span, under);
+    // One thing to press for a series: go on reading, or have the part that is next.
+    const part = !single && !next && !under && !work.onTheWay && host.ui.showAcquire ? nextPart() : undefined;
     const wanted = single && host.ui.showAcquire && !work.alreadyOwned && !work.onTheWay && !own;
     const state = own ? 'In library' : standing(work);
+    const also = (work.secondaryFormats ?? summary.secondaryFormats ?? []).map(
+      (kind) => FAMILIES[kind as Family]?.toLowerCase() ?? kind,
+    );
     facts.innerHTML = `${work.creators.length ? `<p class="by">${label(work.creators.join(', '))}</p>` : ''}<p class="quiet num">${workFacts(work).map(label).join('<br>')}</p>${state ? `<p class="tags">${tag(state)}</p>` : ''}${coming ? progress(coming) : ''}<div class="act">${
       own || next
         ? button(
@@ -462,10 +548,19 @@ function details(summary: Work, host: Host, closed: () => void) {
           )
         : wanted
           ? button('ask', manager ? 'Add to library' : 'Request book', 'button')
-          : single && work.onTheWay && host.ui.showAcquire
-            ? button('status', 'See requests', 'text-button')
-            : ''
-    }</div><p class="refusal" role="status"></p>`;
+          : part
+            ? button(
+                'part',
+                `${manager ? 'Add' : 'Request'} ${unitName(part.span).replace(/^Chapters? /, 'Ch. ')}`,
+                'button',
+              )
+            : single && work.onTheWay && host.ui.showAcquire
+              ? button('status', 'See requests', 'text-button')
+              : ''
+    }</div>${also.length ? `<p class="quiet">Also as ${label(also.join(' and '))}</p>` : ''}<p class="refusal" role="status"></p>`;
+    const first = facts.querySelector<HTMLElement>('[data-key=part]');
+    if (first && part)
+      first.onclick = () => request(first, $('.refusal', facts), async () => body(part), part);
     bind(facts, 'open', () => read((own ?? next)!));
     bind(facts, 'status', () => {
       dialog.close();
@@ -490,7 +585,7 @@ function details(summary: Work, host: Host, closed: () => void) {
       const workId = unit?.workId ?? work.workId;
       const target = workId ? { workId } : { provider: work.provider, externalId: work.externalId };
       try {
-        const made = await api<Arrival>('acquire/requests', { ...target, ...wanted });
+        const made = await api<Arrival>('acquire/requests', { ...target, ...wanted, language: LANGUAGE });
         picture(made.workId, work.coverUrl);
         summary.onTheWay = work.onTheWay = true;
         for (const e of work.editions ?? [])
@@ -503,7 +598,7 @@ function details(summary: Work, host: Host, closed: () => void) {
         await load().catch(() => {});
         const now = unit ? same(unit) : undefined;
         const settled = now ? unitState(now) !== 'missing' : !unit && (work.alreadyOwned || work.onTheWay);
-        const place = rowOf(unit)?.querySelector('.refusal');
+        const place = (refusal.isConnected ? refusal : undefined) ?? rowOf(unit)?.querySelector('.refusal');
         if (place && !settled) place.textContent = e.message;
         return;
       }
@@ -610,19 +705,15 @@ function details(summary: Work, host: Host, closed: () => void) {
       (now?.unitKind ?? (shows?.kind === 'book' ? undefined : shows?.kind) ?? work.unitKind) || 'volume';
     const explained = (key = now?.policy ?? 'pilot_rolling') =>
       followWords(key, work.formatFamily, !manager, kind);
-    following.innerHTML = now
-      ? `<div class="kept"><p><strong>${now.paused ? 'Paused' : `Following ${kind}s`}</strong></p>${button('pause', now.paused ? 'Resume' : 'Pause')}${button('stop', 'Unfollow')}</div><div class="seg" role="group" aria-label="How to follow">${policiesFor(
-          work.status,
-          now.policy,
-        )
-          .map(
-            ([key, name]) =>
-              `<button type="button" value="${key}" aria-pressed="${key === now.policy}">${name}</button>`,
-          )
-          .join(
-            '',
-          )}</div><p class="quiet">${now.paused ? 'Nothing new comes until you resume.' : explained()}</p><p class="refusal" role="status"></p>`
-      : `${button('follow', manager ? `Follow ${kind}s` : 'Request &amp; follow', shelved().length ? 'button line' : 'button')}<p class="quiet">${explained()}</p><p class="refusal" role="status"></p>`;
+    following.innerHTML = `<div class="setting"><span><strong>Follow new releases</strong><small>${now?.paused ? 'Paused. Nothing new comes until you resume.' : explained()}</small></span><button type="button" class="switch" role="switch" aria-label="Follow new releases" aria-checked="${!!now}" data-key="${now ? 'stop' : 'follow'}"></button></div>${
+      now
+        ? `<div class="how">${chooser(
+            policiesFor(work.status, now.policy).map(([key, , name]) => [key, name]),
+            now.policy,
+            'How to follow',
+          )}${now.paused ? button('pause', 'Resume', 'text-button') : ''}</div>`
+        : ''
+    }<p class="refusal" role="status"></p>`;
     /** Each kind of part can be its own work in a catalogue. The one that is shown is followed. */
     const what = {
       workId: shows?.units.find(({ workId }) => workId)?.workId ?? work.workId ?? undefined,
@@ -631,7 +722,6 @@ function details(summary: Work, host: Host, closed: () => void) {
     };
     const change = (control: HTMLElement, fn: () => Promise<unknown>) =>
       busy(control, async () => {
-        const { key } = control.dataset;
         try {
           await fn();
         } catch (e) {
@@ -643,9 +733,7 @@ function details(summary: Work, host: Host, closed: () => void) {
         await Promise.all([load(), look()]).catch(() => {});
         void watch();
         following
-          .querySelector<HTMLElement>(
-            key === 'pause' ? '[data-key=pause]' : '[aria-pressed=true], [data-key=follow]',
-          )
+          .querySelector<HTMLElement>(control.matches('select') ? 'select' : '.switch')
           ?.focus({ preventScroll: true });
       });
     const on = (key: string, fn: () => Promise<unknown>) => {
@@ -655,15 +743,17 @@ function details(summary: Work, host: Host, closed: () => void) {
     on('follow', () => follow(what, 'pilot_rolling'));
     on('pause', () => api('acquire/follows/' + now!.id, { paused: !now!.paused }, 'PATCH'));
     on('stop', () => api('acquire/follows/' + now!.id, undefined, 'DELETE'));
-    following.querySelectorAll<HTMLButtonElement>('.seg button').forEach((el) => {
-      const [policy] = POLICIES.find(([key]) => key === el.value)!;
-      el.onclick = () =>
-        policy !== now!.policy &&
-        change(el, async () => {
+    const how = following.querySelector('select');
+    if (how)
+      how.onchange = () => {
+        const policy = how.value as FollowPolicy;
+        // Until the server agrees, the list says what holds.
+        how.value = now!.policy;
+        void change(how, async () => {
           if (policy === 'all_released' && manager && !now!.paused && !(await everything())) return;
           await follow({}, policy, now!);
         });
-    });
+      };
   }
   function described() {
     if (about.querySelector('.blurb')) return;

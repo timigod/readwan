@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  around,
+  clipped,
+  givesAway,
+  lookupFailed,
+  markName,
+  openingPage,
+  ownKeys,
+  paperWidth,
+  printed,
+  reasonOf,
+  releaseState,
   arrange,
   bookDetails,
   brings,
@@ -30,12 +41,10 @@ import {
   openingView,
   ownTitle,
   pageIndex,
-  pagesLeft,
   panelAt,
   paragraphs,
   partsOf,
   pictureFormat,
-  ranked,
   regionAround,
   response,
   sameBox,
@@ -47,7 +56,9 @@ import {
   taskOf,
   unitName,
   visualPage,
-  titleAsked,
+  tidied,
+  unanswered,
+  unitState,
   workFacts,
   writingLine,
   type Arrival,
@@ -69,9 +80,6 @@ test('page indices take precedence, foreign places use fraction, both clamp', ()
   assert.equal(pageIndex({ canonical: 'p:15', fraction: 0 }, 10), 9);
   assert.equal(pageIndex({ canonical: 'koreader:opaque', fraction: 0.6 }, 10), 6);
   assert.equal(pageIndex({ canonical: 'p:-2', fraction: 1 }, 10), 9);
-});
-test('one page left is singular', () => {
-  assert.deepEqual([0, 1, 2].map(pagesLeft), ['0 pages left', '1 page left', '2 pages left']);
 });
 test('panel order, confidence and spread halves survive the server adapter', () => {
   const a = { x: 0, y: 0, w: 0.5, h: 1 },
@@ -737,83 +745,76 @@ test('a catalogue that names itself, or gives one page twice, is thanked once', 
   // Without a page of its own, the ones it names are still told apart from each other.
   assert.deepEqual(creditsOf(work({ credits: [partner, other, partner] })), [partner, other]);
 });
-test('the title that was asked for comes first, then each format in turn', () => {
-  const found = [
-    work({ formatFamily: 'book', title: 'A Harbour Guide' }),
-    work({ formatFamily: 'book', title: 'Harbours of the North' }),
-    work({ formatFamily: 'book', title: 'The Harbour' }),
-    work({ formatFamily: 'manga', title: 'Old Harbour' }),
-    work({ formatFamily: 'manga', title: ' HÁRBOUR!' }),
-    work({ formatFamily: 'comic', title: 'Low Harbour' }),
-  ];
+test('the order of the server stands, each work is there once and real covers lead', () => {
+  const at = (title: string, more: Partial<Work> = {}) =>
+    work({ title, creators: ['Mio Arai'], firstYear: 2019, coverUrl: null, ...more });
+  const art = { coverUrl: '/a.jpg' };
+  const names = (works: Work[]) => tidied(works).map((w) => w.title);
+  // Nothing is moved between formats, and a stub gives way to anything with a cover.
   assert.deepEqual(
-    ranked(found, '¿Harbour? ').map((w) => w.title),
-    [' HÁRBOUR!', 'Harbours of the North', 'A Harbour Guide', 'Old Harbour', 'Low Harbour', 'The Harbour'],
+    names([
+      at('Bare'),
+      at('Second', { ...art, formatFamily: 'manga' }),
+      at('Third', art),
+      at('Gone', { ...art, coverPresent: false }),
+      at('Fourth', { ...art, coverPresent: true, formatFamily: 'manga' }),
+    ]),
+    ['Second', 'Third', 'Fourth', 'Bare', 'Gone'],
   );
+  // The same work twice is one row, in the better place, and keeps all that is known about it.
+  const [one, ...rest] = tidied([
+    at('Harbour Cat', { externalId: 'first' }),
+    at('HARBOUR, cat!', { externalId: 'second', ...art, coverPresent: true, alreadyOwned: true }),
+    at('Harbour Cat', { externalId: 'third', coverUrl: '/b.jpg', onTheWay: true }),
+  ]);
+  assert.deepEqual(rest, []);
   assert.deepEqual(
-    ranked([work({ title: 'Moby Dicky' }), work({ title: 'Moby-Dick' })], 'moby  dick').map((w) => w.title),
-    ['Moby-Dick', 'Moby Dicky'],
+    [one.externalId, one.title, one.coverUrl, one.coverPresent, one.alreadyOwned, one.onTheWay],
+    ['first', 'Harbour Cat', '/a.jpg', true, true, true],
   );
+  const [kept] = tidied([
+    at('Cat', { alreadyOwned: true, onTheWay: true, coverUrl: '/a.jpg' }),
+    at('Cat', { coverUrl: null, coverPresent: false }),
+  ]);
+  assert.deepEqual(
+    [kept.coverUrl, kept.coverPresent, kept.alreadyOwned, kept.onTheWay],
+    ['/a.jpg', undefined, true, true],
+  );
+  const [bare] = tidied([at('Cat', { coverUrl: '/x.jpg', coverPresent: false }), at('Cat')]);
+  assert.deepEqual([bare.coverUrl, bare.alreadyOwned, bare.onTheWay], ['/x.jpg', false, false]);
+  // Another maker, another format or a title of signs alone is another work.
+  assert.equal(tidied([at('Cat'), at('Cat', { creators: ['Ada'] })]).length, 2);
+  assert.equal(tidied([at('Cat'), at('Cat', { formatFamily: 'webtoon' })]).length, 2);
+  assert.equal(tidied([at('!!!'), at('???')]).length, 2);
+  // Runs of a comic with nobody named differ by year. With one maker, the year says nothing.
+  const run = (year: number, creators: string[] = []) => at('Low Orbit', { creators, firstYear: year });
+  assert.equal(tidied([run(1977), run(2016)]).length, 2);
+  assert.equal(tidied([run(1977), run(1977)]).length, 1);
+  assert.equal(tidied([run(1977, ['Ada']), run(2016, ['Ada', 'Lee'])]).length, 1);
+  assert.equal(tidied([run(1977, ['1977']), run(1977)]).length, 2);
+  // An accent does not make another title, and a number in one is not mistaken for a year.
+  assert.equal(tidied([at('Pok\u00e9mon'), at('Pokemon')]).length, 1);
+  const nameless = { creators: [] };
+  assert.equal(
+    tidied([at('Sea1', { ...nameless, firstYear: 999 }), at('Sea', { ...nameless, firstYear: 1999 })]).length,
+    2,
+  );
+  assert.deepEqual(tidied([]), []);
 });
-test('words after a title that say which kind is wanted are not part of the title', () => {
-  for (const words of [
-    'volumes',
-    'volume',
-    'vol.',
-    'TPB',
-    'hardcover',
-    'hc',
-    'omnibus',
-    'issues',
-    'issue',
-    'comics',
-    'comic',
-    'manga',
-    'webtoon',
-    'Trade Paperback',
-    'vol 2',
-    'Volume 12',
-    'issue #7',
-    'vol. 3 TPB',
-    'comic volumes',
-    'tpb trade paperback hardcover',
-  ])
-    assert.equal(titleAsked('Absolute Batman ' + words), 'absolute batman', words);
-  // A number, a binding or a kind that is the name itself stays.
-  for (const [typed, title] of [
-    ['Manga', 'manga'],
-    ['Trade Paperback', 'trade paperback'],
-    ['Issue 5', 'issue 5'],
-    ['Volumes', 'volumes'],
-    ['1984', '1984'],
-    ['Catch 22', 'catch 22'],
-    ['Batman vol R2', 'batman vol r2'],
-    ['Batman vol 2b', 'batman vol 2b'],
-    ['Batman paperback', 'batman paperback'],
-    ['Batman chapter 3', 'batman chapter 3'],
-    ['The Comic Book History', 'the comic book history'],
-    ['Volume Control', 'volume control'],
-    ['Batman tpbs', 'batman tpbs'],
-    ['Batmanga', 'batmanga'],
-    ['', ''],
-  ])
-    assert.equal(titleAsked(typed), title, typed);
-  // The series asked for comes first, as the server ranked it, whatever else was typed after its name.
-  const found = [
-    work({ formatFamily: 'comic', title: 'Absolute Batman Annual' }),
-    work({ formatFamily: 'manga', title: 'Batman Absolute' }),
-    work({ formatFamily: 'comic', title: 'Absolute Batman', unitKind: 'volume' }),
-    work({ formatFamily: 'comic', title: 'Absolute Batman', unitKind: 'issue' }),
-  ];
-  assert.deepEqual(
-    ranked(found, 'Absolute Batman volumes').map((w) => [w.title, w.unitKind]),
-    [
-      ['Absolute Batman', 'volume'],
-      ['Absolute Batman', 'issue'],
-      ['Absolute Batman Annual', undefined],
-      ['Batman Absolute', undefined],
-    ],
-  );
+test('a lookup that failed names the format that was asked for', () => {
+  assert.deepEqual((['', 'book', 'manga', 'webtoon', 'comic'] as const).map(lookupFailed), [
+    'Could not search right now.',
+    'Could not look up books.',
+    'Could not look up manga.',
+    'Could not look up webtoons.',
+    'Could not look up comics.',
+  ]);
+  assert.equal(unanswered({}, ''), false);
+  assert.equal(unanswered({ partial: true }, 'comic'), true);
+  assert.equal(unanswered({ partial: true, failedFamilies: [] }, ''), true);
+  assert.equal(unanswered({ partial: true, failedFamilies: ['comic'] }, ''), true);
+  assert.equal(unanswered({ failedFamilies: ['comic'] }, 'comic'), true);
+  assert.equal(unanswered({ partial: true, failedFamilies: ['comic'] }, 'book'), false);
 });
 test('a single book is found on the shelf by its title and who wrote it', () => {
   const book = work({ formatFamily: 'book', title: 'Moby Dick', creators: ['Herman Melville', 'B'] });
@@ -864,6 +865,52 @@ test('every part is listed once, in order, with volumes, issues and chapters apa
   assert.equal(parts[0][1].editionId, 'named');
   assert.equal(parts[0][2].editionId, 'preferred');
   assert.deepEqual(partsOf([]), []);
+});
+test('a part bound in two ways keeps what is here or coming of either', () => {
+  const one = (more: Partial<Unit>) => unit(span('volume', 1), more);
+  const only = (...units: Unit[]) => {
+    const [[part], ...none] = partsOf(units);
+    assert.deepEqual(none, []);
+    return part;
+  };
+  const paper = one({ editionId: 'paper' }),
+    held = { label: 'volume 1 to 3', editionId: 'shelf' };
+  const cloth = one({
+    editionId: 'cloth',
+    title: 'Low Tide',
+    alreadyOwned: true,
+    onTheWay: true,
+    ownedEditionId: 'mine',
+    containedIn: held,
+    activeRequestId: 'r1',
+  });
+  for (const units of [
+    [paper, cloth],
+    [cloth, paper],
+  ])
+    assert.deepEqual(only(...units), cloth);
+  // The state comes over when the part without a title has it, and the title still wins.
+  const named = one({ editionId: 'cloth', title: 'Low Tide' });
+  const busy = { ...cloth, editionId: 'paper', title: null };
+  for (const units of [
+    [named, busy],
+    [busy, named],
+  ]) {
+    assert.deepEqual(only(...units), cloth);
+    assert.equal(unitState(only(...units)), 'owned');
+  }
+  assert.equal(unitState(only(paper, one({ activeRequestId: 'r1' }))), 'coming');
+  const plain = only(paper, one({}));
+  assert.deepEqual(
+    [plain.editionId, plain.alreadyOwned, plain.onTheWay, unitState(plain)],
+    ['paper', false, false, 'missing'],
+  );
+  // Of two with a title or two without, the first is the one that is asked for.
+  assert.equal(only(named, one({ editionId: 'late', title: 'Other' })).editionId, 'cloth');
+  // Its own word goes before the other's.
+  const mine = { ownedEditionId: 'a', activeRequestId: 'b', containedIn: { ...held, editionId: 'c' } };
+  const part = only(one({ ...mine }), cloth.title ? { ...cloth, title: null } : cloth);
+  assert.deepEqual([part.ownedEditionId, part.activeRequestId, part.containedIn?.editionId], ['a', 'b', 'c']);
 });
 test('a long series opens at the first part that is missing', () => {
   const run = (count: number, here = 0, coming = 0) =>
@@ -1136,4 +1183,242 @@ test('places in a book follow each other by the steps that lead to them', () => 
   // The first step decides, however long the rest is.
   assert(comparePlaces('epubcfi(/2/4/6)', 'epubcfi(/4)') < 0);
   assert(comparePlaces('epubcfi(/0)', '') > 0);
+});
+
+const arrival = (more: Partial<Arrival>): Arrival => ({
+  id: 'r1',
+  workId: 'w1',
+  title: 'Cat',
+  formatFamily: 'manga',
+  span: span('volume', 1),
+  stage: 'Queued',
+  updatedAt: 0,
+  canCancel: true,
+  ...more,
+});
+test('a copy can be had, is the one here, or says why not', () => {
+  const none = { state: 'open', why: '' };
+  assert.deepEqual(releaseState({}), none);
+  assert.deepEqual(releaseState({ eligible: true, blocked: false, reason: 'Fine' }), none);
+  // The copy that is here is never called unfit, whatever was found out about it since.
+  assert.deepEqual(releaseState({ current: true, eligible: false, blocked: true, rejectReason: 'Old' }), {
+    state: 'current',
+    why: '',
+  });
+  const why = (more: object) => {
+    const { state, why } = releaseState(more);
+    assert.equal(state, 'refused');
+    return why;
+  };
+  assert.equal(why({ eligible: false, reason: 'Wrong language', rejectReason: 'Other' }), 'Wrong language');
+  assert.equal(why({ eligible: false, reason: '', rejectReason: 'Too small' }), 'Too small');
+  assert.equal(why({ eligible: false }), 'Not a match for this book');
+  assert.equal(why({ blocked: true, eligible: true }), 'Did not work before');
+});
+test('a request that stands still says why, and one that moves does not repeat itself', () => {
+  const why = (more: Partial<Arrival>) =>
+    reasonOf(arrival({ stage: 'Needs attention', reason: ' No copy in English yet. ', ...more }));
+  assert.equal(why({}), 'No copy in English yet.');
+  assert.equal(why({ stage: 'Cancelled' }), '');
+  assert.equal(why({ editionId: 'here' }), '');
+  assert.equal(why({ reason: 'needs attention.' }), '');
+  assert.equal(why({ reason: null }), '');
+  assert.equal(why({ reason: undefined }), '');
+});
+test('words are never cut in the middle', () => {
+  assert.equal(clipped('  Call me \n Ishmael. ', 40), 'Call me Ishmael.');
+  assert.equal(clipped('Call me Ishmael.', 16), 'Call me Ishmael.');
+  assert.equal(clipped('Call me Ishmael.', 15), 'Call me…');
+  assert.equal(clipped('Call me Ishmael.', 7), 'Call me…');
+  assert.equal(clipped('Call me Ishmael.', 6), 'Call…');
+  // The stop a line is cut at goes, one inside it stays.
+  assert.equal(clipped('Mr. B. left. Then more', 13), 'Mr. B. left…');
+  assert.equal(clipped('One, two,; : three', 13), 'One, two…');
+  assert.equal(clipped('吾輩は猫である', 3), '吾輩は…');
+  assert.equal(clipped('A whale', 3), 'A…');
+  const text = 'Some years ago, never mind how long precisely, having little money';
+  const find = (word: string, before?: number, after?: number) => {
+    const from = text.indexOf(word);
+    return around(text, from, from + word.length, before, after);
+  };
+  assert.deepEqual(find('mind', 9, 8), { before: '…never ', match: 'mind', after: ' how…' });
+  assert.deepEqual(find('mind', 6, 9), { before: '…never ', match: 'mind', after: ' how long…' });
+  assert.deepEqual(find('mind', 5, 10), { before: '…', match: 'mind', after: ' how long…' });
+  assert.deepEqual(find('mind', 9, 2), { before: '…never ', match: 'mind', after: '…' });
+  assert.deepEqual(find(' long', 2, 0), { before: '…', match: ' long', after: '…' });
+  assert.deepEqual(find('Some', 4, 6), { before: '', match: 'Some', after: ' years…' });
+  assert.deepEqual(find('money', 7, 3), { before: '…little ', match: 'money', after: '' });
+  assert.deepEqual(find('mind'), {
+    before: 'Some years ago, never ',
+    match: 'mind',
+    after: ' how long precisely, having little money',
+  });
+  // Where words are not set apart, there is nothing to stop at.
+  assert.deepEqual(around('吾輩は猫である。名前はまだ無い', 8, 10, 3, 2), {
+    before: '…ある。',
+    match: '名前',
+    after: 'はま…',
+  });
+  // A match inside a word keeps the rest of that word.
+  assert.deepEqual(around('one twothree four', 7, 9, 2, 5), { before: '…wo', match: 'th', after: 'ree…' });
+  const long = 'word '.repeat(40);
+  const { before, after } = around(long, 100, 104);
+  assert.equal(before.length, 41);
+  assert.equal(after.length, 61);
+});
+test('a bookmark is told apart by its page, its chapter and its first words', () => {
+  assert.equal(
+    markName('Page 12', 'Letter 4', 'So strange an accident has happened to us that I cannot forbear'),
+    'Page 12 · Letter 4 · So strange an accident has happened to us that I…',
+  );
+  assert.equal(markName('Page 12'), 'Page 12');
+  // What a chapter is called is said once, however the page writes it.
+  assert.equal(
+    markName('Page 3', 'Letter I', ' LETTER  I  To Mrs. Saville'),
+    'Page 3 · Letter I · To Mrs. Saville',
+  );
+  assert.equal(markName('Page 3', 'Letter I', 'To Letter I'), 'Page 3 · Letter I · To Letter I');
+  assert.equal(markName('Page 3', undefined, 'To Mrs. Saville'), 'Page 3 · To Mrs. Saville');
+  assert.equal(markName('Page 12', 'Page two', ' '), 'Page 12 · Page two');
+});
+test('a PDF opens where its story starts', () => {
+  const full = 'It was a dark night at sea. '.repeat(15);
+  const line = (title: string, page: number) => ({ title, page });
+  // The outline knows best, past everything in front.
+  const front = [
+    'Cover',
+    'Front cover',
+    'Back Cover',
+    'Title',
+    'Half Title',
+    'Title page',
+    'Copyright',
+    'Copyright 1914',
+    'Contents',
+    'Table of Contents',
+    'Imprint',
+    'Colophon',
+    'Dedication',
+    'List of Figures',
+    'List of illustrations',
+    'List of tables',
+    'The Project Gutenberg eBook',
+    'Full Licence',
+    'License',
+    'Transcriber’s note',
+  ];
+  assert.equal(openingPage([...front.map(line), line('Prologue', 40), line('I', 42)], []), 40);
+  for (const title of [
+    'Coverage',
+    'Discover',
+    'Titles of kings',
+    'The title',
+    'Our contents',
+    'Contents of a pocket',
+    'A dedication',
+    'Imprinted',
+    'A list of figures',
+    'The copyright',
+  ])
+    assert.equal(openingPage([line(title, 3)], []), 3, title);
+  // What an author says first is passed over, unless there is nothing else.
+  for (const title of [
+    'Preface',
+    'Preface to the Second Edition',
+    'Foreword',
+    'Acknowledgements',
+    'Acknowledgments',
+    'Acknowledgement',
+  ])
+    assert.equal(openingPage([line(title, 7), line('Prologue', 9)], []), 9, title);
+  assert.equal(openingPage([line('Cover', 0), line('Preface', 7), line('Foreword', 9)], []), 7);
+  for (const title of ['Prefaced', 'A preface', 'Forewords'])
+    assert.equal(openingPage([line(title, 7), line('Prologue', 9)], []), 7, title);
+  // The name of the book on a page of notices is not a chapter.
+  const notices = ['The Project Gutenberg eBook of Calculus', 'Title', 'Contents 1 Prologue', full];
+  assert.equal(openingPage([line('Calculus Made Easy', 0), line('Prologue', 3)], notices), 3);
+  // Without an outline, the first full page after the notices is it.
+  assert.equal(openingPage([], notices), 3);
+  assert.equal(openingPage([line('Cover', 0)], notices), 3);
+  for (const words of [
+    'Copyright 1914',
+    'All rights reserved',
+    'ISBN 1',
+    'Produced by Ada',
+    'License',
+    'Licence',
+    'A transcriber note',
+    ' Table of contents',
+    'Contents',
+  ]) {
+    assert.equal(openingPage([], ['Title', words, 'Short', full, full]), 3, words);
+    assert.equal(
+      openingPage([], [words, full + words, full]),
+      words.trim().endsWith('ontents') ? 1 : 2,
+      words,
+    );
+  }
+  // A page about something else stays where it is.
+  for (const words of ['The contents of a trunk', 'Isbnormal', 'reproduced bylaws'])
+    assert.equal(openingPage([], [words, full]), 0, words);
+  assert.equal(openingPage([], ['A paper', full]), 0);
+  assert.equal(openingPage([], ['Copyright 1914', 'Short']), 0);
+  assert.equal(
+    openingPage([], [full, 'Copyright', 'x'.repeat(399), ' ' + 'x'.repeat(399), 'x'.repeat(400)]),
+    4,
+  );
+  assert.equal(openingPage([], []), 0);
+});
+test('an answer from further on is kept back', () => {
+  assert.equal(givesAway(0.5, 0.2), true);
+  assert.equal(givesAway(0.5, 0.5), false);
+  assert.equal(givesAway(0.504, 0.5), false);
+  assert.equal(givesAway(0.2, 0.5), false);
+  assert.equal(givesAway(undefined, 0), false);
+  assert.equal(givesAway(0.005, 0), false);
+});
+test('a page of print is as wide as a line is easy to follow', () => {
+  assert.equal(paperWidth(390, 844, 0.7), 390);
+  assert.equal(paperWidth(899, 1000, 0.7), 899);
+  assert.equal(paperWidth(900, 1000, 0.7), 820);
+  assert.equal(paperWidth(1280, 820, 1), 820);
+  assert.equal(paperWidth(1280, 900, 1), 820);
+  assert.equal(paperWidth(1280, 900, 0.95), 820);
+  // One that lies on its side uses the height there is, within the screen.
+  assert.equal(paperWidth(1280, 700, 1.5), 1050);
+  assert.equal(paperWidth(1280, 900, 1.5), 1280);
+  assert.equal(paperWidth(1280, 400, 1.5), 820);
+});
+test('print on pale paper is told from a picture', () => {
+  const pixels = (...groups: [count: number, colour: number[]][]) =>
+    groups.flatMap(([count, colour]) => Array.from({ length: count }, () => [...colour, 255]).flat());
+  const paper = [190, 200, 210],
+    ink = [0, 0, 0];
+  assert.equal(printed(pixels([100, paper])), true);
+  assert.equal(printed(pixels([51, paper], [49, ink])), true);
+  assert.equal(printed(pixels([50, paper], [50, ink])), false);
+  // The palest part of a colour does not make it pale.
+  for (const dull of [
+    [189, 255, 255],
+    [255, 189, 255],
+    [255, 255, 189],
+  ])
+    assert.equal(printed(pixels([100, dull])), false);
+  // Up to a twelfth of a page can have colour, such as a figure in the text.
+  for (const strong of [
+    [200, 129, 129],
+    [129, 200, 129],
+    [129, 129, 200],
+  ]) {
+    assert.equal(printed(pixels([111, paper], [9, strong])), true);
+    assert.equal(printed(pixels([110, paper], [10, strong])), false);
+  }
+  assert.equal(printed(pixels([60, paper], [60, [200, 130, 130]])), false);
+  assert.equal(printed(pixels([100, paper], [20, [200, 130, 130]])), true);
+});
+test('the arrows still turn when a button in the bars was used last', () => {
+  for (const code of ['ArrowLeft', 'ArrowRight'])
+    assert.equal(ownKeys(code), 'input,textarea,select,button:not(.hud *)');
+  for (const code of ['Space', 'Enter', 'NoArrow'])
+    assert.equal(ownKeys(code), 'input,textarea,select,button');
 });

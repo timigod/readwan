@@ -4,7 +4,7 @@ A small, patched copy of [foliate-js](https://github.com/johnfactotum/foliate-js
 
 - Upstream commit: `78914ae`.
 - The unmodified files were imported in one commit (`702fffa`), so `git diff 702fffa -- packages/foliate-fork` shows every change made here.
-- Unmodified: `epubcfi.js`, `progress.js`. Modified files say so in their first line.
+- Unmodified: `epubcfi.js`. Modified files say so in their first line.
 
 ## What was changed
 
@@ -25,6 +25,12 @@ A small, patched copy of [foliate-js](https://github.com/johnfactotum/foliate-js
 - `fixed-layout.js`, `viewport.js` (new): `width=1200,height=1600` in a string is parsed. Upstream returned unusable values. Failed pages are reported.
 - `paginator.js`: `vw` and `vh` are still turned into pixels, but no longer inside an address. Upstream also changed the letters of `data:` fonts and pictures.
 - `view.js`, `contents.js` (new): chapters are found by index with `===`. Upstream's media overlay code assigned where it meant to compare.
+
+**Pages**
+
+- `progress.js`: `ScreenPages` counts screens. Upstream numbers every 1500 bytes of the file, so two screens could share a number. Chapters that are not laid out yet are estimated from those that are.
+- `view.js`: `past-end` is sent when a turn has nowhere left to go.
+- `paginator.js`: at the first and the last chapter the neighbour on the other side is laid out ahead of time. Upstream prepared nothing after going back to the start.
 
 **Highlights**
 

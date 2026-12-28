@@ -1,7 +1,7 @@
 // Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
 // Archive loading, search and text-to-speech are not part of this fork.
 import * as CFI from './epubcfi.js'
-import { TOCProgress, SectionProgress } from './progress.js'
+import { TOCProgress, SectionProgress, ScreenPages } from './progress.js'
 import { Overlayer } from './overlayer.js'
 import { findContents } from './contents.js'
 
@@ -117,6 +117,7 @@ export class View extends HTMLElement {
         if (book.splitTOCHref && book.getTOCFragment) {
             const ids = book.sections.map(s => s.id)
             this.#sectionProgress = new SectionProgress(book.sections, 1500, 1600)
+            this.screens = new ScreenPages(this.#sectionProgress.sizes)
             const splitHref = book.splitTOCHref.bind(book)
             const getFragment = book.getTOCFragment.bind(book)
             this.#tocProgress = new TOCProgress()
@@ -274,8 +275,10 @@ export class View extends HTMLElement {
     #emit(name, detail, cancelable) {
         return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
     }
-    #onRelocate({ reason, range, index, fraction, size }) {
+    #onRelocate({ reason, range, index, fraction, size, screen }) {
         const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
+        // Readwan patch: a page is what is on the screen, not a stretch of the file
+        if (screen && this.screens) progress.location = this.screens.see({ index, ...screen })
         const tocItem = this.#tocProgress?.getProgress(index, range)
         const pageItem = this.#pageProgress?.getProgress(index, range)
         const cfi = this.getCFI(index, range)
@@ -448,7 +451,10 @@ export class View extends HTMLElement {
         await this.renderer.prev(distance)
     }
     async next(distance) {
+        // Readwan patch: says that there is nothing after this, for what comes after a book
+        const { atEnd } = this.renderer
         await this.renderer.next(distance)
+        if (atEnd && this.renderer.atEnd) this.#emit('past-end')
     }
     goLeft() {
         return this.book.dir === 'rtl' ? this.next() : this.prev()

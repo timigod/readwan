@@ -35,7 +35,8 @@ async function retailNovelEpub(title = 'Starlight Crossing', author = 'Orson Van
   const chapters = Array.from({ length: 12 }, (_, idx) => {
     const ch = idx + 1;
     const body = Array.from({ length: 18 }, (_, p) => para(p + 1, ch)).join('');
-    const fig = ch === 1 ? '<p><img src="images/map.jpg" alt="Harbour chart" width="240" height="160"/></p>' : '';
+    const fig =
+      ch === 1 ? '<p><img src="images/map.jpg" alt="Harbour chart" width="240" height="160"/></p>' : '';
     return [
       `OEBPS/ch${String(ch).padStart(2, '0')}.xhtml`,
       enc(
@@ -173,9 +174,7 @@ async function runBrowser(browser) {
   const authPage = await newcomer(authBrowser, link, 'Owner');
   const cookies = await authPage.context().cookies();
   await authBrowser.close();
-  const running = await browser.launch(
-    name === 'chromium' ? { args: ['--ignore-certificate-errors'] } : {},
-  );
+  const running = await browser.launch(name === 'chromium' ? { args: ['--ignore-certificate-errors'] } : {});
   const shots = process.env.READWAN_SHOTS_DIR;
   let holdSearch, holdFetch;
   try {
@@ -208,7 +207,9 @@ async function runBrowser(browser) {
     // Gate 1a: Retail ISBN-named cover image survives import cleanly.
     const novelCard = p.locator('#shelf li').filter({ hasText: 'Starlight Crossing' });
     await novelCard.locator('img').waitFor();
-    const novelCoverOk = await novelCard.locator('img').evaluate((img) => img.complete && img.naturalWidth > 16);
+    const novelCoverOk = await novelCard
+      .locator('img')
+      .evaluate((img) => img.complete && img.naturalWidth > 16);
     assert(novelCoverOk, `${name}: Starlight Crossing ISBN-named cover failed to load on shelf`);
     if (shots) {
       await p.screenshot({ path: join(shots, `${name}-phone-paper-library.png`) });
@@ -229,8 +230,13 @@ async function runBrowser(browser) {
 
     const ctrl = p.frames().find((f) => f.url() === 'about:srcdoc');
     assert(ctrl, `${name}: missing epub srcdoc controller`);
-    const startText = await ctrl.evaluate(() => window.readwanRenderer.current.view.renderer.getContents()[0].doc.body.innerText);
-    assert(startText.includes('Chapter 1'), `${name}: expected first-open directly on Chapter 1 prose, got: ${startText.slice(0, 100)}`);
+    const startText = await ctrl.evaluate(
+      () => window.readwanRenderer.current.view.renderer.getContents()[0].doc.body.innerText,
+    );
+    assert(
+      startText.includes('Chapter 1'),
+      `${name}: expected first-open directly on Chapter 1 prose, got: ${startText.slice(0, 100)}`,
+    );
 
     // Real horizontal touch swipe forward (with screenX=0 masked!) advances page without JS .next().
     const beforeFrac = Number(await p.locator('#stage').getAttribute('data-fraction'));
@@ -241,12 +247,19 @@ async function runBrowser(browser) {
       { timeout: 5000 },
     );
     const afterSwipe = Number(await p.locator('#stage').getAttribute('data-fraction'));
-    assert(afterSwipe > beforeFrac, `${name}: touch swipe failed to advance (${beforeFrac} -> ${afterSwipe})`);
+    assert(
+      afterSwipe > beforeFrac,
+      `${name}: touch swipe failed to advance (${beforeFrac} -> ${afterSwipe})`,
+    );
 
     // Left-edge 20px iOS gutter drag must NOT turn the page.
     await touchDrag(ctrl, 10, 190);
     await p.waitForTimeout(300);
-    assert.equal(Number(await p.locator('#stage').getAttribute('data-fraction')), afterSwipe, `${name}: 10px edge gutter triggered page turn`);
+    assert.equal(
+      Number(await p.locator('#stage').getAttribute('data-fraction')),
+      afterSwipe,
+      `${name}: 10px edge gutter triggered page turn`,
+    );
 
     // Tap center to reveal HUD in 1 tap, tap < Library to return cleanly.
     if (!(await p.locator('body.controls').count())) await p.touchscreen.tap(195, 422);
@@ -255,13 +268,21 @@ async function runBrowser(browser) {
     await p.locator('#shelf').waitFor();
 
     // Gate 3: Live search-as-you-type with zero Search button and zero per-card "From ..." links.
-    await p.getByText('Find more', { exact: true }).click();
-    assert.equal(await p.locator('.finder button.button').count(), 0, `${name}: bulky Search button still present`);
+    await p.locator('nav').getByText('Find', { exact: true }).click();
+    assert.equal(
+      await p.locator('.finder button.button').count(),
+      0,
+      `${name}: bulky Search button still present`,
+    );
     const searchRes = p.waitForResponse((r) => r.url().includes('/api/discover?'));
     await p.locator('.finder input').pressSequentially('sea');
     await searchRes;
     await p.locator('#found[aria-busy=false] li').first().waitFor();
-    assert.equal(await p.locator('#found li .credits').count(), 0, `${name}: per-card From credits link present`);
+    assert.equal(
+      await p.locator('#found li .credits').count(),
+      0,
+      `${name}: per-card From credits link present`,
+    );
     const findFirst = await p.locator('#found li').first().boundingBox();
     assert(findFirst && findFirst.y <= 280, `${name}: Discover chrome ${findFirst?.y}px exceeds 280px`);
     await check(p);
@@ -283,7 +304,7 @@ async function runBrowser(browser) {
     await sheet.getByRole('button', { name: 'Add to library' }).click();
     await sheet.getByText('On the way').waitFor();
     await p.keyboard.press('Escape');
-    await p.getByText('On your shelf', { exact: true }).click();
+    await p.locator('nav').getByText('Library', { exact: true }).click();
     await p.locator('#shelf').getByText('Middlemarch').waitFor();
     await p.locator('nav .badge').waitFor();
     holdSearch();
@@ -305,7 +326,9 @@ async function runBrowser(browser) {
     await manageSheet.waitFor();
     await manageSheet.getByRole('button', { name: /Delete from library/ }).click();
     const confirm = p.locator('dialog').last();
-    const delReply = p.waitForResponse((r) => r.url().includes('/api/owner/editions/') && r.request().method() === 'DELETE');
+    const delReply = p.waitForResponse(
+      (r) => r.url().includes('/api/owner/editions/') && r.request().method() === 'DELETE',
+    );
     await confirm.getByRole('button', { name: /Delete from library/ }).click();
     assert.equal((await delReply).status(), 200);
     await p.waitForFunction(() => !document.querySelector('#shelf')?.textContent?.includes('Middlemarch'));
@@ -313,6 +336,18 @@ async function runBrowser(browser) {
     // Optional iPad & Desktop visual captures on the real merged app.
     if (shots && name === 'chromium') {
       console.log(name, 'capturing ipad & desktop');
+      // A picture is named after the theme that is on the screen, and after nothing else.
+      const inEach = async (label, screen) => {
+        for (const [theme, short] of [
+          ['paper', 'paper'],
+          ['oled-dark', 'dark'],
+        ]) {
+          await p.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+          await check(p);
+          assert.equal(await p.evaluate(() => document.documentElement.dataset.theme), theme);
+          await p.screenshot({ path: join(shots, `${name}-${label}-${short}-${screen}.png`) });
+        }
+      };
       for (const [label, spec] of [
         ['ipad', TABLET],
         ['desktop', DESKTOP],
@@ -320,16 +355,11 @@ async function runBrowser(browser) {
         await p.setViewportSize(spec.viewport);
         await p.locator('nav').getByText('Library', { exact: true }).click();
         await p.locator('#shelf').waitFor();
-        await check(p);
-        await p.screenshot({ path: join(shots, `${name}-${label}-paper-library.png`) });
-        await p.evaluate(() => (document.documentElement.dataset.theme = 'oled-dark'));
-        await p.screenshot({ path: join(shots, `${name}-${label}-dark-library.png`) });
-        await p.evaluate(() => (document.documentElement.dataset.theme = 'paper'));
-        await p.getByText('Find more', { exact: true }).click();
+        await inEach(label, 'library');
+        await p.locator('nav').getByText('Find', { exact: true }).click();
         await p.locator('.finder input').fill('sea');
         await p.locator('#found[aria-busy=false] li').first().waitFor();
-        await check(p);
-        await p.screenshot({ path: join(shots, `${name}-${label}-dark-discover.png`) });
+        await inEach(label, 'discover');
       }
     }
     console.log(`PASS real-world-feel ${name}`);

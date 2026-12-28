@@ -52,6 +52,14 @@
 :is(input:not([type='range'], [type='radio'], [type='checkbox']), textarea, select):focus-visible {
   outline-offset: -1px;
 }
+/* A sheet begins at its name, and what closes it is ringed only for someone who uses the keys. */
+dialog.sheet > header h2:focus {
+  outline: 0;
+}
+dialog.sheet > header .icon-button:focus-visible {
+  outline-width: 1.5px;
+  outline-offset: -4px;
+}
 .icon-button:active {
   transform: scale(0.92);
 }
@@ -72,14 +80,12 @@
 #stage:has(.paged) {
   touch-action: none;
 }
-#stage:has(.strip) {
-  background: black;
-}
 [data-theme='oled-dark'] .strip canvas {
   filter: brightness(0.82);
 }
-[data-theme='oled-dark'] #pdf {
-  filter: brightness(0.85);
+/* The surface is black here, and the art is dimmer than its own edge colour beside it. */
+[data-theme='oled-dark'] .side {
+  display: none;
 }
 .wrap,
 .also a,
@@ -147,7 +153,7 @@
     var(--jacket);
   box-shadow: var(--shadow);
   padding: 9% 10% 11% 16%;
-  font: 500 clamp(10px, 11.5cqi, 22px) / 1.14 var(--font-display);
+  font: 500 clamp(11px, 10.5cqi, 22px) / 1.14 var(--font-display);
   text-align: center;
   overflow: hidden;
 }
@@ -169,9 +175,10 @@
 }
 .cloth small {
   overflow: hidden;
-  font: 500 clamp(8px, 7.4cqi, 13px) / 1.25 var(--font-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font: 500 clamp(11px, 7.4cqi, 13px) / 1.25 var(--font-ui);
 }
 /* Too small for words, and the title is beside it: one letter, as on a narrow spine. */
 :is(.also, .arrival, .part-row) .cloth {

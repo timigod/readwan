@@ -95,14 +95,38 @@ test('words of catalogues, transport and the database never reach a reader', () 
   assert.deepEqual(checkFriendCopyForBannedJargon('Catalogue records from Hardcover'), []);
 });
 
-test('a card says who and when, and a run of a comic says when first', () => {
-  assert.equal(rules.cardLine(work()), 'Henry David Thoreau · 1854');
+test('a card says who, when and how long, and knows what to leave out where there is little room', () => {
+  const line = (more: Parameters<typeof work>[0] = {}) => rules.cardLine(work(more));
+  const said = (more?: Parameters<typeof work>[0]) =>
+    line(more)
+      .map(({ text }) => text)
+      .join(' · ');
+  const short = (more?: Parameters<typeof work>[0]) =>
+    line(more)
+      .filter(({ spare }) => !spare)
+      .map(({ text }) => text)
+      .join(' · ');
+  assert.equal(said(), 'Henry David Thoreau · 1854 · Book');
+  assert.equal(short(), 'Henry David Thoreau · Book');
   const comic = { formatFamily: 'comic' as const, firstYear: 2024, creators: [], publisher: 'DC · Bound' };
-  assert.equal(rules.cardLine(work(comic)), '2024 · DC');
-  assert.equal(rules.cardLine(work({ ...comic, creators: ['Scott Snyder'] })), '2024 · Scott Snyder');
-  assert.equal(rules.cardLine(work({ ...comic, standalone: true })), 'DC · 2024');
-  assert.equal(rules.cardLine(work({ creators: [], firstYear: null })), '');
-  assert.equal(rules.cardLine(work({ formatFamily: 'manga', creators: ['Mio Arai'] })), 'Mio Arai · 1854');
+  // A catalogue that knows the latest number of a comic does not know how many there are.
+  assert.equal(said({ ...comic, latestUnit: 9 }), 'DC · 2024 · Comic');
+  assert.equal(short(comic), '2024 · Comic');
+  assert.equal(short({ ...comic, firstYear: null }), 'DC · Comic');
+  assert.equal(
+    said({ ...comic, creators: ['Scott Snyder'], unitCount: 19 }),
+    'Scott Snyder · 2024 · 19\u00a0issues',
+  );
+  assert.equal(said({ ...comic, unitCount: 1 }), 'DC · 2024 · 1\u00a0issue');
+  assert.equal(said({ ...comic, unitCount: 1, unitKind: 'volume' }), 'DC · 2024 · 1\u00a0vol');
+  assert.equal(short({ ...comic, standalone: true, unitCount: 3 }), 'DC · Comic');
+  const manga = { formatFamily: 'manga' as const, creators: ['Mio Arai'] };
+  assert.equal(said({ ...manga, latestUnit: 12 }), 'Mio Arai · 1854 · 12\u00a0vol');
+  assert.equal(short({ ...manga, latestUnit: 12 }), 'Mio Arai · 12\u00a0vol');
+  assert.equal(said({ ...manga, formatFamily: 'webtoon', latestUnit: 200 }), 'Mio Arai · 1854 · 200\u00a0ch');
+  assert.equal(short({ formatFamily: 'manga', creators: [] }), '1854 · Manga');
+  assert.equal(said({ creators: [], firstYear: null }), 'Book');
+  assert.equal(said({ standalone: false, unitCount: 2 }), 'Henry David Thoreau · 1854 · 2\u00a0book');
 });
 test('one book stands alone, and so does anything the server says', () => {
   assert.equal(rules.standsAlone(work()), true);
@@ -247,7 +271,7 @@ test('a place is told in pages where there are pages', () => {
   assert.equal(place({ pageCount: 10, progress: at(0.5, 1, false, 'p:4') }), 'Page 5 of 10');
   assert.equal(place({ pageCount: 10 }), 'Page 1 of 10');
   assert.equal(place({}), '0% read');
-  assert.equal(place({ progress: at(1, 1, true), pageCount: 10 }), 'Finished');
+  assert.equal(place({ progress: at(1, 1, true), pageCount: 10 }), 'Done');
   assert.equal(place({ format: 'webtoon', pageCount: 10, progress: at(0.254) }), '25% read');
   assert.equal(place({ format: 'epub', pageCount: 10, progress: at(0.5) }), '50% read');
   assert.equal(place({ format: 'epub', bookPages: 300, progress: at(0.5) }), 'Page 151 of 300');
@@ -353,7 +377,7 @@ test('the line under a series says the open part, or how many there are', () => 
   assert.equal(line(series(at(1, 5, true), at(0.604), undefined)), 'Vol. 2 · 60%');
   assert.equal(line(series(undefined, undefined)), '2 volumes');
   assert.equal(line(series(at(1, 5, true), undefined)), '2 volumes');
-  assert.equal(line(series(at(1, 5, true), at(1, 6, true))), '2 volumes · Finished');
+  assert.equal(line(series(at(1, 5, true), at(1, 6, true))), '2 volumes · Done');
   const words = { epub: 'books', pdf: 'files', comic: 'comics', webtoon: 'parts' } as const;
   for (const [format, name] of Object.entries(words) as [Shelved['format'], string][])
     assert.equal(line([book('v1', { format }), book('v2', { format })]), '2 ' + name);
@@ -433,8 +457,12 @@ test('the shelf shows what someone asked to see of it', () => {
   assert.deepEqual(shown(gone), ['all', 'unread']);
   assert.deepEqual(shown(book('f', { progress: at(1, 1, true) })), ['all', 'finished']);
   assert.deepEqual(
+    rules.STATUSES.map(([key]) => key),
+    ['all', 'unread', 'reading', 'finished', 'saved', 'hidden'],
+  );
+  assert.deepEqual(
     rules.STATUSES.map(([, name]) => name),
-    ['All', 'Unread', 'Reading', 'Finished', 'Saved offline'],
+    ['All', 'Unread', 'Reading', 'Finished', 'Saved offline', 'Hidden'],
   );
 });
 test('the quality of a copy is a word', () => {

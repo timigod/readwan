@@ -158,7 +158,7 @@ const WITHDRAW = new Set(
   [
     'no not dont never without avoid havent didnt wont cant isnt arent stop shouldnt wouldnt',
     'couldnt disable deactivate off hide block mask mute pause reset revert restore cancel',
-    'withdraw revoke retract skip leave save hold keep withhold',
+    'withdraw revoke retract skip leave save hold keep withhold nothing nevermind forget scratch',
   ]
     .join(' ')
     .split(' '),
@@ -173,7 +173,7 @@ const TOPICS = new Set(
     .split(' '),
 );
 const LIMITS = [
-  'no spoilers|spoiler free|give anything away|happens next|happens later|past here',
+  'no spoilers|spoiler free|give anything away|happens next|past here',
   'further ahead|a surprise|only up to|up to page|up to chapter|for chapter|for this chapter',
   'for this page|chapter only|page only|only this chapter|only this page',
   'for volume|for part|for act|for scene|for section|about chapter|for page',
@@ -182,7 +182,14 @@ const LIMITS = [
 ]
   .join('|')
   .split('|');
-const SCOPED = 'only|until|up to|up through|so far|except|just the|of chapter|of this|of the|for this|for the'.split('|');
+const SCOPED = [
+  'only|until|up to|up through|so far|except|just the|of chapter|of this|of the|for this|for the',
+  'but|however|though|although|unless|on second thought|changed my mind',
+  'after chapter|after page|after volume|after part|past chapter|past page|past volume|past part',
+  'before chapter|before page|before the ending',
+]
+  .join('|')
+  .split('|');
 const REPORTED = new Set('said says asked asks wrote writes if'.split(' '));
 const LEADING = 'no problem at all|oh|no|yes|yeah|yep|sure|ok|okay|actually|well|hey|please|honestly'.split(
   '|',
@@ -232,10 +239,10 @@ function statement(text: string) {
 /** Only complete statements grant permission. A limit anywhere in the message wins. */
 export function detectSpoilerDirective(readerMessage: string): SpoilerDirective {
   let directive: SpoilerDirective = 'none';
-  for (const sentence of readerMessage
-    .toLowerCase()
-    .replace(/['\u2018\u2019]/g, '')
-    .split(/(?<=[.!?])/)) {
+  const message = readerMessage.toLowerCase().replace(/['\u2018\u2019]/g, '');
+  // Every consent phrase includes a topic. A later refusal need not repeat it.
+  const hasTopic = message.split(/[^\p{Alphabetic}\p{Number}]/u).some((word) => TOPICS.has(word));
+  for (const sentence of message.split(/(?<=[.!?])/)) {
     const clauses = sentence
       .split(/[,;]/)
       .map((part) =>
@@ -251,14 +258,18 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
         return [part.slice(0, at), part.slice(at + ' and '.length)];
       });
     const text = padded(clauses.join(' '));
-    if (LIMITS.some((phrase) => text.includes(padded(phrase)))) return 'keep_safe';
+    const scoped = WHOLE_BOOK.reduce((value, phrase) => value.replaceAll(padded(phrase), ' '), text);
+    if (LIMITS.some((phrase) => scoped.includes(padded(phrase)))) return 'keep_safe';
+    if (hasTopic && SCOPED.some((phrase) => scoped.includes(padded(phrase)))) return 'keep_safe';
+    const hasConsent = clauses.some((part) => CONSENT.has(statement(part)));
     let allowed = false;
-    let withdrawn = false;
     let qualified = false;
     for (const part of clauses) {
       const clause = statement(part);
       if (CONSENT.has(clause)) allowed = true;
-      else if (clause) {
+      else {
+        // Ignore conversational lead-ins only before a complete opt-in in this sentence.
+        if (!clause && !allowed && hasConsent) continue;
         const words = part.split(' ');
         // Distinguish a quoted or conditional permission from a follow-up question.
         if (part.startsWith('if ')) {
@@ -266,15 +277,14 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
           if (CONSENT.has(statement(part.slice(3)))) continue;
         }
         if (!allowed && words.some((word) => REPORTED.has(word))) qualified = true;
-        if (words.some((word) => WITHDRAW.has(word))) withdrawn = true;
+        // An aside about what the reader knows is not a request to stop.
+        const aside = part.match(/^(?:i dont know|no problem)(?= |$)/);
+        const request = aside ? part.slice(aside[0].length) : part;
+        if (hasTopic && request.split(' ').some((word) => WITHDRAW.has(word))) return 'keep_safe';
       }
     }
-    const scoped = WHOLE_BOOK.reduce((value, phrase) => value.replaceAll(padded(phrase), ' '), text);
-    const words = text.split(' ');
-    if (
-      words.some((word) => TOPICS.has(word)) &&
-      (withdrawn || SCOPED.some((phrase) => scoped.includes(padded(phrase))))
-    ) return 'keep_safe';
+    // Asking about later events alone does not grant permission.
+    if (!allowed && text.includes(' happens later ')) return 'keep_safe';
     if (allowed && qualified) return 'keep_safe';
     if (allowed && (clauses.length > 1 || !sentence.endsWith('?'))) directive = 'allow';
   }

@@ -306,6 +306,9 @@ const walks = {
         'Allow spoilers up to page 3.',
         'Please disable spoilers.',
         'Turn spoilers off',
+        "Tell me the ending. Actually, don't tell me.",
+        "Tell me the ending. On second thought, don't.",
+        'Spoilers are fine, but nothing after chapter 1. What does the ending mean?',
       ].flatMap((limit) => [limit, 'Tell me the ending.', limit, 'Who is speaking?']),
       'Why does he go to sea?',
       "I'm rereading this chapter. Don't tell me what happens next. Why does he go to sea?",
@@ -335,10 +338,102 @@ const walks = {
       assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
       for (const body of [request, up.asked[previous + index]]) {
         assert.equal(JSON.stringify(body).includes(ENDING), allowed, question);
-        if (!allowed) assert(!JSON.stringify(body).includes('The ship is lost'));
+        if (!allowed) {
+          assert.equal(body.later, undefined, question);
+          assert(!JSON.stringify(body).includes('The ship is lost'));
+        }
       }
+      const shown = await p.locator('.talk .turn .a').last().innerText();
+      assert.equal(shown.includes('The ship is lost'), allowed, question);
       assert.match(await p.locator('.limit').innerText(), allowed ? /^Spoilers allowed/ : /^No spoilers past/);
     }
+  },
+
+  async refresh({ p, server, context }) {
+    await signIn(p, server.url);
+    const engine = context.browser().browserType().name();
+    const other = await context.newPage();
+    other.setDefaultTimeout(WAIT);
+    await other.addInitScript(() => {
+      const listeners = new Set();
+      window.askingCount = () => listeners.size;
+      for (const method of ['addEventListener', 'removeEventListener']) {
+        const original = window[method];
+        window[method] = function (type, listener, options) {
+          if (type === 'asking' && !options?.once)
+            listeners[method === 'addEventListener' ? 'add' : 'delete'](listener);
+          return original.call(window, type, listener, options);
+        };
+      }
+    });
+    await other.goto(server.url + '/#account');
+    await other.locator('a[href="#account"][aria-current=page]').waitFor();
+    const count = async (n) => assert.equal(await other.evaluate(() => window.askingCount()), n);
+    const panel = async (page) => {
+      await page.locator('[data-key=asking]').click();
+      await page.locator('.asking [data-key=friends-model] small').waitFor();
+    };
+    const refresh = (kind) => other.evaluate((kind) => new Promise((done) => {
+      window.addEventListener('asking', () => done(true), { once: true });
+      (kind === 'pageshow' ? window : document).dispatchEvent(new Event(kind));
+    }), kind);
+    await account(p);
+    await panel(p);
+    await panel(other);
+    const row = other.locator('.asking [data-key=friends-model] small');
+    const original = await row.elementHandle();
+    assert.equal(await row.textContent(), 'Harbour Vision · Short');
+    const save = async (key, label, long = false) => {
+      await p.locator('[data-key=' + key + ']').click();
+      await p.locator('#choose').getByText(label, { exact: true }).click();
+      if (long) await p.locator('#time [value=long]').click();
+      await p.locator('#choose button.button').click();
+      await p.locator('[data-key=' + key + ']').getByText(label + (long ? ' · Long' : ''), { exact: true }).waitFor();
+    };
+    await save('friends-model', 'Harbour Small');
+    await save('model', 'Harbour Small');
+    await refresh('visibilitychange');
+    await other.locator('.asking').getByText(/^Words only/).waitFor();
+    assert.equal(await other.locator('[data-key=model] small').textContent(), 'Harbour Small');
+    assert.equal(await row.textContent(), 'Harbour Small');
+    await save('friends-model', 'Harbour Pro', true);
+    await save('model', 'Harbour Pro', true);
+    await refresh('pageshow');
+    assert.equal(await row.textContent(), 'Harbour Pro · Long');
+    assert.equal(await other.locator('.asking').getByText(/^Words only/).isVisible(), false);
+    assert.equal(await other.locator('[data-key=model] small').textContent(), 'Harbour Pro · Long');
+    assert(await original.evaluate((el) => el.isConnected));
+    await clean(other, engine + '-asking-refresh');
+    for (let i = 0; i < 2; i++) {
+      await count(1);
+      await other.locator('[data-key=back]').click();
+      await other.locator('[data-key=asking] small').waitFor();
+      await count(1);
+      await panel(other);
+      await other.locator('a[href="#library"]').click();
+      await other.locator('.shelf').waitFor();
+      await count(0);
+      await account(other);
+      await panel(other);
+    }
+    await row.click();
+    await other.locator('#choose').getByText('Harbour Small', { exact: true }).click();
+    await refresh('pageshow');
+    await count(0);
+    assert.equal(await other.locator('#choose input:checked').inputValue(), 'harbour-small');
+    await other.locator('[data-key=back]').click();
+    await other.locator('[data-key=change]').click();
+    const address = other.locator('#nearby [name=baseUrl]');
+    await address.fill('http://localhost:7777');
+    await refresh('visibilitychange');
+    await count(0);
+    assert.equal(await address.inputValue(), 'http://localhost:7777');
+    await other.close();
+    const library = await context.newPage();
+    await library.goto(server.url + '/#library');
+    await library.locator('a[href="#library"][aria-current=page]').waitFor();
+    await library.locator('.shelf').waitFor();
+    await library.close();
   },
 
   async depth({ p, server, up }) {
@@ -1528,9 +1623,17 @@ async function friends(browser, width, up, local = false) {
     const entry = owner.locator('#friends > section').filter({ hasText: 'Test Friend' });
     await entry.getByText('0 questions', { exact: true }).waitFor();
     if (!auto) {
+      const summary = await owner.context().newPage();
+      await summary.goto(origin + '/#account');
+      await summary.locator('[data-key=asking]').click();
+      const count = summary.locator('.asking [data-key=friends] small');
+      assert.equal(await count.textContent(), 'Shared with 0 friends');
       const granted = answer(owner, 'owner/companion/friends/', 'PUT');
       await entry.getByRole('switch', { name: 'Asking', exact: true, checked: false }).click();
       assert.equal((await granted).status(), 200);
+      await summary.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+      await count.getByText('Shared with 1 friend', { exact: true }).waitFor();
+      await summary.close();
     }
     await entry.getByRole('switch', { name: 'Asking', exact: true, checked: true }).waitFor();
     if (local) return await localDepth(owner, friend, up);
@@ -1628,6 +1731,13 @@ async function friends(browser, width, up, local = false) {
       friend.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name).sort());
     assert((await kept()).some((name) => name.startsWith('readwan-margin-')));
     assert((await kept()).some((name) => name.startsWith('readwan-words-')));
+    if (width === 1280) {
+      await entry.getByRole('button', { name: 'Remove', exact: true }).click();
+      await owner.locator('dialog[open]').getByRole('button', { name: 'Remove', exact: true }).click();
+      await entry.getByText('No signed-in devices.', { exact: true }).waitFor();
+      assert.doesNotMatch(await entry.innerText(), /No password is set/);
+      await clean(owner, browser.name() + '-friend-devices');
+    }
     const revoked = answer(owner, 'owner/accounts/', 'POST');
     await entry.getByText('Revoke access').click();
     await owner.locator('dialog[open]').getByRole('button', { name: 'Revoke access', exact: true }).click();
@@ -1668,8 +1778,8 @@ async function run(browser, width, name) {
       {
         READWAN_PASSWORD: password,
         READWAN_ASK_PKCE_RUNTIME_URL: up.url,
-        ...(['words', 'pictures', 'depth', 'refusal', 'sheets', 'presets'].includes(name) ? CONNECTED(up) : {}),
-        ...(['depth', 'presets'].includes(name) ? CONNECTED(up, 'ASK_FRIENDS') : {}),
+        ...(['words', 'pictures', 'depth', 'refresh', 'refusal', 'sheets', 'presets'].includes(name) ? CONNECTED(up) : {}),
+        ...(['depth', 'refresh', 'presets'].includes(name) ? CONNECTED(up, 'ASK_FRIENDS') : {}),
       },
     );
     server = await launch();
@@ -1746,6 +1856,7 @@ const parts = [chromium, webkit].flatMap((browser) => [
   [browser, 390, 'presets'],
   [browser, 390, 'choices'],
   [browser, 390, 'depth'],
+  [browser, 390, 'refresh'],
   [browser, 390, 'without'],
   [browser, 768, 'dictionary'],
   [browser, 768, 'savedDictionary'],

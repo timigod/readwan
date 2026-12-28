@@ -2162,7 +2162,7 @@ const walks = {
     const p = await context(phone);
     await shelf(p, await start({ args: ['--vapid-public-key', 'auto'] }));
     await p.locator('nav').getByText('Account', { exact: true }).click();
-    await p.locator('#devices .setting, #devices .quiet').first().waitFor();
+    await p.locator('#devices').getByText('No password is set, so devices are not listed.', { exact: true }).waitFor();
     assert.equal(await p.evaluate(async () => (await (await fetch('/api/account')).json()).device_id), null);
     assert.equal(
       await p.locator('#alerts p').textContent(),

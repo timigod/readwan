@@ -24,6 +24,19 @@ export const asks = (book: Book) =>
   !!known.status?.canAsk &&
   (['epub', 'pdf'].includes(book.format) || known.status.supportsVision);
 
+// Back replaces the view's children. A tab replaces the whole view.
+export function watchAsking(root: HTMLElement, section: HTMLElement, update: () => void) {
+  if (!section.isConnected) return;
+  const navigation = new MutationObserver(() => {
+    if (section.isConnected) return;
+    removeEventListener('asking', update);
+    navigation.disconnect();
+  });
+  navigation.observe(root, { childList: true });
+  navigation.observe(document.body, { childList: true });
+  addEventListener('asking', update);
+}
+
 export async function learn(change: Known) {
   known = change;
   if (locked) return;

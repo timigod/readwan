@@ -18,7 +18,7 @@ import {
   updateCompanionModel,
   type Connection,
 } from './companion/api.ts';
-import { known, learn, refreshAsking, refused } from './asking';
+import { known, learn, refreshAsking, refused, watchAsking } from './asking';
 import { locked } from './network';
 import {
   $,
@@ -130,22 +130,17 @@ export async function askingScreens(
 
   /* ---------- connected, or covered by the owner ---------- */
 
+  const sharedCount = (count: number) => `Shared with ${count === 1 ? '1 friend' : count + ' friends'}`;
   const sharing = () => {
     const shared = status().ownerSharing;
     if (!owner || !shared) return '';
-    const count = shared.sharedFriendCount;
     return block(
       'Friends',
       personal(status().personal.provider) ? OWN_ONLY : '',
       list(
         link('friends-model', 'ask', 'Model for friends', esc(friendsModelSummary(shared))) +
           (friends
-            ? link(
-                'friends',
-                'friends',
-                'Friends & invites',
-                `Shared with ${count === 1 ? '1 friend' : count + ' friends'}`,
-              )
+            ? link('friends', 'friends', 'Friends & invites', sharedCount(shared.sharedFriendCount))
             : ''),
       ),
     );
@@ -154,8 +149,14 @@ export async function askingScreens(
     bind(root, 'friends-model', () => model('friends', 'Asking', first));
     if (friends) bind(root, 'friends', friends);
   }
+  function myModel() {
+    const { modelId, thinkingDepth, supportsThinkingDepth } = status().personal;
+    const time = supportsThinkingDepth ? depthName(thinkingDepth) : '';
+    return [modelName(modelId ?? '', status().models), time].filter(Boolean).join(' · ');
+  }
   function connected() {
-    const { provider, hasKey, modelId, thinkingDepth, supportsThinkingDepth, supportsVision } = status().personal;
+    const { provider, hasKey, supportsVision } = status().personal;
+    const shared = status().ownerSharing;
     const way = personal(provider)
       ? 'Signed in'
       : provider === 'local'
@@ -163,7 +164,6 @@ export async function askingScreens(
         : hasKey
           ? 'With a secret key'
           : 'Connected on this server';
-    const time = supportsThinkingDepth ? depthName(thinkingDepth) : '';
     page(
       'Asking',
       `<section><div class="card">${list(
@@ -173,16 +173,25 @@ export async function askingScreens(
           way,
           button('disconnect', 'Disconnect'),
         ) +
-          link(
-            'model',
-            'ask',
-            'Your model',
-            esc([modelName(modelId ?? '', status().models), time].filter(Boolean).join(' · ')),
-          ),
-      )}</div>${supportsVision ? '' : `<p class="quiet hint">${WORDS_ONLY}</p>`}</section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
+          link('model', 'ask', 'Your model', esc(myModel())),
+      )}</div><p class="quiet hint" ${supportsVision ? 'hidden' : ''}>${WORDS_ONLY}</p></section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
       'Account',
       home,
     );
+    const summary = $('.asking', root);
+    watchAsking(root, summary, () => {
+      if (!summary.isConnected || !known.status) return;
+      const { personal: mine, ownerSharing: current } = known.status;
+      // Rebuild only when the connection or the available controls have changed.
+      if (!mine.connected || mine.provider !== provider || mine.hasKey !== hasKey || !!current !== !!shared)
+        return first();
+      $('[data-key=model] small', summary).textContent = myModel();
+      $('section:first-child .hint', summary).hidden = !!mine.supportsVision;
+      if (owner && current) {
+        $('[data-key=friends-model] small', summary).textContent = friendsModelSummary(current);
+        if (friends) $('[data-key=friends] small', summary).textContent = sharedCount(current.sharedFriendCount);
+      }
+    });
     bind(root, 'model', () => model('personal', 'Asking', first));
     bind(root, 'change', () => setup('Asking', first));
     bindSharing();
@@ -194,7 +203,6 @@ export async function askingScreens(
       );
       if (!sure) return;
       await learn({ status: await disconnectCompanion().catch(refused) });
-      first();
     });
   }
   function covered() {
@@ -205,6 +213,13 @@ export async function askingScreens(
       'Account',
       home,
     );
+    const summary = $('.asking', root);
+    watchAsking(root, summary, () => {
+      if (!summary.isConnected || !known.status) return;
+      const { personal: mine, source, sharedByOwner } = known.status;
+      if (mine.connected || source !== 'shared' || sharedByOwner.retainsHistoryNote !== retainsHistoryNote)
+        first();
+    });
     bind(root, 'own', () => setup('Asking', first));
   }
 

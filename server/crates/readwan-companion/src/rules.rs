@@ -81,6 +81,10 @@ const WITHDRAW: &[&str] = &[
     "hold",
     "keep",
     "withhold",
+    "nothing",
+    "nevermind",
+    "forget",
+    "scratch",
 ];
 const TOPICS: &[&str] = &[
     "spoil",
@@ -116,7 +120,6 @@ const LIMITS: &[&str] = &[
     "spoiler free",
     "give anything away",
     "happens next",
-    "happens later",
     "past here",
     "further ahead",
     "a surprise",
@@ -162,6 +165,24 @@ const SCOPED: &[&str] = &[
     "of the",
     "for this",
     "for the",
+    "but",
+    "however",
+    "though",
+    "although",
+    "unless",
+    "on second thought",
+    "changed my mind",
+    "after chapter",
+    "after page",
+    "after volume",
+    "after part",
+    "past chapter",
+    "past page",
+    "past volume",
+    "past part",
+    "before chapter",
+    "before page",
+    "before the ending",
 ];
 const REPORTED: &[&str] = &["said", "says", "asked", "asks", "wrote", "writes", "if"];
 const LEADING: &[&str] = &[
@@ -275,6 +296,10 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
     let lower = message
         .to_lowercase()
         .replace(['\'', '\u{2018}', '\u{2019}'], "");
+    // Every consent phrase includes a topic. A later refusal need not repeat it.
+    let has_topic = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| TOPICS.contains(&word));
     for sentence in lower.split_inclusive(['.', '!', '?']) {
         let clauses = sentence
             .split([',', ';'])
@@ -298,21 +323,28 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
             })
             .collect::<Vec<_>>();
         let text = format!(" {} ", clauses.join(" "));
-        if LIMITS
-            .iter()
-            .any(|phrase| text.contains(&format!(" {phrase} ")))
-        {
+        let scoped = WHOLE_BOOK.iter().fold(text.clone(), |value, phrase| {
+            value.replace(&format!(" {phrase} "), " ")
+        });
+        let matches = |phrase: &&str| scoped.contains(&format!(" {phrase} "));
+        if LIMITS.iter().any(matches) || (has_topic && SCOPED.iter().any(matches)) {
             return SpoilerDirective::KeepSafe;
         }
+        let has_consent = clauses
+            .iter()
+            .any(|part| CONSENT.contains(&statement(part)));
         let mut allowed = false;
-        let mut withdrawn = false;
         let mut qualified = false;
         for part in &clauses {
             let padded = format!("{part} ");
             let clause = statement(&padded);
             if CONSENT.contains(&clause) {
                 allowed = true;
-            } else if !clause.is_empty() {
+            } else {
+                // Ignore conversational lead-ins only before a complete opt-in in this sentence.
+                if clause.is_empty() && !allowed && has_consent {
+                    continue;
+                }
                 let words = part.split_ascii_whitespace().collect::<Vec<_>>();
                 if let Some(rest) = part.strip_prefix("if ") {
                     qualified = true;
@@ -323,21 +355,18 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
                 if !allowed && words.iter().any(|word| REPORTED.contains(word)) {
                     qualified = true;
                 }
-                if words.iter().any(|word| WITHDRAW.contains(word)) {
-                    withdrawn = true;
+                // An aside about what the reader knows is not a request to stop.
+                let request = match words.as_slice() {
+                    ["i", "dont", "know", rest @ ..] | ["no", "problem", rest @ ..] => rest,
+                    _ => words.as_slice(),
+                };
+                if has_topic && request.iter().any(|word| WITHDRAW.contains(word)) {
+                    return SpoilerDirective::KeepSafe;
                 }
             }
         }
-        let scoped = WHOLE_BOOK.iter().fold(text.clone(), |value, phrase| {
-            value.replace(&format!(" {phrase} "), " ")
-        });
-        let words = text.split_ascii_whitespace().collect::<Vec<_>>();
-        if words.iter().any(|word| TOPICS.contains(word))
-            && (withdrawn
-                || SCOPED
-                    .iter()
-                    .any(|phrase| scoped.contains(&format!(" {phrase} "))))
-        {
+        // Asking about later events alone does not grant permission.
+        if !allowed && text.contains(" happens later ") {
             return SpoilerDirective::KeepSafe;
         }
         if allowed && qualified {

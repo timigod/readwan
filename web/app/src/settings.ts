@@ -5,7 +5,7 @@ import { Unavailable, api, lock, locked } from './network';
 import { alertState, memberRole } from './rules';
 import type { Host } from './arrivals';
 import { canPromptInstall, openInstallPrompt } from './install';
-import { known, learn, refreshAsking, refused } from './asking';
+import { known, learn, refreshAsking, refused, watchAsking } from './asking';
 import {
   listOwnerCompanionFriends,
   setOwnerFriendGrant,
@@ -425,8 +425,13 @@ export async function settings(
         ),
       )
       .join('');
-    if (!items.length && kind === 'devices')
-      el.innerHTML = '<li class="setting quiet">No password is set, so devices are not listed.</li>';
+    if (!items.length && kind === 'devices') {
+      const empty =
+        el === devices && owner && !friends && !account?.device_id
+          ? 'No password is set, so devices are not listed.'
+          : 'No signed-in devices.';
+      el.innerHTML = `<li class="setting quiet">${empty}</li>`;
+    }
     items.forEach((item, i) =>
       bind(el, 'remove' + i, async () => {
         const { name } = shown[i];
@@ -531,11 +536,10 @@ export async function settings(
   async function answering(line: HTMLElement) {
     const { askingNow } = await import('./companion-settings');
     const say = () => {
-      if (!line.isConnected) return removeEventListener('asking', say);
       $('small', line)?.remove();
       if (known.status) line.insertAdjacentHTML('beforeend', `<small>${esc(askingNow())}</small>`);
     };
-    addEventListener('asking', say);
+    watchAsking(root, line, say);
     say();
   }
   async function coming() {
@@ -630,15 +634,7 @@ export async function settings(
         $('[data-key=friends-model] small', section).textContent = companion.friendsModelSummary(shared);
         $('[data-key=new-friends]', section).ariaChecked = String(shared.shareWithNewFriends);
       };
-      addEventListener('asking', update);
-      // A settings screen replaces the view's children. A tab replaces the whole view.
-      const navigation = new MutationObserver(() => {
-        if (section.isConnected) return;
-        removeEventListener('asking', update);
-        navigation.disconnect();
-      });
-      navigation.observe(root, { childList: true });
-      navigation.observe(document.body, { childList: true });
+      watchAsking(root, section, update);
       bind(root, 'friends-model', () => asking('friends-model'));
       bind(root, 'new-friends', async () => {
         const on = !known.status?.ownerSharing?.shareWithNewFriends;

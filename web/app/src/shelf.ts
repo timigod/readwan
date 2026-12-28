@@ -56,7 +56,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   if (locked) return;
   const tabNames = { reading: 'Reading', library: 'Library', account: state ? 'Account' : 'Settings' };
   type Tab = keyof typeof tabNames;
-  let tab: Tab = 'reading',
+  const initial = state && location.hash.slice(1);
+  let tab: Tab = initial === 'account' || initial === 'library' ? initial : 'reading',
     filter = 'all',
     query = '',
     // The other half of the library: what is not on the shelf yet.

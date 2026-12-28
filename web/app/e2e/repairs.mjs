@@ -812,6 +812,51 @@ const walks = {
         }
       }
     }
+
+    // Dismissing a word card with Escape must clear the selection so outer-margin turns work immediately.
+    const { x: wx, y: wy } = targets[0];
+    await p.mouse.click(wx, wy);
+    await p.waitForTimeout(130);
+    await p.mouse.down({ clickCount: 2 });
+    await p.mouse.up({ clickCount: 2 });
+    await p.locator('#pop.card').waitFor();
+    await p.keyboard.press('Escape');
+    await p.locator('#pop.card').waitFor({ state: 'hidden' });
+    assert.equal(await steady(page), first);
+    {
+      const before = (await turns()).length;
+      await p.mouse.click(1248, 410);
+      await p.waitForTimeout(350);
+      const second = await page();
+      assert(+second > +first, 'first outer-margin click after definition Escape must advance');
+      await p.mouse.click(1248, 410);
+      await until(page, (n) => +n > +second, 'second outer-margin click after definition Escape');
+      await steady(page);
+      assert.deepEqual((await turns()).slice(before), ['next', 'next']);
+      for (const target of [second, first]) {
+        await p.keyboard.press('ArrowLeft');
+        assert.equal(await steady(page), target);
+      }
+    }
+
+    // Dismissing a fresh selection note with Escape must let the very first center click toggle controls.
+    if (await controls.isVisible()) {
+      await p.mouse.click(640, 410);
+      await controls.waitFor({ state: 'hidden' });
+    }
+    await p.mouse.click(wx, wy);
+    await p.waitForTimeout(130);
+    await p.mouse.down({ clickCount: 2 });
+    await p.mouse.up({ clickCount: 2 });
+    await p.locator('#pop.card').waitFor();
+    await p.locator('#note').click();
+    await p.locator('#pop textarea').waitFor();
+    await p.keyboard.press('Escape');
+    await p.locator('#pop').waitFor({ state: 'hidden' });
+    await p.waitForTimeout(125);
+    await p.mouse.click(640, 410);
+    await controls.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await steady(page), first);
   },
   async 'new only follows numbered issues'({ start, context, browser }) {
     const { DatabaseSync } = await import('node:sqlite');

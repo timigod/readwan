@@ -66,6 +66,7 @@ export function popover<W extends Words>(
     el.hidden = true;
     el.replaceChildren();
     surface.hold(false);
+    surface.unselect();
     return true;
   }
   const find = async (key: string) => (await store.listHighlights(id)).find((note) => note.id === key);
@@ -77,7 +78,6 @@ export function popover<W extends Words>(
     const key = await mark(words, color, body);
     if (!key) return;
     dismiss();
-    surface.unselect();
     window.dispatchEvent(new Event('noted'));
   }
   /** Highlights them. Returns its name, or nothing if there is too much to mark. */

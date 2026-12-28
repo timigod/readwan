@@ -36,6 +36,15 @@ export async function upstream() {
     const { pathname, searchParams } = new URL(req.url, 'http://here');
     const json = (value, status = 200) =>
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    if (pathname === '/api/tags') return json({ models: [{ name: 'harbour' }, { name: 'plain' }] });
+    if (pathname === '/api/show') return json({
+      capabilities: JSON.parse(raw).model === 'harbour' ? ['completion', 'thinking'] : ['completion'],
+    });
+    if (pathname === '/api/chat') {
+      asked.push(JSON.parse(raw));
+      return res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+        .end('{"message":{"content":"Test answer."},"done":false}\n{"done":true}\n');
+    }
     if (pathname.endsWith('/models')) return json({ data: MODELS });
     if (pathname === '/oauth/authorize')
       return res

@@ -1,6 +1,7 @@
 // One walk for each defect that once reached a reader. Every walk has its own server, library
 // state and browser profile, so they run side by side.
 // Usage: node e2e/repairs.mjs [pattern matched against "browser walk"]
+import { catalogue } from './catalogue.mjs';
 import { bin, bookPath, books, build, fill, serve, stop } from './harness.mjs';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -746,10 +747,18 @@ const walks = {
     const mirror = createServer({ keepAliveTimeout: 60_000 }, (req, res) => {
       const url = new URL(req.url, 'http://localhost');
       const [, api, part, raw, tail] = url.pathname.split('/');
+      res.setHeader('Content-Type', 'application/json');
+      if (part === 'search' || (part === 'series' && !raw)) {
+        const ids = api === 'metron' && url.searchParams.get('q').includes('vine') ? [] : [2, 4];
+        const results = ids.map((id) => {
+          const name = api + ' series ' + id;
+          return { id, name, series: name, series_type: { name: 'Ongoing Series' } };
+        });
+        return res.end(JSON.stringify({ status_code: 1, results }));
+      }
       const id = Number(raw?.replace('4050-', '') || url.searchParams.get('filter')?.split(':')[1]);
       const numbers = cases[id - 1];
-      const name = api + ' series ' + id, count = numbers.length || 7;
-      res.setHeader('Content-Type', 'application/json');
+      const name = api + ' series ' + id, count = numbers.length ? undefined : 7;
       res.end(JSON.stringify(api === 'metron'
         ? tail === 'issue_list'
           ? { results: numbers.map((n, i) => ({ id: i + 1, number: String(n) })) }
@@ -770,6 +779,22 @@ const walks = {
       const p = await context(phone);
       await shelf(p, url);
       db = new DatabaseSync(join(data, 'acquire.db'));
+      await p.locator('nav').getByText('Library', { exact: true }).click();
+      await p.getByText('Find more', { exact: true }).click();
+      await p.locator('.filters').getByText('Comics', { exact: true }).click();
+      const sheet = p.locator('dialog.work');
+      for (const source of ['metron', 'vine']) {
+        await p.locator('.finder input').fill(source + ' series');
+        await p.keyboard.press('Enter');
+        for (const id of [2, 4]) {
+          await p.locator('#found').getByRole('button', { name: source + ' series ' + id, exact: true }).click();
+          await sheet.locator('[data-part]').first().waitFor();
+          assert.equal(await sheet.locator('[data-part]').count(), 3);
+          assert.match(await sheet.locator('.facts').innerText(), /\b3\s+issues\b/);
+          await p.keyboard.press('Escape');
+          await sheet.waitFor({ state: 'detached' });
+        }
+      }
       const read = (path, body) => p.evaluate(async ([path, body]) => {
         const r = await fetch('/api/' + path, body && {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -801,11 +826,72 @@ const walks = {
     }
   },
 
+  async 'only the requested binding reaches the shelf'({ start, context, browser, halt }) {
+    const data = join(temp, browser.name() + '-worker');
+    cpSync(join(temp, 'data'), data, { recursive: true });
+    const source = await catalogue(data);
+    const library = join(data, 'library');
+    mkdirSync(library);
+    try {
+      const title = 'The Salt Road';
+      for (const [id, binding] of [['9', 'omnibus'], ['11', 'trade paperback'], ['12', 'hardcover']]) {
+        source.runs.set(id, {
+          id: Number(id), name: title, language: 'en', year_began: 2016,
+          publishing_format: binding, issue_descriptors: ['1', '2'],
+        });
+      }
+      const paperback = title + ' TPB 01 (2016)';
+      const omnibus = title + ' Omnibus Vol. 01 (2016)';
+      source.offers = [paperback];
+      const p = await context(phone);
+      const launch = async () => {
+        const url = await start({ data, library, args: ['--acquire-enabled', '--acquire-config', source.settings] });
+        await p.goto(url);
+        await p.locator('nav').waitFor();
+      };
+      const api = (path, body) => p.evaluate(async ([path, body]) => {
+        const reply = await fetch('/api/' + path, body && {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        if (!reply.ok) throw Error(path + ' ' + reply.status);
+        if (reply.status !== 202) return reply.json();
+      }, [path, body]);
+      await launch();
+      const work = (id) => api('discover/work/gcd/' + id);
+      const { workId, editions } = await work(9);
+      const row = editions[0];
+      assert.equal(row.kind, 'omnibus');
+      const requests = 'acquire/requests';
+      const request = await api(requests, { workId, editionId: row.editionId });
+      const status = async () => (await api(requests)).requests.find((item) => item.id === request.id);
+      const failed = await until(status, (r) => r.failed, 'paperback refused');
+      assert.equal(failed.editionId, null);
+      assert.equal(source.searches[0].binding, 'omnibus');
+      assert.deepEqual(source.fetched, []);
+      assert.equal((await work(9)).editions[0].alreadyOwned, false);
+      source.offers.push(omnibus);
+      await api(requests + '/' + request.id + '/retry', {});
+      const ready = await until(status, (r) => r.editionId, 'omnibus imported', 30);
+      for (const restart of [false, true]) {
+        if (restart) {
+          await halt();
+          await launch();
+        }
+        assert.equal((await status()).editionId, ready.editionId);
+        assert.deepEqual(source.fetched, [omnibus]);
+        assert.deepEqual((await work(9)).editions.map((e) => e.alreadyOwned), [true, false]);
+        for (const id of [11, 12]) assert.equal((await work(id)).alreadyOwned, false);
+      }
+    } finally {
+      source.close();
+    }
+  },
+
   async 'collection bindings and search preferences'({ start, halt, context, browser }) {
     const { DatabaseSync } = await import('node:sqlite');
     const runs = ['trade paperback', 'omnibus', 'ongoing series', 'hardcover'].map((publishing_format, i) => ({
       id: i + 1, name: 'Harbour', year_began: 2024, language: 'en', publisher: '/api/publisher/54/',
-      publishing_format, issue_descriptors: [['1', '2', '3', '4', '5', '6'], ['1', '2'], ['1', '2', '3'], ['7']][i],
+      publishing_format, issue_descriptors: [['1', '2', '3', '4', '5', '6'], ['1', '2'], ['1', '2', '3'], ['1', '2', '7']][i],
     }));
     let searches = 0;
     const mirror = createServer((req, res) => {
@@ -844,7 +930,9 @@ const walks = {
           return labels[0];
         };
         searches = 0;
-        for (const [suffix, label] of [['omnibus', 'Omnibus'], ['TPB', 'Trade Paperback'], ['issues', 'issues'],
+        const first = order === collections ? 'hardcover' : 'TPB';
+        assert((await search(first)).includes(first === 'TPB' ? 'Trade Paperback' : 'Hardcover'));
+        for (const [suffix, label] of [['hardcover', 'Hardcover'], ['omnibus', 'Omnibus'], ['TPB', 'Trade Paperback'], ['issues', 'issues'],
           ['trade paperback', 'Trade Paperback'], ['HC', 'Hardcover'], ['volume', 'volumes']])
           assert((await search(suffix)).includes(label), suffix);
         assert.equal(searches, 1);
@@ -855,7 +943,7 @@ const walks = {
           await sheet.waitFor({ state: 'detached' });
         };
         const details = async ([label, kind, count]) => {
-          const path = '/api/discover/work/gcd/' + (kind === 'tpb' ? 1 : 2);
+          const path = '/api/discover/work/gcd/' + ({ tpb: 1, omnibus: 2, hardcover: 4 })[kind];
           const result = p.waitForResponse((r) => new URL(r.url()).pathname === path);
           await p.locator('#found li').filter({ hasText: label }).locator('h3 button').click();
           const work = await (await result).json();
@@ -864,6 +952,9 @@ const walks = {
           assert.deepEqual(work.editions.map((e) => e.kind), Array(count).fill(kind));
           return work;
         };
+        const hard = await details(['Hardcover', 'hardcover', 3]);
+        assert.deepEqual(hard.editions.map((row) => row.span.start), [1, 2, 7]);
+        await close();
         for (const item of order) {
           const work = await details(item);
           assert.equal(work.follow, null);
@@ -2011,6 +2102,41 @@ const walks = {
       await p.locator('nav').getByText('Library', { exact: true }).click();
       await p.locator('.shelf').waitFor();
     }
+    const pair = createECDH('prime256v1');
+    pair.generateKeys();
+    const retry = await visit((p) => p.addInitScript((json) => {
+      Object.defineProperty(window, 'Notification', {
+        value: { permission: 'default', requestPermission: async () => 'granted' },
+      });
+      Object.defineProperty(window, 'PushManager', { value: class {} });
+      let calls = 0;
+      const subscription = (endpoint) => ({
+        endpoint, toJSON: () => json, unsubscribe: async () => { window.removed = endpoint; },
+      });
+      const manager = {
+        subscribe: () => ++calls === 1
+          ? new Promise((resolve) => { window.finish = () => resolve(subscription('old')); })
+          : Promise.resolve(subscription(json.endpoint)),
+      };
+      Object.defineProperty(navigator.serviceWorker, 'ready', { value: Promise.resolve({ pushManager: manager }) });
+    }, {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/' + randomUUID(),
+      keys: { p256dh: pair.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') },
+    }));
+    const posts = [];
+    retry.on('request', (r) => {
+      if (r.url().endsWith('/api/account/push')) posts.push(r.method());
+    });
+    await tap(retry, 'Turn on notifications');
+    await retry.locator('#alerts p').getByText(MISSING).waitFor({ timeout: 2500 });
+    assert.equal(await retry.locator('#alerts button').getAttribute('aria-busy'), 'false');
+    await tap(retry, 'Turn on notifications');
+    await words(retry, 'Notifications are on.');
+    await retry.evaluate(() => window.finish());
+    await retry.waitForFunction(() => window.removed === 'old');
+    await words(retry, 'Notifications are on.');
+    assert.deepEqual(posts, ['POST']);
+
     // Playwright's WebKit has no push service to go on with.
     if (browser === webkit) return;
 

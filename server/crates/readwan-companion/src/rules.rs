@@ -43,11 +43,46 @@ pub struct ModelInfo {
     pub tier_note: Option<String>,
 }
 
-const NEGATIONS: &[&str] = &[
-    "no", "not", "dont", "never", "without", "avoid", "havent", "didnt", "wont", "cant", "isnt",
-    "arent", "stop", "shouldnt", "wouldnt", "couldnt",
+const WITHDRAW: &[&str] = &[
+    "no",
+    "not",
+    "dont",
+    "never",
+    "without",
+    "avoid",
+    "havent",
+    "didnt",
+    "wont",
+    "cant",
+    "isnt",
+    "arent",
+    "stop",
+    "shouldnt",
+    "wouldnt",
+    "couldnt",
+    "disable",
+    "deactivate",
+    "off",
+    "hide",
+    "block",
+    "mask",
+    "mute",
+    "pause",
+    "reset",
+    "revert",
+    "restore",
+    "cancel",
+    "withdraw",
+    "revoke",
+    "retract",
+    "skip",
+    "leave",
+    "save",
+    "hold",
+    "keep",
+    "withhold",
 ];
-const LIMIT_TOPICS: &[&str] = &[
+const TOPICS: &[&str] = &[
     "spoil",
     "spoiler",
     "spoilers",
@@ -72,37 +107,73 @@ const LIMIT_TOPICS: &[&str] = &[
     "die",
     "secret",
     "secrets",
+    "surprise",
+    "limit",
     "spoilerfree",
 ];
-const LIMIT_PHRASES: &[&str] = &[
+const LIMITS: &[&str] = &[
+    "no spoilers",
     "spoiler free",
-    "spoilers off",
-    "a surprise",
-    "only this chapter",
-    "only this page",
-    "this chapter only",
-    "this page only",
-    "only up to",
-    "skip the ending",
-    "leave the ending",
-    "save the ending",
-    "hold the spoilers",
-    "keep it secret",
-    "keep the plot",
-    "keep the twist",
-    "keep the ending",
-    "turn off spoilers",
     "give anything away",
     "happens next",
     "happens later",
     "past here",
     "further ahead",
+    "a surprise",
+    "only up to",
+    "up to page",
+    "up to chapter",
+    "for chapter",
+    "for this chapter",
+    "for this page",
+    "chapter only",
+    "page only",
+    "only this chapter",
+    "only this page",
 ];
-const LOCAL_OBJECTS: &[&str] = &[
-    "sentence", "line", "paragraph", "passage", "quote", "word", "chapter", "page", "section",
+const SCOPED: &[&str] = &[
+    "only",
+    "until",
+    "up to",
+    "so far",
+    "except",
+    "for part",
+    "of chapter",
+    "of this",
+    "of the",
+    "for this",
+    "for the",
 ];
-const LOCAL_LIMITS: &[&str] = &["only for", "up to here", "up to this", "so far"];
-const PERMISSIONS: &[&str] = &[
+const LEADING: &[&str] = &[
+    "no problem at all",
+    "oh",
+    "no",
+    "yes",
+    "yeah",
+    "yep",
+    "sure",
+    "ok",
+    "okay",
+    "actually",
+    "well",
+    "hey",
+    "please",
+    "honestly",
+];
+const TRAILING: &[&str] = &[
+    "please",
+    "thanks",
+    "thank you",
+    "just tell me",
+    "go ahead",
+    "thats fine",
+    "its fine",
+    "for me",
+    "anyway",
+    "now",
+    "already",
+];
+const CONSENT: &[&str] = &[
     "spoilers are fine",
     "spoilers fine",
     "spoilers ok",
@@ -110,32 +181,58 @@ const PERMISSIONS: &[&str] = &[
     "spoilers allowed",
     "allow spoilers",
     "turn on spoilers",
+    "enable spoilers",
+    "i want spoilers",
     "give me spoilers",
     "show me spoilers",
     "spoil it",
     "spoil me",
+    "spoil the book",
     "spoil the ending",
     "tell me the ending",
-];
-const READ_BEFORE: &[&str] = &[
-    "i read this before",
-    "ive read this before",
-    "i have read this before",
-    "i already read this",
-];
-const REREADING: &[&str] = &[
-    "im rereading",
-    "i am rereading",
-    "im re reading",
-    "i am re reading",
-];
-const DONT_MIND: &[&str] = &[
+    "tell me what happens",
     "i dont mind spoilers",
     "i do not mind spoilers",
     "dont mind spoilers",
     "dont mind spoiler",
     "do not mind spoilers",
+    "im rereading",
+    "i am rereading",
+    "im re reading",
+    "i am re reading",
+    "im rereading this book",
+    "i am rereading this book",
+    "im rereading it",
+    "i am rereading it",
+    "i read this before",
+    "ive read this before",
+    "i have read this before",
+    "i already read this",
+    "ive read this book before",
+    "i have read this book before",
 ];
+
+fn statement(text: &str) -> &str {
+    let mut clause = text;
+    while let Some(rest) = LEADING
+        .iter()
+        .find_map(|word| clause.strip_prefix(&format!("{word} ")))
+    {
+        clause = rest;
+    }
+    clause = clause.trim_end();
+    while let Some(rest) = TRAILING
+        .iter()
+        .find_map(|word| clause.strip_suffix(&format!(" {word}")))
+    {
+        clause = rest;
+    }
+    if TRAILING.contains(&clause) {
+        ""
+    } else {
+        clause
+    }
+}
 
 pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
     let mut directive = SpoilerDirective::None;
@@ -143,53 +240,52 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
         .to_lowercase()
         .replace(['\'', '\u{2018}', '\u{2019}'], "");
     for sentence in lower.split_inclusive(['.', '!', '?']) {
-        let words = sentence
-            .split(|ch: char| !ch.is_ascii_alphanumeric())
-            .filter(|word| !word.is_empty())
+        let clauses = sentence
+            .split([',', ';'])
+            .map(|part| {
+                part.split(|ch: char| !ch.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|part| !part.is_empty())
             .collect::<Vec<_>>();
-        let text = words.join(" ") + " ";
-        let statement = text
-            .strip_prefix("no problem at all ")
-            .or_else(|| text.strip_prefix("please "))
-            .unwrap_or(&text);
-        let permission = DONT_MIND
-            .iter()
-            .find(|phrase| statement.starts_with(&format!("{phrase} ")));
-        let rest = &statement[permission.map_or(0, |phrase| phrase.len())..];
-        let padded = format!(" {text}");
-        let contains = |phrase: &str| padded.contains(&format!(" {phrase} "));
-        let consent = permission.is_some()
-            || PERMISSIONS.iter().any(|phrase| statement.starts_with(&format!("{phrase} ")));
-        if LIMIT_PHRASES.iter().any(|phrase| contains(phrase))
-            || (words.contains(&"keep") && words.contains(&"surprise"))
-            || (consent && (LOCAL_LIMITS.iter().any(|phrase| contains(phrase))
-                || LOCAL_OBJECTS.iter().any(|object| {
-                    ["of this", "of the", "for this", "for the"]
-                        .iter()
-                        .any(|prefix| contains(&format!("{prefix} {object}")))
-                })))
-            || (rest
-                .split_ascii_whitespace()
-                .any(|word| NEGATIONS.contains(&word))
-                && words.iter().any(|word| LIMIT_TOPICS.contains(word)))
+        let text = format!(" {} ", clauses.join(" "));
+        let contains = |phrase: &&str| text.contains(&format!(" {phrase} "));
+        if LIMITS.iter().any(contains) {
+            return SpoilerDirective::KeepSafe;
+        }
+        let mut allowed = false;
+        let mut unknown = false;
+        let mut withdrawn = false;
+        for part in &clauses {
+            let padded = format!("{part} ");
+            let clause = statement(&padded);
+            if CONSENT.contains(&clause) {
+                allowed = true;
+            } else if !clause.is_empty() {
+                if part
+                    .split_ascii_whitespace()
+                    .any(|word| WITHDRAW.contains(&word))
+                {
+                    withdrawn = true;
+                }
+                if !matches!(clause, "tell me" | "just tell me the ending") {
+                    unknown = true;
+                }
+            }
+        }
+        if text
+            .split_ascii_whitespace()
+            .any(|word| TOPICS.contains(&word))
+            && (withdrawn || SCOPED.iter().any(contains))
         {
             return SpoilerDirective::KeepSafe;
         }
-        if !sentence.ends_with('?')
-            && (consent
-                || READ_BEFORE.contains(&statement.trim())
-                || REREADING.iter().any(|phrase| {
-                    statement
-                        .strip_prefix(&format!("{phrase} "))
-                        .is_some_and(|object| {
-                            let object = object.trim();
-                            matches!(
-                                object,
-                                "" | "it" | "this book" | "the book" | "this novel" | "the novel"
-                            ) || READ_BEFORE.contains(&object)
-                        })
-                }))
-        {
+        if allowed && unknown {
+            return SpoilerDirective::KeepSafe;
+        }
+        if allowed && !sentence.ends_with('?') {
             directive = SpoilerDirective::Allow;
         }
     }

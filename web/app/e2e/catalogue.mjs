@@ -172,6 +172,9 @@ export async function catalogue(folder) {
   const world = {
     /** What the source has: the title, then the numbers. A title without numbers is a book. */
     copies: new Map(),
+    searches: [],
+    fetched: [],
+    runs: new Map(),
     ongoing: { title: 'Crossing', count: 2, year: 2026 },
     /** Turned on, a catalogue answers nothing. */
     down: false,
@@ -194,7 +197,11 @@ export async function catalogue(folder) {
       assert.equal(headers['x-readwan-signature-256'], 'sha256=' + signed.digest('hex'));
       if (path === '/v1/search') {
         await world.gates.search;
+        world.searches.push(body);
         const { title, edition, format } = body;
+        if (world.offers) return world.offers.map((name) => ({
+          id: name, name, token: JSON.stringify([title, edition.start, name]), format_hint: 'cbz',
+        }));
         if (!world.copies.get(title)?.includes(edition.start)) return [];
         const number = String(edition.start).padStart(2, '0');
         const mark = { volume: ' v', issue: ' ', chapter: ' ch' }[edition.kind];
@@ -203,7 +210,8 @@ export async function catalogue(folder) {
         return [{ id: name, name, token, format_hint: format === 'book' ? 'epub' : 'cbz' }];
       }
       await world.gates.fetch;
-      const [title, number] = JSON.parse(body.token);
+      const [title, number, offered] = JSON.parse(body.token);
+      world.fetched.push(offered);
       const book = Object.values(books).find((b) => b.title === title);
       if (book) return epub(book);
       return comic(
@@ -225,6 +233,7 @@ export async function catalogue(folder) {
               { key: `/books/OL${id}M`, title: books[id].title, languages: [{ key: '/languages/eng' }] },
             ],
           };
+    if (world.runs.has(id)) return world.runs.get(id);
     if (series[id]) return record(id, series[id], true);
     const run = id === '10' ? world.ongoing : comics[id];
     if (run && rest === '/')

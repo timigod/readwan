@@ -154,107 +154,104 @@ export interface CompanionThreadRecord {
   turns: CompanionTurnRecord[];
 }
 
-const NEGATIONS = new Set(
-  'no not dont never without avoid havent didnt wont cant isnt arent stop shouldnt wouldnt couldnt'.split(
-    ' ',
-  ),
+const WITHDRAW = new Set(
+  [
+    'no not dont never without avoid havent didnt wont cant isnt arent stop shouldnt wouldnt',
+    'couldnt disable deactivate off hide block mask mute pause reset revert restore cancel',
+    'withdraw revoke retract skip leave save hold keep withhold',
+  ]
+    .join(' ')
+    .split(' '),
 );
-const LIMIT_TOPICS = new Set(
-  'spoil spoiler spoilers ending later ahead next future ruin reveal beyond read rereading reading happen happens plot twist outcome fate dies die secret secrets spoilerfree'.split(' '),
+const TOPICS = new Set(
+  [
+    'spoil spoiler spoilers ending later ahead next future ruin reveal beyond read rereading',
+    'reading happen happens plot twist outcome fate dies die secret secrets surprise limit',
+    'spoilerfree',
+  ]
+    .join(' ')
+    .split(' '),
+);
+const LIMITS = [
+  'no spoilers|spoiler free|give anything away|happens next|happens later|past here',
+  'further ahead|a surprise|only up to|up to page|up to chapter|for chapter|for this chapter',
+  'for this page|chapter only|page only|only this chapter|only this page',
+]
+  .join('|')
+  .split('|');
+const SCOPED = 'only|until|up to|so far|except|for part|of chapter|of this|of the|for this|for the'.split(
+  '|',
+);
+const LEADING = 'no problem at all|oh|no|yes|yeah|yep|sure|ok|okay|actually|well|hey|please|honestly'.split(
+  '|',
+);
+const TRAILING =
+  'please|thanks|thank you|just tell me|go ahead|thats fine|its fine|for me|anyway|now|already'.split('|');
+const CONSENT = new Set(
+  [
+    'spoilers are fine|spoilers fine|spoilers ok|spoilers okay|spoilers allowed|allow spoilers',
+    'turn on spoilers|enable spoilers|i want spoilers|give me spoilers|show me spoilers|spoil it',
+    'spoil me|spoil the book|spoil the ending|tell me the ending|tell me what happens',
+    'i dont mind spoilers|i do not mind spoilers|dont mind spoilers|dont mind spoiler',
+    'do not mind spoilers|im rereading|i am rereading|im re reading|i am re reading',
+    'im rereading this book|i am rereading this book|im rereading it|i am rereading it',
+    'i read this before|ive read this before|i have read this before|i already read this',
+    'ive read this book before|i have read this book before',
+  ]
+    .join('|')
+    .split('|'),
 );
 
-const LIMIT_PHRASES = [
-  'spoiler free',
-  'spoilers off',
-  'a surprise',
-  'only this chapter',
-  'only this page',
-  'this chapter only',
-  'this page only',
-  'only up to',
-  'skip the ending',
-  'leave the ending',
-  'save the ending',
-  'hold the spoilers',
-  'keep it secret',
-  'keep the plot',
-  'keep the twist',
-  'keep the ending',
-  'turn off spoilers',
-  'give anything away',
-  'happens next',
-  'happens later',
-  'past here',
-  'further ahead',
-];
-const LOCAL_OBJECTS = 'sentence line paragraph passage quote word chapter page section'.split(' ');
-const LOCAL_LIMITS = ['only for', 'up to here', 'up to this', 'so far'];
-const PERMISSIONS = [
-  'spoilers are fine',
-  'spoilers fine',
-  'spoilers ok',
-  'spoilers okay',
-  'spoilers allowed',
-  'allow spoilers',
-  'turn on spoilers',
-  'give me spoilers',
-  'show me spoilers',
-  'spoil it',
-  'spoil me',
-  'spoil the ending',
-  'tell me the ending',
-];
-const READ_BEFORE = [
-  'i read this before',
-  'ive read this before',
-  'i have read this before',
-  'i already read this',
-];
-const REREADING = ['im rereading', 'i am rereading', 'im re reading', 'i am re reading'];
-const WHOLE_WORK = ['', 'it', 'this book', 'the book', 'this novel', 'the novel', ...READ_BEFORE];
-const DONT_MIND = [
-  'i dont mind spoilers',
-  'i do not mind spoilers',
-  'dont mind spoilers',
-  'dont mind spoiler',
-  'do not mind spoilers',
-];
+function statement(text: string) {
+  let clause = ' ' + text + ' ';
+  for (;;) {
+    const prefix = LEADING.find((phrase) => clause.startsWith(' ' + phrase + ' '));
+    if (!prefix) break;
+    clause = clause.slice(prefix.length + 1);
+  }
+  for (;;) {
+    const suffix = TRAILING.find((phrase) => clause.endsWith(' ' + phrase + ' '));
+    if (!suffix) break;
+    clause = clause.slice(0, -suffix.length - 1);
+  }
+  return clause.trim();
+}
 
-/** Only a direct statement can opt in. A refusal in any sentence wins over every opt-in. */
+/** Only complete statements grant permission. A limit anywhere in the message wins. */
 export function detectSpoilerDirective(readerMessage: string): SpoilerDirective {
   let directive: SpoilerDirective = 'none';
-  for (const sentence of readerMessage.toLowerCase().split(/(?<=[.!?])/)) {
-    const words = sentence
-      .replace(/['\u2018\u2019]/g, '')
-      .split(/[^a-z0-9]/)
+  for (const sentence of readerMessage
+    .toLowerCase()
+    .replace(/['\u2018\u2019]/g, '')
+    .split(/(?<=[.!?])/)) {
+    const clauses = sentence
+      .split(/[,;]/)
+      .map((part) =>
+        part
+          .split(/[^\p{Alphabetic}\p{Number}]/u)
+          .filter(Boolean)
+          .join(' '),
+      )
       .filter(Boolean);
-    const text = words.join(' ') + ' ';
-    const statement = text.replace(/^no problem at all |^please /, '');
-    const permission = DONT_MIND.find((phrase) => statement.startsWith(phrase + ' '));
-    // Exempt only the negation in a direct "don't mind" permission.
-    const rest = statement.slice(permission?.length).split(' ');
-    const contains = (phrase: string) => (' ' + text).includes(' ' + phrase + ' ');
-    const consent = permission || PERMISSIONS.some((phrase) => statement.startsWith(phrase + ' '));
-    if (
-      LIMIT_PHRASES.some(contains) ||
-      (words.includes('keep') && words.includes('surprise')) ||
-      (consent &&
-        (LOCAL_LIMITS.some(contains) ||
-          LOCAL_OBJECTS.some((object) =>
-            ['of this', 'of the', 'for this', 'for the'].some((prefix) => contains(prefix + ' ' + object)),
-          ))) ||
-      (rest.some((word) => NEGATIONS.has(word)) && words.some((word) => LIMIT_TOPICS.has(word)))
-    )
-      return 'keep_safe';
-    const rereading = REREADING.find((phrase) => statement.startsWith(phrase + ' '));
-    if (
-      !sentence.endsWith('?') &&
-      (consent ||
-        READ_BEFORE.includes(statement.trim()) ||
-        (rereading && WHOLE_WORK.includes(statement.slice(rereading.length).trim())))
-    ) {
-      directive = 'allow';
+    const words = clauses.join(' ').split(' ');
+    const text = ' ' + words.join(' ') + ' ';
+    const contains = (phrase: string) => text.includes(' ' + phrase + ' ');
+    if (LIMITS.some(contains)) return 'keep_safe';
+    let allowed = false;
+    let unknown = false;
+    let withdrawn = false;
+    for (const part of clauses) {
+      const clause = statement(part);
+      if (CONSENT.has(clause)) allowed = true;
+      else if (clause) {
+        // Only an exact permission can exempt "don't" or "do not".
+        if (part.split(' ').some((word) => WITHDRAW.has(word))) withdrawn = true;
+        if (clause !== 'tell me' && clause !== 'just tell me the ending') unknown = true;
+      }
     }
+    if (words.some((word) => TOPICS.has(word)) && (withdrawn || SCOPED.some(contains))) return 'keep_safe';
+    if (allowed && unknown) return 'keep_safe';
+    if (allowed && !sentence.endsWith('?')) directive = 'allow';
   }
   return directive;
 }

@@ -96,6 +96,12 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
+        // Earlier searches discarded overlapping collections before caching the list.
+        let asked = if name == Provider::Gcd {
+            format!("bindings|{asked}")
+        } else {
+            asked
+        };
         let kept = self.store.cached_search(name, &asked).await?;
         // Records an older version wrote may be unreadable now. Then the provider is asked again.
         if let Some(works) = kept.and_then(|refs| refs.iter().map(|r| Some(read(r)?.0)).collect()) {

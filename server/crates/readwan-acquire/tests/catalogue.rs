@@ -731,3 +731,42 @@ async fn count_only_collections_match_only_the_same_binding() {
         }
     }
 }
+
+#[tokio::test]
+async fn numbered_collections_credit_only_their_own_binding() {
+    let folder = TempDir::new().unwrap();
+    let store = store(folder.path(), &ManualClock::new()).await;
+    let kinds = [
+        EditionKind::Tpb,
+        EditionKind::Hardcover,
+        EditionKind::Omnibus,
+    ];
+    for binding in kinds {
+        let work = store
+            .add_work(&NewWork {
+                binding: Some(binding),
+                unit_kind: Some(UnitKind::Volume),
+                ..NewWork::new(FormatFamily::Comic, "Harbour")
+            })
+            .await
+            .unwrap();
+        for kind in kinds.into_iter().filter(|kind| *kind != binding) {
+            store
+                .add_edition(
+                    &work.id,
+                    &NewEdition::new(kind, volume(1.)).owned_as(kind.as_str()),
+                )
+                .await
+                .unwrap();
+        }
+        assert!(store.held(&work.id).await.unwrap().is_empty());
+        store
+            .add_edition(
+                &work.id,
+                &NewEdition::new(binding, volume(1.)).owned_as(binding.as_str()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.held(&work.id).await.unwrap(), [volume(1.)]);
+    }
+}

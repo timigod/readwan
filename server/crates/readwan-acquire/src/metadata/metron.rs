@@ -29,6 +29,7 @@ pub struct Metron(Api);
 #[derive(Deserialize)]
 struct Page<T> {
     next: Option<String>,
+    count: Option<usize>,
     results: Vec<T>,
 }
 
@@ -181,6 +182,7 @@ impl Metron {
         let unit = unit_kind.unwrap_or(UnitKind::Issue);
         let publisher = series.publisher.and_then(|publisher| text(publisher.name));
 
+        let mut complete = false;
         let mut issues: Vec<Issue> = Vec::new();
         for page in 1..=MAX_PAGES {
             let request = self
@@ -190,11 +192,13 @@ impl Metron {
             let answer: Page<Issue> = self.0.json("series", request).await?;
             issues.extend(answer.results);
             if answer.next.is_none() {
+                complete = answer.count.is_none_or(|count| issues.len() >= count);
                 break;
             }
         }
         let cover_url = issues.iter().find_map(|issue| web_url(issue.image.clone()));
-        let editions: Vec<_> = issues
+        let rows = issues.len();
+        let mut editions: Vec<_> = issues
             .into_iter()
             // Numbers like "1.MU" have no place in an order.
             .filter_map(|issue| {
@@ -210,6 +214,12 @@ impl Metron {
                 })
             })
             .collect();
+        complete &= rows == editions.len();
+        let count = super::numbered_editions(
+            &mut editions,
+            complete,
+            series.issue_count.map(|n| n as usize),
+        );
         let highest = editions
             .iter()
             .map(|edition| edition.span.end())
@@ -233,7 +243,7 @@ impl Metron {
             series_volume: series.volume,
             unit_kind,
             binding: Some(kind),
-            unit_count: series.issue_count.map(|n| n as usize),
+            unit_count: count,
             latest_unit: highest.or(counted),
             publisher: comic_publisher(publisher, kind),
             cover_url,

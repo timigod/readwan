@@ -236,21 +236,18 @@ impl Series {
 
 impl Run {
     fn duplicates(&self, other: &Self) -> bool {
-        self.work.external_id == other.work.external_id
-            || (matches!(
-                (self.kind, other.kind),
-                (EditionKind::Tpb, EditionKind::Hardcover)
-                    | (EditionKind::Hardcover, EditionKind::Tpb)
-            ) && self.normalized == other.normalized
-                && self.work.first_year == other.work.first_year
-                && self.language == other.language
-                && self.publisher_id == other.publisher_id
-                && self.entries.iter().any(|e| {
-                    other
+        self.kind == other.kind
+            && (self.work.external_id == other.work.external_id
+                || (self.normalized == other.normalized
+                    && self.work.first_year == other.work.first_year
+                    && self.language == other.language
+                    && self.publisher_id == other.publisher_id
+                    && !self.entries.is_empty()
+                    && self
                         .entries
-                        .binary_search_by(|f| f.span.start().total_cmp(&e.span.start()))
-                        .is_ok()
-                }))
+                        .iter()
+                        .map(|e| e.span)
+                        .eq(other.entries.iter().map(|e| e.span))))
     }
 
     fn label(&mut self) {

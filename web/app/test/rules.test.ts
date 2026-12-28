@@ -653,8 +653,9 @@ test('a work is told apart by its year, kind, state and length', () => {
     assert.deepEqual(facts({ formatFamily: 'comic', latestUnit, unitCount: 3 }), ['Comic', '3\u00a0issues']);
   }
   assert.deepEqual(facts({ formatFamily: 'comic', latestUnit: 0, unitCount: 1 }), ['Comic', '1\u00a0issue']);
+  assert.deepEqual(facts({ latestUnit: 4, unitCount: 2 }), ['Manga', '2\u00a0volumes']);
   assert.deepEqual(facts({ latestUnit: 4, unitCount: null }), ['Manga', '4\u00a0volumes']);
-  assert.deepEqual(facts({ formatFamily: 'comic', latestUnit: 2 }), ['Comic', '2\u00a0issues']);
+  assert.deepEqual(facts({ formatFamily: 'comic', latestUnit: 2 }), ['Comic']);
   // A collected comic counts what the catalogue says its numbers are, and names who published it.
   assert.deepEqual(
     facts({
@@ -662,6 +663,7 @@ test('a work is told apart by its year, kind, state and length', () => {
       firstYear: 2025,
       unitKind: 'volume',
       latestUnit: 3,
+      unitCount: 3,
       publisher: 'DC Comics · Trade Paperback',
     }),
     ['2025 · Comic · DC Comics · Trade Paperback', '3\u00a0volumes'],
@@ -672,6 +674,7 @@ test('a work is told apart by its year, kind, state and length', () => {
       firstYear: 2024,
       unitKind: 'issue',
       latestUnit: 25,
+      unitCount: 25,
       publisher: 'DC Comics',
     }),
     ['2024 · Comic · DC Comics', '25\u00a0issues'],

@@ -51,10 +51,21 @@ impl<'a> Turn<'a> {
         if let Some(url) = self.image {
             user["images"] = json!([url.split_once(',').ok_or(Error::Invalid)?.1]);
         }
-        Ok(
-            json!({"model":self.model.id,"stream":true,"messages":[{"role":"system","content":self.system},user],
-            "options":{"num_predict":if self.probe {5}else{1024}}}),
-        )
+        let mut body = json!({
+            "model": self.model.id, "stream": true,
+            "messages": [{"role": "system", "content": self.system}, user],
+            "options": {"num_predict": if self.probe { 5 } else { 1024 }}
+        });
+        if self.model.supports_thinking_depth && !self.probe {
+            let (think, budget) = match self.effort {
+                Thinking::Low => (false, 512),
+                Thinking::High => (true, 2048),
+                _ => (true, 1024),
+            };
+            body["think"] = json!(think);
+            body["options"]["num_predict"] = json!(budget);
+        }
+        Ok(body)
     }
 
     pub fn responses(

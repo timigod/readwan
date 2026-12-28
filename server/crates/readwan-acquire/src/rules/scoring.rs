@@ -24,6 +24,7 @@ pub struct Collection {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wanted {
     pub family: FormatFamily,
+    pub binding: Option<EditionKind>,
     /// The title and its other names.
     pub titles: Vec<String>,
     /// The subtitle of the requested edition, when known.
@@ -192,6 +193,15 @@ struct UnitMatch {
 /// Whether the release holds everything asked for.
 fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection> {
     use FormatFamily::*;
+    // Compare bindings before expanding a collection into the issues it contains.
+    let offered = release
+        .collection
+        .or(release.issue.map(|_| EditionKind::Issue));
+    if let (Some(requested), Some(offered)) = (wanted.binding, offered)
+        && requested != offered
+    {
+        return Err(Rejection::WrongUnit);
+    }
     let span =
         |kind, numbers: Option<Numbers>| numbers.and_then(|n| Span::new(kind, n.start, n.end));
     let mut certain = true;
@@ -285,7 +295,7 @@ pub(crate) fn coverage(wanted: &Wanted, release: &Release) -> Result<Collected, 
 /// a numbered collection holds what the catalogue says it does. A run is spelled out in full.
 fn numbered_volume(wanted: &Wanted, release: &Release, numbers: Numbers) -> Vec<Span> {
     let own = Span::new(UnitKind::Volume, numbers.start, numbers.end);
-    if numbers.is_run() {
+    if numbers.is_run() || wanted.binding == Some(EditionKind::Omnibus) {
         return own.into_iter().collect();
     }
     let known = wanted.collections.iter().find(|known| {
@@ -437,6 +447,7 @@ mod tests {
     fn wanted(family: FormatFamily, title: &str, first_year: u16, unit: Span) -> Wanted {
         Wanted {
             family,
+            binding: None,
             titles: vec![title.into()],
             edition_title: None,
             creators: vec![],
@@ -939,6 +950,46 @@ mod tests {
         assert_eq!(score(&third, "Batman v3 001.cbz"), Ok(110));
         assert_eq!(score(&third, "Batman v2 001.cbz"), Err(WrongSeries));
         assert_eq!(score(&third, "Batman 001.cbz"), Err(Ambiguous));
+    }
+
+    #[test]
+    fn explicit_comic_bindings_are_not_interchangeable() {
+        use EditionKind::{Hardcover, Issue, Omnibus, Tpb};
+        for binding in [Tpb, Hardcover, Omnibus, Issue] {
+            let unit = if binding == Issue {
+                UnitKind::Issue
+            } else {
+                UnitKind::Volume
+            };
+            let mut request = wanted(
+                FormatFamily::Comic,
+                "The Salt Road",
+                2016,
+                span(unit, 1., 1.),
+            );
+            request.binding = Some(binding);
+            request.unit.contents = vec![span(UnitKind::Issue, 1., 1.)];
+            for (kind, name) in [
+                (Tpb, "TPB 01"),
+                (Tpb, "Trade Paperback 01"),
+                (Hardcover, "HC 01"),
+                (Omnibus, "Omnibus Vol. 01"),
+                (Omnibus, "Omnibus 01"),
+                (Issue, "#01"),
+            ] {
+                let release = format!("The Salt Road {name} (2016)");
+                let result = score(&request, &release);
+                if binding == kind {
+                    assert!(result.is_ok(), "{release} {result:?}");
+                } else {
+                    assert_eq!(result, Err(WrongUnit), "{binding:?} {release}");
+                }
+            }
+            assert_eq!(
+                score(&request, "The Salt Road Omnibus Vol. 02 (2016)"),
+                Err(WrongUnit)
+            );
+        }
     }
 
     #[test]

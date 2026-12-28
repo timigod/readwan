@@ -573,6 +573,41 @@ async fn comic_vine_finds_comics() {
 }
 
 #[tokio::test]
+async fn comic_totals_count_distinct_numbers_only_after_the_last_page() {
+    for source in [Provider::ComicVine, Provider::Metron] {
+        for complete in [true, false] {
+            let clock = ManualClock::new();
+            let server = Server::start(&clock, move |seen, _| {
+                let numbers = ["7", "8", "8", "9"];
+                let total = if complete { 4 } else { 30 };
+                let series = json!({"id": 1, "name": "Harbour"});
+                let body = if seen.path.ends_with("issue_list/") {
+                    let rows: Vec<_> = numbers
+                        .iter()
+                        .enumerate()
+                        .map(|(id, n)| json!({"id":id,"number":n}))
+                        .collect();
+                    json!({"results":rows,"count":total, "next":(!complete).then_some("more")})
+                } else if seen.path.ends_with("issues/") {
+                    let rows: Vec<_> = numbers.iter().map(|n| json!({"issue_number":n})).collect();
+                    json!({"status_code":1,"results":rows,"number_of_total_results":total})
+                } else if source == Provider::ComicVine {
+                    json!({"status_code":1,"results":series})
+                } else {
+                    series
+                };
+                Reply::ok(body)
+            })
+            .await;
+            let result = make(source, &server).fetch("1").await.unwrap();
+            assert_eq!(result.editions.len(), 3);
+            assert_eq!(result.work.latest_unit, Some(9.));
+            assert_eq!(result.work.unit_count, complete.then_some(3));
+        }
+    }
+}
+
+#[tokio::test]
 async fn comic_vine_says_no_inside_a_good_answer() {
     for (code, expected) in [
         (100, MetadataError::Refused(Provider::ComicVine)),
@@ -1258,13 +1293,15 @@ fn absolute_batman() -> Value {
 }
 
 #[tokio::test]
-async fn gcd_ranks_runs_and_deduplicates_only_overlapping_bindings_in_one_request() {
+async fn gcd_keeps_overlapping_runs_and_collapses_identical_editions_within_a_binding() {
     let clock = ManualClock::new();
     let server = Server::start(&clock, |_, _| {
         let mut hc = absolute_batman();
         hc["id"] = json!(226632);
         hc["binding"] = json!("hardcover");
-        hc["issue_descriptors"] = json!(["2"]);
+        hc["issue_descriptors"] = json!(["1", "2", "7"]);
+        let mut duplicate = hc.clone();
+        duplicate["id"] = json!(226634);
         let mut separate = hc.clone();
         separate["id"] = json!(42);
         separate["issue_descriptors"] = json!(["4"]);
@@ -1272,7 +1309,7 @@ async fn gcd_ranks_runs_and_deduplicates_only_overlapping_bindings_in_one_reques
         foreign["id"] = json!(43);
         foreign["language"] = json!("fr");
         Reply::ok(json!({"results":[
-            foreign, hc, separate,
+            foreign, hc, separate, duplicate,
             {"id":44, "name":"Absolute Batman","language":"en","publishing_format":"promotional giveaway"},
             {"id":45, "name":"Making Absolute Batman","language":"en"},
             {"id":46, "name":"Absolute Batman Annual","language":"en"},
@@ -1289,19 +1326,23 @@ async fn gcd_ranks_runs_and_deduplicates_only_overlapping_bindings_in_one_reques
         .await
         .unwrap();
     let ids: Vec<_> = hits.iter().map(|w| w.external_id.as_str()).collect();
-    assert_eq!(ids, ["226633", "42", "216143", "46", "45", "44", "43"]);
+    assert_eq!(
+        ids,
+        ["226633", "226632", "42", "216143", "46", "45", "44", "43"]
+    );
     assert_eq!(
         hits[0].publisher.as_deref(),
         Some("DC Comics · Trade Paperback")
     );
     assert_eq!(hits[0].title, "Absolute Batman");
     assert_eq!(hits[1].publisher.as_deref(), Some("DC Comics · Hardcover"));
-    assert_eq!(hits[2].publisher.as_deref(), Some("DC Comics"));
+    assert_eq!(hits[1].latest_unit, Some(7.));
+    assert_eq!(hits[3].publisher.as_deref(), Some("DC Comics"));
     assert_eq!(hits[0].unit_kind, Some(UnitKind::Volume));
     assert_eq!(hits[1].unit_kind, Some(UnitKind::Volume));
-    assert_eq!(hits[2].unit_kind, Some(UnitKind::Issue));
-    assert_eq!(hits[2].latest_unit, Some(25.));
-    assert_eq!(hits[2].status, WorkStatus::Ongoing);
+    assert_eq!(hits[3].unit_kind, Some(UnitKind::Issue));
+    assert_eq!(hits[3].latest_unit, Some(25.));
+    assert_eq!(hits[3].status, WorkStatus::Ongoing);
     let seen = server.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, "/base/series/name/Absolute%20Batman/");

@@ -200,6 +200,13 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
                 .as_array()
                 .map(|v| !v.is_empty())
         })
+        .or_else(|| {
+            info["thinking"]["values"].as_array().map(|values| {
+                values
+                    .iter()
+                    .any(|value| value == true || value.is_string())
+            })
+        })
         .or_else(|| capability("thinking").or_else(|| capability("reasoning")))
         .or_else(|| info["thinking"].as_bool())
         .or_else(|| info["reasoning"].as_bool())
@@ -212,6 +219,7 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
             })
         })
         .unwrap_or_else(|| match kind {
+            Kind::Local if base.ends_with("/api") => false,
             Kind::ResponsesApi
                 if Some(base.trim_end_matches('/'))
                     != crate::connections::default_base(kind).ok() =>
@@ -555,6 +563,24 @@ mod tests {
         routing::{get, post},
     };
     use futures_util::TryStreamExt;
+
+    #[test]
+    fn local_depth_requires_an_advertised_control() {
+        let supported = |details| {
+            model_info("reader", Kind::Local, "http://localhost/api", &details)
+                .supports_thinking_depth
+        };
+        assert!(!supported(json!({})));
+        assert!(!supported(json!({"capabilities":["completion"]})));
+        assert!(!supported(
+            json!({"capabilities":["thinking"], "thinking":{"values":[false]}})
+        ));
+        assert!(supported(json!({"thinking":{"values":[true,false]}})));
+        assert!(supported(
+            json!({"thinking":{"values":["low","medium","high"]}})
+        ));
+        assert!(supported(json!({"capabilities":["thinking"]})));
+    }
 
     #[tokio::test]
     async fn reject_mixed_origins_and_nonlocal_local_servers() {

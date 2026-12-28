@@ -37,6 +37,7 @@ fn run(kind: UnitKind, start: f64, end: f64) -> Span {
 fn wanted(family: FormatFamily, title: &str, creator: &str, year: u16, unit: Span) -> Wanted {
     Wanted {
         family,
+        binding: None,
         titles: vec![title.into()],
         edition_title: None,
         creators: vec![creator.into()],

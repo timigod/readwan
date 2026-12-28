@@ -89,13 +89,13 @@ function linkDialog(title: string, words: string, result: Link, closed = () => {
   );
 }
 // Some browsers expose push support even when the system service never answers.
-async function pushTimeout<T>(request: Promise<T>): Promise<T> {
+async function pushTimeout<T>(request: Promise<T>, ms = 1500): Promise<T> {
   let timer: number | undefined;
   try {
     return await Promise.race([
       request,
       new Promise<never>((_, reject) => {
-        timer = window.setTimeout(() => reject(Error()), 1500);
+        timer = window.setTimeout(() => reject(Error()), ms);
       }),
     ]);
   } finally {
@@ -125,21 +125,29 @@ function alerts(box: HTMLElement, device: string | null | undefined, key: string
     words.textContent = ALERTS[look()];
     push.textContent = sub ? 'Turn off notifications' : 'Turn on notifications';
   };
-  const known = pushTimeout(
-    navigator.serviceWorker.ready.then((worker) => worker.pushManager.getSubscription()),
-  )
-    .then((found) => {
-      sub = found ?? null;
-      show();
-    })
-    .catch(() => {});
+  let attempt = 0;
+  // WebKit can block synchronously inside getSubscription before returning a promise.
+  // There cannot be an active subscription without permission.
+  if (permission === 'granted') {
+    void pushTimeout(
+      navigator.serviceWorker.ready.then((worker) => worker.pushManager.getSubscription()),
+    )
+      .then((found) => {
+        if (attempt || !push.isConnected) return;
+        sub = found;
+        show();
+      })
+      .catch(() => {});
+  }
   /** Registers the worker again if that failed at the start. `ready` alone would wait forever. */
   async function manager() {
     await navigator.serviceWorker.register('/sw.js');
-    const worker = await pushTimeout(navigator.serviceWorker.ready);
+    const worker = await navigator.serviceWorker.ready;
     return worker.pushManager;
   }
   push.onclick = action(async () => {
+    const mine = ++attempt;
+    const current = () => mine === attempt && push.isConnected;
     if (sub) {
       await api('account/push', { endpoint: sub.endpoint }, 'DELETE');
       await sub.unsubscribe();
@@ -160,13 +168,27 @@ function alerts(box: HTMLElement, device: string | null | undefined, key: string
       words.textContent = 'Notifications are still off. Choose Allow when your browser asks.';
       return;
     }
-    await known;
+    if (!current()) return;
     words.textContent = 'Turning on notifications…';
+    let pending: Promise<PushSubscription> | undefined;
     let subscription: PushSubscription;
     try {
-      subscription = await (await manager()).subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      // On first use the worker installs its offline files before it becomes ready.
+      const service = await pushTimeout(manager(), 3500);
+      if (!current()) return;
+      pending = service.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      subscription = await pushTimeout(pending);
+      if (!current()) return;
     } catch {
-      words.textContent = ALERTS.unavailable;
+      if (current()) words.textContent = ALERTS.unavailable;
+      // A retry can return the very same endpoint. Never cancel a newer subscription.
+      void pending
+        ?.then(async (late) => {
+          if (push.isConnected && (attempt === mine || (sub && sub.endpoint !== late.endpoint))) {
+            await late.unsubscribe();
+          }
+        })
+        .catch(() => {});
       return;
     }
     try {

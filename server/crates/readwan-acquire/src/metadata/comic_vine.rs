@@ -45,6 +45,7 @@ impl std::fmt::Debug for ComicVine {
 #[derive(Deserialize)]
 struct Answer {
     status_code: i64,
+    number_of_total_results: Option<usize>,
     #[serde(default)]
     results: serde_json::Value,
 }
@@ -145,11 +146,12 @@ impl ComicVine {
         &self,
         resource: &'static str,
         request: RequestBuilder,
-    ) -> Result<T> {
+    ) -> Result<(T, Option<usize>)> {
         let request = request.query(&[("api_key", self.key.expose().trim()), ("format", "json")]);
         let answer: Answer = self.api.json(resource, request).await?;
         match answer.status_code {
             1 => serde_json::from_value(answer.results)
+                .map(|results| (results, answer.number_of_total_results))
                 .map_err(|_| MetadataError::Malformed(PROVIDER)),
             100 => Err(MetadataError::Refused(PROVIDER)),
             101 => Err(MetadataError::NotFound(PROVIDER)),
@@ -166,7 +168,7 @@ impl ComicVine {
             ("limit", &SEARCH_PAGE.to_string()),
             ("field_list", VOLUME_FIELDS),
         ]);
-        let volumes: Vec<Volume> = self.ask("search", request).await?;
+        let (volumes, _) = self.ask::<Vec<Volume>>("search", request).await?;
         Ok(volumes
             .into_iter()
             .filter_map(Volume::record)
@@ -180,9 +182,10 @@ impl ComicVine {
             .api
             .get(&["volume", &format!("4050-{id}"), ""])?
             .query(&[("field_list", VOLUME_FIELDS)]);
-        let volume: Volume = self.ask("volume", request).await?;
+        let (volume, _) = self.ask::<Volume>("volume", request).await?;
         let mut work = volume.record().ok_or(MetadataError::Malformed(PROVIDER))?;
 
+        let mut complete = false;
         let mut issues: Vec<Issue> = Vec::new();
         for _ in 0..MAX_PAGES {
             let request = self.api.get(&["issues", ""])?.query(&[
@@ -195,14 +198,16 @@ impl ComicVine {
                     "issue_number,name,cover_date,store_date,site_detail_url".into(),
                 ),
             ]);
-            let page: Vec<Issue> = self.ask("issues", request).await?;
-            let last = page.len() < ISSUE_PAGE;
+            let (page, total) = self.ask::<Vec<Issue>>("issues", request).await?;
+            let size = page.len();
             issues.extend(page);
-            if last {
+            complete = total.map_or(size < ISSUE_PAGE, |total| issues.len() >= total);
+            if complete || size == 0 {
                 break;
             }
         }
-        let editions: Vec<_> = issues
+        let rows = issues.len();
+        let mut editions: Vec<_> = issues
             .into_iter()
             .filter_map(|issue| {
                 Some(EditionRecord {
@@ -217,6 +222,8 @@ impl ComicVine {
                 })
             })
             .collect();
+        complete &= rows == editions.len();
+        work.unit_count = super::numbered_editions(&mut editions, complete, work.unit_count);
         work.latest_unit = editions
             .iter()
             .map(|edition| edition.span.end())

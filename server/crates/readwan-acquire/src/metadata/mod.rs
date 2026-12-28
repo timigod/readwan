@@ -166,6 +166,20 @@ pub struct WorkDetails {
     pub editions: Vec<EditionRecord>,
 }
 
+/// A series can start at zero, skip numbers and have several covers for one issue.
+fn numbered_editions(
+    editions: &mut Vec<EditionRecord>,
+    complete: bool,
+    summary: Option<usize>,
+) -> Option<usize> {
+    if editions.is_empty() {
+        return summary;
+    }
+    editions.sort_by(|a, b| a.span.start().total_cmp(&b.span.start()));
+    editions.dedup_by_key(|edition| edition.span);
+    complete.then_some(editions.len())
+}
+
 pub trait MetadataProvider: Send + Sync {
     fn provider(&self) -> Provider;
     fn families(&self) -> &'static [FormatFamily];

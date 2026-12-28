@@ -292,10 +292,10 @@ impl Worker {
             if details.title == "Untitled" {
                 details.title = title.into();
             }
+            let work = db::work_by_id(&mut tx, &intent.work_id)
+                .await?
+                .ok_or(Error::NotFound("work"))?;
             if details.author.is_none() {
-                let work = db::work_by_id(&mut tx, &intent.work_id)
-                    .await?
-                    .ok_or(Error::NotFound("work"))?;
                 details.author = readwan_archive::book_info::clean(&work.creators.0.join(", "));
             }
             let library_id = path.to_string_lossy();
@@ -308,7 +308,11 @@ impl Worker {
             let existing = db::editions_of(&mut tx, &intent.work_id)
                 .await?
                 .into_iter()
-                .find(|e| e.holds == holds && e.owned_library_edition_id.is_none());
+                .find(|e| {
+                    e.matches_binding(work.binding)
+                        && e.holds == holds
+                        && e.owned_library_edition_id.is_none()
+                });
             let edition_id = if let Some(edition) = existing {
                 sqlx::query("UPDATE editions SET owned_library_edition_id=?, title=COALESCE(title, ?) WHERE id=?")
                     .bind(library_id.as_ref())
@@ -318,12 +322,12 @@ impl Worker {
                     .await?;
                 edition.id
             } else {
-                let kind = match holds.span.kind() {
+                let kind = work.binding.unwrap_or(match holds.span.kind() {
                     UnitKind::Book => EditionKind::SingleBook,
                     UnitKind::Volume => EditionKind::Volume,
                     UnitKind::Issue => EditionKind::Issue,
                     UnitKind::Chapter => EditionKind::Chapter,
-                };
+                });
                 let mut edition = NewEdition::new(kind, holds.span)
                     .holding(holds.contents)
                     .owned_as(library_id);

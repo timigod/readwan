@@ -337,7 +337,7 @@ const STATUS: Record<string, string> = { ongoing: 'Ongoing', completed: 'Complet
  */
 export function workFacts({ firstYear, formatFamily, status, unitKind, unitCount, latestUnit, publisher }: Work) {
   const series = formatFamily !== 'book';
-  const total = unitCount ?? latestUnit;
+  const total = unitCount ?? (formatFamily === 'comic' ? null : latestUnit);
   const count = `${total}\u00a0${unitKind ?? COUNTED[formatFamily]}${total === 1 ? '' : 's'}`;
   const line = (facts: unknown[]) => facts.filter(Boolean).join(' · ');
   return [

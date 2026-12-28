@@ -53,6 +53,9 @@ fn targeted_queries(wanted: &Wanted) -> Vec<String> {
     }
     let title = wanted.titles[0].trim();
     let mut queries = Vec::new();
+    if let Some(binding) = wanted.binding {
+        queries.push(format!("{title} {} {n}", binding.as_str()));
+    }
     let integer = n.fract() == 0.;
     match span.kind() {
         UnitKind::Volume => {
@@ -92,6 +95,7 @@ impl Sources {
             title: title.clone(),
             edition: wanted.unit.span,
             format: wanted.family,
+            binding: wanted.binding,
         };
         let mut offers = HashMap::new();
         let mut unavailable = false;
@@ -285,6 +289,7 @@ mod tests {
     fn wanted(kind: UnitKind, number: f64, subtitle: Option<&str>) -> Wanted {
         Wanted {
             family: FormatFamily::Comic,
+            binding: None,
             titles: vec!["Absolute Batman".into()],
             edition_title: subtitle.map(str::to_owned),
             creators: vec![],

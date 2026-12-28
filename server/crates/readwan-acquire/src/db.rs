@@ -167,6 +167,17 @@ pub struct Edition {
     pub created_at: i64,
 }
 
+impl Edition {
+    /// Collection numbers are local to a binding. An issue can still be held
+    /// by a trade whose table of contents explicitly lists it.
+    pub fn matches_binding(&self, binding: Option<EditionKind>) -> bool {
+        match binding {
+            None | Some(EditionKind::Issue) => true,
+            Some(kind) => self.kind == kind || self.kind == EditionKind::Volume,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewEdition {
     pub kind: EditionKind,
@@ -723,7 +734,8 @@ impl Store {
         let work = work_by_id(&mut db, work_id)
             .await?
             .ok_or(Error::NotFound("work"))?;
-        let editions = editions_of(&mut db, work_id).await?;
+        let mut editions = editions_of(&mut db, work_id).await?;
+        editions.retain(|edition| edition.matches_binding(work.binding));
         let has_namesake: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM works w WHERE format_family = ? AND sort_title = ? AND id != ?
                 AND (format_family != 'comic' OR w.default_unit = ?4 OR (w.default_unit IS NULL AND
@@ -755,6 +767,7 @@ impl Store {
         });
         Ok(Wanted {
             family: work.format_family,
+            binding: work.binding,
             edition_title: editions
                 .iter()
                 .filter(|e| e.holds.span == span)

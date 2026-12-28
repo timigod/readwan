@@ -215,6 +215,7 @@ async fn signed_search_and_stream_then_ready_path_cannot_escape() {
             title: "Book".into(),
             work_id: "w".into(),
             format: Book,
+            binding: None,
             edition: Span::BOOK,
         })
         .await

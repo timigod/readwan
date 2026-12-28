@@ -20,7 +20,7 @@ use crate::{
     metadata::Secret,
     rules::containment::Span,
     transport,
-    types::FormatFamily,
+    types::{EditionKind, FormatFamily},
     verifier::{Format, Stage},
 };
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,8 @@ pub struct Search {
     pub title: String,
     pub edition: Span,
     pub format: FormatFamily,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<EditionKind>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

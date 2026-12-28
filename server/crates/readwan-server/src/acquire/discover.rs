@@ -157,7 +157,7 @@ struct Local {
 }
 
 impl Local {
-    fn matches(&self, wanted: FormatFamily, identity: Identity<'_>) -> Option<(EditionKind, Span)> {
+    fn matches(&self, wanted: FormatFamily, binding: Option<EditionKind>, identity: Identity<'_>) -> Option<(EditionKind, Span)> {
         use FormatFamily::*;
         let family = match self.format {
             Format::Pdf | Format::Epub => Book,
@@ -181,6 +181,18 @@ impl Local {
             &self.title,
             &Names { titles: vec![identity.title.to_owned()], creators: identity.creators.to_owned(), is_book: false },
         )?;
+        if family == Comic && let Some(binding) = binding {
+            let kind = release.collection.unwrap_or(EditionKind::Issue);
+            if binding != kind {
+                return None;
+            }
+            let (unit, numbers) = if kind == EditionKind::Issue {
+                (UnitKind::Issue, release.issue.or(release.bare)?)
+            } else {
+                (UnitKind::Volume, release.volume.or(release.bare)?)
+            };
+            return Some((kind, Span::new(unit, numbers.start, numbers.end)?));
+        }
         let (kind, numbers) = if let Some(n) = release.volume {
             (UnitKind::Volume, n)
         } else if let Some(n) = release.chapter {
@@ -242,7 +254,7 @@ impl Acquisition {
             Identity { title: &work.canonical_title, creators: &work.creators.0, first_year: work.first_year };
         let mut held = self.store.held(&work.id).await?;
         for book in local(app).await? {
-            if let Some((kind, span)) = book.matches(work.format_family, identity)
+            if let Some((kind, span)) = book.matches(work.format_family, work.binding, identity)
                 && !satisfied(&span, &held)
             {
                 self.store.add_edition(&work.id, &NewEdition::new(kind, span).owned_as(book.id)).await?;
@@ -355,7 +367,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         };
         let identity = Identity { title: &record.title, creators: &record.creators, first_year: record.first_year };
         let owned = owned
-            || !record.creators.is_empty() && shelf.iter().any(|b| b.matches(record.family, identity).is_some());
+            || !record.creators.is_empty() && shelf.iter().any(|b| b.matches(record.family, record.binding, identity).is_some());
         works.push(summary(&record, id.as_deref(), owned, active));
     }
     Ok(Json(json!({ "works": works })))
@@ -381,7 +393,7 @@ pub(super) async fn details(
     let stored = service.store.editions(&work.id).await?;
     let unit = work.series_unit(stored.iter().map(|e| e.holds.span.kind()));
     result["unitKind"] = json!(unit);
-    for edition in stored {
+    for edition in stored.into_iter().filter(|e| e.matches_binding(work.binding)) {
         let span = edition.holds.span;
         if span.kind() == unit && span.start() == span.end() && span.start().fract() == 0. {
             numbered.insert(span.start() as u32);

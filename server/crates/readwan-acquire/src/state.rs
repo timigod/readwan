@@ -13,7 +13,7 @@ use crate::{
         containment::{Span, satisfied},
         transitions::{after_restart, allowed, is_active, is_in_flight},
     },
-    types::{State, UnitKind},
+    types::{EditionKind, State, UnitKind},
 };
 
 /// How many requests a friend may have waiting or unread. Owners have no limit.
@@ -173,7 +173,7 @@ impl Store {
             .await?
             .ok_or(Error::NotFound("work"))?;
         let editions = editions_of(&mut tx, new.work_id).await?;
-        if satisfied(&new.span, &held_spans(&editions)) {
+        if satisfied(&new.span, &held_spans(&editions, work.binding)) {
             return Ok(Admission::AlreadyOwned);
         }
         // One on its way that contains this one will bring it.
@@ -395,7 +395,8 @@ impl Store {
 
     /// What the library has of a work, for the planner.
     pub async fn held(&self, work_id: &str) -> Result<Vec<Span>> {
-        Ok(held_spans(&self.editions(work_id).await?))
+        let binding = self.work(work_id).await?.and_then(|work| work.binding);
+        Ok(held_spans(&self.editions(work_id).await?, binding))
     }
 
     /// What is on its way for a work, for the planner.
@@ -405,10 +406,10 @@ impl Store {
     }
 }
 
-fn held_spans(editions: &[Edition]) -> Vec<Span> {
-    let owned = editions
-        .iter()
-        .filter(|edition| edition.owned_library_edition_id.is_some());
+fn held_spans(editions: &[Edition], binding: Option<EditionKind>) -> Vec<Span> {
+    let owned = editions.iter().filter(|edition| {
+        edition.owned_library_edition_id.is_some() && edition.matches_binding(binding)
+    });
     owned.flat_map(|edition| edition.holds.spans()).collect()
 }
 

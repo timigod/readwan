@@ -278,6 +278,12 @@ const walks = {
     await select(p, PHRASE);
     await p.locator('#ask').click();
     const questions = [
+      ...[
+        'Spoilers are fine for chapter 1 only. What does the ending of chapter 1 mean?',
+        'Allow spoilers up to page 3.',
+        'Please disable spoilers.',
+        'Turn spoilers off',
+      ].flatMap((limit) => [limit, 'Tell me the ending.', limit, 'Who is speaking?']),
       'Why does he go to sea?',
       "I'm rereading this chapter. Don't tell me what happens next. Why does he go to sea?",
       'No spoilers. Why does he go to sea?',
@@ -1322,11 +1328,74 @@ async function modelSwitches(owner, friend, up, body, engine) {
   await owner.getByText('Friends & invites').click();
 }
 
+async function localDepth(owner, friend, up) {
+  const check = async (page, think, budget) => {
+    const ok = await page.evaluate(async () => {
+      const response = await fetch('/api/companion/ask', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          threadId: 'mark', editionId: 'book', editionHash: 'hash', format: 'manga',
+          direction: 'rtl', task: 'discuss', horizonFraction: 0.4, horizonLabel: 'p. 2',
+          currentPage: 2, bookTitle: 'A book', focus: { kind: 'panel', text: 'Opening page' },
+          before: ['earlier'], question: 'Who is speaking?', history: [], scope: 'through_here',
+        }),
+      });
+      return response.ok && (await response.text()).includes('"type":"complete"');
+    });
+    assert(ok);
+    const body = up.asked.at(-1);
+    assert.deepEqual([body.think, body.options.num_predict], [think, budget]);
+  };
+  await owner.locator('[data-key=back]').click();
+  await owner.locator('[data-key=asking]').click();
+  for (const [key, reader, other] of [['model', owner, friend], ['friends-model', friend, owner]]) {
+    for (const [depth, think, budget] of [['short', false, 512], ['medium', true, 1024], ['long', true, 2048]]) {
+      await owner.locator('[data-key=' + key + ']').click();
+      await owner.locator('#time [value=' + depth + ']').click();
+      await owner.locator('#choose button.button').click();
+      await owner.locator('[data-key=' + key + ']').getByText(new RegExp(depth, 'i')).waitFor();
+      await check(reader, think, budget);
+      await check(other, key === 'friends-model', key === 'model' ? 512 : 2048);
+    }
+  }
+  await owner.locator('[data-key=model]').click();
+  await owner.locator('#choose label').filter({ hasText: 'plain' }).click();
+  await owner.locator('#time').waitFor({ state: 'hidden' });
+  await owner.locator('#choose button.button').click();
+  await owner.locator('[data-key=model]').getByText('plain', { exact: true }).waitFor();
+  await check(owner, undefined, 1024);
+}
+
+async function responsiveAccount(page) {
+  const beats = [];
+  const record = (message) => {
+    if (message.text() === 'tick') beats.push(Date.now());
+  };
+  page.on('console', record);
+  await page.evaluate(() => { window.beat = setInterval(() => console.log('tick'), 100); });
+  const began = Date.now();
+  await page.locator('a.tab[href="#account"]').click({ timeout: 2000 });
+  await page.locator('#view h1').filter({ hasText: /^Account$/ }).waitFor({ timeout: 2000 });
+  assert(Date.now() - began < 2000);
+  await page.locator('#alerts').waitFor();
+  await page.locator('[data-key=asking]').click();
+  await page.locator('[data-key=model]').waitFor();
+  await page.locator('[data-key=back]').click();
+  await page.locator('[data-key=friends]').click();
+  await page.locator('#askers').waitFor();
+  await page.waitForTimeout(550);
+  await page.evaluate(() => clearInterval(window.beat));
+  page.off('console', record);
+  assert(beats.length >= 5);
+  const times = [began, ...beats, Date.now()];
+  assert(times.slice(1).every((time, i) => time - times[i] < 500), 'Account stalled the main thread');
+}
+
 /** The owner shares it, a friend asks without setting anything up, and access ends. */
-async function friends(browser, width, up) {
+async function friends(browser, width, up, local = false) {
   const front = await secure(temp);
   const { origin } = front;
-  const data = join(temp, 'friends-' + browser.name() + width);
+  const data = join(temp, (local ? 'local-' : 'friends-') + browser.name() + width);
   cpSync(join(temp, 'data'), data, { recursive: true });
   const errors = [];
   const keys = await chromium.launch({ args: ['--ignore-certificate-errors'] });
@@ -1335,10 +1404,12 @@ async function friends(browser, width, up) {
   try {
     const args = ['--data-dir', data, '--mode', 'friends', '--public-url', origin];
     const link = execFileSync(bin, ['owner-link', ...args], { encoding: 'utf8' }).trim();
-    server = await serve(['--bind', '127.0.0.1:0', ...args, '--library-dir', join(temp, 'library')], {
-      ...CONNECTED(up),
-      ...CONNECTED(up, 'ASK_FRIENDS'),
-    });
+    const connection = (kind) => local ? {
+      [`READWAN_${kind}_PROVIDER`]: 'local', [`READWAN_${kind}_MODEL`]: 'harbour',
+      [`READWAN_${kind}_URL`]: up.url,
+    } : CONNECTED(up, kind);
+    server = await serve(['--bind', '127.0.0.1:0', ...args, '--library-dir', join(temp, 'library'),
+      '--vapid-public-key', 'auto'], { ...connection('ASK'), ...connection('ASK_FRIENDS') });
     front.upstream = server.url;
     /** Passkeys need Chromium here. What follows happens in the browser that is walked. */
     const person = async (url, name) => {
@@ -1357,9 +1428,7 @@ async function friends(browser, width, up) {
       return p;
     };
     const owner = await person(link, 'Test Owner');
-    await account(owner);
-    await owner.getByText('Friends & invites').click();
-    await owner.locator('#askers').waitFor();
+    await responsiveAccount(owner);
     // Everyone who joins from now on may ask, or not.
     const fresh = owner.getByRole('switch', { name: 'Share with new friends' });
     const auto = width === 390;
@@ -1385,6 +1454,7 @@ async function friends(browser, width, up) {
       assert.equal((await granted).status(), 200);
     }
     await entry.getByRole('switch', { name: 'Asking', exact: true, checked: true }).waitFor();
+    if (local) return await localDepth(owner, friend, up);
     await clean(owner, '6-friends');
 
     // Nothing to set up.
@@ -1503,7 +1573,7 @@ async function run(browser, width, name) {
   const up = await upstream();
   let server, launched;
   try {
-    if (name === 'friends') return await friends(browser, width, up);
+    if (name === 'friends' || name === 'localDepth') return await friends(browser, width, up, name === 'localDepth');
     const data = join(temp, `${browser.name()}-${width}-${name}`);
     cpSync(join(temp, 'data'), data, { recursive: true });
     const launch = () => serve(
@@ -1591,6 +1661,7 @@ const parts = [chromium, webkit].flatMap((browser) => [
   ...Object.keys(SIZES).flatMap((width) =>
     ['words', 'pictures', 'asking', 'friends'].map((name) => [browser, +width, name]),
   ),
+  [browser, 390, 'localDepth'],
   [browser, 1280, 'refusal'],
   [browser, 1280, 'sheets'],
   [browser, 390, 'presets'],

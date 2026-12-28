@@ -185,10 +185,79 @@ export class View extends HTMLElement {
         this.history.clear()
         this.mediaOverlay = null
     }
-    goToTextStart() {
-        return this.goTo(this.book.landmarks
-            ?.find(m => m.type.includes('bodymatter') || m.type.includes('text'))
-            ?.href ?? this.book.sections.findIndex(s => s.linear !== 'no'))
+    async textStart() {
+        const { sections, landmarks, toc } = this.book
+        const first = sections.findIndex(s => s.linear !== 'no')
+        const landmark = landmarks?.find(m => m.href
+            && (m.type.includes('bodymatter') || m.type.includes('text'))
+            && sections[this.resolveNavigation(m.href)?.index])
+        if (landmark) return landmark
+        if (this.isFixedLayout || first < 0) return
+        // Named chapters are the strongest signal. Only an actual picture plate
+        // warrants inferring a start from the prose when a TOC is missing.
+        const inspect = async section => {
+            const doc = await section.createDocument()
+            const root = doc.body ?? doc.documentElement
+            for (const el of root.querySelectorAll('style, script, [hidden], nav')) el.remove()
+            const text = root.textContent.replace(/\s+/g, ' ').trim()
+            const heading = root.querySelector('h1,h2,h3')?.textContent.trim()
+            const type = [root, ...root.querySelectorAll('section,div,article')]
+                .map(node => node.getAttribute('epub:type')).join(' ')
+            const front = /\b(?:toc|copyright-page|dedication|titlepage|halftitlepage|colophon)\b/i.test(type)
+                || /^(?:(?:table of contents|copyright|all rights reserved|also by)\b|©)/i.test(text)
+                || root.querySelector('[role="doc-toc"]')
+                || /^(?:copyright|contents|dedication|titlepage|toc)\b/i.test(section.id?.split('/').pop())
+            return { text, heading, front, picture: root.querySelector('img, image, svg') }
+        }
+        function* entries(items) {
+            for (const item of items ?? []) {
+                yield item
+                yield* entries(item.subitems)
+            }
+        }
+        try {
+            const plate = await inspect(sections[first])
+            if (plate.text.length >= 120) return
+            const names = new Map()
+            let later
+            for (const item of entries(toc)) {
+                if (!item.href) continue
+                const index = this.resolveNavigation(item.href)?.index
+                if (!(index > first) || !sections[index] || sections[index].linear === 'no') continue
+                if (!names.has(index)) names.set(index, item)
+                if (!/^(?:prologue|introduction|(?:chapter|part|book)\s+(?:0*1|one|i)|0*1|one|i)\b/i.test(item.label?.trim())) continue
+                if (index >= 6 && !plate.picture) {
+                    later = { ...item, offerOnly: true }
+                    break
+                }
+                const page = await inspect(sections[index]).catch(() => null)
+                if (page && !page.front && page.text.length >= 120) return { ...item, plate: first }
+            }
+            if (plate.picture) {
+                for (let index = first + 1; index < Math.min(6, sections.length); index++) {
+                    const section = sections[index]
+                    if (section.linear === 'no' || !section.id) continue
+                    const page = await inspect(section).catch(() => null)
+                    if (!page || page.front || page.text.length < 120) continue
+                    return { href: section.id, plate: first,
+                        label: page.heading || names.get(index)?.label || 'Start reading' }
+                }
+            }
+            return later
+        } catch {
+            // This optional peek must never prevent opening a readable first page.
+        }
+    }
+    async goToTextStart(start = this.textStart()) {
+        const target = await start
+        if (target && !target.offerOnly) {
+            const landed = await this.goTo(target.href)
+            if (landed) {
+                if (target.plate != null) this.renderer?.pairOpening(target.plate, landed.index)
+                return
+            }
+        }
+        return this.goTo(this.book.sections.findIndex(s => s.linear !== 'no'))
     }
     async init({ lastLocation, showTextStart }) {
         const resolved = lastLocation ? this.resolveNavigation(lastLocation) : null

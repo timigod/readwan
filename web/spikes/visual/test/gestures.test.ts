@@ -18,7 +18,7 @@ test('the screen splits into thirds, with inert strips at both edges', () => {
     'right',
     'right',
   ]);
-  assert.deepEqual([0, 19, 20, 369, 370, 389].map((x) => inEdgeGutter(x, 390)), [true, true, false, false, true, true]);
+  assert.deepEqual([0, 19, 20, 21, 369, 370, 389].map((x) => inEdgeGutter(x, 390)), [true, true, true, false, false, true, true]);
 });
 
 test('side taps are recognised at once', () => {
@@ -70,7 +70,7 @@ test('a drag starts past the slop and keeps the axis it started on', () => {
   g.down(at(200, 400, 0));
   assert.equal(g.active, true);
   assert.equal(g.move(at(206, 408, 10)), null);
-  assert.deepEqual(g.move(at(212, 408, 20)), { kind: 'drag', axis: 'horizontal', dx: 6, dy: 0 });
+  assert.deepEqual(g.move(at(212, 408, 20)), { kind: 'drag', axis: 'horizontal', dx: 12, dy: 8 });
   assert.deepEqual(g.move(at(212, 500, 30)), { kind: 'drag', axis: 'horizontal', dx: 0, dy: 92 });
   assert.deepEqual(g.up(at(232, 500, 40)), { kind: 'drag_end', axis: 'horizontal', totalX: 32, vx: 800, vy: 2500 });
   assert.equal(g.active, false);

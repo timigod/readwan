@@ -2,6 +2,7 @@
 import '../../../../packages/foliate-fork/fixed-layout.js';
 import '../../../../packages/foliate-fork/paginator.js';
 import '../../../../packages/foliate-fork/view.js';
+import { observeChapter } from '../../../app/src/illustration.ts';
 import { findContents } from '../../../../packages/foliate-fork/contents.js';
 import { createDualAnchor, HighlightLayer } from '../../../../packages/foliate-fork/dual-anchor.ts';
 import { EPUB } from '../../../../packages/foliate-fork/epub.js';
@@ -37,6 +38,7 @@ let theme: ThemeSettings;
 let noteView: any = null;
 /** The app shows something beside the text, such as the menu of a highlight. */
 let popoverOpen = false;
+let chromeVisible = false;
 let mouseTurn = 0;
 let lastMouseUp: { x: number; y: number; t: number } | null = null;
 function cancelMouseTurn(): void {
@@ -55,6 +57,9 @@ async function handle(command: RendererCommand, ports: readonly MessagePort[]): 
   switch (command.type) {
     case 'open-epub':
       return open(command, ports[0]!);
+    case 'chrome':
+      chromeVisible = command.visible;
+      return;
     case 'turn':
       return turn(command.direction);
     case 'go-to':
@@ -109,13 +114,25 @@ async function open(command: OpenEpub, port: MessagePort): Promise<void> {
 
     stage.append(view);
     await view.open(book);
-    view.renderer.setAttribute('margin', '40px');
+    view.renderer.setAttribute('margin', '48px');
+    view.renderer.setAttribute('animated', '');
     view.renderer.setAttribute('edge-gutter', String(EDGE_GUTTER_PX));
     applyTheme(command.theme);
     listen(current);
 
     const start = command.position ? view.resolveNavigation(command.position) : null;
-    if (!start || (await view.goTo(command.position)) === undefined) await view.goToTextStart();
+    const resumed = start && (await view.goTo(command.position)) !== undefined;
+    let target;
+    if (!resumed) {
+      target = await view.textStart();
+      await view.goToTextStart(target ?? null);
+    } else if (!view.isFixedLayout && start.index === book.sections.findIndex((s: any) => s.linear !== 'no')
+        && view.lastLocation?.start === 0) {
+      target = await view.textStart();
+    }
+    if (target && (resumed || target.offerOnly)
+        && view.resolveNavigation(target.href)?.index > view.lastLocation?.section.current)
+      send({ type: 'start-offer', href: target.href, label: target.label || 'Start reading' });
     await painted();
     const { title } = book.metadata;
     send({
@@ -137,6 +154,7 @@ async function open(command: OpenEpub, port: MessagePort): Promise<void> {
 function close(): void {
   cancelMouseTurn();
   lastMouseUp = null;
+  chromeVisible = false;
   closeNote();
   if (!current) return;
   const { view, book, archive } = current;
@@ -156,7 +174,12 @@ function applyTheme(next: ThemeSettings): void {
   root.style.setProperty('--page-background', page);
   root.style.setProperty('--ink', ink);
   // fixed-layout books keep the design of their pages
-  current?.view.renderer?.setStyles?.(getBookStyles(next));
+  const renderer = current?.view.renderer;
+  if (renderer && !current?.view.isFixedLayout) {
+    renderer.setAttribute('gap', (next.gap ?? 7) + '%');
+    renderer.setAttribute('flow', next.flow ?? 'paginated');
+    renderer.setStyles(getBookStyles(next));
+  }
   noteView?.renderer?.setStyles(getBookStyles(next));
 }
 
@@ -179,6 +202,9 @@ async function goTo(target: Target): Promise<void> {
 function listen(opened: OpenBook): void {
   const { view, book, highlights } = opened;
   const footnotes = new FootnoteHandler();
+  view.renderer.addEventListener('reading-drag', () => {
+    if (chromeVisible) send({ type: 'hide-chrome' });
+  });
 
   view.addEventListener('load', ({ detail }: CustomEvent) => {
     listenToChapter(detail.doc, detail.index, opened);
@@ -190,11 +216,16 @@ function listen(opened: OpenBook): void {
     lastMouseUp = null;
     // The place is where the page starts, so a book opens at 0. Only its last page is the end.
     // The sums behind these can fall just short of 1.
+    const chapterTitle = detail.tocItem?.label || view.renderer.getContents()[0]?.doc
+      ?.querySelector('h1,h2,h3')?.textContent?.trim();
     const atEnd = detail.fraction > 1 - 1e-9;
     const fraction = atEnd ? 1 : Number.isFinite(detail.start) ? Math.min(1, Math.max(0, detail.start)) : 0;
     send({
       type: 'moved', position: detail.cfi, fraction, atEnd,
       ...pageOf(opened, detail),
+      ...(chapterTitle ? { chapterTitle } : {}),
+      ...(detail.time?.section ? { minutesLeftInChapter: Math.max(1, Math.round(detail.time.section)) } : {}),
+      ...(['page', 'snap', 'scroll'].includes(detail.reason) ? { reading: true as const } : {}),
       ...(detail.reason && detail.reason !== 'anchor' ? { turned: true as const } : {}),
     });
   });
@@ -233,11 +264,10 @@ function listen(opened: OpenBook): void {
  * A number that only grows from the first page to the last. Pages inside a chapter start again
  * with each chapter, and the chapters ahead have not been laid out, so those cannot be added up.
  */
-function pageOf({ book, view }: OpenBook, detail: any): { page?: number } {
-  const page = book.pageList?.length
-    ? Number(detail.pageItem?.label)
-    : (view.isFixedLayout ? detail.section?.current : detail.location?.current) + 1;
-  return page > 0 ? { page } : {};
+function pageOf({ view }: OpenBook, detail: any) {
+  const location = view.isFixedLayout ? detail.section : detail.location;
+  const totalPages = Math.max(1, location?.total ?? 1);
+  return { page: Math.min(totalPages, (location?.current ?? 0) + 1), totalPages };
 }
 
 async function followLink(href: string): Promise<void> {
@@ -322,19 +352,50 @@ function tapAt(x: number, hitLink = false): Extract<GestureInput, { kind: 'tap' 
   };
 }
 
-// Some browsers mask both screen coordinates in a sandboxed chapter.
 function pointerPoint(event: PointerEvent) {
-  return event.screenX === 0 && event.screenY === 0
-    ? { x: event.clientX, y: event.clientY }
-    : { x: event.screenX, y: event.screenY };
+  const doc = (event.target as Node).ownerDocument;
+  const frame = doc && doc !== document ? doc.defaultView?.frameElement : null;
+  const rect = frame?.getBoundingClientRect();
+  return { x: event.clientX + (rect?.left ?? 0), y: event.clientY + (rect?.top ?? 0) };
+}
+
+let lastWheel = -Infinity;
+let wheelDistance = 0;
+function wheel(event: WheelEvent) {
+  if (!current || popoverOpen || !scrim.hidden || event.ctrlKey || document.querySelector('dialog[open]')) return;
+  const doc = (event.target as Node).ownerDocument;
+  if (doc?.getSelection()?.type === 'Range') return;
+  const renderer = current.view.renderer;
+  const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY) * 1.5;
+  const boundary = renderer.scrolled && !horizontal && (event.deltaY < 0
+    ? renderer.start <= 1 : renderer.end >= renderer.viewSize - 2);
+  if (!horizontal && !boundary) return;
+  event.preventDefault();
+  const now = performance.now();
+  if (now - lastWheel > 180) wheelDistance = 0;
+  lastWheel = now;
+  if (!Number.isFinite(wheelDistance)) return;
+  wheelDistance += (horizontal ? event.deltaX : event.deltaY) * (event.deltaMode ? 40 : 1);
+  if (Math.abs(wheelDistance) < 32) return;
+  const backwards = horizontal && current.book.dir === 'rtl';
+  const direction = (wheelDistance > 0) !== backwards ? 1 : -1;
+  wheelDistance = Infinity;
+  turn(direction).catch(reportTurnFailure);
 }
 
 function onTap(doc: Document, tap: (event: PointerEvent, selecting: boolean) => void): void {
   let down: { x: number; y: number; t: number; selecting: boolean } | null = null;
+  doc.addEventListener('wheel', wheel, { passive: false });
+  doc.addEventListener('pointermove', (event) => {
+    if (!down) return;
+    const { x, y } = pointerPoint(event);
+    if (Math.hypot(x - down.x, y - down.y) > TAP_SLOP) down = null;
+  });
   doc.addEventListener('pointerdown', (event) => {
     cancelMouseTurn();
-    down = event.isPrimary && event.button === 0
-      ? { ...pointerPoint(event), t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
+    const point = pointerPoint(event);
+    down = event.isPrimary && event.button === 0 && point.x > EDGE_GUTTER_PX && point.x < innerWidth - EDGE_GUTTER_PX
+      ? { ...point, t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
       : null;
   });
   doc.addEventListener('pointercancel', () => (down = null));
@@ -346,7 +407,7 @@ function onTap(doc: Document, tap: (event: PointerEvent, selecting: boolean) => 
   doc.addEventListener('pointerup', (event) => {
     const start = down;
     down = null;
-    if (!start || event.timeStamp - start.t > TAP_MS) return;
+    if (!event.isPrimary || !start || event.timeStamp - start.t > TAP_MS) return;
     const { x, y } = pointerPoint(event);
     if (Math.hypot(x - start.x, y - start.y) > TAP_SLOP) return;
     tap(event, start.selecting);
@@ -354,14 +415,24 @@ function onTap(doc: Document, tap: (event: PointerEvent, selecting: boolean) => 
 }
 
 function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
+  const illustration = observeChapter(doc, (open) => send({ type: 'illustration', open }));
   onTap(doc, (event, selecting) => {
     const overlayer = findContents(opened.view.renderer.getContents(), index)?.overlayer;
     // links and highlights are handled by the `click` that follows
     if (overlayer?.hitTest({ x: event.clientX, y: event.clientY }).length) return;
     if (popoverOpen) return send({ type: 'dismiss' });
-    if (selecting) return;
+    if (selecting || doc.getSelection()?.type === 'Range') return;
     const pageX = event.clientX + doc.defaultView!.frameElement!.getBoundingClientRect().left;
     const tap = tapAt(pageX, (event.target as Element).closest?.('a[href]') != null);
+    if (!tap.hitLink && !tap.inInertEdgeGutter && scrim.hidden) {
+      if (!chromeVisible && pageX < 88 && pointerPoint(event).y < 100 && opened.view.renderer.atStart)
+        return send({ type: 'toggle-chrome' });
+      if (illustration(event, () => {
+        if (current === opened && opened.view.lastLocation?.section.current === index && !popoverOpen)
+          perform(doc, tap);
+      })) return;
+      if (tap.zone !== 'center' && chromeVisible) send({ type: 'hide-chrome' });
+    }
     if (event.pointerType !== 'mouse' || tap.hitLink || !overText(doc, event.clientX, event.clientY)) {
       perform(doc, tap);
       return;
@@ -440,7 +511,8 @@ scrim.addEventListener('pointerup', (event) => {
 onTap(document, (event) => {
   if (!current || popoverOpen || event.target !== current.view) return;
   const tap = tapAt(event.clientX);
-  if (tap.zone === 'center') return;
+  if (!tap.inInertEdgeGutter && !chromeVisible && event.clientX < 88 && event.clientY < 100
+      && current.view.renderer.atStart) return send({ type: 'toggle-chrome' });
   const { view } = current;
   const doc = findContents(view.renderer.getContents(), view.lastLocation?.section.current)?.doc;
   if (doc) perform(doc, tap);

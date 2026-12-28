@@ -70,3 +70,10 @@ test('Guided View needs panels and confidence in both the boxes and their order'
   assert.equal(confidentPanels({ boxes, confidence: 1, orderConfidence: 0.79 }), null);
   assert.equal(confidentPanels({ boxes, confidence: 0.8, orderConfidence: 0.8 }), boxes);
 });
+
+test('shift pairs the intro and cover without splitting drawings or crossing chapters', () => {
+  assert.deepEqual(buildViews(pages(5), 'spread', true), [[0, 1], [2, 3], [4]]);
+  assert.deepEqual(buildViews(pages(2), 'single', true), [[0], [1]]);
+  const list = pages(5, { 1: { split: 'first' }, 2: { split: 'second' }, 4: { chapter: 1 } });
+  assert.deepEqual(buildViews(list, 'spread', true), [[0], [1, 2], [3], [4]]);
+});

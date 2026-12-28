@@ -1,3 +1,4 @@
+import { TurnMotion } from '../../../packages/foliate-fork/turn-motion.ts';
 import {
   AnnotationMode,
   getDocument,
@@ -110,6 +111,9 @@ export class PdfViewer {
   #document: PDFDocumentProxy | null = null;
   #pages: PageSlot[] = [];
   #zoom = 1;
+  #events = new AbortController();
+  #turnMotion = new TurnMotion();
+  #tapTimer = 0;
   #cropping = false;
   #isLaidOut = false;
   #settleTimer = 0;
@@ -139,6 +143,8 @@ export class PdfViewer {
     assetsUrl: string;
     /** Reads a file of that folder, where the PDF.js worker should not ask the network for it. */
     readAsset?: (path: string) => Promise<Uint8Array>;
+    onZoom?: (zoom: number) => void;
+    onTap?: (event: MouseEvent) => void;
     onMove?: (page: number, offset: number, fraction: number) => void;
   }) {
     if (typeof options.worker === 'string') GlobalWorkerOptions.workerSrc = options.worker;
@@ -153,6 +159,106 @@ export class PdfViewer {
     this.#column.className = 'pdf-pages';
     this.#scroller.append(this.#column);
     this.#scroller.addEventListener('scroll', this.#onScroll, { passive: true });
+    this.#gestures(options.onZoom, options.onTap);
+  }
+
+  #gestures(onZoom?: (zoom: number) => void, onTap?: (event: MouseEvent) => void) {
+    const el = this.#scroller;
+    const { signal } = this.#events;
+    el.style.touchAction = 'pan-x pan-y';
+    for (const type of ['pointerdown', 'wheel'])
+      el.addEventListener(type, this.#turnMotion.cancel, { signal, passive: true });
+    let pinch: { span: number; x: number; y: number; zoom: number } | undefined;
+    let tap: MouseEvent | undefined;
+    const cancelTap = () => {
+      clearTimeout(this.#tapTimer);
+      tap = undefined;
+    };
+    const focus = (clientX: number, clientY: number) => {
+      const rect = el.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    };
+    const zoomAt = (next: number, x: number, y: number) => {
+      const ratio = next / this.#zoom;
+      // Gaps between pages keep their size. Hold the page under the fingers.
+      const page = this.#pages.findLast(p => p.top <= el.scrollTop + y);
+      if (!page) return;
+      const offset = (el.scrollTop + y - page.top) * ratio;
+      const left = (el.scrollLeft + x) * ratio - x;
+      this.setZoom(next);
+      el.scrollLeft = left;
+      el.scrollTop = page.top + offset - y;
+      onZoom?.(this.#zoom);
+    };
+    const measure = (a: Touch, b: Touch) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    el.addEventListener('touchstart', event => {
+      const [a, b] = event.touches;
+      if (!a || !b || pinch) return;
+      event.preventDefault();
+      cancelTap();
+      const { x, y } = focus((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+      pinch = { x, y, span: Math.max(1, measure(a, b)), zoom: this.#zoom };
+      this.#column.style.transformOrigin = (el.scrollLeft + x) + 'px ' + (el.scrollTop + y) + 'px';
+    }, { passive: false, signal });
+    el.addEventListener('touchmove', event => {
+      const [a, b] = event.touches;
+      if (!a || !b || !pinch) return;
+      event.preventDefault();
+      pinch.zoom = Math.max(1, Math.min(4, this.#zoom * measure(a, b) / pinch.span));
+      // Scale the resident tiles during the gesture. Lay out the document only once on release.
+      this.#column.style.transform = 'scale(' + pinch.zoom / this.#zoom + ')';
+    }, { passive: false, signal });
+    const release = (event: TouchEvent) => {
+      if (!pinch || event.touches.length >= 2) return;
+      this.#column.style.transform = '';
+      if (event.type === 'touchend') zoomAt(pinch.zoom, pinch.x, pinch.y);
+      pinch = undefined;
+    };
+    el.addEventListener('touchend', release, { signal });
+    el.addEventListener('touchcancel', release, { signal });
+    el.addEventListener('click', event => {
+      if (event.defaultPrevented || pinch || getSelection()?.type === 'Range') return cancelTap();
+      const twice = tap && Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) < 24;
+      cancelTap();
+      if (twice) {
+        const { x, y } = focus(event.clientX, event.clientY);
+        zoomAt(this.#zoom > 1 ? 1 : 2, x, y);
+      } else {
+        tap = event;
+        this.#tapTimer = window.setTimeout(() => {
+          tap = undefined;
+          onTap?.(event);
+        }, 280);
+      }
+    }, { signal });
+  }
+
+  async outline() {
+    const doc = this.#document!;
+    const result: { label: string; href: string; depth: number }[] = [];
+    const visit = async (items: Awaited<ReturnType<PDFDocumentProxy['getOutline']>>, depth: number) => {
+      for (const item of items ?? []) {
+        try {
+          const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
+          if (dest?.length) {
+            const index = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
+            if (Number.isInteger(index) && index >= 0 && index < doc.numPages)
+              result.push({ label: item.title, href: String(index), depth });
+          }
+        } catch {
+          // Keep the rest of the outline when one destination is missing.
+        }
+        if (item.items?.length) await visit(item.items, depth + 1);
+      }
+    };
+    await visit(await doc.getOutline(), 0);
+    return result;
+  }
+
+  async pageText(number: number) {
+    const page = await this.#document!.getPage(number);
+    const content = await page.getTextContent();
+    return content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : '') : '').join('');
   }
 
   async open(source: PdfSource): Promise<{ pages: number; title: string | null }> {
@@ -301,16 +407,20 @@ export class PdfViewer {
   }
 
   goTo(number: number, offset = 0): void {
+    this.#turnMotion.cancel();
     const page = this.#pages[Math.min(this.#pages.length, Math.max(1, number)) - 1];
     if (page) this.#scroller.scrollTop = page.top + offset * parseFloat(page.element.style.height);
   }
 
   goToFraction(fraction: number): void {
+    this.#turnMotion.cancel();
     this.#scroller.scrollTop = fraction * (this.#scroller.scrollHeight - this.#scroller.clientHeight);
   }
 
   scrollByScreen(direction: 1 | -1): void {
-    this.#scroller.scrollBy({ top: direction * this.#scroller.clientHeight * 0.9 });
+    const el = this.#scroller;
+    const end = Math.min(el.scrollHeight - el.clientHeight, Math.max(0, el.scrollTop + direction * el.clientHeight * 0.9));
+    void this.#turnMotion.run(el.scrollTop, end, (y) => (el.scrollTop = y));
   }
 
   #reportPosition(): void {
@@ -555,6 +665,9 @@ export class PdfViewer {
   async destroy(): Promise<void> {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#events.abort();
+    this.#turnMotion.cancel();
+    clearTimeout(this.#tapTimer);
     this.#transport?.close();
     clearTimeout(this.#settleTimer);
     this.#resizeObserver.disconnect();

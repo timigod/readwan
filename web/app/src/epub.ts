@@ -4,6 +4,7 @@ import { serveArchive } from '../../spikes/literary/src/archive-port.ts';
 import type { DualAnchor } from '../../../packages/foliate-fork/dual-anchor.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
 import { store, type Book } from './storage';
+import { epubSource } from './reader-search';
 import { notice } from './ui';
 import { bytesOf } from './bytes';
 import { controller } from './runtime';
@@ -118,7 +119,13 @@ export async function epub(
       );
     });
     const seen = rects.filter(
-      (r) => r.width > 1 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight,
+      (r) =>
+        r.width > 1 &&
+        r.height > 0 &&
+        r.right > 0 &&
+        r.left < innerWidth &&
+        r.bottom > 0 &&
+        r.top < innerHeight,
     );
     if (!seen.length) return;
     const left = Math.min(...seen.map((r) => r.left)),
@@ -236,7 +243,17 @@ export async function epub(
     if (event.type === 'open-failed') throw Error();
     if (fallback) frame.send({ type: 'go-to', target: { fraction: place!.fraction } });
     frame.send({ type: 'show' });
-    return { frame, close, pop, text, surface, where, braces, tint };
+    const search = () => {
+      const { book, view } = text.opened()!;
+      return epubSource(
+        book.sections,
+        event.toc,
+        view as typeof view & {
+          getCFI(index: number, range?: Range): string;
+        },
+      );
+    };
+    return { frame, close, pop, text, surface, where, braces, tint, search };
   } catch (e) {
     await close();
     throw e;

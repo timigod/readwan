@@ -46,3 +46,16 @@ export const getViewport = (doc, fallback) => {
     return toDimensions(img?.naturalWidth, img?.naturalHeight)
         ?? { width: 1000, height: 2000 }
 }
+
+// Chapter coordinates move as the page follows the finger. Screen coordinates
+// may be masked by the sandbox, so measure both samples in the controller.
+export const touchPoint = (touch, frame) => {
+    const { left, top } = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 }
+    return { x: touch.clientX + left, y: touch.clientY + top }
+}
+
+export const swipeStep = (distance, velocity, size) => {
+    const projected = distance + velocity * 0.15
+    return Math.sign(projected) === Math.sign(distance) && Math.abs(projected) > size * 0.25
+        ? Math.sign(distance) : 0
+}

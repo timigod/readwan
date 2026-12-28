@@ -14,7 +14,7 @@ const FAMILIES = {
 };
 
 /** [before the book's own styles, after them] */
-export function getBookStyles({ name, fontSize, fontFamily }: ThemeSettings): [string, string] {
+export function getBookStyles({ name, fontSize, fontFamily, spacing, alignment }: ThemeSettings): [string, string] {
   const { page, ink, link, scheme } = PALETTES[name];
   return [
     `html { color-scheme: ${scheme}; background: ${page}; color: ${ink}; }`,
@@ -26,6 +26,8 @@ export function getBookStyles({ name, fontSize, fontFamily }: ThemeSettings): [s
      body :not(img, svg, svg *, video) { background-color: transparent !important; color: inherit !important;
        border-color: currentColor !important; ${FAMILIES[fontFamily]} }
      body a:any-link, body a:any-link * { color: ${link} !important; }
+     ${spacing ? `body, body :is(p,li,div,span,blockquote) { line-height: ${spacing} !important; }` : ''}
+     ${alignment ? `body p { text-align: ${alignment} !important; }` : ''}
      ::selection { background: ${scheme === 'dark' ? '#35506b' : '#bcd6ee'}; }`,
   ];
 }

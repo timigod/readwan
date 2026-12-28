@@ -17,16 +17,7 @@ const from = (name: string, file: string) =>
 
 const edits: Record<string, (code: string, file: string) => string> = {
   '/visual/src/engine/strip.ts': (code, file) =>
-    swap(file, code, [
-      // Reuse the strip's pre-paint scroll sample. Measuring its column after
-      // mounting canvases would force Safari to lay out newly decoded slices.
-      [
-        'this.#options.onProgress(this.#anchor, (pages[this.#anchor.index] as FixturePage).chapter);',
-        `const travel = Math.max(1, Math.round(boundaries.at(-1) / dpr) - Math.round(this.#viewportPx / dpr));
-           this.#options.onProgress(this.#anchor, pages[this.#anchor.index].chapter, Math.min(1, Math.max(0, top / travel)));`,
-      ],
-      ['`/fixtures/${page.file}`', 'page.file'],
-    ]),
+    swap(file, code, [['`/fixtures/${page.file}`', 'page.file']]),
   '/visual/src/engine/paged.ts': (code, file) =>
     swap(file, code, [
       ['`/fixtures/${page.file}`', 'page.file'],
@@ -39,10 +30,7 @@ const edits: Record<string, (code: string, file: string) => string> = {
         'this.#view = options.startPage;',
         'this.#view = options.startPage;\n    this.#panel = options.startPanel ?? null;',
       ],
-      [
-        "v.includes(anchorPage)),\n      'first',",
-        "v.includes(anchorPage)),\n      this.#panel ?? 'first',",
-      ],
+      ["v.includes(anchorPage)),\n      'first',", "v.includes(anchorPage)),\n      this.#panel ?? 'first',"],
       [
         "(at === 'first' ? 0 : panels.length - 1)",
         "(typeof at === 'number' ? at : at === 'first' ? 0 : panels.length - 1)",
@@ -146,13 +134,8 @@ const edits: Record<string, (code: string, file: string) => string> = {
       ['iframe.src = src', 'page.show(iframe)'],
     ]),
   '/literary/src/epub-renderer.ts': (code, file) =>
-    from('observeChapter', 'illustration.ts') +
     swap(file, code, [
       ["from './theme.ts'", 'from ' + JSON.stringify(resolve(import.meta.dirname, 'src/book-theme.ts'))],
-      [
-        'listenToChapter(detail.doc, detail.index, opened);',
-        "listenToChapter(detail.doc, detail.index, opened); observeChapter(detail.doc, (open) => send({ type: 'illustration', open }));",
-      ],
     ]),
 };
 
@@ -169,7 +152,8 @@ function readers(main = false): Plugin {
       return edits[file](code, file);
     },
     generateBundle() {
-      if (main && missed.size) throw new Error(`Never built: ${[...missed].join(', ')}. Update vite.config.ts`);
+      if (main && missed.size)
+        throw new Error(`Never built: ${[...missed].join(', ')}. Update vite.config.ts`);
     },
   };
 }

@@ -23,7 +23,7 @@ export interface Placed {
 export const WHOLE_PAGE: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
 /** Page groups in reading order. A split double page is always shown whole; a chapter's first page stands alone. */
-export function buildViews(pages: readonly ViewPage[], layout: 'single' | 'spread'): number[][] {
+export function buildViews(pages: readonly ViewPage[], layout: 'single' | 'spread', shifted = false): number[][] {
   if (layout === 'single') return pages.map((_, i) => [i]);
   const views: number[][] = [];
   for (let i = 0; i < pages.length; ) {
@@ -33,7 +33,7 @@ export function buildViews(pages: readonly ViewPage[], layout: 'single' | 'sprea
     const pair =
       next !== undefined &&
       next.chapter === page.chapter &&
-      (page.split === 'first' || (!opensChapter && next.split !== 'first'));
+      (page.split === 'first' || ((shifted || !opensChapter) && next.split !== 'first'));
     views.push(pair ? [i, i + 1] : [i]);
     i += pair ? 2 : 1;
   }

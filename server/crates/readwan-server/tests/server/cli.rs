@@ -145,12 +145,15 @@ fn verbose_logging_keeps_private_requests_and_provider_errors_out_of_view() {
         .env("READWAN_ACQUIRE_CONFIG", config)
         .stderr(std::fs::File::create(&log).unwrap()));
     let mock = std::thread::spawn(move || {
-        for keyed in [true, false] {
+        // Both catalogues are queried concurrently. Check each route regardless of arrival order.
+        let mut keyed_requests = 0;
+        for _ in 0..2 {
             let (mut stream, _) = feed.accept().unwrap();
             let mut line = String::new();
             let mut reader = BufReader::new(&stream);
             reader.read_line(&mut line).unwrap();
-            if keyed {
+            if line.contains("/search/?") {
+                keyed_requests += 1;
                 assert!(line.contains("api_key=fixture-private-key"));
             } else {
                 assert!(line.contains("/series/name/Harbour/") && !line.contains("api_key="));
@@ -161,6 +164,7 @@ fn verbose_logging_keeps_private_requests_and_provider_errors_out_of_view() {
             }
             write!(stream, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nprivate-failure").unwrap();
         }
+        assert_eq!(keyed_requests, 1);
     });
     let reply = server.get("/api/discover?q=Harbour&format=comic");
     assert!(reply.starts_with("HTTP/1.1 502"));

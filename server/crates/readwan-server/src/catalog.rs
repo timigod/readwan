@@ -167,6 +167,15 @@ pub async fn edition(app: &App, principal: &Principal, scope: Scope, id: &str) -
     Ok(edition)
 }
 
+pub(crate) fn unit_label(kind: &str, number: f64) -> String {
+    let prefix = match kind {
+        "issue" => "Issue",
+        "chapter" => "Chapter",
+        _ => "Vol.",
+    };
+    format!("{prefix} {number}")
+}
+
 fn series_order(a: &Value, b: &Value) -> std::cmp::Ordering {
     let ordinal = |r: &Value| r["seriesOrdinal"].as_f64().unwrap_or(f64::INFINITY);
     a["unitKind"]
@@ -214,14 +223,7 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             let ordinal = series.and_then(|_| t.and_then(|t| t.ordinal).or_else(|| {
                 e.title.split_whitespace().next_back()?.trim_start_matches('#').parse::<f64>().ok()
             }));
-            let label = ordinal.map(|n| {
-                let prefix = match t.and_then(|t| t.unit_kind.as_deref()) {
-                    Some("issue") => "Issue",
-                    Some("chapter") => "Chapter",
-                    _ => "Vol.",
-                };
-                format!("{prefix} {n}")
-            });
+            let label = ordinal.map(|n| unit_label(t.and_then(|t| t.unit_kind.as_deref()).unwrap_or("volume"), n));
             json!({
                 "seriesId":series,"seriesTitle":e.series,"seriesOrdinal":ordinal,"unitLabel":label,"unitKind":t.and_then(|t|t.unit_kind.as_ref()),
                 "qualityTier":t.and_then(|t|t.quality_tier.as_ref()),"workKey":t.and_then(|t|t.work_key.as_ref()),
@@ -305,11 +307,14 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
     }
     items.retain(matches_status);
     let total = items.len();
-    let items = items
+    let mut items = items
         .into_iter()
         .skip(query.offset as usize)
         .take(query.limit.unwrap_or(u32::MAX) as usize)
         .collect::<Vec<_>>();
+    if let (Principal::Person(_), Some(service)) = (&principal, &app.acquisition) {
+        service.next_unowned(&mut items).await?;
+    }
     let mut result = json!({"total":total,"offset":query.offset,"items":items});
     if query.group.as_deref() == Some("series") {
         result["stacks"] = json!(stacks);

@@ -267,9 +267,7 @@ pub(super) async fn details(
             let n = unit["span"]["start"].as_f64().unwrap_or(1.);
             let label = match kind {
                 UnitKind::Book => record.title.clone(),
-                UnitKind::Volume => format!("Vol. {n}"),
-                UnitKind::Issue => format!("Issue {n}"),
-                UnitKind::Chapter => format!("Chapter {n}"),
+                _ => crate::catalog::unit_label(kind.as_str(), n),
             };
             let owner = stored.iter().find(|e| {
                 e.owned_library_edition_id.as_ref().is_some_and(|s| !s.contains('/'))

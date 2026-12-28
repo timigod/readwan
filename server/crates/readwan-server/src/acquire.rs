@@ -4,6 +4,7 @@ mod canonical;
 pub(crate) mod covers;
 mod discover;
 mod follows;
+mod next;
 mod requests;
 mod settings;
 mod worker;

@@ -1678,3 +1678,141 @@ async fn catalogue_art_survives_arrival_and_owner_can_grab_a_different_copy() {
         task.abort()
     }
 }
+
+#[tokio::test]
+async fn next_unowned_can_be_posted_verbatim_and_yields_to_the_owned_handoff() {
+    let base = source().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({
+            "mangaupdates_url":base, "source_providers":[{"id":"source","url":base,"key_file":"key"}]
+        }),
+    );
+    let app = Instance::new(dir, &["--mode", "friends", "--acquire-config", &path]).await;
+    let owner = app.owner().await;
+    let work = app.json(WORK, &owner.who()).await;
+    let first = app.send("POST", REQUESTS, &owner.who(), Some(json!({"workId":work["workId"],"number":1}))).await;
+    assert_eq!(first.status, StatusCode::CREATED);
+    let tasks = app.server.start_background();
+    let ready = wait_for(&app, &owner.who(), "Ready to read").await;
+    let list = app.json("/api/library?group=series&status=unread", &owner.who()).await;
+    let row = &list["items"][0];
+    assert_eq!(row["editionId"], ready["editionId"]);
+    assert!(row["nextEditionId"].is_null());
+    assert!(row["nextTitle"].is_null());
+    let sheet = format!("/api/library/series/{}", row["seriesId"].as_str().unwrap());
+    let ask =
+        json!({"workKey":work["workKey"],"workId":work["workId"],"unitKind":"volume","number":2.0,"label":"Vol. 2"});
+    assert_eq!(row["nextUnowned"], ask);
+    assert_eq!(app.json(&sheet, &owner.who()).await["items"][0]["nextUnowned"], ask);
+    let grant = app.grant(&owner, Protocol::Api, &[Scope::Browse], &["manga"]).await;
+    assert!(app.json("/api/library", &grant.who()).await["items"][0].get("nextUnowned").is_none());
+    let next = app.send("POST", REQUESTS, &owner.who(), Some(ask)).await;
+    assert_eq!(next.status, StatusCode::CREATED, "{}", next.text());
+    assert_eq!(next.json()["span"]["start"], 2.);
+    let sheet = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let sheet = app.json(&sheet, &owner.who()).await;
+            assert!(sheet["items"][0].get("nextUnowned").is_none());
+            if sheet["items"].as_array().unwrap().len() == 2 {
+                break sheet;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let one = &sheet["items"][0];
+    let two = &sheet["items"][1];
+    assert_eq!(one["nextEditionId"], two["editionId"]);
+    assert_eq!(one["nextTitle"], two["title"]);
+    assert_eq!(two["nextUnowned"]["label"], "Vol. 3");
+    let hide = format!("/api/editions/{}/hide", two["editionId"].as_str().unwrap());
+    assert_eq!(app.send("POST", &hide, &owner.who(), Some(json!({"hidden":true}))).await.status, StatusCode::OK);
+    let list = app.json("/api/library", &owner.who()).await;
+    assert_eq!(list["total"], 1);
+    assert!(list["items"][0].get("nextUnowned").is_none());
+    for task in tasks {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn next_unowned_respects_chapter_counts_issue_gaps_and_collected_contents() {
+    use readwan_acquire::{
+        db::NewEdition,
+        types::{EditionKind, UnitKind},
+    };
+    let mirror = Router::new()
+        .route(
+            "/series/8",
+            get(|| async {
+                Json(json!({"series_id":8, "title":"Tides", "type":"Manhwa",
+             "status":"200 Chapters (Complete)\n13 Volumes (Complete)"}))
+            }),
+        )
+        .route(
+            "/api/series/9/",
+            get(|| async {
+                Json(json!({"id":9,"name":"Sea","year_began":2024,
+            "language":"en","publisher":"/api/publisher/54/","issue_descriptors":["1","2","4"]}))
+            }),
+        );
+    let app = all_catalogues(mirror).await;
+    let engine = store(app.dir.path()).await;
+    let webtoon = app.json("/api/discover/mangaupdates/8", &[]).await;
+    let comic = app.json("/api/discover/gcd/9", &[]).await;
+    let link = async |title: &str, kind: UnitKind, n: f64, work: &Value, shade: u8| {
+        let id = app.add(&format!("{shade}.cbz"), &fixtures::comic(1, shade, None)).await;
+        let patch = app
+            .send("PATCH", &format!("/api/owner/editions/{id}"), &[], Some(json!({"series":title,"seriesOrdinal":n})))
+            .await;
+        assert_eq!(patch.status, StatusCode::OK);
+        let binding = if kind == UnitKind::Issue { EditionKind::Issue } else { EditionKind::Chapter };
+        engine
+            .add_edition(
+                work["workId"].as_str().unwrap(),
+                &NewEdition::new(binding, Span::one(kind, n).unwrap()).owned_as(&id),
+            )
+            .await
+            .unwrap();
+        id
+    };
+    let ch = link("Tides", UnitKind::Chapter, 199., &webtoon, 10).await;
+    let issue = link("Sea", UnitKind::Issue, 1., &comic, 11).await;
+    let find = |data: &Value, id: &str| {
+        data["items"].as_array().unwrap().iter().find(|r| r["editionId"] == id).unwrap().clone()
+    };
+    let list = app.json("/api/library", &[]).await;
+    assert_eq!(
+        find(&list, &ch)["nextUnowned"],
+        json!({"workKey":webtoon["workKey"],"workId":webtoon["workId"],"unitKind":"chapter","number":200.0,"label":"Chapter 200"})
+    );
+    assert_eq!(find(&list, &issue)["nextUnowned"]["label"], "Issue 2");
+    let final_ch = link("Tides", UnitKind::Chapter, 200., &webtoon, 12).await;
+    let second = link("Sea", UnitKind::Issue, 2., &comic, 13).await;
+    let list = app.json("/api/library", &[]).await;
+    for id in [&final_ch, &second] {
+        assert!(find(&list, id).get("nextUnowned").is_none());
+    }
+    // A collected edition in the same catalogue covers the successor even when it
+    // does not appear on this reader's shelf as a separate issue.
+    let db = database(&app).await;
+    sqlx::query("UPDATE editions SET owned_library_edition_id=NULL WHERE owned_library_edition_id=?")
+        .bind(&second)
+        .execute(&db)
+        .await
+        .unwrap();
+    engine
+        .add_edition(
+            comic["workId"].as_str().unwrap(),
+            &NewEdition::new(EditionKind::Tpb, Span::one(UnitKind::Volume, 1.).unwrap())
+                .holding(vec![Span::new(UnitKind::Issue, 1., 3.).unwrap()])
+                .owned_as(&second),
+        )
+        .await
+        .unwrap();
+    let list = app.json("/api/library?q=11", &[]).await;
+    assert!(find(&list, &issue).get("nextUnowned").is_none());
+}

@@ -293,3 +293,19 @@ fn namesakes_and_explicit_reader_preferences() {
     stub.cover_url = Some("art".into());
     assert_eq!(cards(vec![manga, stub]).len(), 1);
 }
+
+#[test]
+fn reordering_book_credits_keeps_the_lead_but_a_shared_editor_is_not_enough() {
+    let mut a = named(1, Book, "Xenocide");
+    a.creators = vec!["Card, Orson Scott".into(), "Editor".into()];
+    let mut b = named(2, Book, "Xenocide");
+    b.provider = Provider::Hardcover;
+    b.creators = vec!["Other".into(), "Orson Scott Card".into()];
+    assert!(matches(&a, &b));
+    assert!(matches(&b, &a));
+    b.creators[1] = "Editor".into();
+    assert!(!matches(&a, &b));
+    assert!(!matches(&b, &a));
+    b.creators.clear();
+    assert!(!matches(&a, &b));
+}

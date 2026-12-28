@@ -185,6 +185,8 @@ return 404. Sign in as a person. App passwords receive 403.
 * `GET /api/acquire/canonical/{workKey}` returns the combined title sheet.
   Follow its `sections` and use the selected unit's `workId` and `editionId`
   when available. Separate bindings and runs keep their own ownership.
+  Book cards and title sheets include `isbns`, the combined set of valid
+  ISBNs in ISBN-13 form. The sheet lists the same ISBN once across catalogues.
   The signed-in cover proxy is also available at `/api/acquire/covers/{workKey}`.
 * Both requests and follows accept an optional `language`, for example `"en"`.
   This controls copy selection and verification independently of search.

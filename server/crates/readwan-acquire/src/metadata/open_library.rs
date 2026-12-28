@@ -224,6 +224,12 @@ impl OpenLibrary {
             .get(&["works", &id, "editions.json"])?
             .query(&[("limit", "100")]);
         let editions: EditionsAnswer = self.0.json("works", request).await?;
+        record.include_isbns(
+            editions
+                .entries
+                .iter()
+                .flat_map(|e| e.isbn_13.iter().chain(&e.isbn_10)),
+        );
         Ok(WorkDetails {
             work: record,
             editions: editions

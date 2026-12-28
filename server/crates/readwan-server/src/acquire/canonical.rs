@@ -74,6 +74,14 @@ pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord], books: bo
             .map(|r| r.family)
             .collect::<std::collections::BTreeSet<_>>()
     );
+    if first.family == FormatFamily::Book {
+        let isbns = rows
+            .iter()
+            .flat_map(|r| r.evidence.isbns.iter())
+            .filter_map(|raw| readwan_acquire::rules::discover::isbn(raw))
+            .collect::<std::collections::BTreeSet<_>>();
+        card["isbns"] = json!(isbns);
+    }
     card["coverPresent"] = json!(art);
     card["counts"] = counts;
     card["coverUrl"] = if art { json!(format!("/api/discover/cover/{key}")) } else { Value::Null };
@@ -277,8 +285,8 @@ impl Acquisition {
                         .fetch_one(&mut *tx)
                         .await?;
                 let prior: WorkRecord = serde_json::from_str(&prior)?;
-                if enriched.evidence.isbns.is_empty() {
-                    enriched.evidence.isbns.clone_from(&prior.evidence.isbns);
+                if r.family == FormatFamily::Book || enriched.evidence.isbns.is_empty() {
+                    enriched.include_isbns(&prior.evidence.isbns);
                 }
                 if enriched.evidence.source_year.is_none() {
                     enriched.evidence.source_year = prior.evidence.source_year;
@@ -538,7 +546,27 @@ pub(super) async fn details(
             unit["containedIn"] = json!({"label":e.title.clone().unwrap_or_else(||format!("Vol. {}",e.holds.span.start())),"editionId":e.owned_library_edition_id});
         }
     }
-    let (records, mut summaries): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
+    if family == FormatFamily::Book {
+        let mut seen = HashMap::<String, usize>::new();
+        let mut unique = Vec::with_capacity(units.len());
+        for unit in units {
+            let normalized = unit["isbn"].as_str().and_then(readwan_acquire::rules::discover::isbn);
+            if let Some(isbn) = normalized {
+                if let Some(index) = seen.get(&isbn).copied() {
+                    let score =
+                        |value: &Value| (!value["ownedEditionId"].is_null(), !value["activeRequestId"].is_null());
+                    if score(&unit) > score(&unique[index]) {
+                        unique[index] = unit;
+                    }
+                    continue;
+                }
+                seen.insert(isbn, unique.len());
+            }
+            unique.push(unit);
+        }
+        units = unique;
+    }
+    let (mut records, mut summaries): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
     if summaries.is_empty() {
         return Err(unavailable.unwrap_or(ApiError::NOT_FOUND));
     }
@@ -552,6 +580,11 @@ pub(super) async fn details(
                 result[field] = json!(true)
             }
         }
+    }
+    if family == FormatFamily::Book {
+        // Retain ISBNs and artwork even if one detail lookup was unavailable.
+        drop(lookups);
+        records.extend(rows);
     }
     enrich(&mut result, &key, &records, service.books.is_some());
     if family == FormatFamily::Comic

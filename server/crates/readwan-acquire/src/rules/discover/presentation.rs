@@ -56,6 +56,16 @@ fn same_author(a: &WorkRecord, b: &WorkRecord) -> bool {
         .is_some_and(|(x, y)| same_person(&words(x), &words(y)))
 }
 
+// Credits can be reordered across catalogues. A shared secondary credit alone
+// is insufficient to join two books with the same name.
+fn shares_lead(a: &WorkRecord, b: &WorkRecord) -> bool {
+    a.creators.first().is_some_and(|lead| {
+        b.creators
+            .iter()
+            .any(|name| same_person(&words(lead), &words(name)))
+    })
+}
+
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
     let title = key(&b.title);
     if title.is_empty() || derivative(a) != derivative(b) {
@@ -65,7 +75,9 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
         return false;
     }
     match (a.family, b.family) {
-        (Book, Book) => same_author(a, b) && illustrated(a) == illustrated(b),
+        (Book, Book) => {
+            (shares_lead(a, b) || shares_lead(b, a)) && illustrated(a) == illustrated(b)
+        }
         (Manga | Webtoon, Comic) => {
             // A separate ongoing run with an earlier debut or a different credited
             // creator is not evidence of a print edition.

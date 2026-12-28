@@ -249,11 +249,15 @@ impl Hardcover {
             .into_iter()
             .filter_map(|c| text(c.author?.name))
             .collect();
-        let editions = book
-            .editions
+        let mut print = book.editions;
+        print.retain(|edition| edition.reading_format_id != Some(AUDIO));
+        work.include_isbns(
+            print
+                .iter()
+                .flat_map(|e| e.isbn_13.iter().chain(&e.isbn_10)),
+        );
+        let editions = print
             .into_iter()
-            .filter(|edition| edition.reading_format_id != Some(AUDIO));
-        let editions = editions
             .map(|edition| EditionRecord {
                 kind: EditionKind::SingleBook,
                 span: Span::BOOK,

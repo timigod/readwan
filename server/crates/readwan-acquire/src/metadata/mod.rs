@@ -129,6 +129,19 @@ pub struct WorkRecord {
     pub credits: Vec<Credit>,
 }
 
+impl WorkRecord {
+    /// A detail page can list fewer printings than the search index.
+    pub fn include_isbns<'a>(&mut self, numbers: impl IntoIterator<Item = &'a String>) {
+        let mut seen: std::collections::HashSet<_> = self.evidence.isbns.iter().collect();
+        let extra: Vec<_> = numbers
+            .into_iter()
+            .filter(|n| seen.insert(n))
+            .cloned()
+            .collect();
+        self.evidence.isbns.extend(extra);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credit {
     pub name: String,

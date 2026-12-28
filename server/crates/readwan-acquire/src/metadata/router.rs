@@ -213,10 +213,16 @@ impl MetadataRouter {
             return Ok(WorkDetails { work, editions });
         }
         let source = self.providers.iter().find(|p| p.provider() == provider);
-        let details = source
+        let mut details = source
             .ok_or(MetadataError::BadSettings(provider))?
             .fetch(external_id)
             .await?;
+        if details.work.family == FormatFamily::Book
+            && let Some((brief, _)) = kept.as_ref().and_then(read)
+            && brief.external_id == details.work.external_id
+        {
+            details.work.include_isbns(&brief.evidence.isbns);
+        }
         self.store
             .cache_refs(&[new_ref(&details.work, Some(&details), DETAILS_TTL)?])
             .await?;

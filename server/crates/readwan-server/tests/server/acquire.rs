@@ -2093,3 +2093,100 @@ async fn apple_art_is_last_after_primary_and_isbn_and_never_uses_another_run() {
     }
     assert_eq!(seen.lock().unwrap()[4..], ["/search"]);
 }
+
+#[tokio::test]
+async fn hardcover_popularity_art_and_reprints_survive_opening_the_book() {
+    let mirror = Router::new()
+        .route(
+            "/graphql",
+            post(|Json(request): Json<Value>| async move {
+                let mut book = json!({"id":1,"slug":"xenocide","title":"Xenocide","release_year":1991,
+                "users_count":1991,"image":{"url":"https://assets.hardcover.app/xeno.jpg"}});
+                if request["query"].as_str().unwrap().contains("search(") {
+                    book["author_names"] = json!(["Orson Scott Card"]);
+                    book["isbns"] = json!(["9780312850562", "9780099194415"]);
+                    Json(json!({"data":{"search":{"results":{"hits":[{"document":book}]}}}}))
+                } else {
+                    assert_eq!(request["variables"]["id"], 1);
+                    book["contributions"] = json!([{"author":{"name":"Orson Scott Card"}}]);
+                    book["editions"] = json!([
+                        {"title":"Xenocide","isbn_13":"9780312850562","language":{"code2":"en"}},
+                        {"title":"Xenocide","isbn_13":"9780312861872","language":{"code2":"en"}}
+                    ]);
+                    Json(json!({"data":{"books":[book]}}))
+                }
+            }),
+        )
+        .route(
+            "/search.json",
+            get(|| async {
+                Json(json!({"docs":[
+                    {"key":"/works/OL1W","title":"Xenocide","author_name":["Card, Orson Scott"],
+                     "edition_count":38,"language":["eng"],"first_publish_year":1992,
+                     "isbn":["0312850565","9780812509250"],"cover_i":10564838},
+                    {"key":"/works/OL2W","title":"Xenocide","author_name":["Another Writer"],
+                     "edition_count":500,"language":["eng"],"first_publish_year":1987,"cover_i":1}
+                ]}))
+            }),
+        )
+        .route("/works/OL1W.json", get(|| async { Json(json!({"type":{"key":"/type/work"},"title":"Xenocide"})) }))
+        .route(
+            "/works/OL1W/editions.json",
+            get(|| async {
+                Json(json!({"entries":[
+                    {"key":"/books/OL2M","title":"Xenocide","isbn_10":["0312850565"]},
+                    {"key":"/books/OL3M","title":"Xenocide","isbn_13":["9780812509250"]},
+                    {"key":"/books/OL4M","title":"Xenocide","isbn_13":["9780356501864"]}
+                ]}))
+            }),
+        )
+        .route(
+            "/xeno.jpg",
+            get(|| async {
+                let mut bytes = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode_image(&image::RgbImage::new(64, 96)).unwrap();
+                ([("content-type", "image/jpeg")], bytes)
+            }),
+        );
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base,
+        "hardcover":{"url":base,"key_file":"key"},"itunes_url":format!("{base}/search")}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let search = "/api/acquire/search?q=Xenocide&format=book";
+    let found = app.json(search, &[]).await;
+    assert_eq!(found["works"].as_array().unwrap().len(), 2);
+    let card = &found["works"][0];
+    assert_eq!(card["firstYear"], 1991);
+    assert_eq!(card["sources"].as_array().unwrap().len(), 2);
+    assert_eq!(card["isbns"], json!(["9780099194415", "9780312850562", "9780812509250"]));
+    assert_eq!(found["works"][1]["creators"], json!(["Another Writer"]));
+    assert_eq!(app.get(card["coverUrl"].as_str().unwrap(), &[]).await.status, StatusCode::OK);
+    let key = card["workKey"].as_str().unwrap();
+    let sheet = app.json(&format!("/api/acquire/canonical/{key}"), &[]).await;
+    assert_eq!(
+        sheet["isbns"],
+        json!(["9780099194415", "9780312850562", "9780312861872", "9780356501864", "9780812509250"])
+    );
+    let editions = sheet["editions"].as_array().unwrap();
+    assert_eq!(editions.len(), 4);
+    let edition = editions.iter().find(|e| e["isbn"] == "9780812509250").unwrap();
+    let again = app.json(search, &[]).await;
+    assert_eq!(again["works"].as_array().unwrap().len(), 2);
+    assert_eq!(again["works"][0]["workKey"], key);
+    assert_eq!(again["works"][0]["isbns"], sheet["isbns"]);
+    let add = app
+        .send(
+            "POST",
+            REQUESTS,
+            &[],
+            Some(json!({"workKey":key,"workId":edition["workId"],
+        "editionId":edition["editionId"],"language":"en"})),
+        )
+        .await;
+    assert_eq!(add.status, StatusCode::CREATED);
+    assert_eq!(add.json()["workId"], edition["workId"]);
+}

@@ -203,6 +203,7 @@ async fn open_library_finds_books() {
 fn hardcover_book() -> Value {
     json!({
         "id": 312460, "slug": "dune", "title": "Dune", "subtitle": "Deluxe", "description": " Arrakis. ", "release_year": 1965,
+        "users_count": 42,
         "image": { "url": "https://assets.hardcover.app/dune.jpg" }
     })
 }
@@ -217,11 +218,12 @@ async fn hardcover_finds_books_and_leaves_audio_out() {
             found["author_names"] = json!(["Frank Herbert"]);
             return Reply::ok(json!({ "data": { "search": { "results": { "found": 1, "hits": [{ "document": found }] } } } }));
         }
+        assert!(seen.json()["query"].as_str().unwrap().contains("release_year users_count"));
         let mut book = hardcover_book();
         book["contributions"] = json!([{ "author": { "name": "Frank Herbert" } }]);
         book["editions"] = json!([
             {
-                "title": "Dune", "isbn_13": "9780441172719", "isbn_10": null, "release_date": "1990-09-01",
+                "title": "Dune", "isbn_13": "9780441172719", "isbn_10": "0441172717", "release_date": "1990-09-01",
                 "reading_format_id": 1, "publisher": { "name": "Ace" }, "language": { "code2": "en" }
             },
             { "title": "Dune", "isbn_13": null, "isbn_10": null, "reading_format_id": 2, "publisher": null, "language": null }
@@ -244,12 +246,15 @@ async fn hardcover_finds_books_and_leaves_audio_out() {
         (works[0].external_id.as_str(), &works[0].creators[..]),
         ("312460", &["Frank Herbert".to_owned()][..])
     );
+    assert_eq!(works[0].evidence.popularity, 42);
     assert_eq!(works[0].aliases, ["Dune: Deluxe"]);
     let details = provider.fetch("312460").await.unwrap();
     assert_eq!(details.work.description.as_deref(), Some("Arrakis."));
     assert_eq!(details.work.creators, ["Frank Herbert"]);
     assert_eq!(details.editions.len(), 1);
     assert_eq!(details.editions[0].isbn.as_deref(), Some("9780441172719"));
+    assert_eq!(details.work.evidence.popularity, 42);
+    assert_eq!(details.work.evidence.isbns, ["9780441172719", "0441172717"]);
     is_credited(&details, "https://hardcover.app/books/dune");
     assert_eq!(
         provider.fetch("7").await,

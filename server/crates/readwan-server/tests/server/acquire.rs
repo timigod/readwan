@@ -1935,8 +1935,8 @@ async fn frozen_catalogues_rank_all_eight_titles_and_coalesce_the_cold_requests(
         assert_eq!(first["title"], title);
         assert_eq!(first["formatFamily"], family);
         assert_eq!(first["firstYear"], year, "{title}");
-        assert_eq!(first["coverPresent"], family != "comic", "{title}");
-        assert_eq!(first["coverUrl"].is_null(), family == "comic");
+        assert_eq!(first["coverPresent"], true, "{title}");
+        assert!(first["coverUrl"].as_str().unwrap().starts_with("/api/discover/cover/"));
         if family == "webtoon" || family == "manga" {
             assert!(!first["creators"].as_array().unwrap().is_empty())
         }
@@ -2015,4 +2015,81 @@ async fn solo_sheet_add_and_follow_share_the_search_record_and_reader_language()
     assert_eq!(intent, ("volume".into(), 1., "en".into()));
     assert_eq!(sqlx::query_scalar::<_, String>("SELECT language FROM follows").fetch_one(&db).await.unwrap(), "en");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn apple_art_is_last_after_primary_and_isbn_and_never_uses_another_run() {
+    use axum::extract::OriginalUri;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events = seen.clone();
+    let mirror = Router::new()
+        .route("/search.json",get(||async {Json(json!({"docs":[
+            {"key":"/works/OL10W","title":"Xenocide","author_name":["Orson Scott Card"],
+             "cover_i":10,"isbn":["9780306406157"],"first_publish_year":1991},
+            {"key":"/works/OL11W","title":"Anonymous"}
+        ]}))}))
+        .route("/series/name/{name}/",get(||async {Json(json!({"results":[
+            {"id":1,"name":"Absolute Batman","language":"en","year_began":2024,"publisher":"/api/publisher/54/",
+            "issue_descriptors":["1","2"]},
+            {"id":2,"name":"Unknown","language":"en","year_began":2024}
+        ]}))}))
+        .fallback(get(move |OriginalUri(uri):OriginalUri, Query(p):Query<HashMap<String,String>>| {
+            use axum::response::IntoResponse;
+            events.lock().unwrap().push(uri.path().to_owned());
+            async move {
+                match uri.path() {
+                    "/search" => {
+                        assert_eq!(p["country"],"us");
+                        assert_eq!(p["limit"],"5");
+                        assert_eq!(p["media"],"ebook");
+                        let hits = match p["term"].as_str() {
+                            "Xenocide" => json!([
+                                {"kind":"ebook","trackName":"Xenocide","artistName":"Larry Kollar","genres":["Books"],
+                                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/wrong/100x100bb.jpg"},
+                                {"kind":"ebook","trackName":"Xenocide","artistName":"Orson Scott Card","genres":["Books"],
+                                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/right/100x100bb.jpg"}
+                            ]),
+                            "Absolute Batman 2024" => json!([
+                                {"kind":"ebook","trackName":"Absolute Batman (2025-) #1","genres":["Comics & Graphic Novels"],
+                                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/wrong/100x100bb.jpg"}
+                            ]),
+                            _ => panic!("unexpected query"),
+                        };
+                        Json(json!({"results":hits})).into_response()
+                    }
+                    "/image/thumb/Publication/right/600x600bb.jpg" => {
+                        let mut bytes=Vec::new();
+                        image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode_image(&image::RgbImage::new(64,96)).unwrap();
+                        ([("content-type","image/jpeg")],bytes).into_response()
+                    }
+                    _ => StatusCode::NOT_FOUND.into_response()
+                }
+            }
+        }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base,"gcd_url":base,"itunes_url":format!("{base}/search")}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let books = app.json("/api/acquire/search?q=Xenocide&format=book", &[]).await;
+    let url = books["works"][0]["coverUrl"].as_str().unwrap();
+    assert_eq!(books["works"][1]["coverPresent"], false);
+    let (a, b) = tokio::join!(app.get(url, &[]), app.get(url, &[]));
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body, b.body);
+    assert_eq!(a.header("content-type"), "image/jpeg");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["/b/id/10-L.jpg", "/b/isbn/9780306406157-L.jpg", "/search", "/image/thumb/Publication/right/600x600bb.jpg"]
+    );
+    let runs = app.json("/api/acquire/search?q=Absolute+Batman&format=comic", &[]).await;
+    let run = &runs["works"][0];
+    assert_eq!(run["coverPresent"], true);
+    let url = run["coverUrl"].as_str().unwrap();
+    for _ in 0..2 {
+        assert_eq!(app.get(url, &[]).await.status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(seen.lock().unwrap()[4..], ["/search"]);
 }

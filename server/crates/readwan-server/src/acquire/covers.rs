@@ -7,7 +7,14 @@ use axum::{
     extract::{Path, State},
     response::{IntoResponse, Response},
 };
-use readwan_acquire::{rules::discover::isbn, types::Provider};
+use readwan_acquire::{
+    metadata::{Limit, Pacer, WorkRecord},
+    rules::{
+        discover::{isbn, presentation::guide, publisher},
+        title::{key, same_person, words},
+    },
+    types::{FormatFamily, Provider, UnitKind},
+};
 use readwan_auth::Person;
 use std::{io::Cursor, net::IpAddr, time::Duration};
 use url::Url;
@@ -32,6 +39,7 @@ pub(super) fn allowed(raw: &str) -> Option<Url> {
             if u.path().starts_with("/img/gcd/covers/") => {}
         "cdn.mangaupdates.com" if u.path().starts_with("/image/") => {}
         "assets.hardcover.app" | "static.metron.cloud" | "comicvine.gamespot.com" => {}
+        _ if apple_cdn(&u) => {}
         _ => return None,
     }
     Some(u)
@@ -84,12 +92,20 @@ fn archive_target(from: &Url, target: &Url) -> bool {
         && pairs.iter().any(|(k, v)| k == "file" && v == file)
         && pairs.iter().any(|(k, v)| k == "archive" && v.ends_with(&format!("/items/{zip}")) && !v.contains(".."))
 }
-async fn image(mut url: Url) -> Option<Vec<u8>> {
+async fn image(mut url: Url, mirror: Option<&Url>) -> Option<Vec<u8>> {
+    // A loopback test service receives only a validated artwork path, never
+    // an arbitrary destination supplied in a catalogue response.
+    if let Some(base) = mirror {
+        let mut local = base.clone();
+        local.set_path(url.path());
+        url = local;
+    }
     let ol = url.host_str() == Some("covers.openlibrary.org");
     for _ in 0..3 {
         let host = url.host_str()?;
-        let ips: Vec<_> = tokio::net::lookup_host((host, 443)).await.ok()?.collect();
-        if ips.is_empty() || ips.iter().any(|s| !public(s.ip())) {
+        let ips: Vec<_> = tokio::net::lookup_host((host, url.port_or_known_default()?)).await.ok()?.collect();
+        if ips.is_empty() || ips.iter().any(|s| if mirror.is_some() { !s.ip().is_loopback() } else { !public(s.ip()) })
+        {
             return None;
         }
         let client = reqwest::Client::builder()
@@ -143,6 +159,207 @@ fn decode(data: &[u8], mime: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+pub(super) fn comic_run(r: &WorkRecord) -> bool {
+    r.family == FormatFamily::Comic
+        && r.first_year.is_some()
+        && publisher(r).is_some()
+        && !key(&r.title).is_empty()
+        && r.unit_count.is_some_and(|n| n > 0)
+}
+
+fn eligible(r: &WorkRecord) -> bool {
+    if key(&r.title).is_empty() || r.evidence.doujinshi || guide(&r.title, &r.creators, &r.aliases) {
+        return false;
+    }
+    if r.family == FormatFamily::Comic {
+        return comic_run(r) && r.evidence.language.as_deref().is_none_or(|l| l == "en");
+    }
+    r.creators.iter().any(|c| !key(c).is_empty())
+}
+
+// Use the issue series' year, not the date of a later paperback or digital reissue.
+pub(super) fn subject(rows: &[WorkRecord]) -> Option<&WorkRecord> {
+    let family = rows.first()?.family;
+    rows.iter()
+        .filter(|r| r.family == family && eligible(r))
+        .min_by_key(|r| (r.unit_kind != Some(UnitKind::Issue), r.first_year))
+}
+
+fn term(r: &WorkRecord) -> String {
+    match r.family {
+        FormatFamily::Book => r.title.clone(),
+        FormatFamily::Comic => format!("{} {}", r.title, r.first_year.unwrap_or_default()),
+        _ => format!("{} Vol. 1", r.title),
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Listing {
+    kind: String,
+    track_name: String,
+    artist_name: String,
+    genres: Vec<String>,
+    description: String,
+    release_date: String,
+    artwork_url100: String,
+}
+
+impl Listing {
+    fn matches(&self, r: &WorkRecord) -> bool {
+        use FormatFamily::*;
+        let title = key(&r.title);
+        if self.kind != "ebook" || title.is_empty() || guide(&self.track_name, &[], &[]) {
+            return false;
+        }
+        let comic =
+            self.genres.iter().any(|g| matches!(g.as_str(), "Comics & Graphic Novels" | "Graphic Novels" | "Manga"));
+        let manga = self.genres.iter().any(|g| g == "Manga");
+        if (r.family == Book) == comic || (r.family == Comic && manga) {
+            return false;
+        }
+        if r.family != Comic {
+            let name = |s: &str| {
+                let mut parts = words(s);
+                if r.family == Manga {
+                    for part in &mut parts {
+                        if part.ends_with("ou") {
+                            part.pop();
+                        }
+                    }
+                }
+                parts
+            };
+            if !self
+                .artist_name
+                .split([',', '&'])
+                .chain([self.artist_name.as_str()])
+                .any(|a| r.creators.iter().any(|c| same_person(&name(a), &name(c))))
+            {
+                return false;
+            }
+        }
+        if r.family == Book {
+            return key(&self.track_name) == title;
+        }
+        let main = self.track_name.split(':').next().unwrap_or_default();
+        let track = key(main);
+        let first = track == format!("{title}vol1") || track == format!("{title}volume1");
+        if r.family != Comic {
+            return first || key(&self.track_name) == title;
+        }
+        let Some(year) = r.first_year else { return false };
+        let year = year.to_string();
+        // A catalogue may label volume one "By <writer>". Require a collection
+        // statement tied to this exact run, beginning at issue one.
+        let by = track == format!("{title}by{}", key(&self.artist_name));
+        let issue =
+            main.rsplit_once('#').is_some_and(|(name, n)| n.trim() == "1" && key(name) == format!("{title}{year}"));
+        if issue {
+            return true;
+        }
+        if !(first || by || key(&self.track_name) == title) {
+            return false;
+        }
+        let description = self.description.to_lowercase();
+        for marker in ["collects ", "collecting "] {
+            if let Some((_, text)) = description.split_once(marker)
+                && let Some((name, tail)) = text.split_once(" (")
+                && key(name) == title
+                && let Some((run, numbers)) = tail.split_once(") #")
+            {
+                return run == year && numbers.split(|c: char| !c.is_ascii_digit()).next() == Some("1");
+            }
+        }
+        if by {
+            return false;
+        }
+        let released = self.release_date.get(..4).and_then(|s| s.parse::<i64>().ok());
+        released == r.first_year || first && released == r.first_year.map(|y| y.saturating_add(1))
+    }
+
+    fn artwork(&self) -> Option<Url> {
+        let prefix = self.artwork_url100.strip_suffix("/100x100bb.jpg")?;
+        let url = allowed(&format!("{prefix}/600x600bb.jpg"))?;
+        apple_cdn(&url).then_some(url)
+    }
+}
+
+fn apple_cdn(url: &Url) -> bool {
+    url.host_str()
+        .and_then(|h| h.strip_prefix("is")?.strip_suffix("-ssl.mzstatic.com"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && url.path().starts_with("/image/thumb/Publication")
+}
+
+pub(super) fn loopback(u: &Url) -> bool {
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => u.host_str() == Some("localhost"),
+    }
+}
+
+pub(super) struct Books {
+    endpoint: Url,
+    pacer: Pacer,
+    client: reqwest::Client,
+}
+
+impl Books {
+    pub(super) fn new(endpoint: Url) -> std::result::Result<Self, crate::StartError> {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(4))
+            .user_agent("Readwan (+https://readwan.org)")
+            .build()?;
+        let pacer = Pacer::new(
+            std::sync::Arc::new(readwan_acquire::SystemClock::default()),
+            Duration::from_secs(5),
+            &[Limit { requests: 20, window: Duration::from_secs(60), burst: 4 }],
+        );
+        Ok(Self { endpoint, pacer, client })
+    }
+
+    async fn search(&self, row: &WorkRecord) -> Option<Vec<Url>> {
+        self.pacer.turn().await.ok()?;
+        let mut url = self.endpoint.clone();
+        url.query_pairs_mut()
+            .append_pair("term", &term(row))
+            .append_pair("media", "ebook")
+            .append_pair("country", "us")
+            .append_pair("limit", "5");
+        let mut response = self.client.get(url).send().await.ok()?;
+        if response.status().as_u16() == 429 {
+            let delay = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(60);
+            self.pacer.close_for(Duration::from_secs(delay.min(86400)));
+            return None;
+        }
+        if !response.status().is_success() {
+            return Some(vec![]);
+        }
+        let mut body = vec![];
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if body.len() + chunk.len() > 512 * 1024 {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let data: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        Some(
+            data["results"]
+                .as_array()?
+                .iter()
+                .take(5)
+                .filter_map(|item| serde_json::from_value::<Listing>(item.clone()).ok())
+                .filter(|item| item.matches(row))
+                .filter_map(|item| item.artwork())
+                .collect(),
+        )
+    }
+}
+
 pub(super) async fn cached(path: &std::path::Path) -> Option<Vec<u8>> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -177,6 +394,7 @@ pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>
     if !refresh && let Some(bytes) = cached(&path).await {
         return Some(bytes);
     }
+    let lookup = service.books.as_ref().zip(subject(&rows).cloned());
     rows.sort_by_key(|r| match r.provider {
         Provider::AniList | Provider::Hardcover | Provider::ComicVine | Provider::Metron => 0,
         Provider::MangaUpdates => 1,
@@ -188,7 +406,7 @@ pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>
         urls.extend(row.cover_url.as_deref().and_then(allowed));
         numbers.extend(row.evidence.isbns.iter().filter_map(|n| isbn(n)));
     }
-    let signature = format!("{urls:?}{numbers:?}");
+    let signature = format!("{urls:?}{numbers:?}{:?}", lookup.as_ref().map(|(_, r)| (term(r), &r.creators)));
     {
         let mut misses = service.cover_misses.lock().await;
         misses.retain(|_, (_, when)| when.elapsed() < Duration::from_secs(900));
@@ -197,10 +415,17 @@ pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>
         }
     }
     let mut tried = std::collections::HashSet::new();
-    for round in 0..2 {
+    let mirror = service.books.as_ref().map(|b| &b.endpoint).filter(|u| loopback(u));
+    for round in 0..3 {
+        if round == 2
+            && let Some((books, row)) = &lookup
+        {
+            urls.extend(books.search(row).await?);
+        }
         if round == 1 {
             for row in &rows {
-                if row.provider == Provider::Metron
+                if (row.provider == Provider::Metron
+                    || row.provider == Provider::Gcd && comic_run(row) && lookup.is_none() && !service.local_catalogue)
                     && row.cover_url.is_none()
                     && let Ok(Ok(d)) = tokio::time::timeout(
                         Duration::from_secs(4),
@@ -217,11 +442,11 @@ pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>
             }
         }
         for url in urls.drain(..) {
-            if !tried.insert(url.clone()) {
+            if (service.local_catalogue && mirror.is_none()) || !tried.insert(url.clone()) {
                 continue;
             }
             let _slot = FETCH.acquire().await.ok()?;
-            if let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_secs(7), image(url)).await {
+            if let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_secs(7), image(url, mirror)).await {
                 let temp = path.with_extension(uuid::Uuid::new_v4().to_string());
                 tokio::fs::create_dir_all(path.parent()?).await.ok()?;
                 tokio::fs::write(&temp, &bytes).await.ok()?;
@@ -278,7 +503,113 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses public catalogue artwork"]
     async fn live_collection() {
-        let bytes = image(allowed("https://covers.openlibrary.org/b/isbn/9781799505259-L.jpg").unwrap()).await.unwrap();
+        let bytes =
+            image(allowed("https://covers.openlibrary.org/b/isbn/9781799505259-L.jpg").unwrap(), None).await.unwrap();
         assert!(image::load_from_memory(&bytes).unwrap().width() > 200);
+    }
+
+    fn reference(family: FormatFamily, title: &str, year: i64, author: &str) -> WorkRecord {
+        serde_json::from_value(serde_json::json!({
+            "family":family, "provider":"gcd","external_id":"1","title":title,"status":"unknown",
+            "first_year":year,"unit_count":4,"publisher":"Press","aliases":[],"credits":[],
+            "creators":if author.is_empty(){vec![]}else{vec![author]},"attribution_url":""
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn apple_books_requires_the_right_author_format_and_run() {
+        use FormatFamily::*;
+        let mut hit = Listing {
+            kind: "ebook".into(),
+            track_name: "Xenocide".into(),
+            artist_name: "Larry Kollar".into(),
+            genres: vec!["Books".into()],
+            release_date: "2011-01-01".into(),
+            ..Default::default()
+        };
+        let mut novel = reference(Book, "Xenocide", 1991, "Orson Scott Card");
+        assert!(eligible(&novel));
+        assert!(!hit.matches(&novel));
+        hit.artist_name = "Card, Orson Scott".into();
+        assert!(hit.matches(&novel));
+        hit.track_name = "Xenocide Study Guide".into();
+        assert!(!hit.matches(&novel));
+        novel.creators.clear();
+        assert!(!eligible(&novel));
+        let old = reference(Comic, "Ultimate Spider-Man", 2000, "");
+        let new = reference(Comic, "Ultimate Spider-Man", 2024, "");
+        hit.track_name = "Ultimate Spider-Man, Vol. 1: Power and Responsibility".into();
+        hit.description = "Collects Ultimate Spider-Man (2000) #1-7.".into();
+        assert!(!hit.matches(&old));
+        hit.genres.push("Comics & Graphic Novels".into());
+        assert!(hit.matches(&old));
+        assert!(!hit.matches(&new));
+        hit.track_name = "Ultimate Spider-Man By Jonathan Hickman".into();
+        hit.artist_name = "Jonathan Hickman".into();
+        hit.description = "Collects Ultimate Spider-Man (2024) #1-6.".into();
+        assert!(hit.matches(&new));
+        assert!(!hit.matches(&old));
+        hit.description = "Collects Ultimate Spider-Man (2024) #10-16.".into();
+        assert!(!hit.matches(&new));
+        let mut bat = reference(Comic, "Absolute Batman", 2024, "");
+        hit.track_name = "Absolute Batman (2024-) #1".into();
+        hit.description.clear();
+        assert!(hit.matches(&bat));
+        hit.release_date = "2025-05-01".into();
+        for title in [
+            "Absolute Batman (2024-) #12",
+            "Absolute Batman (2025-) #1",
+            "Absolute Batman Vol 10",
+            "Absolute Batman Annual Vol. 1",
+        ] {
+            hit.track_name = title.into();
+            assert!(!hit.matches(&bat));
+        }
+        hit.track_name = "Absolute Batman Vol. 1: The Zoo".into();
+        assert!(hit.matches(&bat));
+        bat.publisher = None;
+        assert!(!eligible(&bat));
+        hit.genres.push("Manga".into());
+        for (title, artist) in [("One Piece", "Eiichiro Oda"), ("Berserk", "Kentaro Miura")] {
+            let manga = reference(Manga, title, 1990, &artist.replace("o ", "ou "));
+            hit.artist_name = artist.into();
+            hit.track_name = format!("{title}, Vol. 1");
+            assert!(hit.matches(&manga));
+            hit.track_name = format!("{title} of Gluttony Vol. 1");
+            assert!(!hit.matches(&manga));
+        }
+        for raw in [
+            "https://is1-ssl.mzstatic.com.evil.invalid/image/thumb/Publication/100x100bb.jpg",
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg",
+            "http://127.0.0.1/100x100bb.jpg",
+        ] {
+            hit.artwork_url100 = raw.into();
+            assert!(hit.artwork().is_none());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "uses public catalogue artwork"]
+    async fn live_apple_books() {
+        use FormatFamily::*;
+        let books = Books::new(Url::parse("https://itunes.apple.com/search").unwrap()).unwrap();
+        for row in [
+            reference(Comic, "Absolute Batman", 2024, ""),
+            reference(Comic, "Ultimate Spider-Man", 2024, ""),
+            reference(Comic, "Ultimate Spider-Man", 2000, ""),
+            reference(Book, "Xenocide", 1991, "Orson Scott Card"),
+            reference(Book, "Project Hail Mary", 2021, "Andy Weir"),
+            reference(Manga, "Berserk", 1989, "Kentarou Miura"),
+            reference(Manga, "One Piece", 1997, "Eiichirou Oda"),
+        ] {
+            let urls = books.search(&row).await.unwrap();
+            let art = urls.first().unwrap_or_else(|| panic!("missing {}", term(&row)));
+            assert!(art.path().ends_with("/600x600bb.jpg"));
+            let bytes = image(art.clone(), None).await.unwrap();
+            let cover = image::load_from_memory(&bytes).unwrap();
+            assert!(cover.width() > 200);
+            eprintln!("{} {} x {}", term(&row), cover.width(), cover.height());
+        }
     }
 }

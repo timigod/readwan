@@ -32,13 +32,14 @@ pub(super) fn source(r: &WorkRecord) -> Value {
     }
     v
 }
-pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord]) {
+pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord], books: bool) {
     let mut counts = json!({});
-    let mut art = false;
+    let mut art = books && super::covers::subject(rows).is_some();
     for r in rows {
         art |= r.cover_url.as_deref().and_then(super::covers::allowed).is_some()
             || r.provider == Provider::Metron && r.cover_url.is_none() && r.unit_count.is_some_and(|n| n > 0)
-            || r.evidence.isbns.iter().any(|n| readwan_acquire::rules::discover::isbn(n).is_some());
+            || r.evidence.isbns.iter().any(|n| readwan_acquire::rules::discover::isbn(n).is_some())
+            || r.provider == Provider::Gcd && super::covers::comic_run(r);
         let n = r.unit_count.or_else(|| r.latest_unit.map(|n| n as usize));
         for (field, count) in [
             ("volumes", r.evidence.volumes.or(if r.unit_kind == Some(UnitKind::Volume) { n } else { None })),
@@ -552,7 +553,7 @@ pub(super) async fn details(
             }
         }
     }
-    enrich(&mut result, &key, &records);
+    enrich(&mut result, &key, &records, service.books.is_some());
     if family == FormatFamily::Comic
         && let Some(run) = records.iter().find(|r| r.unit_kind == Some(UnitKind::Issue))
     {

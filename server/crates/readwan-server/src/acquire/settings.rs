@@ -30,6 +30,8 @@ struct FileSettings {
     gcd: Option<GcdCredentials>,
     mangaupdates_url: Option<String>,
     anilist_url: Option<String>,
+    itunes_url: Option<String>,
+    itunes_enabled: Option<bool>,
     hardcover: Option<Endpoint>,
     metron: Option<Endpoint>,
     comicvine: Option<Endpoint>,
@@ -101,6 +103,8 @@ fn address(value: &str) -> Result<Url, StartError> {
 pub(super) struct Connections {
     pub providers: Vec<Box<dyn MetadataProvider>>,
     pub sources: Sources,
+    pub books: Option<super::covers::Books>,
+    pub local_catalogue: bool,
 }
 
 pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, StartError> {
@@ -131,6 +135,24 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
     if args.metron_user.is_some() && file.metron.is_none() {
         return Err("Metron needs a token.".into());
     }
+    let overrides = [
+        file.open_library_url.as_ref(),
+        file.gcd_url.as_ref(),
+        file.anilist_url.as_ref(),
+        file.mangaupdates_url.as_ref(),
+        file.hardcover.as_ref().and_then(|e| e.url.as_ref()),
+        file.metron.as_ref().and_then(|e| e.url.as_ref()),
+        file.comicvine.as_ref().and_then(|e| e.url.as_ref()),
+    ];
+    let local_catalogue = overrides.iter().flatten().any(|s| Url::parse(s).is_ok_and(|u| super::covers::loopback(&u)));
+    let custom_catalogue = overrides.iter().any(Option::is_some);
+    let books = if file.itunes_enabled.unwrap_or(true) && (!custom_catalogue || file.itunes_url.is_some()) {
+        Some(super::covers::Books::new(address(
+            file.itunes_url.as_deref().unwrap_or("https://itunes.apple.com/search"),
+        )?)?)
+    } else {
+        None
+    };
     let clock = Arc::new(SystemClock::default());
     let at = |base| Connection { base, clock: clock.clone() };
     let mut providers: Vec<Box<dyn MetadataProvider>> = Vec::new();
@@ -183,5 +205,5 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
     if let Some(e) = file.torbox {
         sources.cloud = Some(torbox::Client::new(e.address("https://api.torbox.app/v1/api")?, e.key(base)?)?);
     }
-    Ok(Connections { providers, sources })
+    Ok(Connections { providers, sources, books, local_catalogue })
 }

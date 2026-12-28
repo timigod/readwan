@@ -95,6 +95,13 @@ records and art. These three optional catalogues require credentials.
 AniList lookups use the non-commercial API on demand with expiring cache entries.
 Use `anilist_url` to override the GraphQL endpoint in a test configuration.
 
+After catalogue artwork and Open Library ISBN lookups miss, the cover proxy
+can ask Apple Books for a US ebook cover. This sends the title and, for
+comics, the run year. It sends no reader or account information. Set
+`itunes_enabled = false` to turn this off. A custom metadata endpoint disables
+the default lookup. Set `itunes_url` to the full search endpoint to override it.
+A loopback search endpoint also serves the artwork paths for isolated tests.
+
 Metadata alone cannot supply books. A download needs a signed source or an indexer with a transfer service. Without a
 matching copy, the request needs attention. The request webhook is independent.
 
@@ -171,7 +178,10 @@ return 404. Sign in as a person. App passwords receive 403.
   English is the default. Use `any` or `all` for all languages. Keep the server
   order. One card can represent several printings and catalogues. Use
   `secondaryFormats` for other formats and show the linked source credits.
-  A missing cover has `coverPresent: false` and a null `coverUrl`.
+  `coverPresent` indicates an artwork candidate. A dated comic run with a
+  publisher and numbered releases can use the proxy even without inline art.
+  When no source is available, `coverPresent` is false and `coverUrl` is null.
+  The proxy returns 404 if no matching image can be verified.
 * `GET /api/acquire/canonical/{workKey}` returns the combined title sheet.
   Follow its `sections` and use the selected unit's `workId` and `editionId`
   when available. Separate bindings and runs keep their own ownership.

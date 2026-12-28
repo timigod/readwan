@@ -43,6 +43,8 @@ pub(super) struct Acquisition {
     // Reverse lookups and server-only bookkeeping absent from the engine's public API.
     pub(crate) db: SqlitePool,
     metadata: MetadataRouter,
+    books: Option<covers::Books>,
+    local_catalogue: bool,
     worker: Worker,
     published: PathBuf,
     wake: Notify,
@@ -130,6 +132,8 @@ impl Acquisition {
             auth,
             db,
             metadata,
+            books: connections.books,
+            local_catalogue: connections.local_catalogue,
             worker,
             published: root.join("library"),
             cap: args.friend_active_cap,

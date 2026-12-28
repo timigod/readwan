@@ -427,7 +427,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let run =
             group.iter().find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
         card["firstYear"] = json!(run.first_year);
-        super::canonical::enrich(&mut card, &key, &group);
+        super::canonical::enrich(&mut card, &key, &group, service.books.is_some());
         card["sources"] = json!(group.iter().map(super::canonical::source).collect::<Vec<_>>());
         works.push(card);
     }
@@ -458,7 +458,7 @@ pub(super) async fn track(
     let active = service.store.on_the_way(&work.id).await?;
     let mut result = summary(&record, Some(&work.id), !held.is_empty(), !active.is_empty());
     let key = service.remember(std::slice::from_ref(&record)).await?;
-    super::canonical::enrich(&mut result, &key, std::slice::from_ref(&record));
+    super::canonical::enrich(&mut result, &key, std::slice::from_ref(&record), service.books.is_some());
     result["description"] = json!(record.description);
     result["aliases"] = json!(record.aliases);
     result["seriesVolume"] = json!(record.series_volume);

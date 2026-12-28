@@ -509,7 +509,7 @@ const walks = {
     await answered(p);
 
     // A refusal restores the limit even if the preceding turn allowed the ending.
-    const question = "Please don't tell me the ending. Why does he go to sea?";
+    const question = "I have read this before, but please don't give anything away.";
     const sent = answer(p, 'companion/ask', 'POST');
     await ask(p, question);
     const request = (await sent).request().postDataJSON();

@@ -91,16 +91,11 @@ pub async fn on_account_progress(
     let held = store.held(work_id).await?;
     let active = store.on_the_way(work_id).await?;
     let collected = editions.iter().map(|e| e.holds.clone()).collect::<Vec<_>>();
-    let extras = collected
-        .iter()
-        .flat_map(|c| c.spans())
-        .filter(|s| s.kind() == unit && s.start().fract() != 0.)
-        .map(|s| s.start())
-        .collect::<Vec<_>>();
+    let numbers = store.catalogue_numbers(&work, unit).await?;
     let series = Series {
         unit,
         latest: work.latest_unit,
-        extras: &extras,
+        numbers: &numbers,
         collected: &collected,
         held: &held,
         active: &active,

@@ -5,7 +5,7 @@ use crate::{
     db::{ExternalRef, NewEdition, NewRef, NewWork, Store, Work},
     error::Error,
     rules::title::words,
-    types::{FormatFamily, Provider},
+    types::{FormatFamily, Provider, UnitKind},
 };
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -177,7 +177,13 @@ impl MetadataRouter {
 type Payload = (WorkRecord, Option<Vec<super::EditionRecord>>);
 
 fn read(kept: &ExternalRef) -> Option<Payload> {
-    serde_json::from_str(&kept.payload_json).ok()
+    let (mut work, editions): Payload = serde_json::from_str(&kept.payload_json).ok()?;
+    // Older comic records kept the highest number alone. Full records already
+    // have deduplicated entries. Ask again for search hits with no list.
+    if work.provider == Provider::Gcd && work.latest_unit.is_some() && work.unit_count.is_none() {
+        work.unit_count = Some(editions.as_ref()?.len());
+    }
+    Some((work, editions))
 }
 
 fn new_ref(work: &WorkRecord, details: Option<&WorkDetails>, ttl: Duration) -> Result<NewRef> {
@@ -190,4 +196,32 @@ fn new_ref(work: &WorkRecord, details: Option<&WorkDetails>, ttl: Duration) -> R
         has_editions: details.is_some(),
         ttl,
     })
+}
+
+impl Store {
+    /// The provider's list stays authoritative after an import. A file added to the shelf
+    /// for a count-only series must not turn that one file into the entire catalogue.
+    pub async fn catalogue_numbers(&self, work: &Work, unit: UnitKind) -> crate::Result<Vec<f64>> {
+        let refs = self.refs_of(&work.id).await?;
+        if let Some((_, Some(editions))) = refs
+            .iter()
+            .find(|r| Some(r.provider) == work.details_provider && r.has_editions)
+            .and_then(read)
+        {
+            return Ok(editions
+                .into_iter()
+                .map(|e| e.span)
+                .filter(|s| s.kind() == unit)
+                .map(|s| s.start())
+                .collect());
+        }
+        Ok(sqlx::query_scalar(
+            "SELECT number_start FROM editions WHERE work_id = ? AND unit_kind = ?
+             AND number_start = number_end AND owned_library_edition_id IS NULL",
+        )
+        .bind(&work.id)
+        .bind(unit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
 }

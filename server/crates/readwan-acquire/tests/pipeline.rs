@@ -670,7 +670,14 @@ async fn encrypted_feed_job_is_evicted_then_exhaustion_goes_manual() {
 async fn progress_frees_the_right_slot_and_schedules_only_the_next_unowned_unit() {
     let root = tempdir().unwrap();
     let store = common::store(root.path(), &ManualClock::new()).await;
-    let work = store.add_work(&NewWork::new(Manga, "Hills")).await.unwrap();
+    // The catalogue lists five volumes. The shelf already covers the first four.
+    let work = store
+        .add_work(&NewWork {
+            latest_unit: Some(5.),
+            ..NewWork::new(Manga, "Hills")
+        })
+        .await
+        .unwrap();
     let span = Span::one(UnitKind::Volume, 1.).unwrap();
     let mut i = request(&store, &work.id, span).await;
     for state in [Searching, Queued, Downloading, Verifying, Imported] {
@@ -929,7 +936,10 @@ async fn one_requested_issue_imports_a_trade_then_prefetches_the_first_issue_bey
     let clock = ManualClock::new();
     let store = common::store(root.path(), &clock).await;
     let work = store
-        .add_work(&NewWork::new(Comic, "Seabird"))
+        .add_work(&NewWork {
+            latest_unit: Some(7.),
+            ..NewWork::new(Comic, "Seabird")
+        })
         .await
         .unwrap();
     let trade = store

@@ -644,6 +644,8 @@ impl Store {
                upgrade_chapters_to_volumes, paused, began_after, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (work_id, ifnull(account_id, '')) DO UPDATE SET policy = excluded.policy,
+               began_after = CASE WHEN excluded.policy = 'ongoing_only' AND follows.policy != 'ongoing_only'
+                                  THEN excluded.began_after ELSE follows.began_after END,
                lookahead_units = excluded.lookahead_units,
                prefetch_threshold_fraction = excluded.prefetch_threshold_fraction,
                upgrade_chapters_to_volumes = excluded.upgrade_chapters_to_volumes,
@@ -658,7 +660,7 @@ impl Store {
         .bind(settings.prefetch_threshold_fraction)
         .bind(settings.upgrade_chapters_to_volumes)
         .bind(settings.paused)
-        .bind(work.latest_unit)
+        .bind(work.latest_unit.unwrap_or(1.))
         .bind(now)
         .bind(now)
         .fetch_one(&mut *tx)

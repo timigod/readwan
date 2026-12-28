@@ -7,14 +7,14 @@ use axum::{
 use readwan_acquire::{
     db::{Follow, FollowSettings, Work},
     rules::{
-        containment::{ReadPoint, next_missing},
-        prefetch::{Series, plan},
+        containment::ReadPoint,
+        prefetch::{Series, plan, rolling_start},
     },
     state::Admission,
     types::{FollowPolicy, FormatFamily},
     worker::on_account_progress,
 };
-use readwan_auth::{Identity, Person, Principal};
+use readwan_auth::{Identity, Person, Principal, Role};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -103,7 +103,7 @@ pub(super) async fn create(
         return Err(ApiError::bad("Choose a series to follow."));
     }
     let follow = service.store.follow(&work.id, Some(&person.account_id), &settings).await?;
-    service.plan_for(&person, &work, &follow, None).await?;
+    service.plan_for(person.role, &work, &follow, None).await?;
     Ok((StatusCode::CREATED, Json(view(&follow, &work))))
 }
 
@@ -118,8 +118,8 @@ pub(super) async fn update(
     let settings = from_json::<Changes>(&body)?.apply(Some(&old))?;
     let work = service.work(&old.work_id).await?;
     let follow = service.store.follow(&work.id, Some(&person.account_id), &settings).await?;
-    if old.paused && !follow.paused {
-        service.plan_for(&person, &work, &follow, None).await?;
+    if !follow.paused && (old.paused || old.policy != follow.policy) {
+        service.plan_for(person.role, &work, &follow, None).await?;
     }
     Ok(Json(view(&follow, &work)))
 }
@@ -145,8 +145,21 @@ impl Acquisition {
             .ok_or(ApiError::NOT_FOUND)
     }
 
+    pub(super) async fn replan(&self, work: &Work) -> Result<()> {
+        for follow in self.store.follows_of(&work.id).await? {
+            if !follow.paused
+                && let Some(account) = &follow.account_id
+                && let Some(role) = self.auth.active_role(account).await?
+            {
+                self.plan_for(role, work, &follow, None).await?;
+            }
+        }
+        Ok(())
+    }
+
     // Initial pilots and requests needing review use the same planner as automatic progress.
-    async fn plan_for(&self, person: &Identity, work: &Work, follow: &Follow, at: Option<ReadPoint>) -> Result<()> {
+    async fn plan_for(&self, role: Role, work: &Work, follow: &Follow, at: Option<ReadPoint>) -> Result<()> {
+        let Some(account) = follow.account_id.as_deref() else { return Ok(()) };
         let held = self.store.held(&work.id).await?;
         let active = self.store.on_the_way(&work.id).await?;
         let collected: Vec<_> = self.store.editions(&work.id).await?.into_iter().map(|e| e.holds).collect();
@@ -154,28 +167,23 @@ impl Acquisition {
             || work.series_unit(collected.iter().map(|e| e.span.kind())),
             |p| p.kind,
         );
-        let extras: Vec<_> = collected
-            .iter()
-            .flat_map(|c| c.spans())
-            .filter(|s| s.kind() == unit && s.start().fract() != 0.)
-            .map(|s| s.start())
-            .collect();
+        let numbers = self.store.catalogue_numbers(work, unit).await?;
         let series = Series {
             unit,
             latest: work.latest_unit,
             held: &held,
             active: &active,
             collected: &collected,
-            extras: &extras,
+            numbers: &numbers,
         };
         let at = at.map(|mut p| {
-            if follow.policy == FollowPolicy::PilotRolling && extras.is_empty() {
-                p.number = next_missing(unit, p.number.floor() + 1., &held) - 1.;
+            if follow.policy == FollowPolicy::PilotRolling {
+                p.number = rolling_start(&series, p.number);
             }
             p
         });
-        for span in plan(&follow.rule(), &series, at, self.cap(person)) {
-            if matches!(self.ask(person, work, span, Some(&follow.id)).await?, Admission::CapReached { .. }) {
+        for span in plan(&follow.rule(), &series, at, self.cap(role)) {
+            if matches!(self.ask(account, role, work, span, Some(&follow.id)).await?, Admission::CapReached { .. }) {
                 break;
             }
         }
@@ -194,7 +202,7 @@ impl Acquisition {
             // The engine auto-approves its own plans. Zero room lets it record reading
             // without granting that authority to app passwords or untrusted friends.
             let cap = match principal {
-                Principal::Person(p) if manager(p) || self.auto_approve => self.cap(p),
+                Principal::Person(p) if manager(p.role) || self.auto_approve => self.cap(p.role),
                 _ => Some(0),
             };
             let created = on_account_progress(&self.store, account, &work_id, &id, fraction, cap).await?;
@@ -202,7 +210,7 @@ impl Acquisition {
                 self.wake.notify_one();
             }
             if let Principal::Person(person) = principal
-                && !manager(person)
+                && !manager(person.role)
                 && !self.auto_approve
                 && let Some(follow) = self
                     .store
@@ -222,7 +230,7 @@ impl Acquisition {
                     .max_by(|a, b| a.end().total_cmp(&b.end()))
                     .unwrap_or(e.holds.span);
                 let at = ReadPoint { kind: current.kind(), number: current.end(), fraction };
-                self.plan_for(person, &work, &follow, Some(at)).await?;
+                self.plan_for(person.role, &work, &follow, Some(at)).await?;
             }
         }
         Ok(())

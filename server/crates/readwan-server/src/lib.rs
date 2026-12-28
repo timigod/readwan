@@ -210,7 +210,7 @@ impl Server {
         } else {
             None
         };
-        let acquisition = acquire::Acquisition::open(settings).await?;
+        let acquisition = acquire::Acquisition::open(settings, auth.clone()).await?;
         let capabilities = Capabilities {
             discover_enabled: acquisition.is_some(),
             acquire_enabled: acquisition.is_some(),

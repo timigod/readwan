@@ -11,7 +11,7 @@ use readwan_acquire::{
     state::{Admission, Move, NewIntent},
     types::{FormatFamily, State as Stage, UnitKind},
 };
-use readwan_auth::{Identity, Person};
+use readwan_auth::{Identity, Person, Role};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -74,7 +74,8 @@ impl Acquisition {
 
     pub(super) async fn ask(
         &self,
-        person: &Identity,
+        account_id: &str,
+        role: Role,
         work: &Work,
         span: Span,
         follow_id: Option<&str>,
@@ -83,11 +84,11 @@ impl Acquisition {
             .store
             .request(&NewIntent {
                 work_id: &work.id,
-                account_id: &person.account_id,
+                account_id,
                 span,
                 follow_id,
-                approved: manager(person) || self.auto_approve,
-                cap: self.cap(person),
+                approved: manager(role) || self.auto_approve,
+                cap: self.cap(role),
             })
             .await?;
         if matches!(answer, Admission::Created(_)) {
@@ -98,7 +99,7 @@ impl Acquisition {
 
     // Take one snapshot even as jobs change stage. Notes and transfer details never enter the view.
     async fn views(&self, person: &Identity, id: Option<&str>) -> Result<Vec<Value>> {
-        let admin = manager(person);
+        let admin = manager(person.role);
         let rows: Vec<RequestRow> = sqlx::query_as(
             "SELECT i.id, i.account_id, i.work_id, w.canonical_title, w.format_family,
                     i.unit_kind, i.number_start, i.number_end, i.state, i.created_at, i.updated_at, s.shelf_id
@@ -178,10 +179,10 @@ pub(super) async fn create(
     let ask: Ask = from_json(&body)?;
     let work = service.resolve(&app, ask.target.clone()).await?;
     let span = service.wanted_span(&work, &ask).await?;
-    let (code, intent) = match service.ask(&person, &work, span, None).await? {
+    let (code, intent) = match service.ask(&person.account_id, person.role, &work, span, None).await? {
         Admission::CapReached { .. } => return Err(cap_reached()),
         Admission::AlreadyOwned => return Err(ApiError::Refused(StatusCode::CONFLICT, "Already in the library.")),
-        Admission::AlreadyActive(i) if i.account_id == person.account_id || manager(&person) => (StatusCode::OK, i),
+        Admission::AlreadyActive(i) if i.account_id == person.account_id || manager(person.role) => (StatusCode::OK, i),
         Admission::AlreadyActive(_) => return Err(ApiError::Refused(StatusCode::CONFLICT, "Already requested.")),
         Admission::Created(i) => (StatusCode::CREATED, i),
     };
@@ -205,13 +206,13 @@ pub(super) async fn cancel(State(app): State<App>, Person(person): Person, Path(
 }
 
 async fn change(app: &App, person: &Identity, id: &str, next: Stage, review: bool) -> Reply {
-    if review && !manager(person) {
+    if review && !manager(person.role) {
         return Err(ApiError::FORBIDDEN);
     }
     let service = app.acquire();
     loop {
         let intent = service.store.intent(id).await?;
-        if !manager(person) && intent.account_id != person.account_id {
+        if !manager(person.role) && intent.account_id != person.account_id {
             return Err(ApiError::FORBIDDEN);
         }
         if review && intent.state != Stage::Requested {
@@ -236,7 +237,7 @@ pub(super) async fn retry(
     Person(person): Person,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
-    if !manager(&person) {
+    if !manager(person.role) {
         return Err(ApiError::FORBIDDEN);
     }
     let service = app.acquire();

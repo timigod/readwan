@@ -111,6 +111,9 @@ pub struct WorkRecord {
     pub unit_kind: Option<UnitKind>,
     /// The highest number that is out.
     pub latest_unit: Option<f64>,
+    /// Distinct releases, which need not start at one or have consecutive numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_count: Option<usize>,
     pub publisher: Option<String>,
     pub cover_url: Option<String>,
     pub description: Option<String>,

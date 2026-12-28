@@ -43,69 +43,88 @@ pub struct ModelInfo {
     pub tier_note: Option<String>,
 }
 
-const SAFE: &[&str] = &[
-    " no spoiler ",
-    " no spoilers ",
-    " without spoiler ",
-    " without spoilers ",
-    " dont spoil ",
-    " do not spoil ",
-    " never spoil ",
-    " spoiler free ",
-    " stop spoilers ",
-    " keep spoilers off ",
-    " avoid spoilers ",
-    " dont reveal the ending ",
-    " do not reveal the ending ",
-    " never reveal the ending ",
-];
 const NEGATIONS: &[&str] = &[
     "no", "not", "dont", "never", "without", "avoid", "havent", "didnt", "wont", "cant", "isnt",
-    "arent", "stop",
+    "arent", "stop", "shouldnt", "wouldnt", "couldnt",
 ];
-const ALLOW: &[&str] = &[
-    " dont mind spoilers ",
-    " do not mind spoilers ",
-    " dont mind spoiler ",
-    " spoilers are fine ",
-    " spoilers fine ",
-    " spoilers ok ",
-    " spoilers okay ",
-    " spoilers allowed ",
-    " allow spoilers ",
-    " turn on spoilers ",
-    " give me spoilers ",
-    " show me spoilers ",
-    " spoil it ",
-    " spoil me ",
-    " spoil the ending ",
-    " tell me the ending ",
-    " read this before ",
-    " rereading ",
-    " re reading ",
+const LIMIT_TOPICS: &[&str] = &[
+    "spoil",
+    "spoiler",
+    "spoilers",
+    "ending",
+    "later",
+    "ahead",
+    "ruin",
+    "read",
+    "rereading",
+    "reading",
+];
+const PERMISSIONS: &[&str] = &[
+    "spoilers are fine",
+    "spoilers fine",
+    "spoilers ok",
+    "spoilers okay",
+    "spoilers allowed",
+    "allow spoilers",
+    "turn on spoilers",
+    "give me spoilers",
+    "show me spoilers",
+    "spoil it",
+    "spoil me",
+    "spoil the ending",
+    "tell me the ending",
+    "i read this before",
+    "ive read this before",
+    "i have read this before",
+    "i already read this",
+    "im rereading",
+    "i am rereading",
+    "im re reading",
+    "i am re reading",
+];
+const DONT_MIND: &[&str] = &[
+    "i dont mind spoilers",
+    "i do not mind spoilers",
+    "dont mind spoilers",
+    "dont mind spoiler",
+    "do not mind spoilers",
 ];
 
 pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
+    let mut directive = SpoilerDirective::None;
     let lower = message
         .to_lowercase()
         .replace(['\'', '\u{2018}', '\u{2019}'], "");
-    let words = lower
-        .split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let padded = format!(" {words} ");
-    if SAFE.iter().any(|phrase| padded.contains(phrase)) {
-        return SpoilerDirective::KeepSafe;
-    }
-    // Check every occurrence before allowing a turn. A later refusal overrides earlier consent.
-    let mut directive = SpoilerDirective::None;
-    for phrase in ALLOW {
-        for (index, _) in padded.match_indices(phrase) {
-            let mut before = padded[..index].split_ascii_whitespace().rev().take(3);
-            if before.any(|word| NEGATIONS.contains(&word)) {
-                return SpoilerDirective::KeepSafe;
-            }
+    for sentence in lower.split_inclusive(['.', '!', '?']) {
+        let words = sentence
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>();
+        let text = words.join(" ") + " ";
+        let statement = text
+            .strip_prefix("no problem at all ")
+            .or_else(|| text.strip_prefix("please "))
+            .unwrap_or(&text);
+        let permission = DONT_MIND
+            .iter()
+            .find(|phrase| statement.starts_with(&format!("{phrase} ")));
+        let rest = &statement[permission.map_or(0, |phrase| phrase.len())..];
+        if text.contains("spoiler free ")
+            || text.contains("keep spoilers off ")
+            || (rest
+                .split_ascii_whitespace()
+                .any(|word| NEGATIONS.contains(&word))
+                && (words.iter().any(|word| LIMIT_TOPICS.contains(word))
+                    || text.contains("give anything away ")))
+        {
+            return SpoilerDirective::KeepSafe;
+        }
+        if !sentence.ends_with('?')
+            && (permission.is_some()
+                || PERMISSIONS
+                    .iter()
+                    .any(|phrase| statement.starts_with(&format!("{phrase} "))))
+        {
             directive = SpoilerDirective::Allow;
         }
     }

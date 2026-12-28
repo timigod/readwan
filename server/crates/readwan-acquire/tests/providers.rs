@@ -1465,6 +1465,8 @@ async fn gcd_keeps_zero_and_half_issues_even_without_a_cover() {
     } else { Reply::status(404,"") }).await;
     let client = make(Provider::Gcd, &server);
     let details = client.fetch("1").await.unwrap();
+    assert_eq!(details.work.unit_count, Some(3));
+    assert_eq!(details.work.latest_unit, Some(1.));
     assert_eq!(details.work.publisher.as_deref(), Some("Marvel"));
     assert_eq!(
         details

@@ -5,7 +5,7 @@
 //! missing at that moment, so asking twice changes nothing.
 
 use crate::{
-    rules::containment::{Collected, ReadPoint, Span, next_missing, satisfied, upgrades},
+    rules::containment::{Collected, ReadPoint, Span, satisfied, upgrades},
     types::{FollowPolicy, UnitKind},
 };
 
@@ -33,8 +33,8 @@ pub struct Series<'a> {
     pub unit: UnitKind,
     /// The highest number that is out, when the catalogue knows it.
     pub latest: Option<f64>,
-    /// Bonus chapters that are out: 10.5.
-    pub extras: &'a [f64],
+    /// Explicit catalogue numbers for this unit, independent of library ownership.
+    pub numbers: &'a [f64],
     /// Known collected editions, with the chapters or issues they hold.
     pub collected: &'a [Collected],
     /// What the library has.
@@ -43,25 +43,26 @@ pub struct Series<'a> {
     pub active: &'a [Span],
 }
 
-/// For an edition-level progress event, skip neighbouring units already on
-/// the shelf. An active request still occupies the lookahead slot.
-pub(crate) fn rolling_start(series: &Series, current: f64) -> f64 {
-    let gap = next_missing(series.unit, current.floor() + 1., series.held);
-    let mut extras: Vec<_> = series
-        .extras
-        .iter()
-        .copied()
-        .filter(|&n| n > current && n < gap)
-        .collect();
-    extras.sort_by(f64::total_cmp);
-    let mut through = current;
-    for n in extras {
-        if !series.held.iter().any(|s| s.has(series.unit, n)) {
-            return through.max(n.floor());
-        }
-        through = n;
-    }
-    through.max(gap - 1.)
+/// Sort once per plan. A count-only catalogue can be large, so enumerate it lazily.
+fn units(series: &Series) -> impl Iterator<Item = f64> + Clone + use<> {
+    let mut numbers = series.numbers.to_vec();
+    numbers.sort_by(f64::total_cmp);
+    numbers.dedup();
+    let count = if numbers.is_empty() {
+        series.latest.unwrap_or(1.) as u32
+    } else {
+        0
+    };
+    numbers.into_iter().chain((1..=count).map(f64::from))
+}
+
+/// Skip neighbouring units already on the shelf. An active request still occupies a slot.
+pub fn rolling_start(series: &Series, current: f64) -> f64 {
+    units(series)
+        .filter(|n| *n > current)
+        .take_while(|n| series.held.iter().any(|s| s.has(series.unit, *n)))
+        .last()
+        .unwrap_or(current)
 }
 
 /// The units to ask for now, most useful first. `room` is how many more requests the account
@@ -86,24 +87,22 @@ pub fn plan(
     };
     let ahead = follow.lookahead as usize;
     let place = reading.filter(|at| at.kind == series.unit);
+    let known = units(series);
     let mut plan = match (follow.policy, place) {
         // Nothing read yet: only the first one.
-        (FollowPolicy::PilotRolling, None) => missing(&mut units_after(series, 0.0).take(1)),
+        (FollowPolicy::PilotRolling, None) => missing(&mut known.take(1)),
         (FollowPolicy::PilotRolling, Some(at)) if at.fraction >= follow.threshold => {
-            missing(&mut units_after(series, at.number).take(ahead))
+            missing(&mut known.filter(|n| *n > at.number).take(ahead))
         }
         (FollowPolicy::PilotRolling, Some(_)) => Vec::new(),
         // From where the reader is to the end, then what they skipped.
         (FollowPolicy::AllReleased, _) => {
             let from = place.map_or(0.0, |at| at.number);
-            let known = || {
-                units_after(series, 0.0)
-                    .take_while(|number| series.latest.is_some_and(|last| *number <= last))
-            };
             missing(
-                &mut known()
+                &mut known
+                    .clone()
                     .filter(|number| *number >= from)
-                    .chain(known().filter(|number| *number < from)),
+                    .chain(known.filter(|number| *number < from)),
             )
         }
         // New ones as they come out, but no more than the reader keeps up with.
@@ -113,9 +112,15 @@ pub fn plan(
                 .into_iter()
                 .chain(place.map(|at| at.number))
                 .reduce(f64::max);
-            match (from, series.latest) {
-                (Some(from), Some(_)) => missing(&mut units_after(series, from).take(ahead)),
-                _ => Vec::new(),
+            match from {
+                Some(from) => missing(
+                    &mut known
+                        .filter(|n| {
+                            *n > from && !series.held.iter().any(|s| s.has(series.unit, *n))
+                        })
+                        .take(ahead),
+                ),
+                None => Vec::new(),
             }
         }
     };
@@ -125,29 +130,6 @@ pub fn plan(
         plan.truncate(limit);
     }
     plan
-}
-
-/// Units after `from` in reading order: whole numbers and the bonus chapters between them, up
-/// to the latest that is out.
-fn units_after<'a>(series: &Series<'a>, from: f64) -> impl Iterator<Item = f64> + use<'a> {
-    let latest = series.latest.unwrap_or(f64::INFINITY);
-    let mut extras: Vec<f64> = series
-        .extras
-        .iter()
-        .copied()
-        .filter(|n| *n > from && n.fract() != 0.0)
-        .collect();
-    extras.sort_by(f64::total_cmp);
-    extras.dedup();
-    let mut extras = extras.into_iter().peekable();
-    let mut whole = from.floor() + 1.0;
-    std::iter::from_fn(move || {
-        let next = extras.next_if(|extra| *extra < whole).unwrap_or_else(|| {
-            whole += 1.0;
-            whole - 1.0
-        });
-        (next <= latest).then_some(next)
-    })
 }
 
 #[cfg(test)]
@@ -168,7 +150,7 @@ mod tests {
     const MANGA: Series = Series {
         unit: Volume,
         latest: Some(42.0),
-        extras: &[],
+        numbers: &[],
         collected: &[],
         held: &[],
         active: &[],
@@ -197,28 +179,123 @@ mod tests {
 
     #[test]
     fn rolling_from_a_collected_edition_preserves_bonus_chapters_and_active_slots() {
-        let mut series = Series {
-            held: &[span(Volume, 2., 4.), span(Volume, 4.2, 4.2)],
-            extras: &[6.5, 4.5, 4.2, 0.5],
+        let series = Series {
+            held: &[
+                span(Volume, 2., 4.),
+                span(Volume, 4.2, 4.2),
+                span(Volume, 6., 6.),
+            ],
+            numbers: &[6., 5., 4.2, 4., 2., 1., 0.5],
             active: &[span(Volume, 5., 5.)],
             ..MANGA
         };
         assert_eq!(rolling_start(&series, 1.), 4.2);
         assert_eq!(rolling_start(&series, 4.2), 4.2);
         assert_eq!(rolling_start(&series, 4.5), 4.5);
-        series.extras = &[4.5];
-        assert_eq!(rolling_start(&series, 1.), 4.);
-        series.extras = &[4.2, 6.5];
-        let start = rolling_start(&series, 1.);
-        assert_eq!(start, 4.2);
-        assert!(planned(FOLLOW, series, at(start, 0.9)).is_empty());
-        series.extras = &[];
-        assert_eq!(rolling_start(&series, 1.), 4.);
-        assert_eq!(rolling_start(&series, 5.), 5.);
-        // Ignore duplicates of the current unit and the next whole unit in
-        // an external catalogue's list of extras, even before ownership syncs.
-        series.extras = &[1.5, 5.];
-        assert_eq!(rolling_start(&series, 1.5), 4.);
+        assert_eq!(rolling_start(&series, 5.), 6.);
+        assert!(planned(FOLLOW, series, at(4.2, 0.9)).is_empty());
+        assert_eq!(
+            rolling_start(
+                &Series {
+                    numbers: &[],
+                    ..series
+                },
+                1.
+            ),
+            4.
+        );
+    }
+
+    #[test]
+    fn catalogue_numbers_determine_every_policy_even_with_gaps_and_variants() {
+        let all = FollowRule {
+            policy: AllReleased,
+            ..FOLLOW
+        };
+        let new = FollowRule {
+            policy: OngoingOnly,
+            ..FOLLOW
+        };
+        for numbers in [
+            &[0.][..],
+            &[0., 0.5, 1.],
+            &[7., 8., 9.],
+            &[2., 3.],
+            &[1., 2., 3.],
+            &[1., 4., 5.5],
+        ] {
+            let variants: Vec<_> = numbers.iter().rev().chain(numbers).copied().collect();
+            let series = Series {
+                numbers: &variants,
+                ..MANGA
+            };
+            assert_eq!(planned(FOLLOW, series, None), numbers[..1]);
+            assert_eq!(planned(all, series, None), numbers);
+            for (i, &n) in numbers.iter().enumerate() {
+                let next: Vec<_> = numbers.get(i + 1).copied().into_iter().collect();
+                assert_eq!(planned(FOLLOW, series, at(n, 0.6)), next);
+                assert_eq!(
+                    planned(
+                        FollowRule {
+                            began_after: Some(n),
+                            ..new
+                        },
+                        series,
+                        None
+                    ),
+                    next
+                );
+            }
+        }
+        let series = Series {
+            numbers: &[0., 0.5, 1., 3., 5.],
+            held: &[span(Volume, 0., 0.5)],
+            active: &[span(Volume, 1., 1.)],
+            ..MANGA
+        };
+        assert_eq!(numbers(plan(&all, &series, None, Some(1))), [3.]);
+        assert_eq!(
+            planned(
+                FollowRule {
+                    lookahead: 2,
+                    ..FOLLOW
+                },
+                series,
+                at(0.5, 1.)
+            ),
+            [3.]
+        );
+        assert_eq!(
+            planned(
+                FollowRule {
+                    began_after: Some(0.),
+                    ..new
+                },
+                Series {
+                    active: &[],
+                    ..series
+                },
+                None
+            ),
+            [1.]
+        );
+        let single = Series {
+            latest: None,
+            ..MANGA
+        };
+        assert_eq!(planned(all, single, None), [1.]);
+        assert_eq!(planned(FOLLOW, single, at(1., 1.)), NONE);
+        assert_eq!(
+            planned(
+                all,
+                Series {
+                    latest: Some(0.5),
+                    ..MANGA
+                },
+                None
+            ),
+            NONE
+        );
     }
 
     #[test]
@@ -333,7 +410,7 @@ mod tests {
                 },
                 at(42.0, 0.9)
             ),
-            [43.0]
+            NONE
         );
     }
 
@@ -401,7 +478,7 @@ mod tests {
                 },
                 None
             ),
-            NONE
+            [1.]
         );
     }
 
@@ -448,11 +525,11 @@ mod tests {
 
     #[test]
     fn bonus_chapters_come_in_their_place() {
-        let extras = [2.5, 11.0, 0.5, 2.5, 99.5];
+        let extras = [2.5, 1., 2., 0.5, 2.5, 3., 4.];
         let series = Series {
             unit: Chapter,
             latest: Some(4.0),
-            extras: &extras,
+            numbers: &extras,
             ..MANGA
         };
         let all = FollowRule {

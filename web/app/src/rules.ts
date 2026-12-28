@@ -322,6 +322,7 @@ export type Work = {
   /** What the numbers of the series count, where the catalogue says. A collected comic counts volumes. */
   unitKind?: Span['kind'] | null;
   latestUnit?: number | null;
+  unitCount?: number | null;
   /** Who published it, and for a collected comic how it is bound. */
   publisher?: string | null;
   alreadyOwned: boolean;
@@ -334,13 +335,14 @@ const STATUS: Record<string, string> = { ongoing: 'Ongoing', completed: 'Complet
  * What there is to say about a work: when it is from, what it is and who published it, then whether
  * it goes on and how long it is. The length is counted in what the catalogue says its numbers are.
  */
-export function workFacts({ firstYear, formatFamily, status, unitKind, latestUnit, publisher }: Work) {
+export function workFacts({ firstYear, formatFamily, status, unitKind, unitCount, latestUnit, publisher }: Work) {
   const series = formatFamily !== 'book';
-  const count = `${latestUnit}\u00a0${unitKind ?? COUNTED[formatFamily]}${latestUnit === 1 ? '' : 's'}`;
+  const total = unitCount ?? latestUnit;
+  const count = `${total}\u00a0${unitKind ?? COUNTED[formatFamily]}${total === 1 ? '' : 's'}`;
   const line = (facts: unknown[]) => facts.filter(Boolean).join(' · ');
   return [
     line([firstYear, FAMILIES[formatFamily], publisher]),
-    line(series ? [STATUS[status!], latestUnit && count] : []),
+    line(series ? [STATUS[status!], total && count] : []),
   ].filter(Boolean);
 }
 const SOURCES: Record<string, string> = {

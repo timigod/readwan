@@ -107,6 +107,7 @@ impl Volume {
             first_year: self.start_year.as_deref().and_then(year_in),
             series_volume: None,
             unit_kind: Some(UnitKind::Issue),
+            unit_count: self.count_of_issues.map(|n| n as usize),
             latest_unit: self.count_of_issues.map(f64::from),
             publisher: self.publisher.and_then(|publisher| text(publisher.name)),
             cover_url: web_url(self.image.and_then(|image| image.super_url)),

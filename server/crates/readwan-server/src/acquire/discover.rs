@@ -130,7 +130,7 @@ fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> 
         "provider": record.provider, "externalId": record.external_id, "workId": id,
         "formatFamily": record.family, "title": record.title, "creators": record.creators,
         "firstYear": record.first_year, "coverUrl": record.cover_url.as_deref().and_then(public_link), "status": record.status,
-        "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "publisher": record.publisher,
+        "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "unitCount": record.unit_count, "publisher": record.publisher,
         "alreadyOwned": owned, "onTheWay": active,
         "attributionUrl": public_link(&record.attribution_url), "credits": credits,
     })
@@ -210,11 +210,15 @@ impl Acquisition {
             Some(id) => self.store.work(&id).await?,
             None => None,
         };
+        let refreshed = cached.as_ref().is_some_and(|work| work.updated_at < reference.fetched_at);
         let work = match cached {
             Some(work) if work.updated_at >= reference.fetched_at => work,
             _ => self.metadata.adopt(provider, &record.external_id).await?,
         };
         self.link_shelf(app, &work).await?;
+        if refreshed {
+            self.replan(&work).await?;
+        }
         Ok((work, details))
     }
 
@@ -383,7 +387,7 @@ pub(super) async fn details(
     }
     // Some catalogues give just a count. Supply numbered choices without inventing release details.
     if details.editions.is_empty() {
-        let count = record.latest_unit.unwrap_or(1.).clamp(1., 10_000.) as u32;
+        let count = record.latest_unit.unwrap_or(1.).clamp(0., 10_000.) as u32;
         for n in 1..=count {
             let span = Span::one(unit, n.into()).expect("positive unit");
             if !numbered.contains(&n) {
@@ -461,7 +465,7 @@ mod tests {
         let record = |id: &str, title: &str, family: FormatFamily, unit_kind: Option<UnitKind>| WorkRecord {
             provider: Provider::Gcd, external_id: id.into(), family, unit_kind, title: title.into(),
             creators: vec![], aliases: vec![], status: readwan_acquire::types::WorkStatus::Unknown,
-            first_year: None, series_volume: None, latest_unit: None, publisher: None, cover_url: None,
+            first_year: None, series_volume: None, latest_unit: None, unit_count: None, publisher: None, cover_url: None,
             description: None, attribution_url: String::new(), credits: vec![],
         };
         use FormatFamily::{Book, Comic, Manga};

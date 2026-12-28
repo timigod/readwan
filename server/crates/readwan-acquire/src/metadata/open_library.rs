@@ -108,6 +108,7 @@ impl Doc {
             first_year: self.first_publish_year,
             series_volume: None,
             unit_kind: None,
+            unit_count: None,
             latest_unit: None,
             publisher: None,
             cover_url: self

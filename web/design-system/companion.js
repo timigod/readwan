@@ -225,7 +225,7 @@ function settingsView() {
       <form class="sheetless">${field('url', 'Address', 'https://service.example/v1', 'Any service that accepts the Responses format.')}${field('key', 'Key', 'sample-key-for-the-prototype', 'Stays on your Readwan server. Friends never see it.', 'password')}<button class="button">Connect</button><p role="status"></p></form>`,
 
     local: () => `${back('connect', 'Connect your own')}<h1 class="display">Use your own computer</h1>
-      <form class="sheetless">${field('url', 'Address', 'http://192.168.1.20:8080/v1', 'As seen from the computer that runs Readwan, not from this phone.')}<button class="button">Connect</button><p role="status"></p></form>`,
+      <form class="sheetless">${field('url', 'Address', 'http://localhost:11434/v1', 'As seen from the computer that runs Readwan, not from this phone.')}<button class="button">Connect</button><p role="status"></p></form>`,
 
     model: () => `${back('owner', 'Asking')}<h1 class="display">Your model</h1>${chooser(mine)}`,
 

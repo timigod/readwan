@@ -73,7 +73,7 @@ test('a refusal restores the limit even after consent, and explicit consent stil
     for (const message of messages) {
       assert.equal(detectSpoilerDirective(message), directive, message);
       for (const scope of ['through_here', 'spoilers_allowed'] as const) {
-        const expected = directive === 'allow' ? 'spoilers_allowed' : 'through_here';
+        const expected = directive === 'none' ? scope : directive === 'allow' ? 'spoilers_allowed' : 'through_here';
         assert.deepEqual(resolveTurnScope(scope, message), { scope: expected, changed: scope !== expected });
       }
     }

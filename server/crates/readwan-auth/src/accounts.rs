@@ -158,6 +158,14 @@ impl Auth {
         Ok(target)
     }
 
+    /// Background requests use the reader's current role and stop on revocation.
+    pub async fn active_role(&self, account_id: &str) -> Result<Option<Role>> {
+        Ok(sqlx::query_scalar("SELECT role FROM accounts WHERE id = ? AND revoked_at IS NULL")
+            .bind(account_id)
+            .fetch_optional(&self.0.read_pool)
+            .await?)
+    }
+
     /// Account ids of every owner and admin, for alerts about things they decide.
     pub async fn managers(&self) -> Result<Vec<String>> {
         Ok(sqlx::query_scalar(

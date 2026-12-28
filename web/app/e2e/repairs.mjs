@@ -631,6 +631,87 @@ async function apart(
 // --- Walks -------------------------------------------------------------------
 
 const walks = {
+  async 'catalogue numbers and new releases'({ start, context, browser }) {
+    const runs = [
+      ['Zero Hour', ['0', '1/2', '1', '1 [Variant]'], [0, 0.5, 1]],
+      ['Heritage', ['7', '8', '9'], [7, 8, 9]],
+      ['Absolute Batman', ['1', '2', '3'], [1, 2, 3]],
+      ['Harbour', ['1', '2'], [1, 2]],
+    ].map(([name, issue_descriptors, expected], index) => ({
+      id: index + 1, name, issue_descriptors, expected, language: 'en',
+      publishing_format: index < 2 ? 'ongoing series' : 'trade paperback',
+    }));
+    let refreshed = 0;
+    const mirror = createServer((req, res) => {
+      const path = new URL(req.url, 'http://localhost').pathname;
+      // The worker polls every five seconds, also the default idle socket timeout.
+      res.setHeader('Connection', 'close');
+      res.setHeader('Content-Type', 'application/json');
+      const run = runs[Number(path.split('/')[3]) - 1];
+      if (run?.name === 'Harbour' && run.issue_descriptors.includes('3')) refreshed++;
+      res.end(JSON.stringify(path.includes('/name/') ? { results: runs } : run));
+    });
+    await once(mirror.listen(0, '127.0.0.1'), 'listening');
+    try {
+      const config = join(temp, browser.name() + '-catalogue.toml');
+      const data = join(temp, browser.name() + '-catalogue');
+      cpSync(join(temp, 'data'), data, { recursive: true });
+      writeFileSync(config, `gcd_url = 'http://127.0.0.1:${mirror.address().port}/api'`);
+      const url = await start({ data, args: ['--acquire-config', config] });
+      const p = await context(phone);
+      await shelf(p, url);
+      await p.locator('nav').getByText('Library', { exact: true }).click();
+      await p.getByText('Find more', { exact: true }).click();
+      await p.locator('.filters').getByText('Comics', { exact: true }).click();
+      await p.locator('.finder input').fill('Harbour');
+      await p.keyboard.press('Enter');
+      await p.locator('#found[aria-busy=false] li').first().waitFor();
+      for (const run of runs) {
+        const row = p.locator('#found li').filter({ hasText: run.name });
+        const count = new RegExp(run.expected.length + '\\s+' + (run.id < 3 ? 'issues' : 'volumes'));
+        assert.match(await row.innerText(), count);
+        await row.locator('h3 button').click();
+        const sheet = p.locator('dialog.work');
+        const follow = sheet.getByText('Follow series', { exact: true });
+        await follow.waitFor();
+        assert.match(await sheet.innerText(), count);
+        assert.equal(await sheet.locator('[data-part]').count(), run.expected.length);
+        const numbers = async () => {
+          const { requests } = await (await fetch(url + '/api/acquire/requests')).json();
+          return requests.filter((r) => r.title === run.name).map((r) => r.span.start).sort((a, b) => a - b);
+        };
+        await follow.click();
+        await sheet.getByText('Following', { exact: true }).waitFor();
+        assert.deepEqual(await numbers(), run.expected.slice(0, 1));
+        if (run.name === 'Harbour') {
+          await sheet.getByText('New only', { exact: true }).click();
+          await sheet.locator('[value=ongoing_only][aria-pressed=true]').waitFor();
+          await p.keyboard.press('Escape');
+          await sheet.waitFor({ state: 'detached' });
+          run.issue_descriptors.push('3');
+          const { DatabaseSync } = await import('node:sqlite');
+          const db = new DatabaseSync(join(data, 'acquire.db'));
+          try {
+            assert.equal(db.prepare("UPDATE work_external_refs SET expires_at=0 WHERE provider='gcd' AND external_id='4'").run().changes, 1);
+          } finally {
+            db.close();
+          }
+          await until(numbers, (ns) => ns.length > 1, 'automatic volume request', 30);
+          assert.equal(refreshed, 1);
+          assert.deepEqual(await numbers(), [1, 3]);
+        } else {
+          await sheet.getByText('All released', { exact: true }).click();
+          await p.getByRole('button', { name: 'Get every release', exact: true }).click();
+          await sheet.locator('[value=all_released][aria-pressed=true]').waitFor();
+          assert.deepEqual(await numbers(), run.expected);
+          await p.keyboard.press('Escape');
+          await sheet.waitFor({ state: 'detached' });
+        }
+      }
+    } finally {
+      mirror.close().closeAllConnections();
+    }
+  },
   async 'missing book'({ start, context, browser }) {
     const library = join(temp, browser.name() + '-missing-library'),
       data = join(temp, browser.name() + '-missing-data');

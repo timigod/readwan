@@ -213,6 +213,20 @@ impl Store {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // Only admitted requests advance New only. A full account can retry the same release.
+        if let Some(follow) = new.follow_id {
+            sqlx::query(
+                "UPDATE follows SET began_after = ?1 WHERE id = ?2 AND policy = 'ongoing_only'
+                 AND (began_after IS NULL OR began_after < ?1)
+                 AND ?3 = (SELECT default_unit FROM works WHERE id = ?4)",
+            )
+            .bind(new.span.end())
+            .bind(follow)
+            .bind(new.span.kind())
+            .bind(new.work_id)
+            .execute(&mut *tx)
+            .await?;
+        }
         let intent = intent_by_id(&mut tx, &id).await?;
         tx.commit().await?;
         Ok(Admission::Created(intent))

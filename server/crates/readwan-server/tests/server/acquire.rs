@@ -694,6 +694,7 @@ async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first
     assert_eq!(first["publisher"], "DC Comics · Trade Paperback");
     assert_eq!(first["unitKind"], "volume");
     assert_eq!(first["latestUnit"], 3.);
+    assert_eq!(first["unitCount"], 3);
     let families: Vec<_> = works.iter().map(|r| r["formatFamily"].as_str().unwrap()).collect();
     assert_eq!(families, ["comic", "manga", "book", "comic", "webtoon"]);
     // The same clean query hits the cache. Reorder the answer for this reader.
@@ -702,6 +703,7 @@ async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first
         app.json("/api/discover?q=Absolute+Batman+issue+1&format=comic", &[]),
     ).await.unwrap();
     assert_eq!(issues["works"][0]["externalId"], "216143");
+    assert_eq!(issues["works"][0]["unitCount"], 2);
     assert_eq!(issues["works"][0]["unitKind"], "issue");
     assert_eq!(issues["works"][0]["publisher"], "DC Comics");
     assert_eq!(issues["works"][1]["unitKind"], "volume");
@@ -838,5 +840,212 @@ async fn following_unnumbered_trades_and_an_issue_run_agrees_with_add() {
             "SELECT unit_kind,number_start,number_end FROM acquisition_intents WHERE work_id=?",
         ).bind(work.as_str().unwrap()).fetch_all(&db).await.unwrap();
         assert_eq!(rows, [(kind.to_string(), 1., 1.)]);
+    }
+}
+
+async fn requested_numbers(db: &SqlitePool, work: &str) -> Vec<f64> {
+    sqlx::query_scalar("SELECT number_start FROM acquisition_intents WHERE work_id=? ORDER BY number_start")
+        .bind(work)
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn follow_and_progress_use_only_the_listed_releases() {
+    use readwan_acquire::{
+        db::NewEdition,
+        types::{EditionKind, UnitKind},
+        worker::on_account_progress,
+    };
+    let rows = [
+        (vec!["0"], vec![0.]),
+        (vec!["1", "0", "1/2", "1 [Variant]"], vec![0., 0.5, 1.]),
+        (vec!["7", "8", "9"], vec![7., 8., 9.]),
+        (vec!["2", "3"], vec![2., 3.]),
+        (vec!["1", "2", "3"], vec![1., 2., 3.]),
+        (vec!["nn"], vec![1.]),
+    ];
+    let mirror = metadata().route(
+        "/api/series/{id}/",
+        get({
+            let catalogue = rows.clone();
+            move |axum::extract::Path(id): axum::extract::Path<usize>| async move {
+                Json(json!({"id":id,"name":format!("Run {id}"),"language":"en",
+                "publishing_format":if id <= 3 {"ongoing series"} else {"trade paperback"},
+                "issue_descriptors":catalogue[id-1].0}))
+            }
+        }),
+    );
+    let app = all_catalogues(mirror).await;
+    let db = database(&app).await;
+    let engine = store(app.dir.path()).await;
+    for (index, expected) in rows.into_iter().map(|(_, ns)| ns).chain([vec![1., 2., 3.]]).enumerate() {
+        let url = if index == 6 { WORK.to_owned() } else { format!("/api/discover/work/gcd/{}", index + 1) };
+        let detail = app.json(&url, &[]).await;
+        let work = detail["workId"].as_str().unwrap();
+        let (kind, unit) =
+            if index < 3 { (EditionKind::Issue, UnitKind::Issue) } else { (EditionKind::Volume, UnitKind::Volume) };
+        if index < 5 {
+            assert_eq!(detail["unitCount"], expected.len());
+            assert_eq!(detail["latestUnit"], *expected.last().unwrap());
+        }
+        let follow = app.send("POST", FOLLOWS, &[], Some(json!({"workId":work}))).await.json();
+        assert_eq!(follow["policy"], "pilot_rolling");
+        assert_eq!(requested_numbers(&db, work).await, expected[..1]);
+        let reader = engine.follows_of(work).await.unwrap()[0].account_id.clone().unwrap();
+        let first = NewEdition::new(kind, Span::one(unit, expected[0]).unwrap()).owned_as(format!("shelf-{index}"));
+        let owned = engine.add_edition(work, &first).await.unwrap();
+        for _ in 0..2 {
+            on_account_progress(&engine, &reader, work, &owned.id, 0.6, None).await.unwrap();
+            assert_eq!(requested_numbers(&db, work).await, expected[..expected.len().min(2)]);
+        }
+        let all = json!({"workId":work,"policy":"all_released"});
+        assert_eq!(app.send("POST", FOLLOWS, &[], Some(all)).await.status, StatusCode::CREATED);
+        assert_eq!(requested_numbers(&db, work).await, expected);
+    }
+}
+
+async fn expire(db: &SqlitePool, work: &str) {
+    let changed =
+        sqlx::query("UPDATE work_external_refs SET expires_at=0 WHERE work_id=?").bind(work).execute(db).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+#[tokio::test]
+async fn new_only_refreshes_in_the_worker_and_on_open_without_repeating_a_release() {
+    let published = Arc::new(AtomicUsize::new(2));
+    let mirror = Router::new().route(
+        "/api/series/{id}/",
+        get({
+            let published = published.clone();
+            move |axum::extract::Path(id): axum::extract::Path<usize>| {
+                let count = published.load(Ordering::SeqCst);
+                async move {
+                    Json(json!({"id":id, "name":format!("Harbour {id}"),"publishing_format":"trade paperback",
+                    "issue_descriptors":(1..=count).map(|n| n.to_string()).collect::<Vec<_>>() }))
+                }
+            }
+        }),
+    );
+    let app = all_catalogues(mirror).await;
+    let db = database(&app).await;
+    let url = "/api/discover/work/gcd/31";
+    let details = app.json(url, &[]).await;
+    let work = details["workId"].as_str().unwrap();
+    let paused = app.json("/api/discover/work/gcd/32", &[]).await;
+    let other = paused["workId"].as_str().unwrap();
+    let pilot = app.send("POST", FOLLOWS, &[], Some(json!({"workId":work}))).await.json();
+    assert_eq!(pilot["policy"], "pilot_rolling");
+    for id in [work, other] {
+        let change = json!({"workId":id,"policy":"ongoing_only","paused":id == other});
+        assert_eq!(app.send("POST", FOLLOWS, &[], Some(change)).await.status, StatusCode::CREATED);
+        expire(&db, id).await;
+    }
+    assert_eq!(requested_numbers(&db, work).await, [1.]);
+    published.store(3, Ordering::SeqCst);
+    let tasks = app.server.start_background();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        while requested_numbers(&db, work).await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(requested_numbers(&db, work).await, [1., 3.]);
+    assert!(requested_numbers(&db, other).await.is_empty());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT expires_at FROM work_external_refs WHERE work_id=?")
+            .bind(other)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    for count in [3, 4, 4] {
+        published.store(count, Ordering::SeqCst);
+        expire(&db, work).await;
+        assert_eq!(app.json(url, &[]).await["latestUnit"], count as f64);
+        assert_eq!(requested_numbers(&db, work).await, [1., 3., 4.][..count - 1]);
+    }
+    assert_eq!(app.json("/api/discover/work/gcd/32", &[]).await["latestUnit"], 4.);
+    assert!(requested_numbers(&db, other).await.is_empty());
+}
+
+#[tokio::test]
+async fn new_only_starts_at_switch_and_preserves_friend_limits_and_review() {
+    let published = Arc::new(AtomicUsize::new(1));
+    let base = listen(Router::new().route(
+        "/series/7",
+        get({
+            let published = published.clone();
+            move || {
+                let mut row = series();
+                row["status"] = json!(format!("{} Volumes (Ongoing)", published.load(Ordering::SeqCst)));
+                async move { Json(row) }
+            }
+        }),
+    ))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"mangaupdates_url":base}));
+    let app = Instance::new(dir, &["--mode", "friends", "--friend-active-cap", "1", "--acquire-config", &path]).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Test reader").await;
+    let who = friend.who();
+    let db = database(&app).await;
+    let detail = app.json(WORK, &who).await;
+    let work = detail["workId"].as_str().unwrap();
+    let pilot = app.send("POST", FOLLOWS, &who, Some(json!({"workId":work}))).await.json();
+    let refresh = async |n| {
+        published.store(n, Ordering::SeqCst);
+        expire(&db, work).await;
+        assert_eq!(app.json(WORK, &owner.who()).await["latestUnit"], n as f64);
+    };
+    refresh(2).await;
+    let url = format!("{FOLLOWS}/{}", pilot["id"].as_str().unwrap());
+    assert_eq!(app.send("PATCH", &url, &who, Some(json!({"policy":"ongoing_only"}))).await.status, 200);
+    refresh(3).await;
+    assert_eq!(requested_numbers(&db, work).await, [1.]);
+    let request = app.json(REQUESTS, &who).await;
+    let url = format!("{REQUESTS}/{}", request["requests"][0]["id"].as_str().unwrap());
+    assert_eq!(app.send("DELETE", &url, &who, None).await.status, 200);
+    refresh(3).await;
+    assert_eq!(requested_numbers(&db, work).await, [1., 3.]);
+    let third = wait_for(&app, &who, "Requested").await;
+    assert_eq!(third["span"]["start"], 3.);
+    let url = format!("{REQUESTS}/{}", third["id"].as_str().unwrap());
+    assert_eq!(app.send("DELETE", &url, &who, None).await.status, 200);
+    app.server.auth.revoke_account(&app.identity(&owner).await, &friend.id).await.unwrap();
+    refresh(4).await;
+    assert_eq!(requested_numbers(&db, work).await, [1., 3.]);
+}
+
+#[tokio::test]
+async fn an_unfollowed_request_can_still_be_retried() {
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let engine = store(app.dir.path()).await;
+    let work = engine.add_work(&NewWork::new(FormatFamily::Manga, "Harbour")).await.unwrap();
+    let follow = app.send("POST", FOLLOWS, &[], Some(json!({"workId":work.id}))).await.json();
+    let url = format!("{FOLLOWS}/{}", follow["id"].as_str().unwrap());
+    assert_eq!(app.send("DELETE", &url, &[], None).await.status, 204);
+    let tasks = app.server.start_background();
+    let failed = wait_for(&app, &[], "Needs attention").await;
+    let id = failed["id"].as_str().unwrap();
+    assert!(engine.intent(id).await.unwrap().follow_id.is_none());
+    assert_eq!(app.send("POST", &format!("{REQUESTS}/{id}/retry"), &[], None).await.status, 202);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while engine.jobs_of(id).await.unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for task in tasks {
+        task.abort();
     }
 }

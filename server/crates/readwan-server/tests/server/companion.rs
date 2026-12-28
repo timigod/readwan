@@ -342,7 +342,9 @@ async fn reader_contract_limits_later_text_and_history_before_dispatch() {
         serde_json::from_str(include_str!("../../../../../packages/core/test/spoiler-cases.json")).unwrap();
     for (directive, messages) in cases {
         let allowed = directive == "allow";
-        let (initial, expected) = if allowed {
+        let (initial, expected) = if directive == "none" {
+            ("through_here", "through_here")
+        } else if allowed {
             ("through_here", "spoilers_allowed")
         } else {
             ("spoilers_allowed", "through_here")
@@ -886,5 +888,53 @@ async fn operator_messages_and_gemini_keys_stay_on_their_own_routes() {
                 .unwrap()["answer"],
             answer
         );
+    }
+}
+
+#[tokio::test]
+async fn fresh_slips_encode_and_dispatch_only_permitted_evidence_and_citations() {
+    let cases: Value =
+        serde_json::from_str(include_str!("../../../../../packages/core/test/spoiler-cases.json")).unwrap();
+    let encoded = typescript(
+        r#"
+        import { createCompanionSlip, encodeAsk } from './web/app/src/companion/request.ts';
+        const requests = Object.entries(input).flatMap(([directive, messages]) => messages.map(question => {
+            const request = createCompanionSlip().ask({
+                threadId:'mark', editionId:'book', editionHash:'hash', format:'epub', direction:'ltr',
+                task:'discuss', kind:'book', question, here:{fraction:0.4, label:'p. 2', page:2},
+                later:['future-plot'], history:[
+                    {question:'old-spoiler', answer:'yes', pastLimit:true, evidenceFraction:0.1},
+                    {question:'moved-back', answer:'yes', pastLimit:false, evidenceFraction:0.5}
+                ]
+            });
+            return [directive, JSON.parse(encodeAsk(request))];
+        }));
+        console.log(JSON.stringify(requests));
+    "#,
+        &cases,
+    )
+    .expect("Node with TypeScript support");
+    let (url, log) = mock().await;
+    let app = Instance::local(&[]).await;
+    let config = json!({"provider":"local","baseUrl":url});
+    assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
+    for case in encoded.as_array().unwrap() {
+        let allowed = case[0] == "allow";
+        let input = &case[1];
+        let question = &input["question"];
+        let expected = if allowed { "spoilers_allowed" } else { "through_here" };
+        assert_eq!(input["scope"], expected, "{question}");
+        assert_eq!(input.get("later").is_some(), allowed, "{question}");
+        assert_eq!(input["history"].as_array().unwrap().len(), if allowed { 2 } else { 0 }, "{question}");
+        let before = log.lock().unwrap().len();
+        let stream = events(&app.send("POST", ASK, &[], Some(input.clone())).await);
+        assert_eq!(stream[0]["scope"], expected, "{question}");
+        let pages = if allowed { json!([1, 2, 3]) } else { json!([1, 2]) };
+        assert_eq!(stream.last().unwrap()["citedPages"], pages, "{question}");
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), before + 1);
+        for text in ["future-plot", "old-spoiler", "moved-back"] {
+            assert_eq!(log[before].to_string().contains(text), allowed, "{question}");
+        }
     }
 }

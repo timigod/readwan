@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -8,7 +9,7 @@ use readwan_acquire::{
     Error,
     rules::transitions::is_in_flight,
     state::Move,
-    types::{FormatFamily, State, UnitKind},
+    types::{FormatFamily, Provider, State, UnitKind},
 };
 use sqlx::FromRow;
 
@@ -36,12 +37,41 @@ struct Published {
 impl Acquisition {
     pub(crate) async fn run(self: Arc<Self>, app: App) {
         let _single_worker = self.running.lock().await;
+        let mut retry = HashMap::new();
         loop {
             if self.publish(&app).await.is_err() || self.drive(&app).await.is_err() {
                 tracing::warn!("Some requests could not be processed. Will try again.");
             }
+            if self.refresh_follow(&app, &mut retry).await.is_err() {
+                tracing::warn!("Could not refresh a followed series. Will try again.");
+            }
             let _ = tokio::time::timeout(Duration::from_secs(5), self.wake.notified()).await;
         }
+    }
+
+    // One due work per pass, oldest first. Failed lookups must neither monopolise
+    // the queue nor mark stale metadata fresh for a reader opening the title.
+    async fn refresh_follow(&self, app: &App, retry: &mut HashMap<String, i64>) -> Result<(), StartError> {
+        let now = self.store.now();
+        retry.retain(|_, until| *until > now);
+        let due: Option<(String, Provider, String)> = sqlx::query_as(
+            "SELECT r.id, r.provider, r.external_id FROM work_external_refs r
+             WHERE (r.expires_at <= ? OR NOT r.has_editions)
+               AND EXISTS (SELECT 1 FROM follows f WHERE f.work_id = r.work_id AND f.paused = 0)
+               AND r.id NOT IN (SELECT key FROM json_each(?))
+             ORDER BY r.expires_at, r.id LIMIT 1",
+        )
+        .bind(now)
+        .bind(serde_json::to_string(retry)?)
+        .fetch_optional(&self.db)
+        .await?;
+        if let Some((key, provider, id)) = due
+            && let Err(error) = self.adopt(app, provider, &id).await
+        {
+            retry.insert(key, now + RETRY_AFTER_MS);
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     async fn drive(&self, app: &App) -> Result<(), StartError> {

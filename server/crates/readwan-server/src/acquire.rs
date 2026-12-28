@@ -20,7 +20,7 @@ use readwan_acquire::{
     types::Provider,
     worker::Worker,
 };
-use readwan_auth::{Identity, Role};
+use readwan_auth::{Auth, Role};
 use serde::Deserialize;
 use sqlx::{
     SqlitePool,
@@ -36,6 +36,7 @@ use crate::{
 
 pub(super) struct Acquisition {
     store: Store,
+    auth: Auth,
     // Reverse lookups and server-only bookkeeping absent from the engine's public API.
     db: SqlitePool,
     metadata: MetadataRouter,
@@ -50,7 +51,7 @@ pub(super) struct Acquisition {
 }
 
 impl Acquisition {
-    pub(super) async fn open(settings: &Settings) -> std::result::Result<Option<Arc<Self>>, StartError> {
+    pub(super) async fn open(settings: &Settings, auth: Auth) -> std::result::Result<Option<Arc<Self>>, StartError> {
         let args = &settings.acquire;
         if !args.enabled() {
             return Ok(None);
@@ -105,6 +106,7 @@ impl Acquisition {
         let (worker, _) = Worker::start(store.clone(), &root, connections.sources).await?;
         Ok(Some(Arc::new(Self {
             store,
+            auth,
             db,
             metadata,
             worker,
@@ -118,8 +120,8 @@ impl Acquisition {
         })))
     }
 
-    fn cap(&self, person: &Identity) -> Option<u32> {
-        (!manager(person)).then_some(self.cap)
+    fn cap(&self, role: Role) -> Option<u32> {
+        (!manager(role)).then_some(self.cap)
     }
 
     async fn work(&self, id: &str) -> Result<Work> {
@@ -148,8 +150,8 @@ struct Target {
     external_id: Option<String>,
 }
 
-fn manager(person: &Identity) -> bool {
-    matches!(person.role, Role::Owner | Role::Admin)
+fn manager(role: Role) -> bool {
+    matches!(role, Role::Owner | Role::Admin)
 }
 
 fn conflict() -> ApiError {

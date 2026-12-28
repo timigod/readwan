@@ -649,6 +649,11 @@ test('a work is told apart by its year, kind, state and length', () => {
   assert.deepEqual(facts({ status: 'hiatus' }), ['Manga', 'On hiatus']);
   assert.deepEqual(facts({ status: 'unknown', latestUnit: null, firstYear: null }), ['Manga']);
   assert.deepEqual(facts({ formatFamily: 'webtoon', latestUnit: 179 }), ['Webtoon', '179\u00a0chapters']);
+  for (const latestUnit of [1, 9]) {
+    assert.deepEqual(facts({ formatFamily: 'comic', latestUnit, unitCount: 3 }), ['Comic', '3\u00a0issues']);
+  }
+  assert.deepEqual(facts({ formatFamily: 'comic', latestUnit: 0, unitCount: 1 }), ['Comic', '1\u00a0issue']);
+  assert.deepEqual(facts({ latestUnit: 4, unitCount: null }), ['Manga', '4\u00a0volumes']);
   assert.deepEqual(facts({ formatFamily: 'comic', latestUnit: 2 }), ['Comic', '2\u00a0issues']);
   // A collected comic counts what the catalogue says its numbers are, and names who published it.
   assert.deepEqual(

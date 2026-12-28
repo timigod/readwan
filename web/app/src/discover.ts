@@ -423,7 +423,12 @@ function details(summary: Work, host: Host, closed: () => void) {
     // What is asked for or followed from here keeps this cover while it is on its way.
     if (latest.onTheWay || latest.follow) picture(latest.workId, latest.coverUrl);
     // The line behind the sheet says the same as the sheet.
-    Object.assign(summary, { alreadyOwned: latest.alreadyOwned, onTheWay: latest.onTheWay });
+    Object.assign(summary, {
+      alreadyOwned: latest.alreadyOwned,
+      onTheWay: latest.onTheWay,
+      latestUnit: latest.latestUnit,
+      unitCount: latest.unitCount,
+    });
     if (!dialog.isConnected) return;
     head();
     described();

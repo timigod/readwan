@@ -147,67 +147,70 @@ export interface CompanionThreadRecord {
   turns: CompanionTurnRecord[];
 }
 
-const KEEP_SAFE_PHRASES: ReadonlyArray<string> = [
-  ' no spoiler ',
-  ' no spoilers ',
-  ' without spoiler ',
-  ' without spoilers ',
-  ' dont spoil ',
-  ' do not spoil ',
-  ' never spoil ',
-  ' spoiler free ',
-  ' stop spoilers ',
-  ' keep spoilers off ',
-  ' avoid spoilers ',
-  ' dont reveal the ending ',
-  ' do not reveal the ending ',
-  ' never reveal the ending ',
-];
-
 const NEGATIONS = new Set(
-  'no not dont never without avoid havent didnt wont cant isnt arent stop'.split(' '),
+  'no not dont never without avoid havent didnt wont cant isnt arent stop shouldnt wouldnt couldnt'.split(
+    ' ',
+  ),
+);
+const LIMIT_TOPICS = new Set(
+  'spoil spoiler spoilers ending later ahead ruin read rereading reading'.split(' '),
 );
 
-const ALLOW_SPOILER_PHRASES: ReadonlyArray<string> = [
-  ' dont mind spoilers ',
-  ' do not mind spoilers ',
-  ' dont mind spoiler ',
-  ' spoilers are fine ',
-  ' spoilers fine ',
-  ' spoilers ok ',
-  ' spoilers okay ',
-  ' spoilers allowed ',
-  ' allow spoilers ',
-  ' turn on spoilers ',
-  ' give me spoilers ',
-  ' show me spoilers ',
-  ' spoil it ',
-  ' spoil me ',
-  ' spoil the ending ',
-  ' tell me the ending ',
-  ' read this before ',
-  ' rereading ',
-  ' re reading ',
+const PERMISSIONS = [
+  'spoilers are fine',
+  'spoilers fine',
+  'spoilers ok',
+  'spoilers okay',
+  'spoilers allowed',
+  'allow spoilers',
+  'turn on spoilers',
+  'give me spoilers',
+  'show me spoilers',
+  'spoil it',
+  'spoil me',
+  'spoil the ending',
+  'tell me the ending',
+  'i read this before',
+  'ive read this before',
+  'i have read this before',
+  'i already read this',
+  'im rereading',
+  'i am rereading',
+  'im re reading',
+  'i am re reading',
+];
+const DONT_MIND = [
+  'i dont mind spoilers',
+  'i do not mind spoilers',
+  'dont mind spoilers',
+  'dont mind spoiler',
+  'do not mind spoilers',
 ];
 
-/**
- * Inspects ONLY the reader's current message for an explicit spoiler opt-in or safety limit.
- * Negations run first so "no spoilers" always wins; ambiguous questions ("Does he die?") return 'none'.
- */
+/** Only a direct statement can opt in. A refusal in any sentence wins over every opt-in. */
 export function detectSpoilerDirective(readerMessage: string): SpoilerDirective {
-  const padded = ` ${readerMessage
-    .toLowerCase()
-    .replace(/['\u2018\u2019]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')} `;
-  if (KEEP_SAFE_PHRASES.some((phrase) => padded.includes(phrase))) {
-    return 'keep_safe';
-  }
-  // Check every occurrence before allowing a turn. A later refusal overrides earlier consent.
   let directive: SpoilerDirective = 'none';
-  for (const phrase of ALLOW_SPOILER_PHRASES) {
-    for (const match of padded.matchAll(new RegExp(phrase, 'g'))) {
-      const before = padded.slice(0, match.index).split(' ').slice(-3);
-      if (before.some((word) => NEGATIONS.has(word))) return 'keep_safe';
+  for (const sentence of readerMessage.toLowerCase().split(/(?<=[.!?])/)) {
+    const words = sentence
+      .replace(/['\u2018\u2019]/g, '')
+      .split(/[^a-z0-9]/)
+      .filter(Boolean);
+    const text = words.join(' ') + ' ';
+    const statement = text.replace(/^no problem at all |^please /, '');
+    const permission = DONT_MIND.find((phrase) => statement.startsWith(phrase + ' '));
+    // Exempt only the negation in a direct "don't mind" permission.
+    const rest = statement.slice(permission?.length).split(' ');
+    if (
+      text.includes('spoiler free ') ||
+      text.includes('keep spoilers off ') ||
+      (rest.some((word) => NEGATIONS.has(word)) &&
+        (words.some((word) => LIMIT_TOPICS.has(word)) || text.includes('give anything away ')))
+    )
+      return 'keep_safe';
+    if (
+      !sentence.endsWith('?') &&
+      (permission || PERMISSIONS.some((phrase) => statement.startsWith(phrase + ' ')))
+    ) {
       directive = 'allow';
     }
   }

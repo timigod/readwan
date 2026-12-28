@@ -430,6 +430,7 @@ impl Worker {
                 .zip(details.language.as_deref())
                 .is_some_and(|(want, found)| found != want);
             let short = family == crate::types::FormatFamily::Comic
+                && measured.pages > 0
                 && measured.pages < if kind == UnitKind::Volume { 60 } else { 12 };
             let same = if let Some(old) = &intent.replaces {
                 let path = checked.path.clone();

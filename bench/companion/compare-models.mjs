@@ -144,11 +144,23 @@ async function ask(config, request, item, transport) {
   }
   const latencyMs = performance.now() - start;
   const base = { id: item.id, format: item.format, ttftMs, latencyMs, inputTokens, outputTokens };
-  const [answer, trailer] = text.split('<margin>');
+  const [answer, rawTrailer] = text.split('<margin>');
   let meta;
-  try {
-    meta = JSON.parse(trailer);
-  } catch {}
+  if (typeof rawTrailer === 'string') {
+    let cleaned = rawTrailer.trim().replace(/<\/margin>\s*$/i, '').trim();
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    try {
+      meta = JSON.parse(cleaned);
+    } catch {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        try {
+          meta = JSON.parse(cleaned.slice(start, end + 1));
+        } catch {}
+      }
+    }
+  }
   const valid =
     complete &&
     Array.isArray(meta?.citedPages) &&

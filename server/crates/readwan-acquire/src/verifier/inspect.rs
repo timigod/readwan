@@ -9,7 +9,12 @@ use readwan_archive::{
     zip_index::{IndexedEntry, inspect_zip},
 };
 use roxmltree::{Document, ParsingOptions};
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
 
 type Check<T> = Result<T, Failure>;
 
@@ -64,10 +69,17 @@ fn language(tag: &str) -> Option<String> {
     )
 }
 
+const MAX_IN_MEMORY_PDF: u64 = 512 << 20;
+const MAX_LARGE_PDF: u64 = 2 << 30;
+
 fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     use lopdf::Document;
-    if path.metadata().map_err(|_| Failure::Pdf)?.len() > 512 << 20 {
+    let len = path.metadata().map_err(|_| Failure::Pdf)?.len();
+    if len > MAX_LARGE_PDF {
         return Err(Failure::Pdf);
+    }
+    if len > MAX_IN_MEMORY_PDF {
+        return large_pdf(path, len, stem);
     }
     let metadata = Document::load_metadata(path).map_err(|_| Failure::Pdf)?;
     if metadata.encrypted {
@@ -162,6 +174,134 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
         title: book.title,
         author: book.author,
         cover_png,
+    })
+}
+
+fn pdf_name_delimiter(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            0 | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
+}
+
+fn has_pdf_name(haystack: &[u8], name: &[u8]) -> bool {
+    haystack.windows(name.len()).enumerate().any(|(i, window)| {
+        window == name
+            && haystack
+                .get(i + name.len())
+                .is_none_or(|b| pdf_name_delimiter(*b))
+    })
+}
+
+fn find_last(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+}
+
+fn starts_with_indirect_obj(bytes: &[u8]) -> bool {
+    let rest = bytes.trim_ascii_start();
+    let n1 = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if n1 == 0 {
+        return false;
+    }
+    let rest = &rest[n1..];
+    if !rest.first().is_some_and(u8::is_ascii_whitespace) {
+        return false;
+    }
+    let rest = rest.trim_ascii_start();
+    let n2 = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if n2 == 0 {
+        return false;
+    }
+    let rest = &rest[n2..];
+    if !rest.first().is_some_and(u8::is_ascii_whitespace) {
+        return false;
+    }
+    let rest = rest.trim_ascii_start();
+    rest.starts_with(b"obj")
+        && rest
+            .get(3)
+            .is_none_or(|b| pdf_name_delimiter(*b))
+}
+
+/// Bounded streaming verification for full-color graphic novel / webtoon PDFs above 512 MiB.
+/// Keeps verification memory under ~70 KiB instead of buffering the entire file in `lopdf`.
+fn large_pdf(path: &Path, len: u64, stem: &str) -> Check<BookDetails> {
+    let mut file = File::open(path).map_err(|_| Failure::Pdf)?;
+    let mut head = [0u8; 1024];
+    let n = file.read(&mut head).map_err(|_| Failure::Pdf)?;
+    let head = &head[..n];
+    let Some(magic) = head.windows(5).position(|w| w == b"%PDF-") else {
+        return Err(Failure::Pdf);
+    };
+    let ver = head.get(magic + 5..magic + 8).ok_or(Failure::Pdf)?;
+    if !(matches!(ver[0], b'1' | b'2') && ver[1] == b'.' && ver[2].is_ascii_digit()) {
+        return Err(Failure::Pdf);
+    }
+
+    const TAIL_BYTES: u64 = 64 << 10;
+    let tail_start = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(tail_start))
+        .map_err(|_| Failure::Pdf)?;
+    let mut tail = Vec::with_capacity((len - tail_start) as usize);
+    file.read_to_end(&mut tail).map_err(|_| Failure::Pdf)?;
+
+    let eof_pos = find_last(&tail, b"%%EOF").ok_or(Failure::Pdf)?;
+    let before_eof = &tail[..eof_pos];
+    let sx_pos = find_last(before_eof, b"startxref").ok_or(Failure::Pdf)?;
+    let after_sx = before_eof[sx_pos + b"startxref".len()..].trim_ascii_start();
+    let digits = after_sx
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .copied()
+        .collect::<Vec<_>>();
+    let xref_offset: u64 = std::str::from_utf8(&digits)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&off| off > 0 && off < len)
+        .ok_or(Failure::Pdf)?;
+
+    file.seek(SeekFrom::Start(xref_offset))
+        .map_err(|_| Failure::Pdf)?;
+    let mut probe = vec![0u8; 4096];
+    let read = file.read(&mut probe).map_err(|_| Failure::Pdf)?;
+    probe.truncate(read);
+    let trimmed = probe.trim_ascii_start();
+
+    let classic_xref = trimmed.starts_with(b"xref")
+        && trimmed.get(4).is_some_and(u8::is_ascii_whitespace);
+    let xref_stream =
+        starts_with_indirect_obj(trimmed) && has_pdf_name(trimmed, b"/XRef");
+    if !classic_xref && !xref_stream {
+        return Err(Failure::Pdf);
+    }
+
+    if classic_xref {
+        if let Some(tr_pos) = find_last(&before_eof[..sx_pos], b"trailer")
+            && has_pdf_name(&before_eof[tr_pos..sx_pos], b"/Encrypt")
+        {
+            return Err(Failure::EncryptedPdf);
+        }
+    } else if has_pdf_name(trimmed, b"/Encrypt") {
+        return Err(Failure::EncryptedPdf);
+    }
+
+    let book = resolve(stem, None, None);
+    Ok(BookDetails {
+        language: None,
+        quality: Quality {
+            searchable: false,
+            pages: 0,
+            ..Default::default()
+        },
+        title: book.title,
+        author: book.author,
+        cover_png: None,
     })
 }
 
@@ -727,5 +867,85 @@ mod tests {
 
         let xxe = r#"<!DOCTYPE html [<!ENTITY lol "lol">]><html><body><p>&lol;</p></body></html>"#;
         assert_eq!(sanitize_xhtml(xxe), Err(Failure::Package));
+    }
+
+    #[test]
+    fn large_pdf_validates_classic_and_xref_streams_and_rejects_encrypted_or_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let write_file = |name: &str, bytes: &[u8]| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+
+        // 1. Classic xref + trailer.
+        let mut classic = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let xref_off = classic.len();
+        classic.extend_from_slice(
+            format!(
+                "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let p = write_file("Solo Leveling Vol 1.pdf", &classic);
+        let ok = large_pdf(&p, classic.len() as u64, "Solo Leveling Vol 1").unwrap();
+        assert_eq!(ok.title, "Solo Leveling Vol 1");
+        assert!(ok.cover_png.is_none());
+
+        // 2. PDF 1.5+ cross-reference stream.
+        let mut stream = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let xref_off = stream.len();
+        stream.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /XRef /Size 3 /W [1 2 1] /Encrypted false >>\nstream\n\nendstream\nendobj\nstartxref\n{xref_off}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let p = write_file("stream.pdf", &stream);
+        assert!(large_pdf(&p, stream.len() as u64, "Solo Leveling").is_ok());
+
+        // 3. Encrypted classic trailer -> EncryptedPdf.
+        let mut enc_classic = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let xref_off = enc_classic.len();
+        enc_classic.extend_from_slice(
+            format!(
+                "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 /Root 1 0 R /Encrypt 9 0 R >>\nstartxref\n{xref_off}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let p = write_file("enc_classic.pdf", &enc_classic);
+        assert_eq!(
+            large_pdf(&p, enc_classic.len() as u64, "enc"),
+            Err(Failure::EncryptedPdf)
+        );
+
+        // 4. Encrypted XRef stream -> EncryptedPdf.
+        let mut enc_stream = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let xref_off = enc_stream.len();
+        enc_stream.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type/XRef/Encrypt<< /V 4 >> >>\nstream\nendstream\nendobj\nstartxref\n{xref_off}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let p = write_file("enc_stream.pdf", &enc_stream);
+        assert_eq!(
+            large_pdf(&p, enc_stream.len() as u64, "enc"),
+            Err(Failure::EncryptedPdf)
+        );
+
+        // 5. Truncated / missing %%EOF -> Pdf.
+        let trunc = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+        let p = write_file("trunc.pdf", trunc);
+        assert_eq!(large_pdf(&p, trunc.len() as u64, "trunc"), Err(Failure::Pdf));
+
+        // 6. Invalid startxref pointing to junk -> Pdf.
+        let bad_off = b"%PDF-1.7\nnot an xref table\nstartxref\n9\n%%EOF\n";
+        let p = write_file("bad.pdf", bad_off);
+        assert_eq!(
+            large_pdf(&p, bad_off.len() as u64, "bad"),
+            Err(Failure::Pdf)
+        );
     }
 }

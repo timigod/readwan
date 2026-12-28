@@ -316,7 +316,8 @@ export const follow = (
 ) =>
   known?.paused
     ? api<Follow>('acquire/follows/' + known.id, { policy }, 'PATCH')
-    : api<Follow>('acquire/follows', { ...known, ...what, policy });
+    : // The server names one setting twice in what it says, and takes it only once.
+      api<Follow>('acquire/follows', { ...known, upgrade: undefined, ...what, policy });
 
 const LONG = 12;
 export async function requestsScreen(

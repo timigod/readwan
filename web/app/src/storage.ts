@@ -31,6 +31,7 @@ export type Book = {
   };
   local?: boolean;
   workId?: string | null;
+  workKey?: string | null;
   series?: string | null;
   seriesId?: string | null;
   seriesTitle?: string | null;

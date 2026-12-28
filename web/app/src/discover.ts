@@ -86,11 +86,20 @@ const credits = (sources: Source[], before: string) => {
 const broken = new Set<string>();
 const byOf = (work: Work) => work.creators[0] ?? work.publisher?.split(' · ')[0];
 const jacket = (work: Work) => coverOf(work.formatFamily, work.title, null, '', byOf(work));
+/** What stands on this shelf, set by whoever opens these screens. */
+let shelf: Host['books'] = () => [];
+/** The picture a catalogue has, or else the one of a part that is already here. */
+const pictureOf = ({ coverUrl, workKey, workId }: Work) =>
+  coverUrl && !broken.has(coverUrl)
+    ? coverUrl
+    : shelf().find(
+        (b) => b.cover && ((b.workKey && b.workKey === workKey) || (b.workId && b.workId === workId)),
+      )?.cover;
 const art = (work: Work, attributes = '') =>
   coverOf(
     work.formatFamily,
     work.title,
-    work.coverUrl && !broken.has(work.coverUrl) ? work.coverUrl : null,
+    pictureOf(work),
     `referrerpolicy="no-referrer" decoding="async" ${attributes}`,
     byOf(work),
   );
@@ -133,6 +142,7 @@ addEventListener('locked', () => {
 });
 
 export function find(root: HTMLElement, host: Host, query?: string) {
+  shelf = host.books;
   const asks = host.ui.showAcquire;
   if (query !== undefined) filter = '';
   root.innerHTML = `<div class="finder" role="search">${searchField('Title, series, or author', 'Find books', 'name="q" maxlength="100" enterkeyhint="search"')}</div>
@@ -193,7 +203,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       };
     }
     const frame = $('.framed', li),
-      picture = work.coverUrl ?? '';
+      picture = pictureOf(work) ?? '';
     if (li.dataset.art !== picture) {
       li.dataset.art = picture;
       frame.innerHTML = art(work);
@@ -561,7 +571,10 @@ function details(summary: Work, host: Host, closed: () => void) {
       book = ready(unit.span, unit),
       coming = book ? undefined : state === 'coming' ? requestFor(unit.span, unit) : undefined;
     const small = [
-      unit.containedIn && `In ${label(holderName(unit.containedIn.label))}`,
+      // A collection is listed too, and is not said to be inside itself.
+      unit.containedIn &&
+        holderName(unit.containedIn.label) !== name &&
+        `In ${label(holderName(unit.containedIn.label))}`,
       label(ownTitle(unit, work.title)),
       unit.releaseDate && label(released(unit.releaseDate)),
     ]

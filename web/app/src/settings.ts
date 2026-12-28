@@ -580,9 +580,7 @@ export async function settings(
     );
   }
   /** What everyone who asks through this library has in common. */
-  async function askers() {
-    const { friendsModelSummary } = await import('./companion-settings');
-    if (!known.status) await refreshAsking().catch(() => {});
+  function askers({ friendsModelSummary }: typeof import('./companion-settings')) {
     const shared = known.status?.ownerSharing;
     if (!shared) return '';
     return `<section id="askers"><div class="card"><header><h2 class="heading">Asking</h2></header>${list(
@@ -608,12 +606,15 @@ export async function settings(
     const theirs = members.filter(
       (m) => m.role !== 'owner' && (owner || (m.role === 'friend' && m.invited_by === account?.account_id)),
     );
-    const [held, grants] = await Promise.all([
+    const showSharing = owner && ui.showCompanion;
+    const [held, grants, companion] = await Promise.all([
       Promise.all(theirs.map((m) => api<Device[]>('owner/accounts/' + m.id + '/devices'))),
       // Who may ask is for the owner alone.
-      owner && ui.showCompanion ? listOwnerCompanionFriends().catch(() => undefined) : undefined,
+      showSharing ? listOwnerCompanionFriends().catch(() => undefined) : undefined,
+      showSharing ? import('./companion-settings') : undefined,
+      showSharing ? refreshAsking().catch(() => {}) : undefined,
     ]);
-    const sharing = grants ? await askers() : '';
+    const sharing = grants && companion ? askers(companion) : '';
     if (locked || (seen && !settled(seen))) return;
     // A change to one friend leaves the list where it was.
     const top = $('#friends', root) ? scroller?.scrollTop : 0;
@@ -621,12 +622,27 @@ export async function settings(
       'Friends & invites',
       `<form class="ask" novalidate><label>Friend’s name<input required maxlength="50" autocomplete="off"></label><button class="button">Create invite</button></form><div id="invites"></div>${sharing}<div id="friends"></div>`,
     );
-    if (sharing) {
+    if (sharing && companion) {
+      const section = $('#askers', root);
+      const update = () => {
+        const shared = known.status?.ownerSharing;
+        if (!section.isConnected || !shared) return;
+        $('[data-key=friends-model] small', section).textContent = companion.friendsModelSummary(shared);
+        $('[data-key=new-friends]', section).ariaChecked = String(shared.shareWithNewFriends);
+      };
+      addEventListener('asking', update);
+      // A settings screen replaces the view's children. A tab replaces the whole view.
+      const navigation = new MutationObserver(() => {
+        if (section.isConnected) return;
+        removeEventListener('asking', update);
+        navigation.disconnect();
+      });
+      navigation.observe(root, { childList: true });
+      navigation.observe(document.body, { childList: true });
       bind(root, 'friends-model', () => asking('friends-model'));
       bind(root, 'new-friends', async () => {
         const on = !known.status?.ownerSharing?.shareWithNewFriends;
         await learn({ status: await setOwnerShareNewFriends(on).catch(refused) });
-        $('[data-key=new-friends]', root).ariaChecked = String(on);
       });
     }
     $('form', root).onsubmit = action(

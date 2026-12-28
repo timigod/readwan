@@ -317,7 +317,7 @@ function tapAt(x: number, hitLink = false): Extract<GestureInput, { kind: 'tap' 
   return {
     kind: 'tap',
     zone: x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center',
-    inInertEdgeGutter: x < EDGE_GUTTER_PX || x > innerWidth - EDGE_GUTTER_PX,
+    inInertEdgeGutter: x <= EDGE_GUTTER_PX || x >= innerWidth - EDGE_GUTTER_PX,
     hitLink,
   };
 }
@@ -438,7 +438,7 @@ scrim.addEventListener('pointerup', (event) => {
 });
 // The outer strip of the margin belongs to the viewer, outside the chapter document.
 onTap(document, (event) => {
-  if (!current || popoverOpen || event.pointerType !== 'mouse' || event.target !== current.view) return;
+  if (!current || popoverOpen || event.target !== current.view) return;
   const tap = tapAt(event.clientX);
   if (tap.zone === 'center') return;
   const { view } = current;

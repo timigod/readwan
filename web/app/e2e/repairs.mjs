@@ -646,7 +646,10 @@ const walks = {
       const { view } = window.readwanRenderer.current;
       window.turns = [];
       window.doubles = 0;
-      const released = () => { window.atRelease = window.turns.length; };
+      const released = (event) => {
+        window.atRelease = window.turns.length;
+        window.release = [event.pointerType, event.isTrusted, event.target === view ? 'outer' : 'chapter'];
+      };
       document.addEventListener('pointerup', released);
       for (const direction of ['next', 'prev']) {
         const turn = view[direction].bind(view);
@@ -764,6 +767,49 @@ const walks = {
         await p.keyboard.press('ArrowLeft');
         assert.equal((await turns()).at(-1), 'prev');
         assert.equal(await steady(page), target);
+      }
+    }
+
+    const pen = browser === chromium ? await p.context().newCDPSession(p) : null;
+    const tap = async (pointer, x, y, inside) => {
+      if (pointer !== 'pen') return press(p, x, y, pointer === 'touch');
+      if (pen) {
+        for (const type of ['mousePressed', 'mouseReleased'])
+          await pen.send('Input.dispatchMouseEvent', {
+            type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1, pointerType: 'pen',
+          });
+        return;
+      }
+      // WebKit has no pen input driver. Send both events to the document at the tap.
+      await book(p).evaluate(({ x, y, inside }) => {
+        const { view } = window.readwanRenderer.current;
+        const { doc } = view.renderer.getContents().find(({ index }) => index === view.lastLocation.section.current);
+        const frame = doc.defaultView.frameElement.getBoundingClientRect();
+        const target = inside ? doc.body : view;
+        for (const type of ['pointerdown', 'pointerup'])
+          target.dispatchEvent(new PointerEvent(type, {
+            pointerType: 'pen', isPrimary: true, bubbles: true, button: 0,
+            clientX: inside ? x - frame.left : x, clientY: inside ? y - frame.top : y,
+          }));
+      }, { x, y, inside });
+    };
+    for (const pointer of ['mouse', 'touch', 'pen']) {
+      for (const inset of [10, 20, 32, 70]) {
+        const inert = inset <= 20;
+        for (const direction of ['next', 'prev']) {
+          const before = (await turns()).length;
+          const label = [pointer, inset, direction].join(' ');
+          await book(p).evaluate(() => { window.release = null; });
+          await tap(pointer, direction === 'next' ? desktop.viewport.width - inset : inset, 410, inset === 70);
+          const release = await book(p).evaluate(() => [window.atRelease, window.release]);
+          assert.deepEqual(release, [before + Number(!inert), [
+            pointer, pointer !== 'pen' || !!pen, inset === 70 ? 'chapter' : 'outer',
+          ]], label);
+          const position = await steady(page);
+          if (inert || direction === 'prev') assert.equal(position, first, label);
+          else assert(+position > +first, label);
+          assert.deepEqual((await turns()).slice(before), inert ? [] : [direction], label);
+        }
       }
     }
   },

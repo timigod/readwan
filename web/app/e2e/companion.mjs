@@ -274,6 +274,29 @@ const walks = {
   },
   async refusal({ p, server, up }) {
     await signIn(p, server.url);
+    await open(p, 'Moby-Dick');
+    await controls(p);
+    await p.locator('.hud.top .tools .ask-page').click();
+    await slip(p).getByText('Page 1', { exact: true }).waitFor();
+    const limited = 'Spoilers are fine for chapter 1 only. What happens in this opening?';
+    for (const question of [
+      "I don't mind spoilers, tell me how it ends.",
+      limited,
+      'Spoilers are fine for the whole book. How does it end?',
+      limited,
+    ]) {
+      const sent = answer(p, 'companion/ask', 'POST');
+      await ask(p, question);
+      const request = (await sent).request().postDataJSON();
+      await answered(p);
+      const allowed = question !== limited;
+      assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
+      assert.equal(up.asked.at(-1).instructions.includes('explicitly allows spoilers'), allowed);
+      assert.equal(await p.locator('.limit').innerText(), allowed ? 'Spoilers allowed until you close this' : 'No spoilers past here');
+      if (screens && allowed) await clean(p, p.context().browser().browserType().name() + '-spoiler-opt-in');
+    }
+    const previous = up.asked.length;
+    await back(p);
     await open(p, TITLE);
     await select(p, PHRASE);
     await p.locator('#ask').click();
@@ -307,10 +330,10 @@ const walks = {
       const request = (await sent).request().postDataJSON();
       await answered(p);
       const allowed = question === 'Tell me the ending.';
-      assert.equal(up.asked[index].instructions.includes('explicitly allows spoilers'), allowed, question);
-      assert.equal(up.asked[index].question, question);
+      assert.equal(up.asked[previous + index].instructions.includes('explicitly allows spoilers'), allowed, question);
+      assert.equal(up.asked[previous + index].question, question);
       assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
-      for (const body of [request, up.asked[index]]) {
+      for (const body of [request, up.asked[previous + index]]) {
         assert.equal(JSON.stringify(body).includes(ENDING), allowed, question);
         if (!allowed) assert(!JSON.stringify(body).includes('The ship is lost'));
       }
@@ -1337,11 +1360,7 @@ async function modelSwitches(owner, friend, up, body, engine) {
     if (screens && expected === 'Harbour Pro · Long') await clean(owner, engine + '-friends-summary');
   };
   await compare('Harbour Pro · Long');
-  for (const [label, depth, expected] of [
-    ['Harbour Pro', 'short', 'Harbour Pro · Short'],
-    ['Harbour Small', null, 'Harbour Small'],
-    ['Harbour Pro', 'long', 'Harbour Pro · Long'],
-  ]) {
+  const save = async (label, depth, expected) => {
     await friends.click();
     await owner.locator('#choose').getByText(label, { exact: true }).click();
     if (depth) await owner.locator('#time [value=' + depth + ']').click();
@@ -1351,7 +1370,41 @@ async function modelSwitches(owner, friend, up, body, engine) {
     await owner.locator('[data-key=back]').click();
     await owner.locator('[data-key=asking]').click();
     await compare(expected);
-  }
+  };
+  await save('Harbour Pro', 'short', 'Harbour Pro · Short');
+  await save('Harbour Small', null, 'Harbour Small');
+
+  // A second window has cached the depthless choice before the owner changes it.
+  const other = await owner.context().newPage();
+  other.setDefaultTimeout(WAIT);
+  await other.goto(new URL(owner.url()).origin);
+  await other.locator('.shelf').waitFor();
+  await account(other);
+  await other.locator('[data-key=asking] small').waitFor();
+  await save('Harbour Pro', 'long', 'Harbour Pro · Long');
+  await other.locator('[data-key=friends]').click();
+  const model = other.locator('#askers [data-key=friends-model] small');
+  assert.equal(await model.textContent(), 'Harbour Pro · Long');
+  const draft = other.locator('form.ask input');
+  await draft.fill('Test draft friend');
+  const input = await draft.elementHandle();
+  if (screens) await clean(other, engine + '-friends-entry');
+  await save('Harbour Small', null, 'Harbour Small');
+  const sharing = owner.locator('#askers [data-key=new-friends]');
+  const before = await sharing.getAttribute('aria-checked');
+  await sharing.click();
+  const after = String(before !== 'true');
+  await owner.locator('#askers [data-key=new-friends][aria-checked=' + after + ']').waitFor();
+  await other.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await until(async () => (await model.textContent()) === 'Harbour Small', 'the new model in the second window');
+  assert.equal(await other.locator('#askers [data-key=new-friends]').getAttribute('aria-checked'), after);
+  assert(await input.evaluate((el) => el.isConnected));
+  assert.equal(await draft.inputValue(), 'Test draft friend');
+  if (screens) await clean(other, engine + '-friends-refresh');
+  await other.close();
+  await sharing.click();
+  await owner.locator('#askers [data-key=new-friends][aria-checked=' + before + ']').waitFor();
+  await save('Harbour Pro', 'long', 'Harbour Pro · Long');
 }
 
 async function localDepth(owner, friend, up) {

@@ -56,6 +56,12 @@ async function read(engine, type, [view, width, height]) {
     assert.equal(new URL(page.url()).search, '?demo=1');
     for (const book of books) assert(await page.getByText(book.title).count(), `${where} shelf has no ${book.title}`);
     await page.waitForFunction(() => navigator.serviceWorker.ready.then(() => true));
+    const installed = await page.evaluate(async () => {
+      const assets = await Promise.all((await caches.keys()).map(async (key) => (await caches.open(key)).keys()));
+      return assets.flat().map((request) => new URL(request.url).pathname);
+    });
+    assert(installed.includes('/manifest.webmanifest'));
+    assert.deepEqual(installed.filter((path) => /^\/assets\/(dict|dictionaries)\//.test(path)), []);
     await picture('shelf');
 
     // Manga: the left arrow is forwards.

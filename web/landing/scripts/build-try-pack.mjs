@@ -195,6 +195,7 @@ function assemble(demo) {
   const paths = readdirSync(join(out, 'assets'), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name).slice(out.length))
+    .filter((path) => !path.startsWith('/assets/dictionaries/') && !path.startsWith('/assets/dict/'))
     .sort();
   paths.push('/manifest.webmanifest');
   const hash = createHash('sha256').update(source);

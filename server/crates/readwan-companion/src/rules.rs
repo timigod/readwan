@@ -130,20 +130,40 @@ const LIMITS: &[&str] = &[
     "page only",
     "only this chapter",
     "only this page",
+    "for volume",
+    "for part",
+    "for act",
+    "for scene",
+    "for section",
+    "about chapter",
+    "for page",
+    "minor spoilers",
+    "mild spoilers",
+    "rereading chapter",
+    "re reading chapter",
+    "for chapters",
+    "for pages",
+    "about chapters",
+    "just chapter",
+    "just page",
+    "through chapter",
+    "through page",
 ];
 const SCOPED: &[&str] = &[
     "only",
     "until",
     "up to",
+    "up through",
     "so far",
     "except",
-    "for part",
+    "just the",
     "of chapter",
     "of this",
     "of the",
     "for this",
     "for the",
 ];
+const REPORTED: &[&str] = &["said", "says", "asked", "asks", "wrote", "writes", "if"];
 const LEADING: &[&str] = &[
     "no problem at all",
     "oh",
@@ -159,6 +179,17 @@ const LEADING: &[&str] = &[
     "hey",
     "please",
     "honestly",
+];
+const WHOLE_BOOK: &[&str] = &[
+    "for the whole book",
+    "for the entire book",
+    "for the full book",
+    "for the whole story",
+    "for the whole series",
+    "about the whole book",
+    "of the whole book",
+    "from the whole book",
+    "throughout the book",
 ];
 const TRAILING: &[&str] = &[
     "please",
@@ -223,11 +254,16 @@ fn statement(text: &str) -> &str {
     clause = clause.trim_end();
     while let Some(rest) = TRAILING
         .iter()
+        .chain(WHOLE_BOOK)
         .find_map(|word| clause.strip_suffix(&format!(" {word}")))
     {
         clause = rest;
     }
-    if TRAILING.contains(&clause) {
+    if TRAILING
+        .iter()
+        .chain(WHOLE_BOOK)
+        .any(|word| *word == clause)
+    {
         ""
     } else {
         clause
@@ -250,42 +286,64 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
             })
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>();
+        let clauses = clauses
+            .iter()
+            .flat_map(|part| {
+                if let Some((first, rest)) = part.split_once(" and ")
+                    && CONSENT.contains(&statement(first))
+                {
+                    return vec![first, rest];
+                }
+                vec![part.as_str()]
+            })
+            .collect::<Vec<_>>();
         let text = format!(" {} ", clauses.join(" "));
-        let contains = |phrase: &&str| text.contains(&format!(" {phrase} "));
-        if LIMITS.iter().any(contains) {
+        if LIMITS
+            .iter()
+            .any(|phrase| text.contains(&format!(" {phrase} ")))
+        {
             return SpoilerDirective::KeepSafe;
         }
         let mut allowed = false;
-        let mut unknown = false;
         let mut withdrawn = false;
+        let mut qualified = false;
         for part in &clauses {
             let padded = format!("{part} ");
             let clause = statement(&padded);
             if CONSENT.contains(&clause) {
                 allowed = true;
             } else if !clause.is_empty() {
-                if part
-                    .split_ascii_whitespace()
-                    .any(|word| WITHDRAW.contains(&word))
-                {
-                    withdrawn = true;
+                let words = part.split_ascii_whitespace().collect::<Vec<_>>();
+                if let Some(rest) = part.strip_prefix("if ") {
+                    qualified = true;
+                    if CONSENT.contains(&statement(rest)) {
+                        continue;
+                    }
                 }
-                if !matches!(clause, "tell me" | "just tell me the ending") {
-                    unknown = true;
+                if !allowed && words.iter().any(|word| REPORTED.contains(word)) {
+                    qualified = true;
+                }
+                if words.iter().any(|word| WITHDRAW.contains(word)) {
+                    withdrawn = true;
                 }
             }
         }
-        if text
-            .split_ascii_whitespace()
-            .any(|word| TOPICS.contains(&word))
-            && (withdrawn || SCOPED.iter().any(contains))
+        let scoped = WHOLE_BOOK.iter().fold(text.clone(), |value, phrase| {
+            value.replace(&format!(" {phrase} "), " ")
+        });
+        let words = text.split_ascii_whitespace().collect::<Vec<_>>();
+        if words.iter().any(|word| TOPICS.contains(word))
+            && (withdrawn
+                || SCOPED
+                    .iter()
+                    .any(|phrase| scoped.contains(&format!(" {phrase} "))))
         {
             return SpoilerDirective::KeepSafe;
         }
-        if allowed && unknown {
+        if allowed && qualified {
             return SpoilerDirective::KeepSafe;
         }
-        if allowed && !sentence.ends_with('?') {
+        if allowed && (clauses.len() > 1 || !sentence.ends_with('?')) {
             directive = SpoilerDirective::Allow;
         }
     }

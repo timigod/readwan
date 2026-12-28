@@ -176,17 +176,27 @@ const LIMITS = [
   'no spoilers|spoiler free|give anything away|happens next|happens later|past here',
   'further ahead|a surprise|only up to|up to page|up to chapter|for chapter|for this chapter',
   'for this page|chapter only|page only|only this chapter|only this page',
+  'for volume|for part|for act|for scene|for section|about chapter|for page',
+  'minor spoilers|mild spoilers|rereading chapter|re reading chapter',
+  'for chapters|for pages|about chapters|just chapter|just page|through chapter|through page',
 ]
   .join('|')
   .split('|');
-const SCOPED = 'only|until|up to|so far|except|for part|of chapter|of this|of the|for this|for the'.split(
-  '|',
-);
+const SCOPED = 'only|until|up to|up through|so far|except|just the|of chapter|of this|of the|for this|for the'.split('|');
+const REPORTED = new Set('said says asked asks wrote writes if'.split(' '));
 const LEADING = 'no problem at all|oh|no|yes|yeah|yep|sure|ok|okay|actually|well|hey|please|honestly'.split(
   '|',
 );
-const TRAILING =
-  'please|thanks|thank you|just tell me|go ahead|thats fine|its fine|for me|anyway|now|already'.split('|');
+const WHOLE_BOOK = [
+  'for the whole book|for the entire book|for the full book|for the whole story|for the whole series',
+  'about the whole book|of the whole book|from the whole book|throughout the book',
+]
+  .join('|')
+  .split('|');
+const TRAILING = [
+  ...WHOLE_BOOK,
+  ...'please|thanks|thank you|just tell me|go ahead|thats fine|its fine|for me|anyway|now|already'.split('|'),
+];
 const CONSENT = new Set(
   [
     'spoilers are fine|spoilers fine|spoilers ok|spoilers okay|spoilers allowed|allow spoilers',
@@ -202,15 +212,17 @@ const CONSENT = new Set(
     .split('|'),
 );
 
+const padded = (phrase: string) => ' ' + phrase + ' ';
+
 function statement(text: string) {
-  let clause = ' ' + text + ' ';
+  let clause = padded(text);
   for (;;) {
-    const prefix = LEADING.find((phrase) => clause.startsWith(' ' + phrase + ' '));
+    const prefix = LEADING.find((phrase) => clause.startsWith(padded(phrase)));
     if (!prefix) break;
     clause = clause.slice(prefix.length + 1);
   }
   for (;;) {
-    const suffix = TRAILING.find((phrase) => clause.endsWith(' ' + phrase + ' '));
+    const suffix = TRAILING.find((phrase) => clause.endsWith(padded(phrase)));
     if (!suffix) break;
     clause = clause.slice(0, -suffix.length - 1);
   }
@@ -232,26 +244,39 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
           .filter(Boolean)
           .join(' '),
       )
-      .filter(Boolean);
-    const words = clauses.join(' ').split(' ');
-    const text = ' ' + words.join(' ') + ' ';
-    const contains = (phrase: string) => text.includes(' ' + phrase + ' ');
-    if (LIMITS.some(contains)) return 'keep_safe';
+      .filter(Boolean)
+      .flatMap((part) => {
+        const at = part.indexOf(' and ');
+        if (at === -1 || !CONSENT.has(statement(part.slice(0, at)))) return [part];
+        return [part.slice(0, at), part.slice(at + ' and '.length)];
+      });
+    const text = padded(clauses.join(' '));
+    if (LIMITS.some((phrase) => text.includes(padded(phrase)))) return 'keep_safe';
     let allowed = false;
-    let unknown = false;
     let withdrawn = false;
+    let qualified = false;
     for (const part of clauses) {
       const clause = statement(part);
       if (CONSENT.has(clause)) allowed = true;
       else if (clause) {
-        // Only an exact permission can exempt "don't" or "do not".
-        if (part.split(' ').some((word) => WITHDRAW.has(word))) withdrawn = true;
-        if (clause !== 'tell me' && clause !== 'just tell me the ending') unknown = true;
+        const words = part.split(' ');
+        // Distinguish a quoted or conditional permission from a follow-up question.
+        if (part.startsWith('if ')) {
+          qualified = true;
+          if (CONSENT.has(statement(part.slice(3)))) continue;
+        }
+        if (!allowed && words.some((word) => REPORTED.has(word))) qualified = true;
+        if (words.some((word) => WITHDRAW.has(word))) withdrawn = true;
       }
     }
-    if (words.some((word) => TOPICS.has(word)) && (withdrawn || SCOPED.some(contains))) return 'keep_safe';
-    if (allowed && unknown) return 'keep_safe';
-    if (allowed && !sentence.endsWith('?')) directive = 'allow';
+    const scoped = WHOLE_BOOK.reduce((value, phrase) => value.replaceAll(padded(phrase), ' '), text);
+    const words = text.split(' ');
+    if (
+      words.some((word) => TOPICS.has(word)) &&
+      (withdrawn || SCOPED.some((phrase) => scoped.includes(padded(phrase))))
+    ) return 'keep_safe';
+    if (allowed && qualified) return 'keep_safe';
+    if (allowed && (clauses.length > 1 || !sentence.endsWith('?'))) directive = 'allow';
   }
   return directive;
 }

@@ -1,7 +1,7 @@
 // Answers written ahead of time for the books anyone can try. No model and no server is asked.
 import type { CompanionAnchor } from '../../../packages/core/companion-contract.ts';
-import { HAPPENS, SAYS, SO_FAR, subjectOf } from './rules';
-import type { Book } from './storage';
+import { HAPPENS, SAYS, SO_FAR, subjectOf } from './rules.ts';
+import type { Book } from './storage.ts';
 
 export const SAMPLE = 'Sample answer · Connect a model on your server to ask anything';
 

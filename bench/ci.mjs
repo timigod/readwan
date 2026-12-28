@@ -45,11 +45,16 @@ const PARTS = {
       'panels.cropInkClipRate', 'panels.guidedViewOrderExactness', 'panels.guidedViewGridCoverage',
     ],
   },
-  // Seams, memory and leaks of the picture engine.
+  // Seams, memory and leaks of the picture engine. WebKit has no performance.memory API.
   visual: {
     run: [node('bench/browser/spike1-visual.mjs', '--only', 'integrity', ...browser)],
     report: `spike1-visual-integrity${args.browser ? '-' + args.browser : ''}.json`,
-    metrics: ['browser.webtoonHairlineSeams', 'browser.mobileImageResidencyMiB', 'browser.leakedImageResources', 'browser.retainedMemoryGrowthRatio'],
+    metrics: [
+      'browser.webtoonHairlineSeams',
+      'browser.mobileImageResidencyMiB',
+      'browser.leakedImageResources',
+      ...(args.browser === 'webkit' ? [] : ['browser.retainedMemoryGrowthRatio']),
+    ],
   },
   // Hostile books, reading, offline storage, PDF, and dark chapter turns.
   offline: {

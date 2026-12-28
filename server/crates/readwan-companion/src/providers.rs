@@ -165,13 +165,17 @@ pub(crate) async fn read_json(mut response: Response) -> Result<Value> {
     serde_json::from_slice(&body).map_err(|_| Error::Provider)
 }
 
-pub(crate) fn model_info(id: &str, kind: Kind, info: &Value) -> ModelInfo {
+pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> ModelInfo {
     let name = id.to_ascii_lowercase();
     let has = |tokens: &[&str]| tokens.iter().any(|s| name.contains(s));
+    let capability = |key: &str| {
+        let value = &info["capabilities"][key];
+        value.as_bool().or_else(|| value["supported"].as_bool())
+    };
     let vision = info["supportsVision"]
         .as_bool()
         .or(info["supports_vision"].as_bool())
-        .or_else(|| info["capabilities"]["image_input"]["supported"].as_bool())
+        .or_else(|| capability("image_input").or_else(|| capability("vision")))
         .or_else(|| {
             info["input_modalities"]
                 .as_array()
@@ -196,9 +200,24 @@ pub(crate) fn model_info(id: &str, kind: Kind, info: &Value) -> ModelInfo {
                 .as_array()
                 .map(|v| !v.is_empty())
         })
-        .or_else(|| info["capabilities"]["thinking"]["supported"].as_bool())
+        .or_else(|| capability("thinking").or_else(|| capability("reasoning")))
         .or_else(|| info["thinking"].as_bool())
+        .or_else(|| info["reasoning"].as_bool())
+        .or_else(|| {
+            info["capabilities"].as_array().and_then(|items| {
+                items
+                    .iter()
+                    .any(|v| v == "thinking" || v == "reasoning")
+                    .then_some(true)
+            })
+        })
         .unwrap_or_else(|| match kind {
+            Kind::ResponsesApi
+                if Some(base.trim_end_matches('/'))
+                    != crate::connections::default_base(kind).ok() =>
+            {
+                true
+            }
             Kind::DeviceGoogle | Kind::GeminiApi => has(&["gemini-2.5", "gemini-3", "gemini-4"]),
             Kind::DeviceAnthropic | Kind::MessagesApi => has(&[
                 "opus-4-6",
@@ -373,7 +392,7 @@ impl CompanionProvider for HttpProvider {
                         && m["disabled"] != true
                 })
                 .take(512)
-                .map(|(id, row)| model_info(id, self.kind, row))
+                .map(|(id, row)| model_info(id, self.kind, &self.base, row))
                 .collect());
         }
         let rows = body["data"]
@@ -414,7 +433,7 @@ impl CompanionProvider for HttpProvider {
             {
                 continue;
             }
-            let mut model = model_info(id, self.kind, row);
+            let mut model = model_info(id, self.kind, &self.base, row);
             if self.ollama() && models.len() < 32 && row["capabilities"].is_null() {
                 let req = self
                     .client
@@ -424,7 +443,7 @@ impl CompanionProvider for HttpProvider {
                     && response.status().is_success()
                     && let Ok(details) = read_json(response).await
                 {
-                    model = model_info(id, self.kind, &details)
+                    model = model_info(id, self.kind, &self.base, &details)
                 }
             }
             models.push(model);
@@ -747,7 +766,7 @@ mod cancellation {
         tokio::time::timeout(timeout, closed.notified())
             .await
             .unwrap();
-        let truncated = model_info("truncated", Kind::GeminiApi, &Value::Null);
+        let truncated = model_info("truncated", http.kind, &http.base, &Value::Null);
         assert!(http.check(&truncated, Depth::Short).await.is_err());
         for id in [
             "../token",
@@ -755,7 +774,7 @@ mod cancellation {
             "model:otherMethod",
             "%2e%2e",
         ] {
-            let invalid = model_info(id, Kind::GeminiApi, &Value::Null);
+            let invalid = model_info(id, http.kind, &http.base, &Value::Null);
             assert!(matches!(
                 http.stream(&invalid, Depth::Short, None).await,
                 Err(Error::Invalid)
@@ -781,7 +800,7 @@ mod cancellation {
         let http = HttpProvider::new(Kind::Local, &origin, String::new(), false)
             .await
             .unwrap();
-        let model = model_info("m", Kind::Local, &Value::Null);
+        let model = model_info("m", http.kind, &http.base, &Value::Null);
         let mut response = http.stream(&model, Depth::Medium, None).await.unwrap();
         assert_eq!(response.next().await.unwrap().unwrap(), "first");
         drop(response);

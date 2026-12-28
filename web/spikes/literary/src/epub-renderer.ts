@@ -39,6 +39,7 @@ let noteView: any = null;
 /** The app shows something beside the text, such as the menu of a highlight. */
 let popoverOpen = false;
 let mouseTurn = 0;
+let lastMouseUpAt = -Infinity;
 function cancelMouseTurn(): void {
   clearTimeout(mouseTurn);
   mouseTurn = 0;
@@ -135,6 +136,7 @@ async function open(command: OpenEpub, port: MessagePort): Promise<void> {
 
 function close(): void {
   cancelMouseTurn();
+  lastMouseUpAt = -Infinity;
   closeNote();
   if (!current) return;
   const { view, book, archive } = current;
@@ -312,6 +314,12 @@ function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
   doc.addEventListener('pointerup', (event) => {
     const start = down;
     down = null;
+    if (event.pointerType === 'mouse') {
+      const now = performance.now();
+      const repeated = now - lastMouseUpAt <= 550;
+      lastMouseUpAt = now;
+      if (repeated) return cancelMouseTurn();
+    }
     if (!start || event.timeStamp - start.t > TAP_MS) return;
     if (Math.hypot(event.screenX - start.x, event.screenY - start.y) > TAP_SLOP) return;
     const overlayer = findContents(opened.view.renderer.getContents(), index)?.overlayer;
@@ -331,7 +339,7 @@ function listenToChapter(doc: Document, index: number, opened: OpenBook): void {
       if (doc.getSelection()?.type === 'Range') return;
       mouseTurn = window.setTimeout(() => {
         if (current === opened && doc.defaultView?.frameElement?.isConnected && !popoverOpen) perform(doc, tap);
-      }, 240);
+      }, 520);
     } else perform(doc, tap);
   });
   doc.addEventListener('keydown', (event) => onKeyDown(doc, event));

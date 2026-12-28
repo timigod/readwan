@@ -65,7 +65,8 @@ const DEPTHS: [ThinkingDepth, string][] = [
   ['long', 'Long'],
 ];
 /** What the service calls it, while that is known. */
-const modelName = (id: string) => known.models?.find((one) => one.id === id)?.label || id;
+const modelName = (id: string, models?: CompanionModelInfo[]) =>
+  models?.find((one) => one.id === id)?.label || id;
 const depthName = (depth?: ThinkingDepth) => DEPTHS.find(([key]) => key === depth)?.[1] ?? '';
 const LOCAL = 'http://127.0.0.1:11434';
 export const personal = (provider?: string) => !!provider?.startsWith('device_');
@@ -126,9 +127,8 @@ export async function askingScreens(
     const shared = status().ownerSharing;
     if (!owner || !shared) return '';
     const count = shared.sharedFriendCount;
-    const model = known.models?.find((one) => one.id === shared.friendsModelId);
     const time =
-      shared.friendsModelId && model?.supportsThinkingDepth !== false
+      shared.friendsModelId && shared.friendsSupportsThinkingDepth
         ? depthName(shared.friendsThinkingDepth)
         : '';
     return block(
@@ -140,7 +140,7 @@ export async function askingScreens(
           'ask',
           'Model for friends',
           esc(
-            [shared.friendsModelId ? modelName(shared.friendsModelId) : 'Not chosen', time]
+            [shared.friendsModelId ? modelName(shared.friendsModelId, shared.friendsModels) : 'Not chosen', time]
               .filter(Boolean)
               .join(' · '),
           ),
@@ -181,7 +181,7 @@ export async function askingScreens(
             'model',
             'ask',
             'Your model',
-            esc([modelName(modelId ?? ''), time].filter(Boolean).join(' · ')),
+            esc([modelName(modelId ?? '', status().models), time].filter(Boolean).join(' · ')),
           ),
       )}</div>${supportsVision ? '' : `<p class="quiet hint">${WORDS_ONLY}</p>`}</section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
       'Account',
@@ -197,7 +197,7 @@ export async function askingScreens(
         'Disconnect',
       );
       if (!sure) return;
-      await learn({ status: await disconnectCompanion().catch(refused), models: undefined });
+      await learn({ status: await disconnectCompanion().catch(refused) });
       first();
     });
   }
@@ -254,8 +254,7 @@ export async function askingScreens(
         try {
           const work = connectCompanion(read(new FormData(form)));
           if (!(await explained(work))) return;
-          const { models, ...now } = await work;
-          await learn({ status: now, models });
+          await learn({ status: await work });
           if (form.isConnected) await model('personal', 'Asking', first);
         } finally {
           press.textContent = text;
@@ -300,10 +299,9 @@ export async function askingScreens(
     copy($('#address', root), 'Page', url.href);
     const say = $('[role=status]', root);
     const here = () => say.isConnected && !locked;
-    async function settle({ status: result, message, models }: DeviceAuthPollResponse) {
+    async function settle({ status: result, message }: DeviceAuthPollResponse) {
       if (result === 'pending') return false;
       if (result === 'approved') {
-        await learn({ models: models as CompanionModelInfo[] | undefined });
         await refreshAsking();
         if (here()) await model('personal', 'Asking', first);
         return true;
@@ -357,16 +355,16 @@ export async function askingScreens(
     const now = theirs ? (shared?.friendsModelId ?? '') : (mine.modelId ?? '');
     const depth =
       (theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth) ?? (theirs ? 'short' : 'medium');
-    const listed = known.models ?? [];
-    // The list only comes with a new connection. After that, the model in use is still known.
+    const listed = (theirs ? shared?.friendsModels : status().models) ?? [];
+    // A typed name may be absent from the service's list.
     const models: CompanionModelInfo[] =
       now && !listed.some((one) => one.id === now)
         ? [
             {
               id: now,
               label: now,
-              supportsVision: theirs || !!mine.supportsVision,
-              supportsThinkingDepth: theirs || !!mine.supportsThinkingDepth,
+              supportsVision: theirs ? !!shared?.friendsSupportsVision : !!mine.supportsVision,
+              supportsThinkingDepth: theirs ? !!shared?.friendsSupportsThinkingDepth : !!mine.supportsThinkingDepth,
             },
             ...listed,
           ]
@@ -399,7 +397,7 @@ export async function askingScreens(
       const other = !!form.querySelector('[name=model][value=""]:checked');
       named.hidden = !other;
       $('input', named).toggleAttribute('required', other);
-      time.hidden = !models.find((one) => one.id === chosen())?.supportsThinkingDepth;
+      time.hidden = !other && !models.find((one) => one.id === chosen())?.supportsThinkingDepth;
     };
     look();
     form.onchange = look;

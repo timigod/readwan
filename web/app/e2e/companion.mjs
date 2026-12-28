@@ -213,19 +213,47 @@ async function account(p) {
 }
 
 const walks = {
+  async refusal({ p, server, up }) {
+    await signIn(p, server.url);
+    await open(p, TITLE);
+    await select(p, PHRASE);
+    await p.locator('#ask').click();
+    const questions = [
+      'Why does he go to sea?',
+      "I'm rereading this chapter. Don't tell me what happens next. Why does he go to sea?",
+      'No spoilers. Why does he go to sea?',
+      'Tell me the ending.',
+      "Don't tell me what happens next. Why does he go to sea?",
+    ];
+    for (const [index, question] of questions.entries()) {
+      const sent = answer(p, 'companion/ask', 'POST');
+      await ask(p, question);
+      const request = (await sent).request().postDataJSON();
+      await answered(p);
+      const allowed = index === 3;
+      assert.equal(up.asked[index].question, question);
+      assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
+      for (const body of [request, up.asked[index]]) {
+        assert.equal(JSON.stringify(body).includes(ENDING), allowed, question);
+        if (!allowed) assert(!JSON.stringify(body).includes('The ship is lost'));
+      }
+      assert.match(await p.locator('.limit').innerText(), allowed ? /^Spoilers allowed/ : /^No spoilers past/);
+    }
+  },
+
   async depth({ p, server, up }) {
     await signIn(p, server.url);
     const panel = async () => {
       await account(p);
       await p.locator('[data-key=asking]').click();
-      await p.locator('[data-key=friends-model]').getByText(MODELS[0].id + ' · Short').waitFor();
+      await p.locator('[data-key=friends-model]').getByText(MODELS[0].display_name + ' · Short').waitFor();
     };
     await panel();
-    await p.locator('[data-key=model]').getByText(MODELS[0].id + ' · Medium').click();
+    await p.locator('[data-key=model]').getByText(MODELS[0].display_name + ' · Medium').click();
     await p.locator('#time [value=medium][aria-pressed=true]').waitFor();
     await p.locator('#time [value=long]').click();
     await p.locator('#choose button.button').click();
-    const mine = p.locator('[data-key=model]').getByText(MODELS[0].id + ' · Long');
+    const mine = p.locator('[data-key=model]').getByText(MODELS[0].display_name + ' · Long');
     await mine.waitFor();
     const engine = p.context().browser().browserType().name();
     for (const [width, height] of [[390, 844], [768, 1024], [960, 720]]) {
@@ -1042,14 +1070,15 @@ const walks = {
     await p.locator('[data-key=friends-model]').click();
     await p.locator('#choose').waitFor();
     await clean(p, '6-friends-model');
-    await p.getByText('Harbour Small', { exact: true }).click();
+    await p.getByText('Another model', { exact: true }).click();
+    await p.locator('#named input').fill('harbour-small');
     saved = answer(p, 'account/companion/model', 'PUT');
     await p.getByRole('button', { name: 'Save', exact: true }).click();
     assert.equal((await saved).request().postDataJSON().audience, 'friends');
     assert.equal((await saved).status(), 200);
     await p
       .locator('[data-key=friends-model]')
-      .getByText(/Harbour Small/)
+      .getByText(/harbour-small/)
       .waitFor();
     // Reading goes on with it.
     await p.locator('nav').getByText('Library', { exact: true }).click();
@@ -1167,6 +1196,60 @@ const walks = {
     assert.deepEqual(calls, [], 'nothing about them leaves this device');
   },
 };
+
+async function modelSwitches(owner, friend, up, body, engine) {
+  const panel = async () => {
+    await owner.reload();
+    await owner.locator('.shelf').waitFor();
+    await account(owner);
+    await owner.locator('[data-key=asking]').click();
+  };
+  const wire = async (p, model, effort) => {
+    const complete = await p.evaluate(async (body) => {
+      const reply = await fetch('/api/companion/ask', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      });
+      return reply.ok && (await reply.text()).includes('"type":"complete"');
+    }, body);
+    assert(complete);
+    const sent = up.asked.at(-1);
+    assert.equal(sent.model, model);
+    assert.equal(sent.hasEffort, effort !== undefined);
+    assert.equal(sent.effort, effort);
+  };
+  await panel();
+  const pro = 'harbour-vision-pro';
+  for (const [key, reader, other] of [['model', owner, friend], ['friends-model', friend, owner]]) {
+    const row = owner.locator('[data-key=' + key + ']');
+    for (const [id, label, depth] of [[pro, 'Harbour Pro', 'long'], ['harbour-small', 'Harbour Small', null],
+      [pro, 'Harbour Pro', key === 'model' ? 'medium' : 'long']]) {
+      await row.click();
+      await owner.getByText('Another model', { exact: true }).click();
+      await owner.locator('#named input').fill(id);
+      await owner.locator('#time').waitFor();
+      if (depth) await owner.locator('#time [value=' + depth + ']').click();
+      await owner.locator('#choose button.button').click();
+      for (const reload of [false, true]) {
+        if (reload) await panel();
+        const suffix = depth ? (depth === 'long' ? ' · Long' : ' · Medium') : '';
+        await row.getByText(label + suffix, { exact: true }).waitFor();
+        await row.click();
+        const selected = owner.locator('#choose .choice:has(input:checked)');
+        assert.equal(await selected.locator('input').inputValue(), id);
+        assert.match(await selected.innerText(), depth ? /Words and pictures\./ : /Words only\./);
+        assert.equal(await owner.locator('#time').isVisible(), !!depth);
+        if (depth) await owner.locator('#time [value=' + depth + '][aria-pressed=true]').waitFor();
+        if (reload && screens) await clean(owner, engine + '-' + key + '-' + id);
+        await owner.locator('[data-key=back]').click();
+      }
+      await wire(reader, id, depth ? (depth === 'long' ? 'high' : 'medium') : undefined);
+      if (key === 'model') await wire(other, MODELS[0].id, 'low');
+      else await wire(other, pro, 'medium');
+    }
+  }
+  await owner.locator('[data-key=back]').click();
+  await owner.getByText('Friends & invites').click();
+}
 
 /** The owner shares it, a friend asks without setting anything up, and access ends. */
 async function friends(browser, width, up) {
@@ -1319,6 +1402,8 @@ async function friends(browser, width, up) {
       assert.equal(await count(), 2);
     }
 
+    if (auto) await modelSwitches(owner, friend, up, (await question).request().postData(), browser.name());
+
     const kept = () =>
       friend.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name).sort());
     assert((await kept()).some((name) => name.startsWith('readwan-margin-')));
@@ -1363,7 +1448,7 @@ async function run(browser, width, name) {
       {
         READWAN_PASSWORD: password,
         READWAN_ASK_PKCE_RUNTIME_URL: up.url,
-        ...(['words', 'pictures', 'depth'].includes(name) ? CONNECTED(up) : {}),
+        ...(['words', 'pictures', 'depth', 'refusal'].includes(name) ? CONNECTED(up) : {}),
         ...(name === 'depth' ? CONNECTED(up, 'ASK_FRIENDS') : {}),
       },
     );
@@ -1430,6 +1515,7 @@ const parts = [chromium, webkit].flatMap((browser) => [
   ...Object.keys(SIZES).flatMap((width) =>
     ['words', 'pictures', 'asking', 'friends'].map((name) => [browser, +width, name]),
   ),
+  [browser, 1280, 'refusal'],
   [browser, 390, 'depth'],
   [browser, 390, 'without'],
   [browser, 768, 'dictionary'],

@@ -30,6 +30,7 @@ type Reply = Result<Json<Value>>;
 pub(crate) fn routes(service: Arc<Companion>) -> Router<App> {
     Router::new()
         .route("/api/account/companion/status", get(status))
+        .route("/api/companion/status", get(status))
         .route("/api/account/companion/connect", post(connect))
         .route("/api/account/companion/device/start", post(start))
         .route("/api/account/companion/device/poll/{session_id}", get(poll))

@@ -636,7 +636,31 @@ const walks = {
     await shelf(p, await start());
     await open(p, EPUB);
     const page = async () => (await stage(p)).fraction;
+    const initial = await steady(page);
+    // Start one page in so either side click would visibly move the book.
+    await p.mouse.click(950, 230);
+    await until(page, (n) => +n > +initial, 'one forward page');
     const first = await steady(page);
+    await book(p).evaluate(() => {
+      const { view } = window.readwanRenderer.current;
+      window.turns = [];
+      window.doubles = 0;
+      for (const direction of ['next', 'prev']) {
+        const turn = view[direction].bind(view);
+        view[direction] = (...args) => {
+          window.turns.push(direction);
+          return turn(...args);
+        };
+      }
+      for (const { doc } of view.renderer.getContents()) {
+        doc.addEventListener('dblclick', (event) => {
+          if (event.isTrusted) window.doubles++;
+        });
+        doc.addEventListener('pointerup', (event) => {
+          if (event.pointerType !== 'mouse') window.atRelease = window.turns.length;
+        });
+      }
+    });
     const words = () => book(p).evaluate(() => {
       const { view } = window.readwanRenderer.current;
       const { doc } = view.renderer.getContents().find(({ index }) => index === view.lastLocation.section.current);
@@ -659,29 +683,58 @@ const walks = {
     });
     const targets = await words();
     assert.equal(targets.filter(Boolean).length, 3);
-    for (const [zone, { x, y, word }] of targets.entries()) {
-      await p.mouse.dblclick(x, y);
-      const pop = p.locator('#pop.card');
-      await pop.waitFor();
-      assert.equal(await steady(page), first);
-      assert.equal(await pop.getAttribute('aria-label'), word);
-      assert.equal(await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
-        .map(({ doc }) => doc.getSelection().toString().trim()).join('')), word);
-      const box = await pop.boundingBox();
-      assert(box.x > 0 && box.y > 0 && box.x <= x && box.x + box.width >= x);
-      assert(Math.min(Math.abs(box.y - y), Math.abs(box.y + box.height - y)) < 50);
-      if (process.env.READWAN_SCREENS)
-        await p.screenshot({ path: join(process.env.READWAN_SCREENS, browser.name() + '-lookup-' + zone + '.png') });
-      await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
-        .forEach(({ doc }) => doc.getSelection().removeAllRanges()));
-      await pop.waitFor({ state: 'hidden' });
+    for (const delay of [130, 320]) {
+      for (const [zone, { x, y, word }] of targets.entries()) {
+        // Use the browser's native second click and word selection, with a real gap between releases.
+        const before = await book(p).evaluate(() => window.doubles);
+        await p.mouse.click(x, y);
+        await p.waitForTimeout(delay);
+        await p.mouse.down({ clickCount: 2 });
+        await p.mouse.up({ clickCount: 2 });
+        assert.equal(await book(p).evaluate(() => window.doubles), before + 1);
+        const pop = p.locator('#pop.card');
+        await pop.waitFor();
+        await p.waitForTimeout(550);
+        assert.equal(await steady(page), first);
+        assert.equal(await pop.getAttribute('aria-label'), word);
+        assert.equal(await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
+          .map(({ doc }) => doc.getSelection().toString().trim()).join('')), word);
+        const box = await pop.boundingBox();
+        assert(box.x > 0 && box.y > 0 && box.x <= x && box.x + box.width >= x);
+        assert(Math.min(Math.abs(box.y - y), Math.abs(box.y + box.height - y)) < 50);
+        if (process.env.READWAN_SCREENS)
+          await p.screenshot({ path: join(process.env.READWAN_SCREENS, browser.name() + '-lookup-' + zone + '-' + delay + '.png') });
+        await book(p).evaluate(() => window.readwanRenderer.current.view.renderer.getContents()
+          .forEach(({ doc }) => doc.getSelection().removeAllRanges()));
+        await pop.waitFor({ state: 'hidden' });
+      }
     }
-    for (const touch of [false, true]) {
-      await press(p, targets[2].x, targets[2].y, touch);
-      await until(page, (next) => +next > +first, 'a single press to turn forward');
+    const turns = () => book(p).evaluate(() => window.turns);
+    assert.deepEqual(await turns(), []);
+    for (const pointer of ['mouse', 'touch', 'pen']) {
+      const before = (await turns()).length;
+      const { x, y } = targets[2];
+      if (pointer === 'pen') {
+        await book(p).evaluate(({ x, y }) => {
+          const { view } = window.readwanRenderer.current;
+          const { doc } = view.renderer.getContents().find(({ index }) => index === view.lastLocation.section.current);
+          const frame = doc.defaultView.frameElement.getBoundingClientRect();
+          for (const type of ['pointerdown', 'pointerup']) {
+            doc.body.dispatchEvent(new PointerEvent(type, {
+              pointerType: 'pen', isPrimary: true, bubbles: true, button: 0,
+              clientX: x - frame.x, clientY: y - frame.y,
+            }));
+          }
+        }, { x, y });
+      } else await press(p, x, y, pointer === 'touch');
+      if (pointer !== 'mouse') {
+        assert.equal(await book(p).evaluate(() => window.atRelease), before + 1, pointer);
+      }
+      await until(page, (n) => +n > +first, 'a single press to turn forward');
       await steady(page);
-      await press(p, targets[0].x, targets[0].y, touch);
-      await until(page, (next) => next === first, 'a single press to return');
+      assert.deepEqual((await turns()).slice(before), ['next']);
+      await p.keyboard.press('ArrowLeft');
+      await until(page, (n) => n === first, 'one page back');
       await steady(page);
     }
   },

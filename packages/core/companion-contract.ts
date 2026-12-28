@@ -85,6 +85,7 @@ export interface CompanionAccountStatus {
   canAsk: boolean;
   source: 'personal' | 'shared' | 'none';
   supportsVision: boolean;
+  models?: CompanionModelInfo[];
   personal: {
     connected: boolean;
     provider?: CompanionProviderKind;
@@ -102,6 +103,9 @@ export interface CompanionAccountStatus {
   ownerSharing?: {
     friendsModelId: string | null;
     friendsThinkingDepth: ThinkingDepth;
+    friendsSupportsVision: boolean;
+    friendsSupportsThinkingDepth: boolean;
+    friendsModels: CompanionModelInfo[];
     shareWithNewFriends: boolean;
     sharedFriendCount: number;
   };
@@ -153,9 +157,19 @@ const NEGATIONS = new Set(
   ),
 );
 const LIMIT_TOPICS = new Set(
-  'spoil spoiler spoilers ending later ahead ruin read rereading reading'.split(' '),
+  'spoil spoiler spoilers ending later ahead next future ruin reveal beyond read rereading reading happen happens plot twist outcome fate dies die secret secrets spoilerfree'.split(' '),
 );
 
+const LIMIT_PHRASES = [
+  'spoiler free',
+  'keep spoilers off',
+  'turn off spoilers',
+  'give anything away',
+  'happens next',
+  'happens later',
+  'past here',
+  'further ahead',
+];
 const PERMISSIONS = [
   'spoilers are fine',
   'spoilers fine',
@@ -170,15 +184,15 @@ const PERMISSIONS = [
   'spoil me',
   'spoil the ending',
   'tell me the ending',
+];
+const READ_BEFORE = [
   'i read this before',
   'ive read this before',
   'i have read this before',
   'i already read this',
-  'im rereading',
-  'i am rereading',
-  'im re reading',
-  'i am re reading',
 ];
+const REREADING = ['im rereading', 'i am rereading', 'im re reading', 'i am re reading'];
+const WHOLE_WORK = ['', 'it', 'this book', 'the book', 'this novel', 'the novel', ...READ_BEFORE];
 const DONT_MIND = [
   'i dont mind spoilers',
   'i do not mind spoilers',
@@ -201,15 +215,17 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
     // Exempt only the negation in a direct "don't mind" permission.
     const rest = statement.slice(permission?.length).split(' ');
     if (
-      text.includes('spoiler free ') ||
-      text.includes('keep spoilers off ') ||
-      (rest.some((word) => NEGATIONS.has(word)) &&
-        (words.some((word) => LIMIT_TOPICS.has(word)) || text.includes('give anything away ')))
+      LIMIT_PHRASES.some((phrase) => (' ' + text).includes(' ' + phrase + ' ')) ||
+      (rest.some((word) => NEGATIONS.has(word)) && words.some((word) => LIMIT_TOPICS.has(word)))
     )
       return 'keep_safe';
+    const rereading = REREADING.find((phrase) => statement.startsWith(phrase + ' '));
     if (
       !sentence.endsWith('?') &&
-      (permission || PERMISSIONS.some((phrase) => statement.startsWith(phrase + ' ')))
+      (permission ||
+        PERMISSIONS.some((phrase) => statement.startsWith(phrase + ' ')) ||
+        READ_BEFORE.includes(statement.trim()) ||
+        (rereading && WHOLE_WORK.includes(statement.slice(rereading.length).trim())))
     ) {
       directive = 'allow';
     }

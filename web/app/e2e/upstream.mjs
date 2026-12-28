@@ -5,6 +5,7 @@ import { once } from 'node:events';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const MODELS = [
   { id: 'harbour-vision', display_name: 'Harbour Vision', supportsVision: true, supportsThinkingDepth: true },
+  { id: 'harbour-vision-pro', display_name: 'Harbour Pro', supportsVision: true, supportsThinkingDepth: true },
   { id: 'harbour-small', display_name: 'Harbour Small', supportsVision: false, supportsThinkingDepth: false },
 ];
 
@@ -65,7 +66,9 @@ export async function upstream() {
       );
     if (question?.question) {
       asked.push({
-        ...question, image, model: body.model, effort: body.reasoning?.effort ?? body.output_config?.effort,
+        ...question, image, model: body.model,
+        hasEffort: Object.hasOwn(body.reasoning ?? {}, 'effort') || Object.hasOwn(body.output_config ?? {}, 'effort'),
+        effort: body.reasoning?.effort ?? body.output_config?.effort,
         instructions: body.instructions ?? body.system,
       });
       const [text, trailer] = reply(question, !!image);

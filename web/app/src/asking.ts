@@ -6,11 +6,10 @@ import { queueMargin, readMargin, syncMargin } from './companion/sync-client.ts'
 import type { MarginChange } from './companion/sync.ts';
 import type {
   CompanionAccountStatus,
-  CompanionModelInfo,
   CompanionThreadRecord,
 } from '../../../packages/core/companion-contract.ts';
 
-type Known = { status?: CompanionAccountStatus; models?: CompanionModelInfo[] };
+type Known = { status?: CompanionAccountStatus };
 /** What the server said last. It is kept, so a book opened without a connection knows it too. */
 export let known: Known = {};
 let enabled = false;
@@ -26,7 +25,7 @@ export const asks = (book: Book) =>
   (['epub', 'pdf'].includes(book.format) || known.status.supportsVision);
 
 export async function learn(change: Known) {
-  known = { ...known, ...change };
+  known = change;
   if (locked) return;
   await put(KEY, known);
   window.dispatchEvent(new Event('asking'));

@@ -56,6 +56,7 @@ async fn only_people_can_ask_and_only_owners_can_share() {
         );
     }
     assert_eq!(app.get(STATUS, &[]).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(app.get("/api/companion/status", &[]).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(
         app.get(STATUS, &owner.who()).await.header("cache-control"),
         "no-store"
@@ -172,11 +173,17 @@ async fn private_revisions_competing_devices_and_permanent_removal() {
 
 type Requests = Arc<Mutex<Vec<Value>>>;
 async fn mock() -> (String, Requests) {
-    let requests = Requests::default();
-    let app=Router::new().route("/v1/models",get(||async{Json(json!({"data":[
+    catalog_service(Arc::new(Mutex::new(json!({"data":[
         {"id":"flagship","supportsVision":true,"supportsThinkingDepth":true},{"id":"tiny"},
         {"id":"middle","supportsVision":true,"supportsThinkingDepth":true}
-    ]}))})).route("/v1/responses",post(|State(log):State<Requests>,Json(body):Json<Value>|async move {
+    ]})))).await
+}
+
+async fn catalog_service(catalog: Arc<Mutex<Value>>) -> (String, Requests) {
+    let requests = Requests::default();
+    let app=Router::new().route("/v1/models",get(move ||async move {
+        Json(catalog.lock().unwrap().clone())
+    })).route("/v1/responses",post(|State(log):State<Requests>,Json(body):Json<Value>|async move {
         let error=body["model"]=="reject";
         log.lock().unwrap().push(body);
         if error {return "data: {\"type\":\"error\",\"error\":\"private-echo\"}\n\n".to_owned()}
@@ -815,6 +822,64 @@ async fn a_custom_model_does_not_replace_the_catalog_default_for_friends() {
     assert_eq!(response.json()["personal"]["modelId"], "custom-typed");
     assert_eq!(response.json()["ownerSharing"]["friendsModelId"], "flagship");
     assert_eq!(requests.lock().unwrap()[0]["model"], "custom-typed");
+}
+
+#[tokio::test]
+async fn router_catalogs_follow_the_selected_connection_and_refresh_on_a_miss() {
+    let initial = json!({"data":[{"id":"harbour-vision","supports_vision":true}]});
+    let mine = Arc::new(Mutex::new(initial.clone()));
+    let theirs = Arc::new(Mutex::new(initial));
+    let (personal, own_log) = catalog_service(mine.clone()).await;
+    let (friends, friend_log) = catalog_service(theirs.clone()).await;
+    let app = Instance::friends(&[
+        "--ask-url", &personal, "--ask-model", "harbour-vision",
+        "--ask-friends-url", &friends, "--ask-friends-model", "harbour-vision",
+    ]).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Test reader").await;
+    let status = app.json(STATUS, &owner.who()).await;
+    assert_eq!(status, app.json("/api/companion/status", &owner.who()).await);
+    assert_eq!(status["personal"]["supportsThinkingDepth"], true);
+    assert_eq!(status["ownerSharing"]["friendsSupportsThinkingDepth"], true);
+    assert_eq!(status["models"].as_array().unwrap().len(), 1);
+    app.send("PUT", &format!("{FRIENDS}/{}", friend.id), &owner.who(), Some(json!({"enabled":true}))).await;
+    for (audience, catalog, log, reader) in [
+        ("personal", mine, own_log, &owner),
+        ("friends", theirs, friend_log, &friend),
+    ] {
+        *catalog.lock().unwrap() = json!({"data":[
+            {"id":"harbour-vision-pro","capabilities":{"vision":true,"reasoning":{"supported":true}}},
+            {"id":"harbour-small","supports_vision":false,"supports_thinking_depth":false},
+            {"id":"silent-vision","capabilities":{"image_input":{"supported":false},"thinking":false}}
+        ]});
+        for (model, capable) in [
+            ("harbour-vision-pro", true), ("harbour-small", false), ("silent-vision", false),
+            ("harbour-vision", true), ("harbour-vision-pro", true),
+        ] {
+            let change = json!({"audience":audience,"modelId":model,"thinkingDepth":"long"});
+            assert_eq!(app.send("PUT", MODEL, &owner.who(), Some(change)).await.status, 200);
+            *catalog.lock().unwrap() = Value::Null;
+            let state = app.json(STATUS, &owner.who()).await;
+            let shared = &state["ownerSharing"];
+            let (models, vision, depth) = if audience == "personal" {
+                assert_eq!(shared["friendsModels"].as_array().unwrap().len(), 1);
+                (&state["models"], &state["personal"]["supportsVision"], &state["personal"]["supportsThinkingDepth"])
+            } else {
+                assert_eq!(state["personal"]["modelId"], "harbour-vision-pro");
+                (&shared["friendsModels"], &shared["friendsSupportsVision"], &shared["friendsSupportsThinkingDepth"])
+            };
+            assert_eq!(models.as_array().unwrap().len(), 4);
+            assert_eq!(vision, capable);
+            assert_eq!(depth, capable);
+            assert_eq!(app.json(STATUS, &reader.who()).await["supportsVision"], capable);
+            let response = app.send("POST", ASK, &reader.who(), Some(ask())).await;
+            assert_eq!(events(&response).last().unwrap()["type"], "complete");
+            let calls = log.lock().unwrap();
+            let sent = calls.last().unwrap();
+            assert_eq!(sent["model"], model);
+            assert_eq!(sent["reasoning"].get("effort"), capable.then(|| json!("high")).as_ref());
+        }
+    }
 }
 
 #[tokio::test]

@@ -54,7 +54,6 @@ test('detectSpoilerDirective honors negations first, accepts clear opt-ins, and 
   }
   for (const neutral of [
     'Does he die?',
-    'What happens next?',
     'Who is Queequeg?',
     'What does spoiler mean on a car?',
     'nospoilers',

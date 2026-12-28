@@ -87,10 +87,6 @@
 .panel {
   overflow-wrap: anywhere;
 }
-.wrap .masthead:has(.tools) {
-  display: flex;
-  flex-wrap: wrap;
-}
 .masthead > .wordmark,
 .masthead > .stamp {
   white-space: nowrap;
@@ -99,23 +95,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-}
-.masthead {
-  gap: var(--s4);
-}
-.masthead .tools {
   margin-left: auto;
 }
-/* A webtoon's cover is a slice of a tall strip. Show its top as a book cover. */
-.cover[data-format='webtoon'] img {
-  aspect-ratio: 2 / 3;
-  object-fit: cover;
-  object-position: top;
+.masthead .tools:empty {
+  display: none;
 }
 .closed input {
   width: 100%;
-  min-height: 52px;
+  min-height: 48px;
   margin-top: 8px;
   padding: 0 14px;
   border: 0;
@@ -123,7 +110,7 @@
   color: var(--on-label);
   background: var(--label);
   box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.25);
-  font: inherit;
+  font: 400 var(--text-field) / 1.2 var(--font-ui);
 }
 .closed label {
   font-size: var(--text-sm);
@@ -138,25 +125,29 @@
   font: 500 var(--text-xl)/1.15 var(--font-display);
   text-align: center;
 }
-/* A book bound in cloth, with no picture: a hinge beside the spine, and the title between two rules. */
+/*
+ * A book without a picture wears a printed jacket: matte paper in the colour of its kind, a soft fold
+ * beside the spine, and its title in foil between two rules, with who made it at the foot.
+ */
 .cloth {
+  position: relative;
   display: grid;
-  place-items: center;
-  aspect-ratio: 2/3;
+  grid-template-rows: minmax(0, 1fr) auto;
+  align-items: center;
+  aspect-ratio: 2 / 3;
   border-radius: var(--radius-cover);
-  color: var(--on-cloth);
-  background:
-    linear-gradient(
+  color: var(--foil);
+  background: linear-gradient(
       90deg,
-      rgb(0 0 0 / 0.3),
-      rgb(255 255 255 / 0.07) 5%,
-      rgb(0 0 0 / 0.22) 8%,
-      transparent 11%
-    ),
-    var(--weave), var(--cloth);
+      rgb(255 255 255 / 0.1) 0 1px,
+      transparent 2px 5%,
+      rgb(0 0 0 / 0.26) 6.5%,
+      transparent 10%
+    )
+    var(--jacket);
   box-shadow: var(--shadow);
-  padding: 10% 10% 10% 15%;
-  font: 500 clamp(10px, 11.5cqi, 24px)/1.12 var(--font-display);
+  padding: 9% 10% 8% 16%;
+  font: 500 clamp(10px, 11.5cqi, 22px) / 1.14 var(--font-display);
   text-align: center;
   overflow: hidden;
 }
@@ -164,26 +155,34 @@
   container-type: inline-size;
 }
 .cloth span {
-  border-block: 1px solid currentColor;
-  padding: 10% 0;
+  border-block: 1px solid color-mix(in srgb, currentColor 62%, transparent);
+  padding: 9% 0;
   width: 100%;
   overflow-wrap: anywhere;
 }
 .cloth b {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 7;
+  -webkit-line-clamp: 5;
   overflow: hidden;
   font-weight: inherit;
 }
+.cloth small {
+  overflow: hidden;
+  font: 500 clamp(8px, 7.4cqi, 13px) / 1.25 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Too small for words, and the title is beside it: one letter, as on a narrow spine. */
-:is(.also, .coming, .arrival) .cloth {
+:is(.also, .arrival, .part-row) .cloth {
+  grid-template-rows: 1fr;
+  justify-items: center;
   padding: 0 0 0 9%;
 }
-:is(.also, .coming, .arrival) .cloth span {
+:is(.also, .arrival, .part-row) .cloth :is(span, small) {
   display: none;
 }
-:is(.also, .coming, .arrival) .cloth::after {
+:is(.also, .arrival, .part-row) .cloth::after {
   content: attr(data-initial);
   width: 64%;
   padding: 16% 0 14%;
@@ -197,12 +196,15 @@
 .notice {
   position: fixed;
   left: 50%;
-  bottom: calc(80px + var(--safe-b));
+  bottom: calc(var(--nav) + 14px + var(--safe-b));
   z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   width: max-content;
   max-width: min(420px, calc(100% - 32px));
-  padding: 13px 20px;
-  border-radius: 24px;
+  padding: 11px 18px;
+  border-radius: 22px;
   color: var(--page);
   background: var(--ink);
   box-shadow:
@@ -212,8 +214,31 @@
   font-weight: 600;
   text-align: center;
   text-wrap: balance;
+  overflow-wrap: anywhere;
   transform: translateX(-50%);
   animation: arrive var(--settle) var(--ease);
+}
+/* The end of a book has its own card at the foot, so what is said there goes to the top. */
+body:has(#end .fin) > .notice {
+  top: calc(var(--safe-t) + 60px);
+  bottom: auto;
+}
+.notice:has(button) {
+  padding: 4px 6px 4px 18px;
+  text-align: left;
+}
+.notice button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  white-space: nowrap;
+}
+.notice button:focus-visible {
+  outline-color: currentColor;
+  outline-offset: -3px;
 }
 /* Solid from the first frame, so it can be read at once. */
 @keyframes arrive {
@@ -258,58 +283,13 @@
   position: absolute;
   inset: 0;
 }
-.display + .shelf-head {
-  margin-top: var(--s5);
+.tools .small .icon {
+  width: 17px;
+  height: 17px;
 }
-@media (min-width: 700px) {
-  .wrap .masthead:not(:has(.stamp, .tools > *)) {
+@media (max-width: 699px) {
+  .tools .long {
     display: none;
-  }
-}
-/* Beside the title of the page, where there is room for both. */
-@media (min-width: 700px) {
-  .wrap {
-    position: relative;
-  }
-  .masthead:not(:has(.stamp)) {
-    position: absolute;
-    top: calc(var(--safe-t) + var(--s6));
-    right: calc(var(--gutter) + var(--safe-r));
-    z-index: 1;
-    min-height: 48px;
-    margin: 0;
-  }
-  .shelf-head:has(.search) {
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: var(--s6);
-    align-items: center;
-  }
-  .shelf-head .search {
-    width: min(320px, 100% - 216px);
-  }
-}
-@media (min-width: 1000px) {
-  .masthead:has(.stamp) {
-    position: absolute;
-    top: calc(var(--safe-t) + var(--s6));
-    right: calc(var(--gutter) + var(--safe-r));
-    z-index: 1;
-    min-height: 48px;
-    margin: 0;
-  }
-}
-@media (max-width: 420px) {
-  .filters button {
-    font-size: var(--text-sm);
-  }
-  .masthead:has(.stamp) .long {
-    display: none;
-  }
-  .masthead .tools {
-    gap: 4px;
-  }
-  .tools .small {
-    padding: 0 8px;
   }
 }
 .tile {

@@ -1,6 +1,8 @@
 import { resolveUiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
 import { inferFormatFromPath } from '../../../packages/core/bake-contract.ts';
 import {
+  coverKey,
+  coversOf,
   drop,
   fileFor,
   get,
@@ -14,13 +16,61 @@ import {
   type Snapshot,
   type Book,
 } from './storage';
-import { GONE, Unavailable, api, locked, request } from './network';
-import { $, button, confirmed, coverOf, edge, icon, label, maybe, notice, UNSAVED } from './ui';
+import { GONE, Refused, Unavailable, api, download, locked, request, send, sync } from './network';
+import {
+  $,
+  bind,
+  busy,
+  button,
+  chooser,
+  confirmed,
+  coverOf,
+  deal,
+  edge,
+  esc,
+  icon,
+  label,
+  link as line,
+  list as lines,
+  maybe,
+  meter,
+  notice,
+  recover,
+  searchField,
+  searching,
+  sheetDialog,
+  UNSAVED,
+} from './ui';
 import { statedIn } from './archive';
 import { geometry } from './visual';
 import { blobsWork } from './bytes';
 import { detailsOf } from './details';
-import { bookDetails, isStrip, namedFile, pageIndex, pictureFormat } from './rules';
+import {
+  SORTS,
+  STATUSES,
+  bookDetails,
+  following,
+  hasStatus,
+  isStrip,
+  namedFile,
+  ownTitle,
+  pictureFormat,
+  placeOf,
+  readState,
+  readingNow,
+  sortStacks,
+  apart,
+  inPlace,
+  stackLine,
+  stacked,
+  tierWords,
+  unitName,
+  upNext,
+  type Arrival,
+  type SortKey,
+  type Stack,
+  type StatusKey,
+} from './rules';
 import { settings } from './settings';
 import { reader } from './reader';
 import { prepare } from './runtime';
@@ -30,9 +80,44 @@ import { home as dictionaryAccount, startAsking } from './asking';
 import type { Host } from './arrivals';
 
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
+/** What the reader is told about the shelf it was opened from. */
+type ReaderExtra = {
+  next?: { editionId: string; title: string };
+  /** The part after this one, when it is out but not here, and what asks for it. */
+  nextUnowned?: { label: string };
+  onRequestNext?: () => Promise<void>;
+  onComplete?: (editionId: string) => void;
+  onPageCount?: (editionId: string, totalPages: number) => void;
+  onManage?: (b: Book) => void;
+};
+const read = reader as (...args: [...Parameters<typeof reader>, ReaderExtra?]) => ReturnType<typeof reader>;
+type Status = StatusKey | 'hidden';
+const FORMATS = [
+  ['all', 'All'],
+  ['book', 'Books'],
+  ['manga', 'Manga'],
+  ['webtoon', 'Webtoons'],
+  ['comic', 'Comics'],
+];
 const picker = (shared: boolean, look = 'button line small') =>
   `<label class="${look}" title="Stays private on this device.${shared ? ' Never uploaded to the shared library.' : ''}">${icon('file')}<span>Open<span class="long"> on this device</span></span><input type="file" class="sr" multiple accept=".zip,.cbz,.epub,.pdf"></label>`;
+/** A choice that is one small button on a phone, and says what is chosen where there is room. */
+const pick = (key: string, mark: string, name: string, options: string[][], value: string, usual: string) =>
+  `<span class="sift" ${value === usual ? '' : 'data-on'}>${icon(mark)}<b aria-hidden="true" data-name="${options.find(([id]) => id === value)?.[1]}"></b><select data-pick="${key}" aria-label="${name}">${options.map(([id, text]) => `<option value="${id}" ${id === value ? 'selected' : ''}>${text}</option>`).join('')}</select></span>`;
 const named = (name: string, format: Book['format']) => namedFile(name, !['epub', 'pdf'].includes(format));
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** What one part is called beside the others of its series. */
+const partName = (b: Book) =>
+  b.unitLabel ||
+  (b.seriesOrdinal
+    ? unitName({
+        kind: b.format === 'comic' ? 'issue' : b.format === 'webtoon' ? 'chapter' : 'volume',
+        start: b.seriesOrdinal,
+        end: b.seriesOrdinal,
+      })
+    : b.title);
+const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_048_576))} MB`;
+
 export async function shelf(state: Snapshot | undefined, demo: boolean, offline: boolean) {
   const ui = resolveUiSurfaceCapabilities(state?.caps ?? null);
   const originals: Book[] = demo
@@ -50,9 +135,15 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       local.filter((b) => b.storage !== 'memory').map((b) => ({ ...b, cover: undefined })),
     );
   void startAsking(state, ui.showCompanion).catch(() => {});
-  await Promise.all(
-    originals.map(async (book) => Object.assign(book, await get<Book>('saved:' + book.editionId))),
-  );
+  /** What this device knows about a book that the server does not. */
+  const recall = async (b: Book) => {
+    const [saved, bookPages] = await Promise.all([
+      get<Partial<Book>>('saved:' + b.editionId),
+      get<number>('pages:' + b.editionId),
+    ]);
+    return Object.assign(b, saved, bookPages && { bookPages });
+  };
+  await Promise.all(books.map(recall));
   if (locked) return;
   const tabNames = { reading: 'Reading', library: 'Library', account: state ? 'Account' : 'Settings' };
   type Tab = keyof typeof tabNames;
@@ -60,35 +151,41 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   let tab: Tab = initial === 'account' || initial === 'library' ? initial : 'reading',
     filter = 'all',
     query = '',
+    sort: SortKey = SORTS.find(([key]) => key === localStorage.getItem('readwan-sort'))?.[0] ?? 'recent',
+    status: Status = 'all',
     // The other half of the library: what is not on the shelf yet.
     finding = false,
     wanted: string | undefined,
     dispose: (() => Promise<void>) | undefined;
+  /** Where the page stood when a book was opened. It stands there again after the book is closed. */
+  let spot: { tab: Tab; finding: boolean; top: number } | undefined;
   let generation = 0;
+  let shared: typeof import('./arrivals') | undefined;
   const urls = new Set<string>();
   const release = () => {
     for (const url of urls) URL.revokeObjectURL(url);
     urls.clear();
   };
+  const byId = (id?: string) => books.find((b) => b.editionId === id);
   const away = (b: Book) => offline && !b.storage && !b.file;
-  const at = (b: Book) => b.progress?.resumeLocator.fraction ?? 0;
-  const place = (b: Book) =>
-    // What a server counts in a book of flowing text are its chapters.
-    b.pageCount && !['webtoon', 'epub'].includes(b.format)
-      ? `Page ${pageIndex(b.progress?.resumeLocator, b.pageCount) + 1} of ${b.pageCount}`
-      : `${Math.round(at(b) * 100)}% read`;
-  const cover = (b: Book) => coverOf(b.format, b.title, b.cover);
+  const at = (b: Book) => (b.progress?.completed ? 1 : (b.progress?.resumeLocator.fraction ?? 0));
+  const onShelf = () => books.filter((b) => !b.hidden);
+  const piles = () => stacked(onShelf(), state?.stacks);
+  const connected = () => !!state && !demo && !offline;
+  const manages = (b: Book) => connected() && !b.local && state!.account.role !== 'friend';
+  const cover = (b: Book) =>
+    coverOf(b.format, b.title, b.cover ?? shared?.standIn(b.editionId), '', b.creator);
   const link = (b: Book) =>
-    away(b) ? 'aria-disabled="true"' : `href="#read" data-book="${books.indexOf(b)}"`;
+    away(b) ? 'aria-disabled="true"' : `href="#read" data-book="${esc(b.editionId)}"`;
   const searches = () => ui.showDiscover && !!state && !offline;
   const comes = () => ui.showAcquire && searches();
   // Fetched once a server says it can look for books. No other shelf needs any of it.
-  const wait = () => import('./arrivals');
+  const wait = async () => (shared = await import('./arrivals'));
   const host: Host | undefined = state && {
     ui,
     account: state.account,
     books: () => books,
-    book: (id) => books.find((b) => b.editionId === id),
+    book: byId,
     open: (b) => open(b),
     find(words) {
       finding = true;
@@ -102,54 +199,220 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     searches()
       ? `<div class="seg halves" role="group" aria-label="Library">${['On your shelf', 'Find more'].map((name, i) => `<button type="button" value="${i}" aria-pressed="${finding === !!i}">${name}</button>`).join('')}</div>`
       : '';
-  function fill() {
-    const words = query.toLowerCase().trim();
-    const found = books.filter(
-      (b) =>
-        (filter === 'all' ||
-          filter === b.format ||
-          (filter === 'book' && ['epub', 'pdf'].includes(b.format))) &&
-        (b.title + ' ' + (b.creator ?? '')).toLowerCase().includes(words),
+
+  /** Copies being saved for reading offline, and how much of each is here. */
+  const saving = new Map<string, number>();
+  const savingWords = (b: Book) => `Saving ${Math.floor((saving.get(b.editionId) ?? 0) * 100)}%`;
+  /** What stands under a title: what it is, and how far someone is. */
+  function detail(b: Book, kind = names[b.format]) {
+    if (saving.has(b.editionId))
+      return `<span class="num" data-saving="${esc(b.editionId)}">${savingWords(b)}</span>`;
+    if (away(b)) return 'Not saved';
+    const reading = readState(b);
+    const far =
+      reading === 'finished' ? 'Finished' : reading === 'reading' ? `${Math.round(at(b) * 100)}%` : '';
+    return (
+      [kind, far && `<span class="num">${far}</span>`].filter(Boolean).join(' · ') +
+      (b.storage && b.storage !== 'memory' ? icon('saved') : '')
     );
-    $('#shelf').innerHTML = found.length
-      ? `<ul class="shelf">${found.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span class="cap"><strong>${label(b.title).replace(/&amp;|[/_]/g, '$&<wbr>')}</strong><span>${away(b) ? 'Needs a connection' : names[b.format] + (b.storage && b.storage !== 'memory' ? icon('saved') : '')}</span></span></a>${b.local ? `<button class="icon-button manage" value="${books.indexOf(b)}" aria-label="Manage ${label(b.title)}">${icon('more')}</button>` : ''}</li>`).join('')}</ul>`
-      : '<p class="empty">No matching titles.</p>';
+  }
+  const more = (key: string, name: string) =>
+    `<button type="button" class="icon-button manage" data-manage="${esc(key)}" aria-label="Manage ${label(name)}">${icon('more')}</button>`;
+  /** Titles break after a slash, so a long one never runs out of its column. */
+  const broken = (title: string) => label(title).replace(/&#38;|&#47;|[/_]/g, '$&<wbr>');
+  const single = (b: Book) =>
+    `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}><span class="pile">${cover(b)}</span><span class="cap"><strong>${broken(b.title)}</strong><span>${detail(b)}</span></span></a>${more(b.editionId, b.title)}</li>`;
+  /** A series: its cover goes on with the part someone is in, and its name opens all of them. */
+  function pile(stack: Stack<Book>) {
+    const { books: parts, title, key } = stack;
+    if (parts.length < 2) return single(parts[0]);
+    const next = upNext(parts),
+      front = next ?? parts[0],
+      unread = parts.filter((b) => readState(b) === 'unread').length;
+    const far = next && at(next) ? `<span class="under" style="--at:${at(next)}"></span>` : '';
+    const inside = `${cover(front)}${unread ? `<b class="count num" title="${unread} unread">${unread}<span class="sr"> unread</span></b>` : ''}${far}`;
+    const all = `href="#series" data-stack="${esc(key)}"`;
+    const goes = next && !away(next);
+    return `<li class="stack ${parts.every(away) ? 'away' : ''}"><a class="pile" ${goes ? `${link(front)} aria-label="${readState(front) === 'reading' ? 'Continue' : 'Read'} ${label(title)}, ${label(partName(front))}${unread ? `, ${unread} unread` : ''}"` : `${all} data-edition="${esc(front.editionId)}" aria-label="${label(title)}"`}>${inside}</a><a class="cap" ${all}><strong>${broken(title)}</strong><span class="num">${stackLine(parts, (b) => label(partName(b)))}</span></a><button type="button" class="icon-button manage" data-stack="${esc(key)}" aria-label="Manage ${label(title)}">${icon('more')}</button></li>`;
+  }
+  /** Books that came in while this screen was open. They stay where their place was held. */
+  const came = new Set<string>();
+  function fill() {
+    const box = maybe('#shelf');
+    if (!box) return;
+    const words = query.toLowerCase().trim();
+    const says = (title: string, by?: string | null) =>
+      (title + ' ' + (by ?? '')).toLowerCase().includes(words);
+    const fits = (b: Book) =>
+      (filter === 'all' ||
+        filter === b.format ||
+        (filter === 'book' && ['epub', 'pdf'].includes(b.format))) &&
+      (status === 'hidden' || hasStatus(b, status));
+    const whole = status === 'hidden' ? stacked(books.filter((b) => b.hidden)) : piles();
+    const found = whole.flatMap((stack) => {
+      const parts = stack.books.filter(fits);
+      if (!parts.length || says(stack.title, stack.creator)) return parts.length ? [stack] : [];
+      // One volume someone asked for by its own name stands alone.
+      return parts
+        .filter((b) => says(b.title, b.creator))
+        .map((b) => ({ key: 'book ' + b.editionId, title: b.title, creator: b.creator, books: [b] }));
+    });
+    const chosen = filter !== 'all' || status !== 'all';
+    // What is on its way has its place here already, in front.
+    const asked = comes() ? (shared?.arrivals ?? []) : [];
+    for (const el of box.querySelectorAll<HTMLElement>('.arriving')) {
+      const r = asked.find(({ id }) => 'r ' + id === el.dataset.card);
+      if (r?.editionId && byId(r.editionId)) came.add(r.editionId);
+    }
+    const places =
+      tab === 'library' && status === 'all' && shared && comes()
+        ? shared
+            .awaiting(host!)
+            .filter((r) => (filter === 'all' || filter === r.formatFamily) && says(r.title))
+            .map((r) => shared!.kept(r))
+        : [];
+    let list = box.querySelector<HTMLElement>('.shelf');
+    const stood = [...(list?.children ?? [])].map((li) => (li as HTMLElement).dataset.card);
+    const [fresh, others] = apart(sortStacks(found, sort), came);
+    const card = (stack: Stack<Book>) => {
+      const r = asked.find((r) => stack.books.some((b) => b.editionId === r.editionId));
+      return { key: stack.key, html: pile(stack), from: r && 'r ' + r.id };
+    };
+    const cards = [...inPlace([...places, ...fresh.map(card)], stood), ...others.map(card)];
+    if (!cards.length)
+      box.innerHTML = `<p class="empty">${words ? 'No matching titles.' : 'Nothing here.'}${chosen ? ` ${button('everything', 'Show all', 'text-button')}` : ''}</p>`;
+    else {
+      if (!list) box.innerHTML = '<ul class="shelf"></ul>';
+      list ??= $('.shelf', box);
+      while (list.nextSibling) list.nextSibling.remove();
+      deal(list, cards);
+    }
     if (words && found.length < 3 && searches())
-      $('#shelf').insertAdjacentHTML(
+      box.insertAdjacentHTML(
         'beforeend',
         `<p class="elsewhere"><span>Not on your shelf?</span> ${button('elsewhere', `Search the catalogue for “${label(query.trim())}”`, 'text-button')}</p>`,
       );
   }
+  /** What is open now, what was open before it, or what to begin with. */
   function home() {
-    const sorted = [...books].sort((a, b) => (b.progress?.updatedAt ?? 0) - (a.progress?.updatedAt ?? 0));
-    const first = sorted.find((b) => !away(b));
-    const list = sorted.filter((b) => b !== first).slice(0, 3);
-    return first
-      ? `<h1 class="display">${first.progress ? 'Currently reading' : 'Start reading'}</h1><section class="now"><article class="hero"><a ${link(first)} tabindex="-1" aria-hidden="true">${cover(first)}</a><div><h2 class="title">${label(first.title)}</h2><p class="quiet by">${label(first.creator)}</p></div><div class="place">${edge(at(first), first.defaultDirection === 'rtl')}<div class="row"><p class="far num">${place(first)}<br><span class="quiet">${names[first.format]}</span></p><a ${link(first)} class="button">${first.progress ? 'Continue' : 'Read'}</a></div></div></article>
- <ul class="also">${list.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span><strong>${label(b.title)}</strong>${edge(at(b), b.defaultDirection === 'rtl')}<span class="quiet num">${away(b) ? 'Needs a connection' : place(b) + ' · ' + names[b.format]}</span></span></a></li>`).join('')}</ul></section>`
-      : '<h1 class="display">No books saved offline</h1>';
+    const stacks = piles(),
+      shown = onShelf();
+    const now = readingNow(shown, (b) => following(b, stacks));
+    const touched = (b: Book) => b.progress?.updatedAt ?? 0;
+    const others = shown
+      .filter((b) => !now.includes(b) && readState(b) !== 'finished')
+      .sort((a, b) => touched(b) - touched(a) || (b.addedAt ?? 0) - (a.addedAt ?? 0));
+    const first = now.find((b) => !away(b)) ?? others.find((b) => !away(b)) ?? shown.find((b) => !away(b));
+    if (!first) return { title: 'Nothing saved', html: '<section class="now"></section>' };
+    const begun = !!touched(first);
+    const rest = [...now, ...others.filter(touched)].filter((b) => b !== first).slice(0, 3);
+    return {
+      title:
+        readState(first) === 'reading' || begun
+          ? 'Currently reading'
+          : now.includes(first)
+            ? 'Up next'
+            : 'Start reading',
+      html: `<section class="now"><article class="hero"><a ${link(first)} tabindex="-1" aria-hidden="true">${cover(first)}</a><div><h2 class="title">${label(first.title)}</h2><p class="quiet by">${label(first.creator)}</p></div><div class="place">${edge(at(first), first.defaultDirection === 'rtl')}<div class="row"><p class="far num">${placeOf(first)}<span class="quiet"> · ${names[first.format]}</span></p><a ${link(first)} class="button small">${begun ? 'Continue' : 'Read'}</a></div></div></article>${
+        rest.length
+          ? `<div class="before"><h2 class="heading">Also reading</h2><ul class="also">${rest.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span><strong>${label(b.title)}</strong>${edge(at(b), b.defaultDirection === 'rtl')}<span class="quiet num">${away(b) ? 'Needs a connection' : placeOf(b) + ' · ' + names[b.format]}</span></span></a></li>`).join('')}</ul></div>`
+          : ''
+      }</section>`,
+    };
   }
-  function picture(b: Book, blob: Blob) {
-    b.cover = URL.createObjectURL(blob);
-    urls.add(b.cover);
+
+  /** Every place a book stands shows the cover it has now. */
+  function paintCover(b: Book) {
+    const id = CSS.escape(b.editionId);
+    document.querySelectorAll(`[data-book="${id}"] .cover, [data-edition="${id}"] .cover`).forEach((el) => {
+      const img = el.querySelector('img');
+      if (!b.cover || img?.getAttribute('src') !== b.cover) recover(el, cover(b));
+    });
   }
-  async function loadCover(b: Book, token: number) {
-    if (!b.hasCover || b.cover) return;
-    const key = 'cover:' + b.editionId;
-    try {
-      let blob = await getBlob(key);
-      if (!blob && !offline && !b.local) {
-        blob = await (await request('editions/' + b.editionId + '/cover')).blob();
-        await putBlob(key, blob).catch(() => {});
+  /** Whether these bytes are a picture. What is not one is never shown and never kept. */
+  async function picture(blob: Blob) {
+    const url = URL.createObjectURL(blob),
+      img = new Image();
+    img.src = url;
+    const fine = await img.decode().then(
+      () => img.naturalWidth > 1,
+      () => false,
+    );
+    if (fine && !locked) {
+      urls.add(url);
+      return url;
+    }
+    URL.revokeObjectURL(url);
+  }
+  function wear(b: Book, url: string) {
+    const old = b.cover;
+    b.cover = url;
+    paintCover(b);
+    // Whatever still shows the old one has let go of it by then.
+    if (old && urls.delete(old)) setTimeout(() => URL.revokeObjectURL(old), 1000);
+  }
+  /** Which cover each book wears, by the name it is kept under. */
+  const worn = new Map<string, string>();
+  const fetching = new Map<string, Promise<void>>();
+  /**
+   * Brings the cover of a book to every place it stands. The work belongs to the book and not to
+   * the screen that asked, so turning to another screen never loses it.
+   */
+  function loadCover(b: Book) {
+    const key = coverKey(b);
+    if (!b.hasCover || worn.get(b.editionId) === key) return Promise.resolve();
+    const under = fetching.get(key);
+    if (under) return under;
+    const run = bringCover(b, key)
+      .catch(() => {})
+      .finally(() => fetching.delete(key));
+    fetching.set(key, run);
+    return run;
+  }
+  async function bringCover(b: Book, key: string) {
+    const kept = await getBlob(key).catch(() => undefined);
+    const held = kept && (await picture(kept));
+    if (held) {
+      worn.set(b.editionId, key);
+      return wear(b, held);
+    }
+    if (kept) await drop(key);
+    if (b.local) return;
+    // The cover from before stays on until the new one is here.
+    for (const old of b.cover ? [] : await coversOf(b.editionId)) {
+      const before = await getBlob(old),
+        url = before && (await picture(before));
+      if (url) {
+        wear(b, url);
+        break;
       }
-      if (!blob || locked || token !== generation) return;
-      picture(b, blob);
-      document
-        .querySelectorAll(
-          `[data-book="${books.indexOf(b)}"] .cover, [data-edition="${CSS.escape(b.editionId)}"] .cover`,
-        )
-        .forEach((el) => (el.outerHTML = cover(b)));
-    } catch {}
+    }
+    if (offline) return;
+    const path = `editions/${b.editionId}/cover${b.coverRevision ? '?v=' + b.coverRevision : ''}`;
+    for (const again of [true, false]) {
+      try {
+        const blob = await (await request(path)).blob();
+        const url = await picture(blob);
+        if (locked) return;
+        if (!url) throw Error();
+        worn.set(b.editionId, key);
+        wear(b, url);
+        await putBlob(key, blob).catch(() => {});
+        for (const old of await coversOf(b.editionId)) if (old !== key) await drop(old);
+        return;
+      } catch (e) {
+        if (locked || !again || e instanceof Unavailable) return;
+        await pause(900);
+      }
+    }
+  }
+  /** What is on screen first, a few at a time. */
+  function loadCovers() {
+    const queue = [...books];
+    for (let i = 0; i < 4; i++)
+      void (async () => {
+        while (queue.length && !locked) await loadCover(queue.shift()!);
+      })();
   }
   let describing = Promise.resolve();
   /**
@@ -170,14 +433,18 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       .catch(() => undefined);
     if (!found && !(await blobsWork())) return;
     if (locked || !local.includes(b)) return;
-    const key = 'cover:' + b.editionId;
+    const key = coverKey(b);
     if (found?.cover) {
-      picture(b, found.cover);
-      if (b.storage !== 'memory')
-        b.hasCover = await putBlob(key, found.cover).then(
-          () => true,
-          () => false,
-        );
+      const url = await picture(found.cover);
+      if (url) {
+        worn.set(b.editionId, key);
+        wear(b, url);
+        if (b.storage !== 'memory')
+          b.hasCover = await putBlob(key, found.cover).then(
+            () => true,
+            () => false,
+          );
+      }
     }
     // It can be removed while its cover is being written.
     if (!local.includes(b)) return drop(key);
@@ -195,40 +462,214 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   function redraw() {
     const now = maybe('.now');
     if (now) {
-      const fresh = document.createElement('template');
-      fresh.innerHTML = home();
-      now.replaceWith($('.now', fresh.content));
+      const { title, html } = home();
+      const next = document.createElement('div');
+      next.innerHTML = html;
+      // The same book keeps its cover, so nothing blinks when only a number changed.
+      for (const el of next.querySelectorAll<HTMLElement>('[data-book] > .cover')) {
+        const id = CSS.escape((el.parentElement as HTMLElement).dataset.book!);
+        const old = now.querySelector(`[data-book="${id}"] > .cover`);
+        if (old?.innerHTML === el.innerHTML) el.replaceWith(old);
+      }
+      now.replaceWith(next.firstElementChild!);
+      $('.masthead h1').textContent = title;
     }
-    if (maybe('#shelf')) fill();
+    fill();
   }
-  /** Puts what just came into the library on this shelf too, without a visit to it. */
-  async function bring() {
-    const { items } = await api<{ items: Book[] }>('library');
-    const fresh = items.filter((item) => !originals.some((b) => b.editionId === item.editionId));
-    if (!fresh.length || locked) return;
+  /**
+   * Brings this shelf in step with the server. A book that was here stays the same book, with its
+   * cover and its place, whatever else changed about it.
+   */
+  async function refresh() {
+    const reply = await api<{ items: Book[]; stacks?: Snapshot['stacks'] }>('library?group=series');
+    if (locked) return;
+    const { items } = reply;
+    state!.stacks = reply.stacks;
     // As the server sent it. What this visit adds to a book stays out of what is kept.
     await put('server', { ...state, items });
-    await Promise.all(fresh.map(async (b) => Object.assign(b, await get<Book>('saved:' + b.editionId))));
     const first = !books.length;
+    const fresh: Book[] = [];
+    for (const item of items) {
+      const here = originals.find((b) => b.editionId === item.editionId);
+      if (here) Object.assign(here, item, { progress: here.progress ?? item.progress });
+      else fresh.push(item);
+    }
+    for (const gone of originals.filter((b) => !items.some((item) => item.editionId === b.editionId)))
+      forget(gone);
+    await Promise.all(fresh.map(recall));
     originals.push(...fresh);
     books.push(...fresh);
-    if (first && document.body.matches('.shell') && tab !== 'account' && !finding) await show();
+    if (first && books.length && document.body.matches('.shell') && tab !== 'account' && !finding)
+      await show();
     else redraw();
-    for (const b of fresh) void loadCover(b, generation);
+    loadCovers();
     // Now there is a book to open wherever its request is shown.
-    window.dispatchEvent(new Event('arrivals'));
+    if (fresh.length) window.dispatchEvent(new Event('arrivals'));
   }
   let bringing = Promise.resolve();
+  const bring = () => (bringing = bringing.then(refresh).catch(() => {}));
+  /** Takes a book off this shelf at once. */
+  function forget(b: Book) {
+    for (const all of [local, originals, books]) if (all.includes(b)) all.splice(all.indexOf(b), 1);
+    worn.delete(b.editionId);
+  }
+  /** Everything this device kept of a book that is gone. */
+  async function sweep(b: Book) {
+    if (b.storage)
+      await removeFile(
+        b,
+        books.filter((other) => other !== b),
+      ).catch(() => {});
+    for (const key of ['saved:' + b.editionId, 'pages:' + b.editionId, ...(await coversOf(b.editionId))])
+      await drop(key);
+  }
+  /** The number on the library: what is on its way to it. */
+  function badge() {
+    const mark = maybe('nav .badge');
+    if (!mark || !shared || !host) return;
+    const count = comes() ? shared.comingCount(host) : 0;
+    mark.hidden = !count;
+    mark.innerHTML = `${count}<span class="sr"> on the way</span>`;
+  }
+  function coming() {
+    const box = maybe('#coming');
+    if (box && shared) shared.comingShelf(box, host!);
+    else if (tab === 'library' && shared) {
+      const list = maybe('#shelf');
+      if (list) shared.mend(list);
+      fill();
+    }
+    badge();
+  }
   async function arrived() {
-    const { arrivals, comingShelf } = await wait();
-    if (arrivals.some((r) => r.editionId && !host!.book(r.editionId)))
-      await (bringing = bringing.then(bring).catch(() => {}));
-    const coming = maybe('#coming');
-    if (coming && !locked) comingShelf(coming, host!);
+    const { arrivals, landed, mine } = await wait();
+    if (arrivals.some((r) => r.editionId && !byId(r.editionId))) await bring();
+    if (locked) return;
+    coming();
+    if (!document.body.matches('.shell')) return;
+    const came = landed((r) => !!r.editionId && !!byId(r.editionId)).filter(mine(host!));
+    if (!came.length) return;
+    const b = byId(came[0].editionId!)!;
+    if (came.length > 1)
+      notice(`${came.length} new on your shelf.`, { name: 'See them', run: () => leaveFor('library') });
+    else notice(`${b.title} is on your shelf.`, { name: 'Read', run: () => leaveFor(b) });
+  }
+  /** Goes somewhere from a message, past any sheet that is open. */
+  function leaveFor(to: Book | Tab) {
+    document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((el) => el.close());
+    if (typeof to !== 'string') return open(to);
+    finding = false;
+    return show(to);
+  }
+
+  /**
+   * When a book was last read, here or anywhere. One put back to its beginning from the shelf keeps
+   * that moment below zero, and is not being read until someone opens it after that.
+   */
+  const lastRead = (here: number, anywhere: number) =>
+    here < 0 ? (anywhere > 60_000 - here ? anywhere : 0) : Math.max(here, anywhere);
+  /** Reads back where someone is in every book, as this device knows it. */
+  async function places() {
+    const snapshot = await store.snapshot();
+    await Promise.all(
+      books.map(async (b) => {
+        const progress = snapshot['progress:' + b.editionId];
+        if (progress && 'resumeLocator' in progress)
+          b.progress = {
+            resumeLocator: progress.resumeLocator,
+            completed: progress.completed,
+            updatedAt: lastRead((await get<number>('time:' + b.editionId)) ?? 0, b.progress?.updatedAt ?? 0),
+          };
+      }),
+    );
+  }
+  /** Finished, or not begun. The server is told by name, and what was done offline is sent later. */
+  async function mark(list: Book[], completed: boolean) {
+    for (const b of list) {
+      const told =
+        connected() &&
+        !b.local &&
+        (await api(`editions/${b.editionId}/completion`, {
+          completed,
+          ...(!completed && { resetProgress: true }),
+        }).then(
+          () => true,
+          (e) => {
+            if (e instanceof Refused || locked) throw e;
+            return false;
+          },
+        ));
+      if (!told)
+        await store.recordProgress(
+          b.editionId,
+          completed
+            ? { canonical: b.progress?.resumeLocator.canonical ?? '', fraction: 1 }
+            : { canonical: '', fraction: 0 },
+          completed ? { kind: 'explicit_resume', completed } : { kind: 'restart' },
+        );
+      // What was put back to its beginning from here is not being read.
+      await put('time:' + b.editionId, completed ? Date.now() : -Date.now());
+    }
+    if (connected()) await sync(true).catch(() => {});
+    else send();
+    await places();
+    redraw();
+  }
+  async function hide(b: Book, hidden: boolean) {
+    await api(`editions/${b.editionId}/hide`, { hidden });
+    b.hidden = hidden;
+    if (!books.some((one) => one.hidden) && status === 'hidden') status = 'all';
+    await put('server', { ...state, items: originals.map(({ cover, storage, manifest, ...item }) => item) });
+    await afterwards(b);
+    if (hidden)
+      notice('Hidden from your shelf.', { name: 'Undo', run: () => hide(b, false).catch(() => notice()) });
+  }
+  /** Shows the shelf as it is now. From inside the book that left it, that means going back to it. */
+  async function afterwards(b: Book, gone = b.hidden) {
+    if (reading()) {
+      if (gone) await back();
+    } else if (books.length) {
+      controls();
+      redraw();
+    } else await show();
+  }
+  async function saveOffline(b: Book) {
+    if (saving.has(b.editionId) || b.storage) return;
+    saving.set(b.editionId, 0);
+    redraw();
+    try {
+      const blob = await download(`editions/${b.editionId}/file`, b.byteLength, (part) => {
+        const before = savingWords(b);
+        saving.set(b.editionId, part);
+        const now = savingWords(b);
+        if (now !== before)
+          document
+            .querySelectorAll(`[data-saving="${CSS.escape(b.editionId)}"]`)
+            .forEach((el) => (el.textContent = now));
+      });
+      const { storage } = await saveFile(blob, b.contentHash);
+      if (storage !== 'memory') {
+        // Saved means it opens without a connection, and that takes more than the file.
+        await prepare(b.format);
+        if (b.format === 'epub' || b.format === 'pdf')
+          await ensureEnglishPack(dictionaryAccount(b)).catch(() => {});
+        b.manifest ??= await api<Book['manifest']>(`editions/${b.editionId}/manifest`);
+        await put('saved:' + b.editionId, { storage, manifest: b.manifest, contentHash: b.contentHash });
+        await navigator.storage?.persist?.().catch(() => false);
+      }
+      if (locked) return;
+      b.storage = storage;
+      notice(storage === 'memory' ? UNSAVED : `${b.title} is saved offline.`);
+    } catch (e) {
+      if (!locked) notice(e instanceof Unavailable ? GONE : 'This could not be saved. Try again.');
+    } finally {
+      saving.delete(b.editionId);
+      if (!locked) redraw();
+    }
   }
   /** Asks first, unless it is one tap to have it back. */
   async function remove(b: Book) {
-    const rest = books.filter((other) => other !== b);
+    const rest = books.filter((other) => other.editionId !== b.editionId);
     const inside = reading();
     if (b.local) {
       const sure = await confirmed(
@@ -239,15 +680,12 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (!sure) return;
       await leave();
       await removeFile(b, rest);
-      local.splice(local.indexOf(b), 1);
-      books.splice(books.indexOf(b), 1);
+      const here = byId(b.editionId);
+      if (here) forget(here);
       await keep();
-      await drop('cover:' + b.editionId);
+      for (const key of await coversOf(b.editionId)) await drop(key);
       if (inside) return back();
-      const { scrollTop } = $('.scroll');
-      await show();
-      $('.scroll').scrollTop = scrollTop;
-      return;
+      return afterwards(b);
     }
     if (offline) {
       const sure = await confirmed(
@@ -258,36 +696,418 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (!sure) return;
     }
     // The open book is being read from that copy. It opens again from the server at the same place.
-    await leave();
+    if (inside) await leave();
     await removeFile(b, rest);
     await drop('saved:' + b.editionId);
     b.storage = undefined;
-    await (offline ? back() : open(b));
+    const here = byId(b.editionId);
+    if (here) here.storage = undefined;
+    if (inside) await (offline ? back() : open(b));
+    else redraw();
     notice('Offline copy removed.');
   }
+
+  /** Everything that can be done with one book, from its card or from inside it. */
+  function manage(b: Book) {
+    const done = readState(b) === 'finished',
+      saved = !!b.storage && b.storage !== 'memory',
+      inside = reading();
+    const mark_ = (key: string, name: string, words = '', go = false) => {
+      const marks: Record<string, string> = {
+        open: 'reading',
+        finish: 'done',
+        unread: 'unread',
+        save: 'saved',
+        unsave: 'remove',
+        hide: 'hide',
+        show: 'show',
+        remove: 'remove',
+        edit: 'note',
+        replace: 'swap',
+        pick: 'books',
+        delete: 'remove',
+      };
+      return line(key, marks[key], name, words, go);
+    };
+    const mine = [
+      !inside && !away(b) && mark_('open', readState(b) === 'reading' ? 'Continue' : 'Open'),
+      !done && mark_('finish', 'Mark as finished'),
+      (done || readState(b) === 'reading') && mark_('unread', 'Mark as unread'),
+      !b.local &&
+        !b.file &&
+        (saved
+          ? mark_('unsave', 'Remove offline copy')
+          : connected() &&
+            !saving.has(b.editionId) &&
+            mark_('save', 'Save offline', b.byteLength ? megabytes(b.byteLength) : '')),
+      connected() &&
+        !b.local &&
+        (b.hidden ? mark_('show', 'Show on my shelf') : mark_('hide', 'Hide from my shelf')),
+      b.local && mark_('remove', 'Remove from device'),
+    ].filter(Boolean);
+    const asked = shared?.arrivals.find((r) => r.editionId === b.editionId);
+    const everyone = manages(b)
+      ? [
+          mark_('edit', 'Edit info &amp; cover', '', true),
+          mark_('replace', 'Replace copy', 'Looks for a better one. This one stays until it is here.'),
+          asked && ui.showAcquire && mark_('pick', 'Pick another release', '', true),
+          mark_('delete', 'Delete from library', 'For everyone who reads here'),
+        ].filter(Boolean)
+      : [];
+    const quality = manages(b) && tierWords(b.qualityTier);
+    const dialog = sheetDialog(
+      b.title,
+      `<div class="about-book" data-edition="${esc(b.editionId)}">${cover(b)}<div>${b.creator ? `<p class="by">${label(b.creator)}</p>` : ''}<p class="quiet num">${[names[b.format], placeOf(b)].join(' · ')}</p>${quality ? `<p class="quiet">${quality} copy</p>` : ''}</div></div><div class="card">${lines(mine.join(''))}</div>${everyone.length ? `<h3 class="quiet group-name">For the whole library</h3><div class="card">${lines(everyone.join(''))}</div>` : ''}`,
+    );
+    dialog.classList.add('managed');
+    void loadCover(b);
+    /** Closes the sheet and does it. What the server says about it is said where someone looks. */
+    const on = (key: string, fn: () => unknown, stay = false) =>
+      bind(dialog, key, async () => {
+        if (!stay) dialog.close();
+        await attempt(fn);
+      });
+    on('open', () => open(b));
+    on('finish', async () => {
+      await mark([b], true);
+      const next = following(b, piles());
+      notice(
+        'Marked as finished.',
+        next && !inside && !away(next)
+          ? { name: `Read ${partName(next)}`, run: () => open(next) }
+          : !inside && missing(b)
+            ? { name: `Get ${missing(b)!.label}`, run: () => attempt(() => getNext(b)) }
+            : undefined,
+      );
+    });
+    on('unread', async () => {
+      await mark([b], false);
+      notice('Marked as unread.');
+    });
+    on('save', () => saveOffline(b));
+    on('unsave', () => remove(b));
+    on('remove', () => remove(b));
+    on('hide', () => hide(b, true));
+    on('show', () => hide(b, false));
+    on('edit', () => edit(b));
+    on('pick', () => releases(b, asked!));
+    on('replace', async () => {
+      if (
+        !(await confirmed(
+          'Replace this copy?',
+          `Readwan looks for another copy of ${b.title}. You can keep reading this one until then.`,
+          'Find another copy',
+        ))
+      )
+        return;
+      await api(`owner/editions/${b.editionId}/replace`, {
+        reason: 'replaced by hand',
+        blacklistCurrent: true,
+      });
+      notice('Looking for another copy.');
+      if (ui.showAcquire) await (await wait()).watch();
+    });
+    on('delete', async () => {
+      if (
+        !(await confirmed(
+          b.title,
+          'This deletes the book for everyone who reads here, with its file. Following a series does not bring it back.',
+          'Delete from library',
+        ))
+      )
+        return;
+      await api('owner/editions/' + b.editionId, undefined, 'DELETE');
+      await gone([b]);
+      notice('Deleted from the library.');
+    });
+  }
+  /** Runs something from a sheet. A refusal comes in words, everything else is said plainly. */
+  async function attempt(fn: () => unknown) {
+    try {
+      await fn();
+    } catch (e) {
+      if (locked) return;
+      notice(
+        e instanceof Refused
+          ? e.message
+          : e instanceof Unavailable
+            ? 'You can no longer do this here.'
+            : undefined,
+      );
+    }
+  }
+  /** Deleted books leave the shelf now. The server is asked what else changed afterwards. */
+  async function gone(list: Book[]) {
+    const inside = reading() && list.some((b) => b.editionId === history.state.editionId);
+    if (inside) await leave();
+    for (const b of list) {
+      const here = byId(b.editionId) ?? b;
+      forget(here);
+      await sweep(here);
+    }
+    if (inside) await back();
+    else if (books.length) redraw();
+    else await show();
+    void bring();
+  }
+  function edit(b: Book) {
+    const field = (name: string, text: string, value: unknown, attributes = '') =>
+      `<label><span>${text}</span><input name="${name}" value="${esc(value)}" autocomplete="off" ${attributes}></label>`;
+    const dialog = sheetDialog(
+      'Edit info & cover',
+      `<form class="edit">${field('title', 'Title', b.title, 'required maxlength="400"')}${field('creator', 'Author', b.creator, 'maxlength="400"')}<div class="pair">${field('series', 'Series', b.seriesTitle ?? b.series, 'maxlength="400"')}${field('seriesOrdinal', 'Number', b.seriesOrdinal, 'inputmode="decimal" pattern="[0-9]*[.]?[0-9]*"')}</div>${
+        b.format === 'epub' || b.format === 'pdf'
+          ? ''
+          : `<label><span>Pages turn</span>${chooser(
+              [
+                ['ltr', 'Left to right'],
+                ['rtl', 'Right to left'],
+              ],
+              b.defaultDirection === 'rtl' ? 'rtl' : 'ltr',
+              'Pages turn',
+              'direction',
+            )}</label>`
+      }<label class="tick"><input type="checkbox" name="refetchCover"><span>Look for a better cover</span></label><p class="refusal" role="status"></p><div class="choices"><button class="button">Save</button></div></form>`,
+    );
+    const form = $<HTMLFormElement>('form', dialog);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      void busy($('.choices button', form), async () => {
+        const data = new FormData(form),
+          text = (name: string) => String(data.get(name) ?? '').trim();
+        const number = text('seriesOrdinal');
+        const direction = dialog.querySelector<HTMLSelectElement>('#direction')?.value;
+        const change = Object.fromEntries(
+          [
+            ['title', text('title'), b.title],
+            ['creator', text('creator'), b.creator ?? ''],
+            ['series', text('series'), b.seriesTitle ?? b.series ?? ''],
+            ['seriesOrdinal', number ? Number(number) : null, b.seriesOrdinal ?? null],
+            ['direction', direction ?? b.defaultDirection, b.defaultDirection],
+            ['refetchCover', data.has('refetchCover'), false],
+          ]
+            .filter(([, now, before]) => now !== before)
+            .map(([name, now]) => [name, now]),
+        );
+        if (Object.keys(change).length) {
+          try {
+            await api('owner/editions/' + b.editionId, change, 'PATCH');
+          } catch (e) {
+            if (!(e instanceof Refused)) throw e;
+            $('.refusal', form).textContent = e.message;
+            return;
+          }
+          await bring();
+          if (reading()) {
+            const title = maybe('.hud .title strong');
+            if (title) title.textContent = byId(b.editionId)?.title ?? b.title;
+          }
+        }
+        dialog.close();
+      });
+    };
+  }
+  type Candidate = {
+    candidateId: string;
+    title: string;
+    language?: string | null;
+    bytes?: number | null;
+    tier: string;
+    eligible: boolean;
+    rejectReason?: string | null;
+    blocked: boolean;
+    current: boolean;
+  };
+  /** The other copies that were found of one book, best first. */
+  function releases(b: Book, asked: Arrival) {
+    const dialog = sheetDialog(
+      'Pick another release',
+      '<div id="copies"><div class="card waiting" aria-hidden="true"><i></i><i></i><i></i></div><p class="sr" role="status">Loading</p></div>',
+    );
+    const box = $('#copies', dialog);
+    const draw = async (said = '') => {
+      const { revision, candidates } = await api<{ revision: number; candidates: Candidate[] }>(
+        `acquire/requests/${asked.id}/candidates`,
+      );
+      box.innerHTML =
+        `<p class="refusal" role="status">${esc(said)}</p>` +
+        (candidates.length
+          ? `<div class="card"><ul class="rows">${candidates
+              .map((one, i) => {
+                const about = [
+                  tierWords(one.tier) && `${tierWords(one.tier)} (${label(one.tier)})`,
+                  one.bytes && megabytes(one.bytes),
+                  label(one.language),
+                  one.blocked
+                    ? 'Did not work before'
+                    : !one.eligible && label(one.rejectReason ?? 'Does not fit'),
+                ];
+                return `<li class="setting"><span><strong>${label(one.title.replace(/[._]+/g, ' '))}</strong><small class="num">${about.filter(Boolean).join(' · ')}</small></span>${one.current ? '<b class="tag">This copy</b>' : `<button type="button" class="button line small" value="${i}">Get<span class="sr"> ${label(one.title)}</span></button>`}</li>`;
+              })
+              .join('')}</ul></div>`
+          : '<p>No other copies were found.</p>');
+      box.querySelectorAll<HTMLButtonElement>('.setting button').forEach((el) => {
+        el.onclick = () =>
+          void busy(el, async () => {
+            try {
+              const { candidateId } = candidates[+el.value];
+              await api(`acquire/requests/${asked.id}/grab`, { candidateId, revision });
+            } catch (e) {
+              if (!(e instanceof Refused)) throw e;
+              // The list was out of date. This is the one that holds now, and why.
+              return draw(e.message);
+            }
+            dialog.close();
+            notice('Getting that copy. You can keep reading this one.');
+            await (await wait()).watch();
+          });
+      });
+    };
+    void draw().catch((e) => {
+      if (box.isConnected)
+        box.innerHTML = `<p role="status">${esc(e instanceof Refused ? e.message : 'Could not load the other copies.')}</p>`;
+    });
+  }
+
+  /** Every part of a series that is here, in order, and what can be done with all of them. */
+  function series(key: string) {
+    const found = () => piles().find((stack) => stack.key === key);
+    const dialog = sheetDialog(found()!.title, '<div id="series"></div>');
+    dialog.classList.add('work', 'series');
+    const box = $('#series', dialog);
+    function draw() {
+      const stack = found();
+      if (!stack) return dialog.close();
+      const { books: parts, creator, seriesId } = stack;
+      const next = upNext(parts),
+        from = next ? parts.indexOf(next) : parts.length;
+      const missed = parts.slice(0, from).filter((b) => readState(b) !== 'finished');
+      const unsaved =
+        connected() &&
+        parts.slice(Math.min(from, parts.length - 1)).find((b) => !b.local && !b.file && !b.storage);
+      const unread = parts.filter((b) => readState(b) !== 'finished').length;
+      const front = next ?? parts[0];
+      const last = parts.at(-1)!,
+        beyond = missing(last);
+      box.innerHTML = `<div class="bookplate"><div data-edition="${esc(front.editionId)}">${cover(front)}</div><div class="facts">${creator ? `<p class="by">${label(creator)}</p>` : ''}<p class="quiet num">${parts.length} on your shelf<br>${unread ? `${unread} to read` : 'All finished'}</p>${next && !away(next) ? `<div class="act">${button('next', `${readState(next) === 'reading' ? 'Continue' : 'Read'} ${label(partName(next))}`, 'button')}</div>` : ''}</div></div>
+<div class="offers">${missed.length ? button('missed', 'Mark previous read', 'button line small') : ''}${unsaved && !saving.has(unsaved.editionId) ? button('save', `Save ${label(partName(unsaved))} offline`, 'button line small') : ''}${beyond ? button('get', `${state!.account.role === 'friend' ? 'Request' : 'Get'} ${label(beyond.label)}`, 'button line small') : ''}</div>
+<div class="card"><ul class="rows">${parts
+        .map((b) => {
+          const name = partName(b);
+          return `<li class="part-row ${away(b) ? 'away' : ''}"><a ${link(b)} class="setting">${cover(b)}<span><strong>${label(name)}</strong><small>${[name === b.title ? '' : label(ownTitle(b, stack.title)), detail(b, '' as string)].filter(Boolean).join(' · ')}</small></span></a>${more(b.editionId, b.title)}</li>`;
+        })
+        .join(
+          '',
+        )}</ul></div>${seriesId && manages(front) ? `<footer>${button('remove', 'Remove series', 'text-button')}</footer>` : ''}`;
+      bind(box, 'next', () => {
+        dialog.close();
+        return open(next!);
+      });
+      bind(box, 'missed', () => attempt(() => mark(missed, true).then(draw)));
+      bind(box, 'get', () => getNext(last).then(draw));
+      bind(box, 'save', () => {
+        void saveOffline(unsaved as Book).then(() => box.isConnected && draw());
+        draw();
+      });
+      bind(box, 'remove', () => attempt(() => removeSeries(stack, () => dialog.close())));
+      parts.forEach((b) => void loadCover(b));
+    }
+    box.onclick = (e) => {
+      const target = e.target as Element,
+        row = target.closest<HTMLElement>('[data-book]'),
+        control = target.closest<HTMLElement>('[data-manage]');
+      if (row) {
+        e.preventDefault();
+        dialog.close();
+        void open(byId(row.dataset.book)!);
+      } else if (control) {
+        dialog.close();
+        manage(byId(control.dataset.manage)!);
+      }
+    };
+    draw();
+  }
+  async function removeSeries({ title, books: parts, seriesId }: Stack<Book>, close: () => void) {
+    const path = 'owner/series/' + encodeURIComponent(seriesId!);
+    // What the server would delete, which can be more than this person sees here.
+    const { revision, titles, memberCount } = await api<{
+      revision: number;
+      titles?: string[];
+      memberCount?: number;
+    }>(path + '?preview=true', undefined, 'DELETE');
+    const count = memberCount ?? titles?.length ?? parts.length;
+    const sure = await confirmed(
+      `Remove ${title}?`,
+      `This deletes ${count === 1 ? 'one book' : `all ${count} books`} for everyone who reads here, with ${count === 1 ? 'its file' : 'their files'}.`,
+      'Remove series',
+    );
+    if (!sure) return;
+    await api(path, { revision }, 'DELETE');
+    close();
+    await gone(parts);
+    notice('Removed from the library.');
+  }
+
+  /** The part after this one, when it is out, not here, and this person can ask for it. */
+  const missing = (b: Book) => (comes() && !b.local && !following(b, piles()) && b.nextUnowned) || undefined;
+  /** Asks for the next part of a series. It comes to the shelf while someone reads on. */
+  async function getNext(b: Book) {
+    const wanted = missing(b);
+    if (!wanted) return;
+    await api('acquire/requests', wanted);
+    b.nextUnowned = null;
+    notice(
+      state!.account.role === 'friend' ? `${wanted.label} is requested.` : `${wanted.label} is on the way.`,
+    );
+    void wait()
+      .then(({ watch }) => watch())
+      .catch(() => {});
+  }
+
   async function leave() {
     const previous = dispose;
     dispose = undefined;
     if (previous) await previous();
   }
+  /** Sort and status, beside the field that looks through the shelf. */
+  function controls() {
+    const box = maybe('#picks');
+    if (!box) return;
+    const statuses = [...STATUSES, ...(books.some((b) => b.hidden) ? [['hidden', 'Hidden']] : [])];
+    box.innerHTML =
+      pick('sort', 'sort', 'Sort by', SORTS, sort, 'recent') +
+      pick('status', 'filter', 'Show', statuses, status, 'all');
+  }
   async function show(next: Tab = tab, screen?: 'arrivals' | 'asking') {
     const token = ++generation;
+    came.clear();
     await leave();
     tab = next;
     if (locked || token !== generation) return;
+    if (!searches()) finding = false;
+    const library = tab === 'library',
+      looking = library && finding;
+    // Read before anything is drawn, so the page is whole the first time it is seen.
+    if (tab !== 'account' && !looking && books.length) await places();
+    if (locked || token !== generation) return;
+    const front = !library && tab !== 'account' && books.length ? home() : undefined;
+    const title = library ? 'Library' : books.length ? front?.title : 'Your shelf is empty';
     document.body.className = 'shell';
-    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead"><span class="wordmark">Readwan</span>${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${tab !== 'account' && books.length ? picker(!!state) : ''}</div></header><div id="view"></div></div></main>
- <nav aria-label="Main"><a class="wordmark" href="#reading">Readwan</a>${(Object.keys(tabNames) as Tab[]).map((id) => `<a class="tab" href="#${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id === 'account' && !state ? 'settings' : id)}${tabNames[id]}</a>`).join('')}</nav>`;
+    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead">${tab === 'account' ? '' : `<h1 class="display">${title}</h1>`}${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${tab !== 'account' && books.length ? picker(!!state) : ''}</div></header><div id="view"></div></div></main>
+ <nav aria-label="Main"><a class="wordmark" href="#reading">Readwan</a>${(Object.keys(tabNames) as Tab[]).map((id) => `<a class="tab" href="#${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id === 'account' && !state ? 'settings' : id)}<span>${tabNames[id]}</span>${id === 'library' ? '<b class="badge num" hidden></b>' : ''}</a>`).join('')}</nav>`;
     $('nav').onclick = (e) => {
       const a = (e.target as Element).closest('a');
       if (a) {
         e.preventDefault();
         query = '';
         filter = 'all';
+        status = 'all';
         finding = false;
+        spot = undefined;
         void show(a.hash.slice(1) as Tab);
       }
     };
+    badge();
     // Every visit to a screen asks again, and looking goes on from there.
     if (ui.showAcquire && state)
       void wait()
@@ -300,8 +1120,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       });
       return;
     }
-    const library = tab === 'library';
-    if (!searches()) finding = false;
+    /** Puts the page back where it stood when the book was opened. */
+    const settle = () => {
+      if (spot?.tab === tab && spot.finding === finding) $('.scroll').scrollTop = spot.top;
+      spot = undefined;
+    };
     view.onclick = (e) => {
       const half = (e.target as Element).closest<HTMLButtonElement>('.halves button');
       if (half && finding !== !!+half.value) {
@@ -309,8 +1132,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         void show();
       }
     };
-    if (library && finding) {
-      view.innerHTML = `<div class="shelf-head"><h1 class="display">Library</h1>${halves()}</div><div id="find"></div>`;
+    if (looking) {
+      view.innerHTML = `<div class="shelf-head">${halves()}</div><div id="find"></div>`;
       const { find } = await import('./discover').catch(() => ({ find: undefined }));
       if (token !== generation || locked) return;
       if (!find) {
@@ -321,43 +1144,37 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       }
       find($('#find'), host!, wanted);
       wanted = undefined;
-      return;
+      return settle();
     }
+    const arrivingHere = comes() ? '<section id="coming" hidden></section>' : '';
     if (!books.length) {
       const looks = searches();
-      const heads = library && looks;
       const stays = `<p>${state ? 'Books you open from this device stay private here. They are never uploaded to the shared library.' : 'Books you open from this device stay on it.'}</p>`;
-      view.innerHTML = `${heads ? `<div class="shelf-head"><h1 class="display">Library</h1>${halves()}</div>` : ''}${comes() ? '<section id="coming" hidden></section>' : ''}<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i></div><${heads ? 'h2 class="heading"' : 'h1 class="display"'}>Your shelf is empty</${heads ? 'h2' : 'h1'}>${looks ? `<div class="starts">${button('find', 'Find books', 'button')}${picker(!!state, 'button line')}</div>` + stays : stays + picker(!!state, 'button')}<p class="quiet">EPUB, PDF, CBZ or ZIP</p></section>`;
+      view.innerHTML = `${library && looks ? `<div class="shelf-head">${halves()}</div>` : ''}${arrivingHere}<section class="empty"><div class="gaps" aria-hidden="true"><i></i><i></i><i></i><i></i></div>${library ? '<h2 class="heading">Your shelf is empty</h2>' : ''}${looks ? `<div class="starts">${button('find', 'Find books', 'button')}${picker(!!state, 'button line')}</div>` + stays : stays + picker(!!state, 'button')}<p class="quiet">EPUB, PDF, CBZ or ZIP</p></section>`;
       if (looks) $('[data-key=find]', view).onclick = () => void host!.find();
       if (comes()) void arrived().catch(() => {});
       return;
     }
-    const snapshot = await store.snapshot();
-    if (token !== generation || locked) return;
-    for (const b of books) {
-      const progress = snapshot['progress:' + b.editionId];
-      if (progress && 'resumeLocator' in progress)
-        b.progress = {
-          resumeLocator: progress.resumeLocator,
-          updatedAt: Math.max((await get<number>('time:' + b.editionId)) ?? 0, b.progress?.updatedAt ?? 0),
-        };
-    }
-    if (locked || token !== generation) return;
-    view.innerHTML = `${library ? '' : home() + (comes() ? '<section id="coming" hidden></section>' : '')}<div class="shelf-head">${library ? `<h1 class="display">Library</h1>${halves()}<label class="search">${icon('search')}<input type="search" placeholder="Title or author" aria-label="Search library"></label>` : '<h2 class="heading">On your shelf</h2>'}
- <div class="filters">${[
-   ['all', 'All'],
-   ['book', 'Books'],
-   ['manga', 'Manga'],
-   ['webtoon', 'Webtoons'],
-   ['comic', 'Comics'],
- ]
-   .map(([value, name]) => `<button value="${value}" aria-pressed="${value === filter}">${name}</button>`)
-   .join('')}</div></div><div id="shelf"></div>`;
+    const formats = `<div class="filters" role="group" aria-label="Formats">${FORMATS.map(([value, name]) => `<button value="${value}" aria-pressed="${value === filter}">${name}</button>`).join('')}</div>`;
+    view.innerHTML = library
+      ? `<div class="shelf-head">${halves()}${searchField('Title or author', 'Search library')}${formats}<div id="picks"></div></div><div id="shelf"></div>`
+      : `${front!.html}${arrivingHere}<div class="shelf-head"><h2 class="heading">On your shelf</h2>${formats}</div><div id="shelf"></div>`;
     if (library) {
-      const input = $<HTMLInputElement>('input[type=search]');
-      input.value = query;
-      input.oninput = () => {
-        query = input.value;
+      searching(view, (words) => {
+        query = words;
+        fill();
+      }).set(query);
+      controls();
+      view.onchange = (e) => {
+        const select = (e.target as Element).closest<HTMLSelectElement>('[data-pick]');
+        if (!select) return;
+        const { pick: which } = select.dataset;
+        if (which === 'sort') {
+          sort = select.value as SortKey;
+          localStorage.setItem('readwan-sort', sort);
+        } else status = select.value as Status;
+        controls();
+        $(`[data-pick=${which}]`, view).focus({ preventScroll: true });
         fill();
       };
     }
@@ -366,27 +1183,39 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       switched?.call(view, e);
       const target = e.target as Element,
         anchor = target.closest<HTMLElement>('[data-book]'),
-        button = target.closest<HTMLButtonElement>('.filters button'),
-        manage = target.closest<HTMLButtonElement>('.manage');
+        stack = target.closest<HTMLElement>('[data-stack]'),
+        control = target.closest<HTMLButtonElement>('.filters button'),
+        managed = target.closest<HTMLButtonElement>('[data-manage]');
+      if (target.closest('[data-requests]')) {
+        e.preventDefault();
+        void host!.requests();
+      }
       if (target.closest('[data-key=elsewhere]')) void host!.find(query.trim());
-      if (manage) void remove(books[+manage.value]).catch(() => !locked && notice());
+      const all = target.closest('[data-key=everything]');
+      if (managed) manage(byId(managed.dataset.manage)!);
+      if (stack) {
+        e.preventDefault();
+        series(stack.dataset.stack!);
+      }
       if (anchor) {
         e.preventDefault();
-        void open(books[+anchor.dataset.book!]);
+        void open(byId(anchor.dataset.book)!);
       }
-      if (button) {
-        filter = button.value;
-        view.querySelectorAll('.filters button').forEach((el) => (el.ariaPressed = String(el === button)));
+      if (control || all) {
+        filter = control?.value ?? 'all';
+        if (all) status = 'all';
+        view
+          .querySelectorAll<HTMLButtonElement>('.filters button')
+          .forEach((el) => (el.ariaPressed = String(el.value === filter)));
+        controls();
         fill();
       }
     };
     fill();
+    coming();
+    settle();
     if (comes()) void arrived().catch(() => {});
-    const queue = [...books];
-    for (let i = 0; i < 4; i++)
-      void (async () => {
-        while (queue.length && token === generation && !locked) await loadCover(queue.shift()!, token);
-      })();
+    loadCovers();
   }
   // One history entry stands for the open book, so the browser's Back returns to the shelf.
   const reading = () => history.state?.readwanView === 'reader';
@@ -400,22 +1229,59 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   addEventListener('popstate', () => {
     const done = returned;
     returned = undefined;
-    const book = reading() && books.find((b) => b.editionId === history.state.editionId);
+    const book = reading() && byId(history.state.editionId);
     if (locked || (!book && document.body.classList.contains('shell'))) done?.();
     else void (book ? open(book) : show()).finally(done);
   });
-  async function open(b: Book) {
+  async function open(asked: Book) {
+    // The reader can name the next book without knowing all that this shelf does.
+    const b = byId(asked.editionId) ?? asked;
+    const scroll = maybe('.shell > .scroll');
+    if (scroll) spot = { tab, finding, top: scroll.scrollTop };
+    unsheet();
     const entry = { readwanView: 'reader', editionId: b.editionId };
     if (reading()) history.replaceState(entry, '');
     else history.pushState(entry, '');
     const token = ++generation;
     await leave();
     if (locked || token !== generation) return;
+    const next = following(b, piles());
+    const extra: ReaderExtra = {
+      next: next && { editionId: next.editionId, title: next.title },
+      nextUnowned: missing(b) && { label: missing(b)!.label },
+      onRequestNext: missing(b) && (() => getNext(b)),
+      onComplete(id) {
+        const done = byId(id);
+        if (done)
+          done.progress = {
+            resumeLocator: { canonical: '', fraction: 1 },
+            ...done.progress,
+            completed: true,
+            updatedAt: Date.now(),
+          };
+      },
+      onPageCount(id, pages) {
+        const counted = byId(id);
+        if (counted) counted.bookPages = pages;
+        void put('pages:' + id, pages).catch(() => {});
+      },
+      onManage: (one) => manage(byId(one.editionId) ?? one),
+    };
     try {
-      const active = await reader(b, ui, back, demo ? originals : [], open, keep, remove, async () => {
-        await back();
-        await show('account', 'asking');
-      });
+      const active = await read(
+        b,
+        ui,
+        back,
+        demo ? originals : [],
+        open,
+        keep,
+        remove,
+        async () => {
+          await back();
+          await show('account', 'asking');
+        },
+        extra,
+      );
       if (locked || token !== generation) await active();
       else dispose = active;
     } catch (e) {
@@ -424,6 +1290,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       notice(e instanceof Unavailable ? GONE : 'This file could not be opened.');
     }
   }
+  const unsheet = () =>
+    document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((el) => el.close());
   /** A window without a service worker has only this visit to get ready for reading offline. */
   function ready() {
     const saved = books.filter((b) => b.storage);
@@ -432,7 +1300,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     // Include books saved before offline saves installed the dictionary.
     if (!offline && !locked) {
       const text = saved.filter((b) => b.storage !== 'memory' && (b.format === 'epub' || b.format === 'pdf'));
-      for (const account of new Set(text.map(dictionaryAccount))) void ensureEnglishPack(account).catch(() => {});
+      for (const account of new Set(text.map(dictionaryAccount)))
+        void ensureEnglishPack(account).catch(() => {});
     }
   }
   async function add(files: FileList) {
@@ -461,6 +1330,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         local: true,
         geometry: sizes,
         pageCount: sizes?.length ?? 0,
+        addedAt: Date.now(),
         storage,
       };
       const existing = local.find((b) => b.editionId === book.editionId);
@@ -500,6 +1370,17 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     release();
     void leave();
   });
+  // A cover borrowed from a catalogue that does not come leaves the printed jacket.
+  document.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target as HTMLElement;
+      const holder = img.tagName === 'IMG' && img.closest<HTMLElement>('[data-book], [data-edition]');
+      const b = holder && byId(holder.dataset.book ?? holder.dataset.edition);
+      if (b && !b.cover) img.closest('.cover')!.outerHTML = coverOf(b.format, b.title, null, '', b.creator);
+    },
+    true,
+  );
   if (ui.showAcquire && state) addEventListener('arrivals', () => void arrived().catch(() => {}));
   await show();
   ready();

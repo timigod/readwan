@@ -8,6 +8,7 @@ import { purgePacks } from './dictionary/state.ts';
 import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 import type { ServerCapabilities, PublicationManifest } from '../../../packages/core/source-adapter.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
+import type { LibraryStack } from './rules.ts';
 import type { LocalSessionSnapshot } from '../../../packages/core/access-policy.ts';
 export type Saved = { hash: string; storage: 'opfs' | 'idb' | 'memory'; temporary?: boolean };
 export type Book = {
@@ -22,13 +23,48 @@ export type Book = {
   cover?: string;
   file?: string;
   geometry?: { width: number; height: number; boxes?: number[][] }[];
-  progress?: { resumeLocator: ProgressLocator; furthestLocator?: ProgressLocator; updatedAt: number };
+  progress?: {
+    resumeLocator: ProgressLocator;
+    furthestLocator?: ProgressLocator;
+    completed: boolean;
+    updatedAt: number;
+  };
   local?: boolean;
+  workId?: string | null;
+  workKey?: string | null;
+  series?: string | null;
+  seriesId?: string | null;
+  seriesTitle?: string | null;
+  seriesOrdinal?: number | null;
+  /** What this part of its series is called: Vol. 3. */
+  unitLabel?: string | null;
+  /** The part after this one that is here. The server says null when there is none. */
+  nextEditionId?: string | null;
+  nextTitle?: string | null;
+  /** The part after this one when it is out but not here. The server takes it back as a request. */
+  nextUnowned?: NextUnowned | null;
+  /** Goes up whenever the cover changes. */
+  coverRevision?: number;
+  qualityTier?: string | null;
+  language?: string | null;
+  byteLength?: number;
+  addedAt?: number;
+  /** Kept off this person's shelf by their own choice. */
+  hidden?: boolean;
+  /** How many pages the reader counted in a book of flowing text, on this device. */
+  bookPages?: number;
   /** Whether its file was read for a title and a cover. Not there on what was added before that. */
   described?: boolean;
   /** `memory` lasts until the page closes and is never written down as saved. */
   storage?: Saved['storage'];
   manifest?: PublicationManifest;
+};
+export type NextUnowned = {
+  workKey: string;
+  workId: string;
+  unitKind: 'volume' | 'issue' | 'chapter';
+  number: number;
+  label: string;
 };
 export type Account = {
   account_id: string;
@@ -42,6 +78,7 @@ export type Snapshot = {
   account: Account;
   caps: ServerCapabilities;
   items: Book[];
+  stacks?: LibraryStack[];
 };
 /** What a file of pictures is when nothing in it says so. Each person's own choice, on this device. */
 export const usualFormat = {
@@ -93,6 +130,20 @@ export async function getBlob(key: string) {
     bytes ??= get<{ bytes: ArrayBuffer }>(key).then((again) => again!.bytes);
     return (await bytes).slice(start, end);
   });
+}
+/** A cover is kept under the book and the revision it was sent with. */
+export const coverKey = ({ editionId, coverRevision }: Pick<Book, 'editionId' | 'coverRevision'>) =>
+  'cover:' + editionId + (coverRevision ? '@' + coverRevision : '');
+/** Every cover kept for a book, whatever its revision. */
+export async function coversOf(editionId: string) {
+  const base = 'cover:' + editionId;
+  const keys = await result(
+    db
+      .transaction('files')
+      .objectStore('files')
+      .getAllKeys(IDBKeyRange.bound(base, base + '@\uffff')),
+  );
+  return (keys as string[]).filter((key) => key === base || key.startsWith(base + '@'));
 }
 let reader: Worker | undefined;
 /**

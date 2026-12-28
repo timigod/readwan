@@ -329,13 +329,38 @@ export type Work = {
   onTheWay: boolean;
   attributionUrl?: string | null;
   credits: Credit[];
+  /** One name for the work in every catalogue that has it. An older server gives none. */
+  workKey?: string | null;
+  /** There is one thing to read, not a series of them. */
+  standalone?: boolean;
+  counts?: { volumes?: number; issues?: number; chapters?: number };
 };
+/** One book, or a story told in a single volume. */
+export const standsAlone = ({ standalone, formatFamily }: Pick<Work, 'standalone' | 'formatFamily'>) =>
+  standalone ?? formatFamily === 'book';
+export const keyOf = ({ workKey, provider, externalId }: Work) => workKey ?? provider + ':' + externalId;
+/** The one line under a title. Runs of a comic share a name and differ by year, so that goes first. */
+export function cardLine(work: Work) {
+  const { creators, publisher, firstYear, formatFamily } = work;
+  // An older server writes how a comic is bound behind its publisher.
+  const by = creators[0] ?? publisher?.split(' · ')[0];
+  const line = formatFamily === 'comic' && !standsAlone(work) ? [firstYear, by] : [by, firstYear];
+  return line.filter(Boolean).join(' · ');
+}
 const STATUS: Record<string, string> = { ongoing: 'Ongoing', completed: 'Complete', hiatus: 'On hiatus' };
 /**
  * What there is to say about a work: when it is from, what it is and who published it, then whether
  * it goes on and how long it is. The length is counted in what the catalogue says its numbers are.
  */
-export function workFacts({ firstYear, formatFamily, status, unitKind, unitCount, latestUnit, publisher }: Work) {
+export function workFacts({
+  firstYear,
+  formatFamily,
+  status,
+  unitKind,
+  unitCount,
+  latestUnit,
+  publisher,
+}: Work) {
   const series = formatFamily !== 'book';
   const total = unitCount ?? (formatFamily === 'comic' ? null : latestUnit);
   const count = `${total}\u00a0${unitKind ?? COUNTED[formatFamily]}${total === 1 ? '' : 's'}`;
@@ -369,6 +394,14 @@ export function creditsOf({ provider, attributionUrl, credits }: Work): Credit[]
         .slice(0, i)
         .some((before) => bare(before.name) === bare(credit.name) || bare(before.url) === bare(credit.url)),
   );
+}
+
+/** Every catalogue behind an answer, once. */
+export function cataloguesOf(works: Work[]) {
+  const found = new Map<string, Credit>();
+  for (const credit of works.flatMap(creditsOf))
+    if (!found.has(bare(credit.name))) found.set(bare(credit.name), credit);
+  return [...found.values()];
 }
 
 /** A title without its accents, capitals and signs, for telling whether two are the same. */
@@ -428,7 +461,37 @@ export type Unit = {
   releaseDate?: string | null;
   alreadyOwned: boolean;
   onTheWay: boolean;
+  /** The work this part belongs to, where volumes and issues are kept as two. */
+  workId?: string | null;
+  /** The book on the shelf that is this part, or holds it. */
+  ownedEditionId?: string | null;
+  containedIn?: { label: string; editionId: string } | null;
+  activeRequestId?: string | null;
 };
+/** Whether a part is here or coming, however the server says it. */
+export const unitState = ({ alreadyOwned, ownedEditionId, containedIn, onTheWay, activeRequestId }: Unit) =>
+  alreadyOwned || ownedEditionId || containedIn
+    ? 'owned'
+    : onTheWay || activeRequestId
+      ? 'coming'
+      : 'missing';
+/** What a part is inside of, in the words used for parts everywhere else. */
+export function holderName(label: string) {
+  const found = label.match(/^(volume|issue|chapter) (\S+) to (\S+)$/i);
+  return found
+    ? unitName({ kind: found[1].toLowerCase() as Span['kind'], start: +found[2], end: +found[3] })
+    : label;
+}
+const KINDS = { book: 'Books', volume: 'Volumes', issue: 'Issues', chapter: 'Chapters' };
+/** One choice for each way a series is cut up, the usual one first, with how many there are. */
+export function unitTabs(groups: Unit[][], first?: Span['kind'] | null, counts: Work['counts'] = {}) {
+  const tabs = groups.map((units) => {
+    const { kind } = units[0].span;
+    const count = counts[(kind + 's') as keyof typeof counts] ?? units.length;
+    return { kind, units, name: `${KINDS[kind]} (${count})` };
+  });
+  return [...tabs.filter(({ kind }) => kind === first), ...tabs.filter(({ kind }) => kind !== first)];
+}
 const ORDER = ['volume', 'issue', 'chapter'];
 /**
  * The parts of a series in the order they are read, each once: the shelf can add a part that the
@@ -459,12 +522,12 @@ export function stretches(units: Unit[], size = 25, whole = 30) {
     parts,
     opening: Math.max(
       0,
-      parts.findIndex((part) => part.some((unit) => !unit.alreadyOwned && !unit.onTheWay)),
+      parts.findIndex((part) => part.some((unit) => unitState(unit) === 'missing')),
     ),
   };
 }
 /** The title of one part, unless it only repeats the name of the series and the number. */
-export function ownTitle({ title }: Unit, series: string) {
+export function ownTitle({ title }: { title?: string | null }, series: string) {
   const left = bare(title ?? '')
     .replace(bare(series), '')
     .replace(/\d|\b(?:vol|volume|issue|chapter)\b/g, '');
@@ -481,8 +544,16 @@ export const POLICIES: [FollowPolicy, string, string][] = [
   ['all_released', 'All released', 'Every release'],
   ['ongoing_only', 'New only', 'New releases only'],
 ];
+/** Nothing new comes out of a series that is complete. */
+export const policiesFor = (status?: string | null, now?: FollowPolicy) =>
+  POLICIES.filter(([key]) => key !== 'ongoing_only' || status !== 'completed' || now === key);
 /** What following does. Someone whose requests are answered by another person asks. */
-export function followWords(policy: FollowPolicy, family: Family, asks: boolean, unitKind?: Work['unitKind']) {
+export function followWords(
+  policy: FollowPolicy,
+  family: Family,
+  asks: boolean,
+  unitKind?: Work['unitKind'],
+) {
   const verb = asks ? 'Asks for' : 'Gets',
     unit = unitKind ?? COUNTED[family];
   if (policy === 'all_released') return `${verb} every ${unit} that is out.`;
@@ -503,7 +574,52 @@ export type Arrival = {
   accountId?: string;
   canApprove?: boolean;
   canRetry?: boolean;
+  /** How far it is, where the server measures that. */
+  phase?: string | null;
+  percent?: number | null;
+  etaSeconds?: number | null;
+  stalled?: boolean;
+  coverUrl?: string | null;
+  workKey?: string | null;
 };
+const MOVING: Record<string, string> = {
+  searching: 'Looking for a copy',
+  queued: 'Queued',
+  downloading: 'Downloading',
+  unpacking: 'Unpacking',
+  saving: 'Saving to the library',
+  verifying: 'Checking file',
+  indexing: 'Adding to the library',
+};
+const minutes = (seconds: number) =>
+  seconds < 60
+    ? 'under a minute left'
+    : seconds < 5400
+      ? `${Math.round(seconds / 60)} min left`
+      : `${Math.round(seconds / 3600)} h left`;
+/**
+ * What there is to show of a request on its way. Only what was measured is a number: a server that
+ * says nothing gets a bar that says nothing. All of it is not here until it can be read.
+ */
+export function transferOf({ phase, stage, percent, etaSeconds, stalled }: Arrival) {
+  const words = phase ? MOVING[phase] : Object.values(MOVING).find((name) => name === stage);
+  if (!words) return undefined;
+  const at = percent == null ? undefined : Math.min(99, Math.max(0, Math.floor(percent)));
+  const left = phase === 'downloading' && etaSeconds != null ? minutes(etaSeconds) : '';
+  const detail = stalled
+    ? 'Waiting for more'
+    : [at !== undefined && at + '%', left].filter(Boolean).join(' · ');
+  return { words, at, detail, left: stalled ? detail : left };
+}
+/** What is left of a request once everything that ticks is taken off. */
+const standing = (requests: Arrival[]) =>
+  JSON.stringify(requests, (key, value) =>
+    ['percent', 'bytesDone', 'bytesTotal', 'rateBps', 'etaSeconds', 'stalled', 'updatedAt'].includes(key)
+      ? undefined
+      : value,
+  );
+/** Whether nothing happened but a bar that moved. */
+export const onlyMoved = (before: Arrival[], after: Arrival[]) => standing(before) === standing(after);
 const FORTNIGHT = 14 * 86_400_000;
 /** Which requests wait for an answer, which are on their way, and what came of the latest others. */
 export function arrange(requests: Arrival[], now: number) {
@@ -520,6 +636,172 @@ export function expected(requests: Arrival[], me: string, opened: (id: string) =
   const ready = earlier.filter((r) => r.editionId && !opened(r.editionId));
   return [...ready, ...asking, ...coming].filter((r) => (r.accountId ?? me) === me);
 }
+
+/** What the shelf needs to know of a book to put it in its place. */
+export type Shelved = {
+  editionId: string;
+  title: string;
+  creator?: string | null;
+  format: ReadingFormat;
+  pageCount?: number;
+  /** How many pages the reader counted in a book of flowing text. */
+  bookPages?: number;
+  series?: string | null;
+  seriesId?: string | null;
+  seriesTitle?: string | null;
+  seriesOrdinal?: number | null;
+  nextEditionId?: string | null;
+  addedAt?: number;
+  storage?: string;
+  progress?: { resumeLocator: ProgressLocator; completed?: boolean; updatedAt: number };
+};
+export type ReadState = 'unread' | 'reading' | 'finished';
+export const readState = ({ progress }: Pick<Shelved, 'progress'>): ReadState =>
+  progress?.completed ? 'finished' : progress?.resumeLocator.fraction ? 'reading' : 'unread';
+/** Where someone is in a book, in the words of its own kind. */
+export function placeOf(b: Shelved) {
+  if (b.progress?.completed) return 'Finished';
+  const fraction = b.progress?.resumeLocator.fraction ?? 0;
+  // What a server counts in a book of flowing text are its chapters.
+  const flows = b.format === 'epub' ? b.bookPages : undefined;
+  if (flows) return `Page ${Math.min(flows, Math.floor(fraction * flows) + 1)} of ${flows}`;
+  return b.pageCount && !['webtoon', 'epub'].includes(b.format)
+    ? `Page ${pageIndex(b.progress?.resumeLocator, b.pageCount) + 1} of ${b.pageCount}`
+    : `${Math.round(fraction * 100)}% read`;
+}
+/** Two titles in the order of a shelf: 2 before 10, and "The" says nothing. */
+const letters = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+const filed = (title: string) => title.replace(/^(?:the|an?)\s+/i, '');
+const byTitle = (a: string, b: string) => letters.compare(filed(a), filed(b));
+
+/** A series as the server knows it. */
+export type LibraryStack = { seriesId: string; title: string; creator?: string | null; editionIds: string[] };
+/** Everything here of one series, in order, or one book that stands alone. */
+export type Stack<T> = { key: string; seriesId?: string; title: string; creator?: string | null; books: T[] };
+/**
+ * Puts the books of a series on one pile. The server knows best which belong together. Without its
+ * word, books of one format that name the same series do.
+ */
+export function stacked<T extends Shelved>(books: T[], known: LibraryStack[] = []): Stack<T>[] {
+  const piles = new Map<string, Stack<T>>();
+  for (const b of books) {
+    const own = known.find((stack) => stack.editionIds.includes(b.editionId));
+    const seriesId = own?.seriesId ?? b.seriesId ?? undefined,
+      name = own?.title ?? b.seriesTitle ?? b.series;
+    const key = seriesId ? 'id ' + seriesId : name ? `${b.format} ${bare(name)}` : 'book ' + b.editionId;
+    const pile = piles.get(key);
+    if (pile) pile.books.push(b);
+    else
+      piles.set(key, {
+        key,
+        seriesId,
+        title: name ?? b.title,
+        creator: own?.creator ?? b.creator,
+        books: [b],
+      });
+  }
+  for (const { books } of piles.values())
+    books.sort((a, b) => {
+      const apart = (a.seriesOrdinal ?? NaN) - (b.seriesOrdinal ?? NaN);
+      return apart || byTitle(a.title, b.title);
+    });
+  return [...piles.values()];
+}
+/** The book after this one. A server that knows of a gap says there is none. */
+export function following<T extends Shelved>(b: T, stacks: Stack<T>[]): T | undefined {
+  const pile = stacks.find(({ books }) => books.includes(b))?.books ?? [];
+  return b.nextEditionId === undefined
+    ? pile[pile.indexOf(b) + 1]
+    : pile.find(({ editionId }) => editionId === b.nextEditionId);
+}
+const touched = (b: Shelved) => b.progress?.updatedAt ?? 0;
+/** Where a series goes on: the book that is open, or the first one after the last that is finished. */
+export function upNext<T extends Shelved>(books: T[]): T | undefined {
+  const open = books
+    .filter((b) => readState(b) === 'reading')
+    .reduce<T | undefined>((last, b) => (last && touched(last) >= touched(b) ? last : b), undefined);
+  if (open) return open;
+  const done = books.findLastIndex((b) => readState(b) === 'finished');
+  const left = (from: number) => books.slice(from).find((b) => readState(b) !== 'finished');
+  return left(done + 1) ?? left(0);
+}
+/**
+ * The line under a series: the part someone is in the middle of, and otherwise how many there are.
+ * `part` is what the open one is called.
+ */
+export function stackLine<T extends Shelved>(books: T[], part: (b: T) => string) {
+  const next = upNext(books);
+  if (next && readState(next) === 'reading')
+    return `${part(next)} · ${Math.round(next.progress!.resumeLocator.fraction * 100)}%`;
+  const kind = { epub: 'books', pdf: 'files', manga: 'volumes', comic: 'comics', webtoon: 'parts' };
+  return `${books.length} ${kind[books[0].format]}${next ? '' : ' · Finished'}`;
+}
+/** The series with something that just came in, and the others. Both stay in order. */
+export function apart<T extends Shelved>(stacks: Stack<T>[], came: ReadonlySet<string>) {
+  const fresh = ({ books }: Stack<T>) => books.some(({ editionId }) => came.has(editionId));
+  return [stacks.filter(fresh), stacks.filter((stack) => !fresh(stack))];
+}
+/** Cards in the order they stood in. `from` is the name one had before. A new one goes behind them. */
+export function inPlace<T extends { key: string; from?: string }>(cards: T[], stood: (string | undefined)[]) {
+  const place = ({ key, from }: T) => {
+    const at = stood.findIndex((name) => name === key || (!!name && name === from));
+    return at < 0 ? stood.length : at;
+  };
+  return [...cards].sort((a, b) => place(a) - place(b));
+}
+/**
+ * What someone is reading, latest first. A book that is finished gives its place to the one after
+ * it. One that was put back to its beginning from the shelf has no place in it.
+ */
+export function readingNow<T extends Shelved>(books: T[], next: (b: T) => T | undefined): T[] {
+  const list = new Set<T>();
+  const opened = books.filter(
+    (b) =>
+      b.progress && (b.progress.completed || b.progress.resumeLocator.canonical || readState(b) !== 'unread'),
+  );
+  for (const b of opened.sort((a, b) => touched(b) - touched(a))) {
+    let now: T | undefined = b;
+    for (let left = books.length; now && left && readState(now) === 'finished'; left--) now = next(now);
+    if (now && readState(now) !== 'finished') list.add(now);
+  }
+  return [...list];
+}
+
+export type SortKey = 'recent' | 'added' | 'title' | 'author';
+export const SORTS: [SortKey, string][] = [
+  ['recent', 'Recent'],
+  ['added', 'Date added'],
+  ['title', 'Title'],
+  ['author', 'Author'],
+];
+export function sortStacks<T extends Shelved>(stacks: Stack<T>[], by: SortKey) {
+  const latest = ({ books }: Stack<T>, of: (b: T) => number) => Math.max(...books.map(of));
+  const added = (b: T) => b.addedAt ?? 0;
+  const surname = ({ creator }: Stack<T>) => creator?.split(',')[0].split(' ').at(-1) ?? '\uffff';
+  return [...stacks].sort((a, b) => {
+    const first =
+      by === 'recent'
+        ? latest(b, touched) - latest(a, touched)
+        : by === 'author'
+          ? letters.compare(surname(a), surname(b))
+          : 0;
+    const then = by === 'recent' || by === 'added' ? latest(b, added) - latest(a, added) : 0;
+    return first || then || byTitle(a.title, b.title);
+  });
+}
+export type StatusKey = 'all' | ReadState | 'saved';
+export const STATUSES: [StatusKey, string][] = [
+  ['all', 'All'],
+  ['unread', 'Unread'],
+  ['reading', 'Reading'],
+  ['finished', 'Finished'],
+  ['saved', 'Saved offline'],
+];
+export const hasStatus = (b: Shelved, status: StatusKey) =>
+  status === 'all' || (status === 'saved' ? !!b.storage && b.storage !== 'memory' : readState(b) === status);
+/** How good a copy is. The number stands at the end of what the server calls it. */
+export const tierWords = (tier?: string | null) =>
+  ['Readable', 'Good', 'Very good', 'Best'][Number(tier?.at(-1)) - 1] ?? '';
 
 /** What a note or a question is about. */
 export type Subject = 'word' | 'passage' | 'panel' | 'page' | 'book';

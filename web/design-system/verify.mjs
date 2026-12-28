@@ -63,11 +63,13 @@ function inspect({ themes, touch }) {
   // Sideways overflow. Book columns and panel zoom live inside clipped boxes on purpose.
   if (document.scrollingElement.scrollWidth > innerWidth) out.problems.push(`document is ${document.scrollingElement.scrollWidth}px wide`)
   for (const box of document.querySelectorAll('.scroll, .strip, .panel, .pop')) if (visible(box) && box.scrollWidth > box.clientWidth + 1) out.problems.push(`${name(box)} scrolls sideways`)
+  // What a finger gets around a small control is wider than the control. Only what is in it can be clipped.
+  const inside = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect().width }
   for (const el of document.body.querySelectorAll('*')) {
     if (el.closest('.flow, .spread, .frame, svg') || !visible(el)) continue
     const r = el.getBoundingClientRect()
     if (r.right > innerWidth + 1 || r.left < -1) out.problems.push(`${name(el)} leaves the screen`)
-    if (el.matches('button, .button, .tab, .chip, .title > *, .stamp, h1, h2, h3, small') && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') out.problems.push(`${name(el)} is clipped`)
+    if (el.matches('button, .button, .tab, .chip, .title > *, .stamp, h1, h2, h3, small') && el.scrollWidth > el.clientWidth + 1 && inside(el) > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') out.problems.push(`${name(el)} is clipped`)
   }
 
   // Touch: try the four points of a 44px target.

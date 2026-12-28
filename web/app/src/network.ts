@@ -16,7 +16,9 @@ export class Unavailable extends Error {
   }
 }
 /** The server said no, or not now, and why, in words for the reader. */
-export class Refused extends Error {}
+export class Refused extends Error {
+  name = 'Refused';
+}
 export const GONE = 'This book is no longer available.';
 const channel = new BroadcastChannel('readwan-access');
 channel.onmessage = ({ data }) => {
@@ -83,9 +85,11 @@ export async function api<T = void>(
   path: string,
   body?: unknown,
   method = body === undefined ? 'GET' : 'POST',
+  signal?: AbortSignal,
 ): Promise<T> {
   const r = await request(path, {
     method,
+    signal,
     body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json' },
   });
@@ -100,6 +104,23 @@ export async function api<T = void>(
     }
   }
   return value;
+}
+/** Fetches a file and says how much of it is here, where its size is known. */
+export async function download(path: string, size: number | undefined, moved: (at: number) => void) {
+  const r = await request(path);
+  const whole = size || Number(r.headers.get('content-length'));
+  if (!r.body || !whole) return r.blob();
+  let here = 0;
+  const counted = r.body.pipeThrough(
+    new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+      transform(part, to) {
+        here += part.byteLength;
+        moved(Math.min(1, here / whole));
+        to.enqueue(part);
+      },
+    }),
+  );
+  return new Response(counted, { headers: { 'Content-Type': r.headers.get('content-type') ?? '' } }).blob();
 }
 let syncing = Promise.resolve();
 export function sync(pull = false) {

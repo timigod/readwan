@@ -188,6 +188,11 @@ fn vision_support(info: &Value) -> Option<bool> {
                 .map(|items| items.iter().any(|v| v == "image"))
         })
         .or_else(|| {
+            info["modalities"]["input"]
+                .as_array()
+                .map(|items| items.iter().any(|v| v == "image"))
+        })
+        .or_else(|| {
             info["capabilities"]
                 .as_array()
                 .map(|items| items.iter().any(|v| v == "vision"))
@@ -201,7 +206,15 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
         let value = &info["capabilities"][key];
         value.as_bool().or_else(|| value["supported"].as_bool())
     };
-    let vision = vision_support(info).unwrap_or(false);
+    let default_vision = matches!(
+        kind,
+        Kind::MessagesApi
+            | Kind::DeviceAnthropic
+            | Kind::GeminiApi
+            | Kind::DeviceGoogle
+            | Kind::DeviceOpenai
+    );
+    let vision = vision_support(info).unwrap_or(default_vision);
     let mut advertised_levels = Vec::new();
     let push_level = |out: &mut Vec<String>, raw: &str| {
         if let Ok(clean) = crate::normalize_thinking_level(raw)
@@ -1056,7 +1069,7 @@ mod cancellation {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gemini-3-flash");
         assert_eq!(models[0].label, "Flash");
-        assert!(!models[0].supports_vision && models[0].supports_thinking_depth);
+        assert!(models[0].supports_vision && models[0].supports_thinking_depth);
         let mut response = http.stream(&models[0], "MEDIUM", None).await.unwrap();
         let timeout = Duration::from_secs(5);
         assert_eq!(
@@ -1139,6 +1152,24 @@ mod protocol_tests {
                 Kind::Local,
                 "",
                 &json!({"supportsVision":false,"capabilities":["vision"]})
+            )
+            .supports_vision
+        );
+        assert!(
+            model_info(
+                "gpt-6.3-astra",
+                Kind::ResponsesApi,
+                "",
+                &json!({"modalities":{"input":["text","image"],"output":["text"]}})
+            )
+            .supports_vision
+        );
+        assert!(
+            !model_info(
+                "gemini-text-only",
+                Kind::GeminiApi,
+                "",
+                &json!({"supportsVision":false})
             )
             .supports_vision
         );

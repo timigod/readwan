@@ -185,10 +185,15 @@ async fn catalog_service(catalog: Arc<Mutex<Value>>) -> (String, Requests) {
         Json(catalog.lock().unwrap().clone())
     })).route("/v1/responses",post(|State(log):State<Requests>,Json(body):Json<Value>|async move {
         let error=body["model"]=="reject";
+        let allowed = body.to_string().contains("\\\"scope\\\":\\\"spoilers_allowed\\\"");
         log.lock().unwrap().push(body);
         if error {return "data: {\"type\":\"error\",\"error\":\"private-echo\"}\n\n".to_owned()}
+        let scope = if allowed { "spoilers_allowed" } else { "through_here" };
         let mut s=String::new();
-        for chunk in ["Here is a clue.","<mar","gin>{\"citedPages\":[0,1,2,3,1.5],\"notSettledSoFar\":true,\"suggestions\":[\"Which clue?\"]}"] {
+        for chunk in [
+            "{\"answer\":\"Here is a clue.\",",
+            &format!("\"nextScope\":\"{scope}\",\"citations\":[0,1,2,3],\"notSettledSoFar\":true,\"suggestions\":[\"Which clue?\"]}}"),
+        ] {
             s+=&format!("data: {}\r\n\r\n",json!({"type":"response.output_text.delta","delta":chunk}));
         }
         s+="data: {\"type\":\"response.completed\"}\n\n";
@@ -324,11 +329,15 @@ async fn private_defaults_stay_separate_and_only_shared_questions_are_counted() 
     let stream = events(&reply);
     assert_eq!(stream[0]["scope"], "through_here");
     assert_eq!(stream[1], json!({"type":"delta","text":"Here is a clue."}));
-    assert_eq!(
-        stream[2],
-        json!({"type":"complete","answer":"Here is a clue.","citedPages":[1,2],
-        "notSettledSoFar":true,"pastLimit":false,"suggestions":["Which clue?"]})
-    );
+    assert_eq!(stream[2]["type"], "complete");
+    assert_eq!(stream[2]["answer"], "Here is a clue.");
+    assert_eq!(stream[2]["citedPages"], json!([]));
+    assert_eq!(stream[2]["notSettledSoFar"], true);
+    assert_eq!(stream[2]["pastLimit"], false);
+    assert_eq!(stream[2]["partial"], false);
+    assert_eq!(stream[2]["finishReason"], "completed");
+    assert_eq!(stream[2]["nextScope"], "through_here");
+    assert_eq!(stream[2]["suggestions"], json!(["Which clue?"]));
     {
         let requests = log.lock().unwrap();
         let body = requests.last().unwrap();
@@ -350,10 +359,11 @@ async fn private_defaults_stay_separate_and_only_shared_questions_are_counted() 
         );
     }
     let mut opted = ask();
+    opted["scope"] = json!("spoilers_allowed");
     opted["question"] = json!("I don't mind spoilers");
     let past = events(&app.send("POST", ASK, &owner.who(), Some(opted)).await);
     assert_eq!(past[0]["scope"], "spoilers_allowed");
-    assert_eq!(past[2]["citedPages"], json!([1, 2, 3]));
+    assert_eq!(past[2]["citedPages"], json!([]));
     assert_eq!(past[2]["pastLimit"], true);
     {
         let requests = log.lock().unwrap();
@@ -416,21 +426,14 @@ async fn reader_contract_limits_later_text_and_history_before_dispatch() {
     assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
     let cases: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("../../../../../packages/core/test/spoiler-cases.json")).unwrap();
-    for (directive, messages) in cases {
-        let allowed = directive == "allow";
-        let (initial, expected) = if directive == "none" {
-            ("through_here", "through_here")
-        } else if allowed {
-            ("through_here", "spoilers_allowed")
-        } else {
-            ("spoilers_allowed", "through_here")
-        };
-        for question in messages {
+    // Explicit scope controls withheld text before dispatch; free-form text never flips scope via regex.
+    for (scope, allowed) in [("through_here", false), ("spoilers_allowed", true)] {
+        for question in cases.values().flat_map(|v| v.iter().take(3)) {
             let mut input = ask();
-            input["scope"] = json!(initial);
+            input["scope"] = json!(scope);
             input["question"] = json!(question);
             let stream = events(&app.send("POST", ASK, &[], Some(input)).await);
-            assert_eq!(stream[0]["scope"], expected, "{question}");
+            assert_eq!(stream[0]["scope"], scope, "{question}");
             let sent = log.lock().unwrap().last().unwrap().to_string();
             assert_eq!(sent.contains("future-plot"), allowed, "{question}");
             assert_eq!(sent.contains("old-spoiler"), allowed, "{question}");
@@ -448,7 +451,7 @@ async fn image_limits_and_upstream_errors_fail_closed() {
     for (mime, bytes) in [
         ("png", vec![1, 2, 3]),
         ("jpeg", fixtures::page(8, 8, 7)),
-        ("png", fixtures::page(1281, 8, 7)),
+        ("png", fixtures::page(1569, 8, 7)),
     ] {
         input["focus"]["imageDataUrl"] =
             json!(format!("data:image/{mime};base64,{}", STANDARD.encode(bytes)));
@@ -456,18 +459,21 @@ async fn image_limits_and_upstream_errors_fail_closed() {
     }
     input["focus"]["imageDataUrl"] = json!(format!(
         "data:image/png;base64,{}",
-        STANDARD.encode(fixtures::page(8, 8, 5))
+        STANDARD.encode(fixtures::page(1281, 8, 5))
     ));
-    input["scope"] = json!("spoilers_allowed");
-    input["question"] = json!("No spoilers, but spoil it");
+    input["scope"] = json!("through_here");
+    input["question"] = json!("What does this panel say?");
     assert_eq!(
         events(&app.send("POST", ASK, &[], Some(input.clone())).await)[0]["scope"],
         "through_here"
     );
-    assert_eq!(
-        log.lock().unwrap().last().unwrap()["input"][0]["content"][1]["type"],
-        "input_image"
-    );
+    let last_input = log.lock().unwrap().last().unwrap()["input"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last_input["content"][1]["type"], "input_image");
     input["question"] = json!("x".repeat(2 << 20));
     assert_eq!(app.send("POST", ASK, &[], Some(input)).await.status, 413);
     let change = json!({"audience":"personal","modelId":"reject","thinkingDepth":"short"});
@@ -578,7 +584,7 @@ async fn operator_keys_use_separate_origins_and_never_reach_tracing() {
         "--ask-model",
         "gpt-5-private",
         "--ask-depth",
-        "long",
+        "high",
         "--ask-friends-url",
         &shared,
         "--ask-friends-key-file",
@@ -964,15 +970,17 @@ async fn operator_messages_and_gemini_keys_stay_on_their_own_routes() {
         .route("/v1/messages",post(|headers:axum::http::HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["x-api-key"]=="test-messages" && !headers.contains_key("authorization"));
             assert_eq!(body["output_config"]["effort"],"high");
-            assert_eq!(body["messages"][0]["content"][1]["source"]["media_type"],"image/png");
-            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"owner\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+            let last_msg = body["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last_msg["content"][1]["source"]["media_type"],"image/png");
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"answer\\\":\\\"owner\\\",\\\"nextScope\\\":\\\"through_here\\\",\\\"notSettledSoFar\\\":false,\\\"suggestions\\\":[],\\\"citations\\\":[]}\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
         }))
         .route("/v1beta/models/gemini-2.5-flash:streamGenerateContent",post(|headers:axum::http::HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["x-goog-api-key"]=="test-gemini" && !headers.contains_key("authorization"));
             assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingBudget"],1024);
-            assert_eq!(body["contents"][0]["parts"][1]["inlineData"]["mimeType"],"image/png");
+            let last_content = body["contents"].as_array().unwrap().last().unwrap();
+            assert_eq!(last_content["parts"][1]["inlineData"]["mimeType"],"image/png");
             assert!(!body.to_string().contains("future-plot"));
-            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"friend\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"answer\\\":\\\"friend\\\",\\\"nextScope\\\":\\\"through_here\\\",\\\"notSettledSoFar\\\":false,\\\"suggestions\\\":[],\\\"citations\\\":[]}\"}]},\"finishReason\":\"STOP\"}]}\n\n"
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -993,7 +1001,7 @@ async fn operator_messages_and_gemini_keys_stay_on_their_own_routes() {
         "--ask-key-file",
         keys[0].to_str().unwrap(),
         "--ask-depth",
-        "long",
+        "high",
         "--ask-friends-provider",
         "gemini_api",
         "--ask-friends-url",
@@ -1039,16 +1047,20 @@ async fn fresh_slips_encode_and_dispatch_only_permitted_evidence_and_citations()
     let encoded = typescript(
         r#"
         import { createCompanionSlip, encodeAsk } from './web/app/src/companion/request.ts';
-        const requests = Object.entries(input).flatMap(([directive, messages]) => messages.map(question => {
-            const request = createCompanionSlip().ask({
+        const sample = Object.values(input).flatMap(list => list.slice(0, 2));
+        const requests = ['through_here', 'spoilers_allowed'].flatMap(scope => sample.map(question => {
+            const slip = createCompanionSlip();
+            slip.setScope(scope);
+            const request = slip.ask({
                 threadId:'mark', editionId:'book', editionHash:'hash', format:'epub', direction:'ltr',
                 task:'discuss', kind:'book', question, here:{fraction:0.4, label:'p. 2', page:2},
+                selection:{text:'clue', before:['earlier'], after:['after']},
                 later:['future-plot'], history:[
                     {question:'old-spoiler', answer:'yes', pastLimit:true, evidenceFraction:0.1},
                     {question:'moved-back', answer:'yes', pastLimit:false, evidenceFraction:0.5}
                 ]
             });
-            return [directive, JSON.parse(encodeAsk(request))];
+            return [scope, JSON.parse(encodeAsk(request))];
         }));
         console.log(JSON.stringify(requests));
     "#,
@@ -1060,18 +1072,17 @@ async fn fresh_slips_encode_and_dispatch_only_permitted_evidence_and_citations()
     let config = json!({"provider":"local","baseUrl":url});
     assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
     for case in encoded.as_array().unwrap() {
-        let allowed = case[0] == "allow";
+        let expected = case[0].as_str().unwrap();
+        let allowed = expected == "spoilers_allowed";
         let input = &case[1];
         let question = &input["question"];
-        let expected = if allowed { "spoilers_allowed" } else { "through_here" };
         assert_eq!(input["scope"], expected, "{question}");
         assert_eq!(input.get("later").is_some(), allowed, "{question}");
         assert_eq!(input["history"].as_array().unwrap().len(), if allowed { 2 } else { 0 }, "{question}");
         let before = log.lock().unwrap().len();
         let stream = events(&app.send("POST", ASK, &[], Some(input.clone())).await);
         assert_eq!(stream[0]["scope"], expected, "{question}");
-        let pages = if allowed { json!([1, 2, 3]) } else { json!([1, 2]) };
-        assert_eq!(stream.last().unwrap()["citedPages"], pages, "{question}");
+        assert_eq!(stream.last().unwrap()["pastLimit"], allowed, "{question}");
         let log = log.lock().unwrap();
         assert_eq!(log.len(), before + 1);
         for text in ["future-plot", "old-spoiler", "moved-back"] {

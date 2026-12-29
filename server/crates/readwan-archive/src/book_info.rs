@@ -22,7 +22,8 @@ static NOISE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static BY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) +by +").unwrap());
-static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^the project gutenberg ebook #\d+: *").unwrap());
+static PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^the project gutenberg ebook (?:#\d+:|of) ").unwrap());
 
 /// Collapse control characters, spacing and blank or placeholder fields.
 pub fn clean(text: &str) -> Option<String> {
@@ -118,10 +119,9 @@ mod tests {
         let info = resolve("Draft_(2013)", Some("Untitled"), Some("坂本\0  太郎"));
         assert_eq!(info.title, "Draft");
         assert_eq!(info.author.as_deref(), Some("坂本 太郎"));
-        assert_eq!(
-            clean("The Project Gutenberg eBook #123: My Title").as_deref(),
-            Some("My Title")
-        );
+        assert_eq!(clean("The Project Gutenberg eBook #123: My Title").as_deref(), Some("My Title"));
+        assert_eq!(clean("The Project Gutenberg eBook of Sea").as_deref(), Some("Sea"));
+        assert_eq!(resolve("River", Some("THE PROJECT GUTENBERG EBOOK OF Sea"), None).title, "Sea");
         assert_eq!(clean("Unknown"), None);
     }
 }

@@ -33,6 +33,11 @@ export interface PdfSource {
   read(start: number, end: number): Promise<ArrayBuffer | null>;
 }
 
+export function pdfTitle({ info, metadata }: Awaited<ReturnType<PDFDocumentProxy['getMetadata']>>) {
+  const usable = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  return usable((info as { Title?: unknown }).Title) || usable(metadata?.get('dc:title')) || null;
+}
+
 export async function pdfPageText(document: PDFDocumentProxy, number: number) {
   const page = await document.getPage(number);
   const content = await page.getTextContent();
@@ -359,11 +364,10 @@ export class PdfViewer {
     if (this.#destroyed) throw new Error('The document was closed');
     this.#layout();
     this.#update();
-    const { info, metadata } = await this.#document.getMetadata();
+    const title = pdfTitle(await this.#document.getMetadata());
     this.#resizeObserver.observe(this.#scroller);
     this.#reportPosition();
-    const title = (info as { Title?: unknown }).Title || metadata?.get('dc:title');
-    return { pages: this.#pages.length, title: typeof title === 'string' && title ? title : null };
+    return { pages: this.#pages.length, title };
   }
 
   #createPage(number: number, width: number, height: number): PageSlot {
@@ -448,7 +452,7 @@ export class PdfViewer {
       widest = Math.max(widest, width);
     }
     Object.assign(this.#column.style, { height: `${top}px`, width: `${widest}px` });
-    this.goTo(anchor.page, anchor.offset);
+    this.#scrollTo(anchor.page, anchor.offset);
     this.#settle();
   }
 
@@ -499,10 +503,17 @@ export class PdfViewer {
     return { page: page.number, offset: Math.min(1, Math.max(0, (scrollTop - page.top) / height)) };
   }
 
-  goTo(number: number, offset = 0): void {
+  // Relayout restores the anchor while tiles settle, without announcing a navigation.
+  #scrollTo(number: number, offset: number): void {
     this.#turnMotion.cancel();
     const page = this.#pages[Math.min(this.#pages.length, Math.max(1, number)) - 1];
     if (page) this.#scroller.scrollTop = page.top + offset * parseFloat(page.element.style.height);
+  }
+
+  goTo(number: number, offset = 0): void {
+    this.#scrollTo(number, offset);
+    // The reader draws and saves its opening position before the next scroll event.
+    this.#onScroll();
   }
 
   goToFraction(fraction: number): void {

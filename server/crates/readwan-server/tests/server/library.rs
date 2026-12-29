@@ -340,6 +340,76 @@ async fn the_watcher_imports_by_itself() {
     assert_eq!(total, 1);
 }
 
+fn gutenberg_pdf(title: Option<&str>, xmp: Option<&str>) -> Vec<u8> {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let font = doc.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica"});
+    let mut kids = Vec::new();
+    for words in ["The Project Gutenberg eBook of Sea", "Notes", "Sea", "Imprint", "Sea: Poems", "Chapter One"] {
+        let color = if words == "Sea: Poems" { "0 0 1" } else { "1 0 0" };
+        let data = format!("{color} rg 0 0 300 400 re f BT /F1 12 Tf 10 370 Td 0 g ({words}) Tj ET");
+        let stream = doc.add_object(Stream::new(dictionary! {}, data.into_bytes()));
+        let page = doc.add_object(dictionary! {
+            "Type"=>"Page", "Parent"=>pages, "Contents"=>stream,
+            "Resources"=>dictionary! {"Font"=>dictionary! {"F1"=>font}},
+            "MediaBox"=>vec![0.into(),0.into(),300.into(),400.into()]
+        });
+        kids.push(page.into());
+    }
+    doc.objects.insert(pages, Object::Dictionary(dictionary! {"Type"=>"Pages","Kids"=>kids,"Count"=>6}));
+    let mut catalog = dictionary! {"Type"=>"Catalog","Pages"=>pages};
+    if let Some(title) = xmp {
+        let xml = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:title><rdf:Alt><rdf:li xml:lang="x-default">{title}</rdf:li></rdf:Alt></dc:title>
+            </rdf:Description>
+          </rdf:RDF></x:xmpmeta>"#
+        );
+        let metadata = Stream::new(dictionary! {"Type"=>"Metadata","Subtype"=>"XML"}, xml.into_bytes());
+        catalog.set("Metadata", doc.add_object(metadata));
+    }
+    let root = doc.add_object(catalog);
+    doc.trailer.set("Root", root);
+    if let Some(title) = title {
+        let info = doc.add_object(dictionary! {"Title"=>Object::string_literal(title)});
+        doc.trailer.set("Info", info);
+    }
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[tokio::test]
+async fn pdf_cover_uses_the_resolved_title_and_skips_the_half_title() {
+    use readwan_acquire::{types::FormatFamily, verifier::inspect_book};
+    let assert_page_five = |bytes: &[u8], name: &str| {
+        let image = image::load_from_memory(bytes).unwrap().to_rgb8();
+        let pixel = image.get_pixel(100, 100);
+        assert!(pixel[2] > 230 && pixel[0] < 20, "{name}: only Page 5 is blue");
+    };
+    for (name, title, xmp) in [
+        ("Book.pdf", Some("The Project Gutenberg eBook of Sea"), Some("River")),
+        ("Sea.pdf", None, None),
+        ("Jo Park - Sea (2013).pdf", None, None),
+        ("River.pdf", None, Some("Sea")),
+    ] {
+        let app = Instance::local(&[]).await;
+        let id = app.add(name, &gutenberg_pdf(title, xmp)).await;
+        let list = app.json("/api/library", &[]).await;
+        assert_eq!(list["items"][0]["title"], "Sea", "{name}");
+        let cover = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
+        assert_page_five(&cover.body, name);
+        if title.is_some() || xmp.is_none() {
+            let (_, details) = inspect_book(&app.library().join(name), FormatFamily::Book, None).unwrap();
+            assert_eq!(details.title, "Sea", "{name}");
+            assert_page_five(&details.cover_png.unwrap(), name);
+        }
+    }
+}
+
 #[tokio::test]
 async fn pdf_import_counts_pages_cleans_filename_and_caches_rendered_cover() {
     use lopdf::{Document, Object, Stream, dictionary};

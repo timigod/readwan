@@ -9,7 +9,7 @@ import {
 } from 'pdfjs-dist';
 import type { PdfPiece } from './companion/slice.ts';
 import { PDF_FRONT_PAGES, pdfDistributionNotice, pdfNoticePages } from './positions';
-import { pdfPageText, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
+import { pdfPageText, pdfTitle, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 export { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
 
 const FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
@@ -77,19 +77,20 @@ export async function pdfDetails(
   port: Worker,
   asset: (path: string) => Promise<Uint8Array>,
   width: number,
+  bookTitle: string,
 ) {
   const { task, failed } = openFile(source, port, asset);
   // A file that never ends would keep every later one waiting.
   const late = setTimeout(failed.reject, 30_000);
   const reading = (async () => {
     const file = await task.promise;
-    const { info, metadata } = await file.getMetadata();
-    const { Title, Author } = info as { Title?: string; Author?: string };
-    const title = Title || metadata?.get('dc:title') || undefined;
+    const fields = await file.getMetadata();
+    const { Author } = fields.info as { Author?: string };
+    const title = pdfTitle(fields) ?? bookTitle;
     const front = await pdfFrontMatter(title, file.numPages, (number) => pdfPageText(file, number));
     return {
       title,
-      creator: Author || [metadata?.get('dc:creator') ?? []].flat().join(', '),
+      creator: Author || [fields.metadata?.get('dc:creator') ?? []].flat().join(', '),
       pageCount: file.numPages,
       // The title is still worth having without it.
       page: await draw(file, front?.cover ?? 1, (size) => width / size.width).catch(() => undefined),

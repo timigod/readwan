@@ -6,12 +6,22 @@ import { PDFDocument, PDFName, PDFString, rgb } from 'pdf-lib';
 import { chromium, webkit } from 'playwright';
 import { serve } from '../../landing/scripts/serve.mjs';
 
-async function fixture(first, bookmark = false) {
+async function fixture(first, { bookmark = false, title = 'Sea', xmp } = {}) {
   const doc = await PDFDocument.create();
-  doc.setTitle('Sea');
+  if (title) doc.setTitle(title);
+  if (xmp) {
+    const xml = `<x:xmpmeta xmlns:x="adobe:ns:meta/">
+      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <dc:title><rdf:Alt><rdf:li xml:lang="x-default">${xmp}</rdf:li></rdf:Alt></dc:title>
+        </rdf:Description>
+      </rdf:RDF></x:xmpmeta>`;
+    const stream = doc.context.stream(xml, { Type: 'Metadata', Subtype: 'XML' });
+    doc.catalog.set(PDFName.of('Metadata'), doc.context.register(stream));
+  }
   for (const [i, words] of [first, 'Notes', 'Sea', 'Imprint', 'Sea: Poems', 'Chapter One'].entries()) {
     const page = doc.addPage([420, 640]);
-    page.drawRectangle({ width: 420, height: 640, color: i === 0 ? rgb(1, 0, 0) : rgb(0, 0, 1) });
+    page.drawRectangle({ width: 420, height: 640, color: i === 4 ? rgb(0, 0, 1) : rgb(1, 0, 0) });
     if (words) page.drawText(words, { x: 25, y: 560, size: 14 });
   }
   if (bookmark) {
@@ -29,9 +39,40 @@ async function fixture(first, bookmark = false) {
   return doc.save();
 }
 
-async function onShelf(browser, url, bytes, expected) {
+async function leaveReader(page, library) {
+  if (!(await page.locator('body.controls').count()))
+    await page.locator('.reveal').evaluate((b) => b.click());
+  await page.locator('#back').click();
+  await library.click();
+}
+
+async function onShelf(browser, url, bytes, expected, { name = 'book.pdf', checkResume = false } = {}) {
   const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
   try {
+    // Hold the native scroll event until the first draw and save have both happened.
+    await page.addInitScript(() => {
+      window.opening = { pages: [], saved: [], hold: true };
+      document.addEventListener(
+        'scroll',
+        (event) => {
+          if (window.opening.hold && event.target.id === 'pdf') event.stopImmediatePropagation();
+        },
+        true,
+      );
+      new MutationObserver((records) => {
+        for (const { target, oldValue } of records) {
+          if (target.id !== 'stage') continue;
+          if (oldValue !== null) window.opening.pages.push(oldValue);
+          window.opening.pages.push(target.dataset.page);
+        }
+      }).observe(document, { subtree: true, attributeFilter: ['data-page'], attributeOldValue: true });
+      const { add } = IDBObjectStore.prototype;
+      IDBObjectStore.prototype.add = function (value, ...args) {
+        if (this.name === 'outbox' && value.entity === 'progress')
+          window.opening.saved.push(value.op.locator.canonical);
+        return add.call(this, value, ...args);
+      };
+    });
     await page.goto(url + '/?local=1');
     const library = page.locator('nav').getByText('Library', { exact: true });
     await library.click();
@@ -39,20 +80,44 @@ async function onShelf(browser, url, bytes, expected) {
       .locator('input[type=file]')
       .first()
       .setInputFiles({
-        name: 'book.pdf',
+        name,
         mimeType: 'application/pdf',
         buffer: Buffer.from(bytes),
       });
     await page.locator('#stage[data-ready]').waitFor();
+    await page.waitForFunction(() => window.opening.saved.length > 0);
+    const { pages, saved } = await page.evaluate(() => {
+      window.opening.hold = false;
+      return window.opening;
+    });
+    assert.deepEqual([...new Set(pages)], [String(expected - 1)], name + ' first draw');
+    assert.deepEqual([...new Set(saved)], ['p:' + (expected - 1)], name + ' first save');
     await page
       .locator('.pdf-page[aria-label="Page ' + expected + '"] canvas:not(.preview)')
       .first()
       .waitFor();
     assert.equal(await page.locator('#stage').getAttribute('data-page'), String(expected - 1));
-    if (!(await page.locator('body.controls').count()))
-      await page.locator('.reveal').evaluate((b) => b.click());
-    await page.locator('#back').click();
-    await library.click();
+    if (checkResume) {
+      if (!(await page.locator('body.controls').count()))
+        await page.locator('.reveal').evaluate((b) => b.click());
+      await page.locator('.hud .title').click();
+      const immediate = await page
+        .locator('.toc button')
+        .first()
+        .evaluate((button) => {
+          button.click();
+          return document.querySelector('#stage').dataset.page;
+        });
+      assert.equal(immediate, '0', 'Page 1 is current before the click handler returns');
+      await page.waitForFunction(() => window.opening.saved.at(-1) === 'p:0');
+      await leaveReader(page, library);
+      await page.locator('.shelf strong').getByText('Sea', { exact: true }).first().click();
+      await page.locator('#stage[data-ready][data-page="0"]').waitFor();
+      assert.equal(await page.locator('#pdf').evaluate((el) => el.scrollTop), 0);
+      await page.locator('#pdf').evaluate((el) => (el.scrollTop = el.clientHeight * 2));
+      await page.waitForFunction(() => Number(document.querySelector('#stage').dataset.page) > 0);
+    }
+    await leaveReader(page, library);
     return await page
       .locator('.shelf .cover img')
       .first()
@@ -79,12 +144,21 @@ try {
         const cover = await onShelf(browser, site.url, await fixture(first), 1);
         assert(cover.pixel[0] > 240 && cover.pixel[2] < 10, 'keep genuine first page');
       }
-      for (const bookmark of [false, true]) {
-        const pdf = await fixture('The Project Gutenberg eBook of Sea', bookmark);
-        const cover = await onShelf(browser, site.url, pdf, 5);
+      for (const options of [
+        {},
+        { bookmark: true },
+        { title: 'The Project Gutenberg eBook of Sea', xmp: 'River' },
+        { title: null, name: 'Sea.pdf', checkResume: true },
+        { title: null, xmp: 'Sea', name: 'River.pdf' },
+      ]) {
+        const pdf = await fixture('The Project Gutenberg eBook of Sea', options);
+        const cover = await onShelf(browser, site.url, pdf, 5, options);
         assert(cover.pixel[2] > 240 && cover.pixel[0] < 10, 'skip distribution page');
       }
-      console.log(engine.name(), 'passed genuine cover, first chapter, mention, no outline and notices only');
+      console.log(
+        engine.name(),
+        'passed covers, title fallbacks, first draw and save, Page 1, resume and scrolling',
+      );
       if (process.env.READWAN_CALCULUS_PDF) {
         const original = readFileSync(process.env.READWAN_CALCULUS_PDF);
         const book = await PDFDocument.load(original, { updateMetadata: false });

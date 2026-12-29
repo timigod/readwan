@@ -288,6 +288,8 @@ impl Library {
         }
 
         let partial_md5 = partial_md5(&mut file)?;
+        // Keep the parsed PDF under the shared memory permit through cover rendering.
+        let pdf_permit = (kind == Kind::Pdf).then(readwan_archive::import::heavy_import);
         let facts = match kind {
             Kind::Archive { format, sure } => {
                 let (format, sure) = match verified.as_ref().map(|book| book.family) {
@@ -301,12 +303,12 @@ impl Library {
                     Some(FormatFamily::Manga) => (Format::Manga, true),
                     _ => (format, sure),
                 };
-                self.picture_facts(runtime, path, stamp, &content_hash, format, sure)
+                self.picture_facts(runtime, path, stamp, &content_hash, format, sure).map(|facts| (facts, None))
             }
-            Kind::Epub => book_facts(path),
-            Kind::Pdf => pdf_facts(path, &mut file, stamp.len, verified.is_none()),
+            Kind::Epub => book_facts(path).map(|facts| (facts, None)),
+            Kind::Pdf => pdf_facts(path, &mut file, stamp.len, verified.is_some()),
         };
-        let mut facts = match facts {
+        let (mut facts, pdf) = match facts {
             Err(AddError::Unusable(reason)) if kind != Kind::Pdf => {
                 Err(AddError::Unusable(not_a_zip(&mut file)?.map_or(reason, str::to_owned)))
             }
@@ -327,7 +329,10 @@ impl Library {
             })
             .or_else(|| (kind == Kind::Epub).then(|| verifier::local_epub(path).ok()).flatten());
         if let Some(book) = details {
-            facts.title = Some(book.title);
+            // A staged PDF can acquire its display title after verification.
+            if pdf.is_none() || facts.title.is_none() {
+                facts.title = Some(book.title);
+            }
             facts.creator = book.author;
             if let Some(cover) = book.cover_png {
                 facts.cover = Some(cover);
@@ -337,6 +342,10 @@ impl Library {
         let title =
             facts.title.as_deref().filter(|t| *t != stem && Some(*t) != relative.file_name().and_then(|f| f.to_str()));
         let book = book_info::resolve(&stem, title, facts.creator.as_deref());
+        if let (Some(doc), Some(count)) = (pdf, facts.page_count) {
+            facts.cover = verifier::pdf_cover(path, doc, &book.title, count as u32).or(facts.cover);
+        }
+        drop(pdf_permit);
         facts.creator = book.author.as_deref().and_then(clean);
         facts.cover = facts.cover.and_then(|bytes| images::jpeg_at_most(&bytes, images::COVER_WIDTH));
         if FileStamp::of(&File::open(path)?)? != stamp {
@@ -568,8 +577,27 @@ fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
     })
 }
 
+/// XMP is optional. Ignore malformed or excessively large metadata without losing the PDF.
+fn xmp_title(doc: &lopdf::Document) -> Option<String> {
+    let stream = doc.catalog().ok()?.get_deref(b"Metadata", doc).ok()?.as_stream().ok()?;
+    let bytes = stream.get_plain_content_with_limit(1 << 20).ok()?;
+    let xml = roxmltree::Document::parse_with_options(
+        std::str::from_utf8(&bytes).ok()?,
+        roxmltree::ParsingOptions { nodes_limit: 50_000, ..Default::default() },
+    )
+    .ok()?;
+    let title = xml.descendants().find(|node| node.has_tag_name(("http://purl.org/dc/elements/1.1/", "title")))?;
+    // Dublin Core titles can be plain text or an rdf:Alt list of translations.
+    title.descendants().filter(|node| node.is_text()).find_map(|node| clean(node.text()?))
+}
+
 /// Preserve range serving for older documents even if metadata cannot be read.
-fn pdf_facts(path: &Path, file: &mut File, len: u64, render: bool) -> Result<Facts, AddError> {
+fn pdf_facts(
+    path: &Path,
+    file: &mut File,
+    len: u64,
+    verified: bool,
+) -> Result<(Facts, Option<lopdf::Document>), AddError> {
     let mut window = |from: u64, size: u64| -> io::Result<Vec<u8>> {
         file.seek(SeekFrom::Start(from))?;
         let mut bytes = Vec::new();
@@ -596,7 +624,6 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64, render: bool) -> Result<Fac
         page_count: None,
         archive: None,
     };
-    let _memory = readwan_archive::import::heavy_import();
     if len <= 512 << 20
         && let Ok(doc) = lopdf::Document::load(path)
     {
@@ -614,11 +641,13 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64, render: bool) -> Result<Fac
             facts.creator = text(info, b"Author");
             facts.series = text(info, b"Series");
         }
-        if render && let Some(count) = facts.page_count {
-            facts.cover = verifier::pdf_cover(path, doc, facts.title.as_deref().unwrap_or_default(), count as u32);
+        // Only reuse a verified cover when verification already had the embedded title.
+        if !verified || facts.title.is_none() {
+            facts.title = facts.title.or_else(|| xmp_title(&doc));
+            return Ok((facts, Some(doc)));
         }
     }
-    Ok(facts)
+    Ok((facts, None))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -135,8 +135,15 @@ const LIMITS: &[&str] = &[
     "for this page",
     "chapter only",
     "page only",
+    "scene only",
     "only this chapter",
     "only this page",
+    "only this scene",
+    "stick to this",
+    "just in this",
+    "only in this",
+    "just on this",
+    "only on this",
     "for volume",
     "for part",
     "for act",
@@ -246,7 +253,6 @@ const CONSENT: &[&str] = &[
     "spoil the book",
     "spoil the ending",
     "tell me the ending",
-    "tell me what happens",
     "i dont mind spoilers",
     "i do not mind spoilers",
     "dont mind spoilers",
@@ -295,9 +301,34 @@ fn statement(text: &str) -> &str {
     }
 }
 
+fn strip_double_quotes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(ch) = rest.chars().next() {
+        let close = match ch {
+            '"' => Some('"'),
+            '\u{201c}' => Some('\u{201d}'),
+            _ => None,
+        };
+        if let Some(end) = close {
+            let after_open = &rest[ch.len_utf8()..];
+            if let Some(pos) = after_open.find(end)
+                && pos > 0
+            {
+                out.push(' ');
+                rest = &after_open[pos + end.len_utf8()..];
+                continue;
+            }
+        }
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
 pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
     let mut directive = SpoilerDirective::None;
-    let lower = message
+    let lower = strip_double_quotes(message)
         .to_lowercase()
         .replace(['\'', '\u{2018}', '\u{2019}'], "");
     // Every consent phrase includes a topic. A later refusal need not repeat it.

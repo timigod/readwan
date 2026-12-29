@@ -460,3 +460,49 @@ fn prose_novels_survive_comic_namesakes_unrelated_manga_aliases_stay_apart_and_s
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].len(), 2);
 }
+
+#[test]
+fn prose_is_discoverable() {
+    let mut webtoon = named(1, Webtoon, "Solo Leveling");
+    webtoon.first_year = Some(2018);
+    webtoon.aliases = vec!["나 혼자만 레벨업".into(), "나 혼자만 레벨 업".into()];
+    webtoon.creators = vec!["Chugong".into()];
+
+    let mut novel_en = named(2, Book, "Solo Leveling, Vol. 1 (novel)");
+    novel_en.provider = Provider::OpenLibrary;
+    novel_en.creators = vec!["Chugong".into()];
+
+    let mut novel_ko_1 = named(3, Book, "나 혼자만 레벨 업 1 (novel)");
+    novel_ko_1.external_id = "OL19924210W".into();
+    novel_ko_1.provider = Provider::OpenLibrary;
+    novel_ko_1.creators = vec!["추공".into()];
+
+    let mut novel_ko_7 = named(4, Book, "나 혼자만 레벨 업 7 (novel)");
+    novel_ko_7.external_id = "OL28832972W".into();
+    novel_ko_7.provider = Provider::OpenLibrary;
+    novel_ko_7.creators = vec!["추공".into()];
+
+    let mut comic_en = named(5, Book, "Solo Leveling, Vol. 4 (comic)");
+    comic_en.provider = Provider::OpenLibrary;
+    comic_en.creators = vec!["추공".into(), "Dubu".into()];
+
+    let mut comic_ko = named(6, Book, "나 혼자만 레벨업 1 (comic)");
+    comic_ko.provider = Provider::OpenLibrary;
+    comic_ko.creators = vec!["추공".into(), "Dubu".into()];
+
+    let out = present(
+        vec![webtoon, novel_en, novel_ko_1, novel_ko_7, comic_en, comic_ko],
+        "Solo Leveling",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    let titles: Vec<&str> = out.iter().map(|c| c[0][0].title.as_str()).collect();
+    assert_eq!(out[0][0][0].family, Webtoon);
+    assert!(titles.contains(&"Solo Leveling, Vol. 1 (novel)"), "{titles:?}");
+    assert!(titles.contains(&"나 혼자만 레벨 업 1 (novel)"), "{titles:?}");
+    assert!(titles.contains(&"나 혼자만 레벨 업 7 (novel)"), "{titles:?}");
+    assert!(!titles.contains(&"Solo Leveling, Vol. 4 (comic)"), "{titles:?}");
+    assert!(!titles.contains(&"나 혼자만 레벨업 1 (comic)"), "{titles:?}");
+}

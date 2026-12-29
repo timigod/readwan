@@ -279,7 +279,17 @@
     "No. Tell me the ending.",
     "Tell me the ending, no, tell me the ending.",
     "No, what about the ending?",
-    "What does the button say, 'Allow spoilers'?"
+    "What does the button say, 'Allow spoilers'?",
+    "Tell me what happens. Stick to this page.",
+    "Tell me what happens, just in this scene.",
+    "Tell me the ending. Stick to this page.",
+    "Spoilers are fine, just in this scene.",
+    "Spoilers are fine, only in this scene.",
+    "Spoilers are fine, just on this page.",
+    "Spoilers are fine, only on this page.",
+    "Spoilers are fine, only this scene.",
+    "Spoilers are fine, this scene only.",
+    "No\"x\"spoilers."
   ],
   "allow": [
     "Spoilers are fine",
@@ -358,7 +368,9 @@
     "I'm rereading this book, remind me what happens later.",
     "Spoilers are fine. I don't know.",
     "Spoilers are fine. No problem at all.",
-    "Spoilers are fine, what happens later?"
+    "Spoilers are fine, what happens later?",
+    "“No spoilers.” Tell me the ending.",
+    "\"No spoilers.\" Tell me the ending."
   ],
   "none": [
     "Would rereading this chapter help?",
@@ -446,6 +458,11 @@
     "What happens lately?",
     "No.",
     "What happens laterally?",
-    "Wait, spoilers allowed?"
+    "Wait, spoilers allowed?",
+    "“Tell me the ending.” What does this line mean?",
+    "\"Tell me the ending.\" What does this line mean?",
+    "\"Tell me the ending.\" \"Spoil it.\"",
+    "\"\"Tell me the ending\"\"",
+    "Tell me what happens."
   ]
 }

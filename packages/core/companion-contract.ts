@@ -177,7 +177,8 @@ const TOPICS = new Set(
 const LIMITS = [
   'no spoilers|spoiler free|give anything away|happens next|past here',
   'further ahead|a surprise|only up to|up to page|up to chapter|for chapter|for this chapter',
-  'for this page|chapter only|page only|only this chapter|only this page',
+  'for this page|chapter only|page only|scene only|only this chapter|only this page|only this scene',
+  'stick to this|just in this|only in this|just on this|only on this',
   'for volume|for part|for act|for scene|for section|about chapter|for page',
   'minor spoilers|mild spoilers|rereading chapter|re reading chapter',
   'for chapters|for pages|about chapters|just chapter|just page|through chapter|through page',
@@ -210,7 +211,7 @@ const CONSENT = new Set(
   [
     'spoilers are fine|spoilers fine|spoilers ok|spoilers okay|spoilers allowed|allow spoilers',
     'turn on spoilers|enable spoilers|i want spoilers|give me spoilers|show me spoilers|spoil it',
-    'spoil me|spoil the book|spoil the ending|tell me the ending|tell me what happens',
+    'spoil me|spoil the book|spoil the ending|tell me the ending',
     'i dont mind spoilers|i do not mind spoilers|dont mind spoilers|dont mind spoiler',
     'do not mind spoilers|im rereading|i am rereading|im re reading|i am re reading',
     'im rereading this book|i am rereading this book|im rereading it|i am rereading it',
@@ -241,7 +242,10 @@ function statement(text: string) {
 /** Only complete statements grant permission. A limit anywhere in the message wins. */
 export function detectSpoilerDirective(readerMessage: string): SpoilerDirective {
   let directive: SpoilerDirective = 'none';
-  const message = readerMessage.toLowerCase().replace(/['\u2018\u2019]/g, '');
+  const message = readerMessage
+    .replace(/"[^"]+"|\u201c[^\u201d]+\u201d/g, ' ')
+    .toLowerCase()
+    .replace(/['\u2018\u2019]/g, '');
   // Every consent phrase includes a topic. A later refusal need not repeat it.
   const hasTopic = message.split(/[^\p{Alphabetic}\p{Number}]/u).some((word) => TOPICS.has(word));
   for (const sentence of message.split(/(?<=[.!?])/)) {

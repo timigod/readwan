@@ -4,7 +4,7 @@ use std::{path::Path, process::Command};
 
 #[test]
 fn reader_policy_matches_typescript() {
-    let mut cases = vec![
+    let mut cases: Vec<String> = [
         "",
         "Does he die?",
         "don't spoil it",
@@ -44,15 +44,18 @@ fn reader_policy_matches_typescript() {
         "spoil it all without spoilers",
         "spo il it",
         "spoil 1 it",
-    ];
-    let shared: std::collections::BTreeMap<&str, Vec<&str>> = serde_json::from_str(include_str!(
-        "../../../../packages/core/test/spoiler-cases.json"
-    ))
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let shared: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(
+        include_str!("../../../../packages/core/test/spoiler-cases.json"),
+    )
     .unwrap();
     for (directive, messages) in shared {
         for message in messages {
             assert_eq!(
-                json!(detect_spoiler_directive(message)),
+                json!(detect_spoiler_directive(&message)),
                 directive,
                 "{message}"
             );

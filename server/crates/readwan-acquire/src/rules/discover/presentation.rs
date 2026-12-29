@@ -156,23 +156,45 @@ fn depth(r: &WorkRecord) -> usize {
     .unwrap()
 }
 
+/// True when a title explicitly labels itself as a prose novel or light novel
+/// rather than a comic, manga, webtoon, or graphic novel edition.
+fn explicit_prose_novel(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    for part in lower.split('(').skip(1) {
+        if let Some((inside, _)) = part.split_once(')') {
+            let inside = inside.trim();
+            if matches!(inside, "novel" | "light novel" | "web novel")
+                || inside.starts_with("light novel ")
+                || inside.starts_with("web novel ")
+                || inside.starts_with("novel ")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// If a book title names a single issue or volume of a series (e.g. "Absolute Batman #4",
 /// "Absolute Batman Vol. 1", "Solo Leveling, Vol. 4 (comic)", "ONE PIECE 1",
 /// "Omniscient Reader's Viewpoint, Vol. 1"), returns the normalized base series key.
 fn numbered_series_stem(title: &str) -> Option<String> {
+    if explicit_prose_novel(title) {
+        return None;
+    }
     let mut s = title.trim();
     let mut stripped = false;
 
     loop {
         let before = s;
-        // Strip trailing parenthetical format or volume qualifiers such as "(comic)" or "(light Novel Vol1)".
+        // Strip trailing parenthetical format or volume qualifiers such as "(comic)" or "(Vol 1)".
         if let Some(open) = s.rfind('(')
             && s.ends_with(')')
         {
             let inside = s[open + 1..s.len() - 1].trim().to_ascii_lowercase();
             let qualifier = matches!(
                 inside.as_str(),
-                "comic" | "comics" | "manga" | "manhwa" | "webtoon" | "graphic novel" | "novel" | "light novel"
+                "comic" | "comics" | "manga" | "manhwa" | "webtoon" | "graphic novel"
             ) || inside.contains("vol")
                 || inside.contains("book ")
                 || inside.contains("part ")
@@ -306,6 +328,9 @@ pub fn present(
             && cards.iter().any(|c| {
                 let a = &c[0][0];
                 if derivative(a) {
+                    return false;
+                }
+                if a.family != Book && explicit_prose_novel(&r.title) {
                     return false;
                 }
                 if let Some(stem) = &numbered

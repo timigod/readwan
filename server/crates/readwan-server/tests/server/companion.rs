@@ -414,7 +414,7 @@ async fn reader_contract_limits_later_text_and_history_before_dispatch() {
     let app = Instance::local(&[]).await;
     let config = json!({"provider":"local","baseUrl":url});
     assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
-    let cases: std::collections::BTreeMap<&str, Vec<&str>> =
+    let cases: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("../../../../../packages/core/test/spoiler-cases.json")).unwrap();
     for (directive, messages) in cases {
         let allowed = directive == "allow";

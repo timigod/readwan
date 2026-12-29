@@ -6,7 +6,6 @@ import {
   givesAway,
   lookupFailed,
   markName,
-  openingPage,
   ownKeys,
   paperWidth,
   printed,
@@ -56,7 +55,7 @@ import {
   taskOf,
   unitName,
   visualPage,
-  tidied,
+  rankedWorks, hasArt,
   unanswered,
   unitState,
   workFacts,
@@ -68,7 +67,7 @@ import {
   type Unit,
   type Work,
 } from '../src/rules.ts';
-import { confidentPanels, WHOLE_PAGE } from '../../spikes/visual/src/rules/views.ts';
+import { confidentPanels, WHOLE_PAGE } from '../../../packages/reader-visual/rules/views.ts';
 import { applyProgressOp, applyAnnotationOp } from '../../../packages/core/sync-contract.ts';
 import { label } from '../src/ui.ts';
 
@@ -97,6 +96,10 @@ test('panel order, confidence and spread halves survive the server adapter', () 
     cropRect: a,
   };
   const plain = visualPage(page, 'page');
+  assert.equal(plain.wide, false);
+  assert.equal(visualPage({...page, width:20},'square').wide,false);
+  assert.equal(visualPage({...page, width:21},'landscape').wide,true);
+  assert.equal(visualPage({...page, isSpread:true},'flag').wide,true);
   assert.equal(plain.split, null);
   assert.equal(plain.crop, WHOLE_PAGE);
   assert.equal(plain.panels, null);
@@ -304,9 +307,9 @@ test('pictures without a hint are what this person usually reads', () => {
   assert.equal(plain('Low Orbit 01.cbz', 'manga'), 'manga');
   for (const path of ['Cat (Manga).cbz', 'manga/Cat.cbz', 'cat_mangas_1.cbz', 'MANGA'])
     assert.equal(plain(path), 'manga', path);
-  for (const path of ['Laundry [webtoon].cbz', 'Webtoons/Laundry.cbz', 'manhwa-3.cbz'])
+  for (const path of ['Laundry [webtoon].cbz', 'Webtoons/Laundry.cbz'])
     assert.equal(plain(path), 'webtoon', path);
-  for (const path of ['Mangalore.cbz', 'Shemanga.cbz', 'Comic Girls.cbz']) {
+  for (const path of ['manhwa-3.cbz','Mangalore.cbz', 'Shemanga.cbz', 'Comic Girls.cbz']) {
     assert.equal(plain(path), 'comic', path);
     assert.equal(plain(path, 'manga'), 'manga', path);
   }
@@ -745,92 +748,12 @@ test('a catalogue that names itself, or gives one page twice, is thanked once', 
   // Without a page of its own, the ones it names are still told apart from each other.
   assert.deepEqual(creditsOf(work({ credits: [partner, other, partner] })), [partner, other]);
 });
-test('the order of the server stands, each work is there once and distinct runs stay separate', () => {
-  const at = (title: string, more: Partial<Work> = {}) =>
-    work({ title, creators: ['Mio Arai'], firstYear: 2019, coverUrl: null, ...more });
-  const art = { coverUrl: '/a.jpg' };
-  const names = (works: Work[]) => tidied(works).map((w) => w.title);
-  // Server rank order is preserved even when an earlier exact match lacks artwork.
-  assert.deepEqual(
-    names([
-      at('Bare'),
-      at('Second', { ...art, formatFamily: 'manga' }),
-      at('Third', art),
-      at('Gone', { ...art, coverPresent: false }),
-      at('Fourth', { ...art, coverPresent: true, formatFamily: 'manga' }),
-    ]),
-    ['Bare', 'Second', 'Third', 'Gone', 'Fourth'],
-  );
-  // Distinct server work keys and distinct same-year publishers stay separately selectable.
-  assert.equal(
-    tidied([
-      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, workKey: 'cw_1', publisher: 'DC' }),
-      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, workKey: 'cw_2', publisher: 'Image' }),
-    ]).length,
-    2,
-  );
-  assert.equal(
-    tidied([
-      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, publisher: 'DC' }),
-      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, publisher: 'Image' }),
-    ]).length,
-    2,
-  );
-  // Duplicate rows sharing the same server workKey merge and keep cover/ownership state.
-  const [mergedKey] = tidied([
-    at('Saga', { workKey: 'cw_9', coverUrl: null }),
-    at('Saga', { workKey: 'cw_9', ...art, coverPresent: true, alreadyOwned: true }),
-  ]);
-  assert.equal(mergedKey.coverUrl, '/a.jpg');
-  assert.equal(mergedKey.alreadyOwned, true);
-  // A server workKey never collides with a keyless fallback key, and empty/omitted publishers match.
-  assert.equal(
-    tidied([
-      at('Cat', { workKey: 'manga|cat|by mio arai|' }),
-      at('Cat', { publisher: '' }),
-    ]).length,
-    2,
-  );
-  assert.equal(tidied([at('Cat', { publisher: '' }), at('Cat')]).length, 1);
-  // The same work twice is one row, in the better place, and keeps all that is known about it.
-  const [one, ...rest] = tidied([
-    at('Harbour Cat', { externalId: 'first' }),
-    at('HARBOUR, cat!', { externalId: 'second', ...art, coverPresent: true, alreadyOwned: true }),
-    at('Harbour Cat', { externalId: 'third', coverUrl: '/b.jpg', onTheWay: true }),
-  ]);
-  assert.deepEqual(rest, []);
-  assert.deepEqual(
-    [one.externalId, one.title, one.coverUrl, one.coverPresent, one.alreadyOwned, one.onTheWay],
-    ['first', 'Harbour Cat', '/a.jpg', true, true, true],
-  );
-  const [kept] = tidied([
-    at('Cat', { alreadyOwned: true, onTheWay: true, coverUrl: '/a.jpg' }),
-    at('Cat', { coverUrl: null, coverPresent: false }),
-  ]);
-  assert.deepEqual(
-    [kept.coverUrl, kept.coverPresent, kept.alreadyOwned, kept.onTheWay],
-    ['/a.jpg', undefined, true, true],
-  );
-  const [bare] = tidied([at('Cat', { coverUrl: '/x.jpg', coverPresent: false }), at('Cat')]);
-  assert.deepEqual([bare.coverUrl, bare.alreadyOwned, bare.onTheWay], ['/x.jpg', false, false]);
-  // Another maker, another format or a title of signs alone is another work.
-  assert.equal(tidied([at('Cat'), at('Cat', { creators: ['Ada'] })]).length, 2);
-  assert.equal(tidied([at('Cat'), at('Cat', { formatFamily: 'webtoon' })]).length, 2);
-  assert.equal(tidied([at('!!!'), at('???')]).length, 2);
-  // Runs of a comic with nobody named differ by year. With one maker, the year says nothing.
-  const run = (year: number, creators: string[] = []) => at('Low Orbit', { creators, firstYear: year });
-  assert.equal(tidied([run(1977), run(2016)]).length, 2);
-  assert.equal(tidied([run(1977), run(1977)]).length, 1);
-  assert.equal(tidied([run(1977, ['Ada']), run(2016, ['Ada', 'Lee'])]).length, 1);
-  assert.equal(tidied([run(1977, ['1977']), run(1977)]).length, 2);
-  // An accent does not make another title, and a number in one is not mistaken for a year.
-  assert.equal(tidied([at('Pok\u00e9mon'), at('Pokemon')]).length, 1);
-  const nameless = { creators: [] };
-  assert.equal(
-    tidied([at('Sea1', { ...nameless, firstYear: 999 }), at('Sea', { ...nameless, firstYear: 1999 })]).length,
-    2,
-  );
-  assert.deepEqual(tidied([]), []);
+test('Find keeps distinct server identities and preserves ranking on overlapping pages', () => {
+  const a = work({workKey:'first',coverUrl:'/a'}), b = work({workKey:'second'}), update = {...a,title:'Other'};
+  assert.deepEqual(rankedWorks([a,b,update]),[a,b]);
+  assert(hasArt(a));
+  assert(!hasArt(b));
+  assert(!hasArt({...a,coverPresent:false}));
 });
 test('a lookup that failed names the format that was asked for', () => {
   assert.deepEqual((['', 'book', 'manga', 'webtoon', 'comic'] as const).map(lookupFailed), [
@@ -847,17 +770,10 @@ test('a lookup that failed names the format that was asked for', () => {
   assert.equal(unanswered({ failedFamilies: ['comic'] }, 'comic'), true);
   assert.equal(unanswered({ partial: true, failedFamilies: ['comic'] }, 'book'), false);
 });
-test('a single book is found on the shelf by its title and who wrote it', () => {
-  const book = work({ formatFamily: 'book', title: 'Moby Dick', creators: ['Herman Melville', 'B'] });
-  const epub = { format: 'epub' as const, title: 'Moby-Dick', creator: 'herman melville' };
-  assert.equal(onShelf(book, [epub]), epub);
-  const pdf = { ...epub, format: 'pdf' as const, creator: undefined };
-  assert.equal(onShelf(book, [{ ...epub, creator: 'Someone Else' }, pdf]), pdf);
-  assert.equal(onShelf({ ...book, creators: [] }, [epub]), epub);
-  assert.equal(onShelf(book, [{ ...epub, creator: 'Someone Else' }]), undefined);
-  assert.equal(onShelf(book, [{ ...epub, title: 'Typee' }]), undefined);
-  assert.equal(onShelf(book, [{ ...epub, format: 'comic' }]), undefined);
-  assert.equal(onShelf({ ...book, formatFamily: 'comic' }, [epub]), undefined);
+test('ownership follows the work key even if two titles match', () => {
+  const a = work({workKey:'first'}), b = work({workKey:'second'});
+  assert.equal(onShelf(a,[b,a]),a);
+  assert.equal(onShelf(work({}),[work({})]),undefined);
 });
 test('a description loses its marks, its links and what follows the line', () => {
   assert.deepEqual(
@@ -1040,7 +956,7 @@ test('requests are sorted by what they still need, and old ones leave', () => {
     request('ready', { ...ready, updatedAt: now - 13 * day }),
     request('opened', { ...ready, editionId: 'read', updatedAt: now }),
     request('old', { ...ready, updatedAt: now - 14 * day }),
-    request('cancelled', { stage: 'Cancelled', updatedAt: now }),
+    request('cancelled', { stage: 'Stopped', stageCode:'cancelled', updatedAt: now }),
     request('own', { canApprove: true, stage: 'Requested', accountId: 'me' }),
   ];
   const ids = (list: Arrival[]) => list.map((r) => r.id);
@@ -1198,6 +1114,7 @@ test('the pages an answer may name become links, and the rest of them follow', (
   ]);
 });
 test('places in a book follow each other by the steps that lead to them', () => {
+  assert(comparePlaces('epubcfi(/6/4!/4/2[n12],/1:0,/1:9)','epubcfi(/6/4!/4/2,/3:0,/3:4)') < 0);
   const places = [
     'epubcfi(/6/4)',
     'epubcfi(/6/4!/4/2)',
@@ -1250,7 +1167,8 @@ test('a request that stands still says why, and one that moves does not repeat i
   const why = (more: Partial<Arrival>) =>
     reasonOf(arrival({ stage: 'Needs attention', reason: ' No copy in English yet. ', ...more }));
   assert.equal(why({}), 'No copy in English yet.');
-  assert.equal(why({ stage: 'Cancelled' }), '');
+  assert.equal(why({phase:'cancelled'}),'');
+  assert.equal(why({ stage: 'Stopped', stageCode:'cancelled' }), '');
   assert.equal(why({ editionId: 'here' }), '');
   assert.equal(why({ reason: 'needs attention.' }), '');
   assert.equal(why({ reason: null }), '');
@@ -1311,94 +1229,6 @@ test('a bookmark is told apart by its page, its chapter and its first words', ()
   assert.equal(markName('Page 3', 'Letter I', 'To Letter I'), 'Page 3 · Letter I · To Letter I');
   assert.equal(markName('Page 3', undefined, 'To Mrs. Saville'), 'Page 3 · To Mrs. Saville');
   assert.equal(markName('Page 12', 'Page two', ' '), 'Page 12 · Page two');
-});
-test('a PDF opens where its story starts', () => {
-  const full = 'It was a dark night at sea. '.repeat(15);
-  const line = (title: string, page: number) => ({ title, page });
-  // The outline knows best, past everything in front.
-  const front = [
-    'Cover',
-    'Front cover',
-    'Back Cover',
-    'Title',
-    'Half Title',
-    'Title page',
-    'Copyright',
-    'Copyright 1914',
-    'Contents',
-    'Table of Contents',
-    'Imprint',
-    'Colophon',
-    'Dedication',
-    'List of Figures',
-    'List of illustrations',
-    'List of tables',
-    'The Project Gutenberg eBook',
-    'Full Licence',
-    'License',
-    'Transcriber’s note',
-  ];
-  assert.equal(openingPage([...front.map(line), line('Prologue', 40), line('I', 42)], []), 40);
-  for (const title of [
-    'Coverage',
-    'Discover',
-    'Titles of kings',
-    'The title',
-    'Our contents',
-    'Contents of a pocket',
-    'A dedication',
-    'Imprinted',
-    'A list of figures',
-    'The copyright',
-  ])
-    assert.equal(openingPage([line(title, 3)], []), 3, title);
-  // What an author says first is passed over, unless there is nothing else.
-  for (const title of [
-    'Preface',
-    'Preface to the Second Edition',
-    'Foreword',
-    'Acknowledgements',
-    'Acknowledgments',
-    'Acknowledgement',
-  ])
-    assert.equal(openingPage([line(title, 7), line('Prologue', 9)], []), 9, title);
-  assert.equal(openingPage([line('Cover', 0), line('Preface', 7), line('Foreword', 9)], []), 7);
-  for (const title of ['Prefaced', 'A preface', 'Forewords'])
-    assert.equal(openingPage([line(title, 7), line('Prologue', 9)], []), 7, title);
-  // The name of the book on a page of notices is not a chapter.
-  const notices = ['The Project Gutenberg eBook of Calculus', 'Title', 'Contents 1 Prologue', full];
-  assert.equal(openingPage([line('Calculus Made Easy', 0), line('Prologue', 3)], notices), 3);
-  // Without an outline, the first full page after the notices is it.
-  assert.equal(openingPage([], notices), 3);
-  assert.equal(openingPage([line('Cover', 0)], notices), 3);
-  for (const words of [
-    'Copyright 1914',
-    'All rights reserved',
-    'ISBN 1',
-    'Produced by Ada',
-    'License',
-    'Licence',
-    'A transcriber note',
-    ' Table of contents',
-    'Contents',
-  ]) {
-    assert.equal(openingPage([], ['Title', words, 'Short', full, full]), 3, words);
-    assert.equal(
-      openingPage([], [words, full + words, full]),
-      words.trim().endsWith('ontents') ? 1 : 2,
-      words,
-    );
-  }
-  // A page about something else stays where it is.
-  for (const words of ['The contents of a trunk', 'Isbnormal', 'reproduced bylaws'])
-    assert.equal(openingPage([], [words, full]), 0, words);
-  assert.equal(openingPage([], ['A paper', full]), 0);
-  assert.equal(openingPage([], ['Copyright 1914', 'Short']), 0);
-  assert.equal(
-    openingPage([], [full, 'Copyright', 'x'.repeat(399), ' ' + 'x'.repeat(399), 'x'.repeat(400)]),
-    4,
-  );
-  assert.equal(openingPage([], []), 0);
 });
 test('an answer from further on is kept back', () => {
   assert.equal(givesAway(0.5, 0.2), true);

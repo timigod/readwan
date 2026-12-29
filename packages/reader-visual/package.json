@@ -1,0 +1,9 @@
+{
+  "name": "@readwan/reader-visual",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "exports": {
+    "./*": "./*"
+  }
+}

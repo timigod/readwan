@@ -2,7 +2,7 @@ import './app.css';
 import { paint, notice } from './ui';
 import { gate, capabilities } from './gate';
 import { init, get, put, openStore, purge, type Account, type Snapshot, type Book } from './storage';
-import { api, identify, lock, locked, sync } from './network';
+import { api, identify, lock, locked, sync, Refused } from './network';
 import { refreshAsking, syncNotes } from './asking';
 import { memberRole } from './rules';
 import type { ServerCapabilities } from '../../../packages/core/source-adapter.ts';
@@ -44,32 +44,39 @@ async function start() {
   await init();
   let state = await get<Snapshot>('server');
   let offline = false;
-  if (!demo && !local) {
-    if (!navigator.onLine || document.body.dataset.offline) offline = true;
-    else
-      try {
-        auth = await capabilities();
-      } catch {
-        offline = true;
+  if (demo || local) state = undefined;
+  else if (!navigator.onLine || document.body.dataset.offline) offline = true;
+  else {
+    if (state) identify(state.session);
+    try {
+      const signal = AbortSignal.timeout(15000);
+      auth = await capabilities(signal);
+      if (!auth) {
+        if (state) return lock();
+        state = undefined;
+      } else {
+        const account = await api<Account>('account', undefined, 'GET', signal);
+        const session = {
+          userId: account.account_id,
+          authEpoch: account.auth_epoch ?? 0,
+          deviceId: account.device_id ?? '',
+          role: memberRole(account.role),
+        };
+        identify(session);
+        const [caps, library] = await Promise.all([
+          api<ServerCapabilities>('capabilities', undefined, 'GET', signal),
+          api<{ items: Book[]; hiddenCount?: number }>('library', undefined, 'GET', signal),
+        ]);
+        state = { session, caps, account, items: library.items, hiddenCount: library.hiddenCount };
       }
-    if (!offline && auth) {
-      if (state) identify(state.session);
-      const account = await api<Account>('account');
-      const session = {
-        userId: account.account_id,
-        authEpoch: account.auth_epoch ?? 0,
-        deviceId: account.device_id ?? '',
-        role: memberRole(account.role),
-      };
-      identify(session);
-      const [caps, library] = await Promise.all([
-        api<ServerCapabilities>('capabilities'),
-        api<{ items: Book[]; hiddenCount?: number }>('library'),
-      ]);
-      state = { session, caps, account, items: library.items, hiddenCount: library.hiddenCount };
-      await put('server', state);
-    } else if (!offline) state = undefined;
-  } else state = undefined;
+    } catch (error) {
+      if (locked) return;
+      if (error instanceof Refused && [401, 403, 404].includes(error.status)) return lock();
+      if (!state) throw error;
+      offline = true;
+    }
+    if (state && !offline) await put('server', state);
+  }
   if (locked) return;
   if (offline) document.body.dataset.offline = 'true';
   if (state) identify(state.session);

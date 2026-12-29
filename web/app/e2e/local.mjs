@@ -98,6 +98,26 @@ try {
             .getContents()
             .map((c) => c.doc)
             .find((d) => d?.body.innerText.trim());
+          if (view.isFixedLayout) {
+            const { book, editionHash, highlights } = window.readwanRenderer.current;
+            const { index, overlayer } = view.renderer.getContents().find(page => page.doc === doc);
+            if (index !== 0 || !overlayer) throw Error('Missing overlayer on the first plate');
+            const range = doc.createRange();
+            range.selectNodeContents(doc.querySelector('h1').firstChild);
+            const via = highlights.set({
+              id: 'plate', color: 'yellow',
+              anchor: {
+                editionHash, spineHref: book.sections[index].id, cfiRange: view.getCFI(index, range),
+                exactQuote: range.toString(), prefix: '', suffix: '', normalizedTextOffset: 0,
+              },
+            });
+            const rect = overlayer.element.querySelector('rect')?.getBoundingClientRect();
+            const frame = doc.defaultView.frameElement.getBoundingClientRect();
+            if (via !== 'position' || !rect?.width || rect.left < frame.left || rect.right > frame.right)
+              throw Error('Fixed-layout highlight did not cover the heading on its plate');
+            highlights.delete('plate');
+            if (overlayer.element.querySelector('rect')) throw Error('The highlight was not erased');
+          }
           const initial = view.lastLocation?.cfi;
           const mode = doc.defaultView.getComputedStyle(doc.body).writingMode;
           const text = doc.body.innerText;

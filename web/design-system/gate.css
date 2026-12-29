@@ -5,7 +5,7 @@
 .closed::before { content: ""; position: fixed; inset: 0 auto 0 0; width: 34px; pointer-events: none; background: linear-gradient(90deg, rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.06) 58%, rgb(0 0 0 / 0.32) 76%, transparent); }
 /* A frame pressed into the cloth, a little inside the edge of the board. */
 .closed::after { content: ""; position: fixed; inset: calc(var(--safe-t) + 18px) calc(var(--safe-r) + 18px) calc(var(--safe-b) + 18px) calc(var(--safe-l) + 48px); border-radius: 3px; pointer-events: none; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.3), inset 1px 1px 0 1px rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.04); }
-.closed main { position: relative; z-index: 1; grid-row: 2; display: grid; justify-items: center; gap: var(--s6); width: min(272px, 100%); margin-left: 14px; }
+.closed main { position: relative; z-index: var(--layer-content); grid-row: 2; display: grid; justify-items: center; gap: var(--s6); width: min(272px, 100%); margin-left: 14px; }
 /* Paper title label, pasted on: a thick rule and a thin one, as a binder draws them. */
 .plate { width: 100%; padding: 46px 20px 52px; text-align: center; color: var(--on-label); background: var(--label); outline: 2px solid color-mix(in srgb, var(--on-label) 62%, transparent); outline-offset: -9px; box-shadow: inset 0 0 0 12px var(--label), inset 0 0 0 13px color-mix(in srgb, var(--on-label) 42%, transparent), 0 1px 2px rgb(0 0 0 / 0.5), 0 14px 28px -16px rgb(0 0 0 / 0.6); }
 .plate .wordmark { font-size: 2.875rem; }

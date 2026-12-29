@@ -7,7 +7,8 @@ COPY packages/foliate-fork packages/foliate-fork
 COPY web/design-system web/design-system
 COPY web/spikes/visual/src web/spikes/visual/src
 COPY web/spikes/literary/src web/spikes/literary/src
-COPY web/spikes/literary/pdf-viewer.ts web/spikes/literary/pdf-viewer.ts
+COPY packages/reader-visual packages/reader-visual
+COPY packages/reader-literary packages/reader-literary
 COPY web/app web/app
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --prefix web/app \

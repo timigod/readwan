@@ -63,7 +63,8 @@ const defaults: OpenOptions = {
 
 const manifests = new Map<FixtureId, FixtureManifest>();
 async function manifestOf(id: FixtureId): Promise<FixtureManifest> {
-  const known = manifests.get(id) ?? ((await (await fetch(`/fixtures/${id}.json`)).json()) as FixtureManifest);
+  const known =
+    manifests.get(id) ?? ((await (await fetch(`/fixtures/${id}.json`)).json()) as FixtureManifest);
   manifests.set(id, known);
   return known;
 }
@@ -88,6 +89,7 @@ const spike: Spike = {
       const options = {
         device: o.device,
         startPage: o.page,
+        pageUrl: (page: { file: string }) => '/fixtures/' + page.file,
         snap: o.snap,
         ...(o.background ? { background: o.background } : {}),
         onToggleChrome,
@@ -112,6 +114,7 @@ const spike: Spike = {
         backend: o.backend,
         enhance: o.enhance,
         startPage: o.page,
+        pageUrl: (page: { file: string }) => '/fixtures/' + page.file,
         onToggleChrome,
         onProgress: (page, count) => {
           showPlace(`${page + 1} of ${count}`);
@@ -146,7 +149,8 @@ const query = new URLSearchParams(location.search);
 if (!query.has('idle')) {
   const picked: Record<string, string | number | boolean> = {};
   for (const [key, value] of query) {
-    if (key in defaults) picked[key] = key === 'page' ? Number(value) : /^(true|false)$/.test(value) ? value === 'true' : value;
+    if (key in defaults)
+      picked[key] = key === 'page' ? Number(value) : /^(true|false)$/.test(value) ? value === 'true' : value;
   }
   void spike.open(picked as Partial<OpenOptions>);
 }

@@ -1,6 +1,6 @@
 import { Uint8ArrayReader, ZipReader, type FileEntry } from '@zip.js/zip.js';
-import { findArchiveProblem } from '../../spikes/literary/src/archive-limits.ts';
-import { RangeReader } from '../../spikes/literary/src/archive-port.ts';
+import { findArchiveProblem } from '../../../packages/reader-literary/archive-limits.ts';
+import { RangeReader } from '../../../packages/reader-literary/archive-port.ts';
 import { bytesOf } from './bytes';
 import { comparePages, statedFormat } from './rules';
 
@@ -96,4 +96,10 @@ export async function pageResponse({ url, archive }: { url: string; archive?: Bl
   return new Response(await readPage(entry), {
     headers: { 'Content-Type': 'image/' + (type === 'jpg' ? 'jpeg' : type) },
   });
+}
+
+export function onRefused(status: number) {
+  const channel = new BroadcastChannel('readwan-access');
+  channel.postMessage(status);
+  channel.close();
 }

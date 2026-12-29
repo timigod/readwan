@@ -13,7 +13,7 @@ import {
   type Follow,
   type Host,
 } from './arrivals';
-import { Refused, Unavailable, api } from './network';
+import { Refused, api } from './network';
 import {
   FAMILIES,
   brings,
@@ -33,7 +33,7 @@ import {
   readState,
   standsAlone,
   stretches,
-  tidied,
+  rankedWorks,
   unanswered,
   unitName,
   unitState,
@@ -65,6 +65,7 @@ import {
 
 type Source = { name: string; url?: string | null; license?: string | null };
 type Details = Work & {
+  partial?: boolean;
   description?: string | null;
   editions: Unit[];
   follow: Follow | null;
@@ -111,13 +112,7 @@ const plate = (work: Work) => {
 /** What stands on this shelf, set by whoever opens these screens. */
 let shelf: Host['books'] = () => [];
 const ownedCover = (work: Work) =>
-  shelf().find(
-    (b) =>
-      b.cover &&
-      ((b.workKey && b.workKey === work.workKey) ||
-        (b.workId && b.workId === work.workId) ||
-        (work.alreadyOwned && b.title.toLowerCase() === work.title.toLowerCase())),
-  )?.cover;
+  onShelf(work, shelf())?.cover;
 /** The picture of a part already here, or else what the catalogue has. */
 const pictureOf = (work: Work) =>
   ownedCover(work) ?? (hasArt(work) && !broken.has(work.coverUrl!) ? work.coverUrl! : undefined);
@@ -365,7 +360,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       const known = only ? held.works.filter((work) => work.formatFamily !== only) : [];
       held = {
         query: words,
-        works: tidied([...known, ...reply.works]),
+        works: rankedWorks([...known, ...reply.works]),
         sources: reply.providers?.filter(({ name }) => name) ?? [],
         alone: new Set([...(only ? [...held.alone, only] : [])]),
         partial,
@@ -426,7 +421,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
         (r) => r.workId === work.workId || (!!r.workKey && r.workKey === work.workKey),
       );
       if (about.some((r) => r.editionId && host.book(r.editionId))) work.alreadyOwned = true;
-      work.onTheWay ||= about.some((r) => !r.editionId && r.stage !== 'Cancelled');
+      work.onTheWay ||= about.some((r) => !r.editionId && (r.stageCode ?? r.phase) !== 'cancelled');
     }
     fill();
   };
@@ -460,8 +455,7 @@ function words(text: string) {
 
 /** Everything about one title, and what can be done about it. `summary` is on screen at once. */
 function details(summary: Work, host: Host, closed: () => void) {
-  const manager = answers(host.account),
-    legacy = `discover/work/${summary.provider}/${encodeURIComponent(summary.externalId)}`;
+  const manager = answers(host.account);
   const dialog = sheetDialog(
     summary.title,
     `<div class="bookplate">${art(summary)}<div class="facts"></div></div><div id="about"></div><section id="follow"></section><div id="parts"></div><footer></footer>`,
@@ -504,7 +498,7 @@ function details(summary: Work, host: Host, closed: () => void) {
     arrivals.find(
       (r) =>
         (r.workId === (unit?.workId ?? work.workId) || (!!r.workKey && r.workKey === work.workKey)) &&
-        r.stage !== 'Cancelled' &&
+        (r.stageCode ?? r.phase) !== 'cancelled' &&
         brings(r.span, span),
     );
   /** The book on this shelf that is a part, or holds it. */
@@ -692,8 +686,8 @@ function details(summary: Work, host: Host, closed: () => void) {
     const small = [
       // A collection is listed too, and is not said to be inside itself.
       unit.containedIn &&
-        holderName(unit.containedIn.label) !== name &&
-        `In ${label(holderName(unit.containedIn.label))}`,
+        holderName(unit.containedIn) !== name &&
+        `In ${label(holderName(unit.containedIn))}`,
       label(ownTitle(unit, work.title)),
       unit.releaseDate && label(released(unit.releaseDate)),
     ]
@@ -782,19 +776,14 @@ function details(summary: Work, host: Host, closed: () => void) {
       more.textContent = short ? 'Read more' : 'Read less';
     };
   }
-  /** One name for the work in every catalogue, or on an older server its name in one of them. */
-  async function fetched() {
-    if (!summary.workKey) return api<Details>(legacy);
-    try {
-      return await api<Details>('discover/work/' + encodeURIComponent(summary.workKey));
-    } catch (e) {
-      if (!(e instanceof Unavailable)) throw e;
-      return api<Details>(legacy);
-    }
-  }
   async function load() {
-    const latest = await fetched();
+    const latest = await api<Details>('discover/work/' + encodeURIComponent(keyOf(summary)));
     const redrawn = latest.coverUrl && latest.coverUrl !== work.coverUrl;
+    for (const unit of latest.editions ?? []) {
+      const { unitKind, unitStart, unitEnd } = unit;
+      if (unitKind && unitStart != null && unitEnd != null)
+        unit.span = { kind: unitKind, start: unitStart, end: unitEnd };
+    }
     work = latest;
     if (redrawn) $('.bookplate .cover', dialog).outerHTML = art(latest);
     // What is asked for or followed from here keeps this cover while it is on its way.
@@ -809,6 +798,8 @@ function details(summary: Work, host: Host, closed: () => void) {
     if (!dialog.isConnected) return;
     head();
     described();
+    dialog.querySelector('.partial')?.remove();
+    if (latest.partial) about.insertAdjacentHTML('afterend', '<p class="partial" role="status">Some editions could not be loaded.</p>');
     followed();
     units();
   }

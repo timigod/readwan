@@ -5,15 +5,19 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 import { notices } from './notices.mjs';
 import dictionary from './src/dictionary/en-wordnet-3.0.manifest.json' with { type: 'json' };
+import { writeServiceWorker } from './service-worker.mjs';
 const out = 'dist/assets',
   art = '../design-system/art';
-const data = (name) =>
-  JSON.parse(
-    read(art + '/' + name + '.js', 'utf8')
-      .split(' = ')
-      .slice(1)
-      .join(' = '),
-  );
+const data = (name) => {
+  const input = read(art + '/' + name + '.js', 'utf8');
+  const json = input.match(/^window\.\w+ = (.+)$/m);
+  if (!json) throw Error('Missing art data for ' + name);
+  return JSON.parse(json[1]);
+};
+function substitute(input, marker, replacement) {
+  if (input.split(marker).length !== 2) throw Error('Expected one ' + marker);
+  return input.replace(marker, () => replacement);
+}
 for (const n of [180, 192, 512])
   await sharp(art + '/app-icon.png')
     .resize(n, n)
@@ -57,9 +61,11 @@ for (const [format, name, title] of [
   if (ext === 'cbz') write(demo + name + '.cbz', book(images));
   if (ext === 'epub') {
     const chapter = data('moby-dick');
-    const html = chapter.html
-      .replaceAll('\u2014', ', ')
-      .replace(/<button.*?<\/button>/, '<a epub:type="noteref" href="note.xhtml#whales">*</a>');
+    const html = substitute(
+      chapter.html.replaceAll('\u2014', ', '),
+      /<button.*?<\/button>/,
+      '<a epub:type="noteref" href="note.xhtml#whales">*</a>',
+    );
     const page = (heading, body) =>
       strToU8(
         `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${heading}</title></head><body>${body}</body></html>`,
@@ -146,18 +152,6 @@ write(out + '/' + pack, zipSync(parts, { mtime: new Date('2024-01-01T00:00Z') })
 // A public, account-free copy for offline navigation. Never cache a gated response.
 write(
   out + '/offline.txt',
-  read('dist/index.html', 'utf8').replace('data-entry="index"', 'data-entry="index" data-offline="true"'),
+  substitute(read('dist/index.html', 'utf8'), 'data-entry="index"', 'data-entry="index" data-offline="true"'),
 );
-const paths = readdirSync(out, { recursive: true, withFileTypes: true })
-  .filter((e) => e.isFile() && e.name !== pack)
-  .map((e) => e.parentPath.slice(4) + '/' + e.name)
-  .filter((path) => !path.startsWith('/assets/dictionaries/'))
-  .sort();
-paths.push('/manifest.webmanifest');
-const sw = read('sw.js', 'utf8');
-const hash = createHash('sha256').update(sw);
-for (const path of paths) hash.update(path).update(read('dist' + path));
-write(
-  'dist/sw.js',
-  sw.replace('PRECACHE_LIST', JSON.stringify(paths)).replace('CACHE_HASH', hash.digest('hex').slice(0, 16)),
-);
+writeServiceWorker('dist');

@@ -43,10 +43,15 @@ export class WordNet implements Lexicon {
       else {
         const end = bytes.indexOf(10, tab);
         if (word === key) {
-          const [partOfSpeech, ...definitions] = this.decoder
-            .decode(bytes.subarray(tab + 1, end))
-            .split('\t');
-          return { partOfSpeech, senses: definitions.map((definition) => ({ definition, usage: '' })) };
+          const fields = this.decoder.decode(bytes.subarray(tab + 1, end)).split('\t');
+          const parts = new Set<string>();
+          const senses = [];
+          for (let i = 0; i < fields.length; i += 2) {
+            const partOfSpeech = fields[i];
+            parts.add(partOfSpeech);
+            senses.push({ partOfSpeech, definition:fields[i+1], usage:'' });
+          }
+          return {partOfSpeech:[...parts].join(', '), senses};
         }
         lo = end + 1;
       }

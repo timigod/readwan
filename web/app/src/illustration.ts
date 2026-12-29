@@ -1,3 +1,4 @@
+import { DOUBLE_TAP_MS, DOUBLE_TAP_RADIUS_PX } from '../../../packages/core/reader-input.ts';
 import { isFootnoteReference } from '../../../packages/foliate-fork/footnotes.js';
 
 let viewer: HTMLDialogElement | undefined;
@@ -109,7 +110,7 @@ export function observeChapter(doc: Document, onToggle: (open: boolean) => void)
     if (!img || !event.isPrimary || doc.getSelection()?.type === 'Range') return false;
     if ((doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim().length < 80) return false;
     const { clientX: x, clientY: y } = event;
-    const twice = pending?.img === img && Math.hypot(x - pending.x, y - pending.y) <= 16;
+    const twice = pending?.img === img && Math.hypot(x - pending.x, y - pending.y) <= DOUBLE_TAP_RADIUS_PX;
     cancel();
     if (twice) {
       if (!viewer) view(img, onToggle);
@@ -121,7 +122,7 @@ export function observeChapter(doc: Document, onToggle: (open: boolean) => void)
         timer: window.setTimeout(() => {
           pending = undefined;
           if (!viewer && img.isConnected && doc.getSelection()?.type !== 'Range') single();
-        }, 380),
+        }, DOUBLE_TAP_MS),
       };
     }
     return true;

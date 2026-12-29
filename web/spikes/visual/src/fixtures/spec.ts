@@ -1,44 +1,8 @@
 /** Bump when any generated pixel or manifest field changes: it names the on-disk cache. */
 export const FIXTURE_VERSION = 1;
 
-/** Fractions of the page, 0..1, measured on the original uncropped image. */
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-export interface PanelSet {
-  boxes: Rect[];
-  confidence: number;
-  orderConfidence: number;
-}
-
-export type Rgb = readonly [number, number, number];
-
-export interface FixturePage {
-  file: string;
-  w: number;
-  h: number;
-  chapter: number;
-  isGreyscale: boolean;
-  crop: Rect;
-  /** Half of one drawing scanned as two files; 'first' is read first. */
-  split: 'first' | 'second' | null;
-  panels: PanelSet | null;
-  /** Webtoon slices only: where this slice starts in its chapter, in source pixels. */
-  chapterTop: number;
-}
-
-export type FixtureId = 'manga' | 'comic' | 'webtoon';
-
-export interface FixtureManifest {
-  id: FixtureId;
-  format: 'manga' | 'comic' | 'webtoon';
-  direction: 'ltr' | 'rtl';
-  pages: FixturePage[];
-}
+import type { VisualPage as FixturePage, VisualManifest as FixtureManifest, VisualFormat as FixtureId, Rect, Rgb, PanelSet } from '../../../../../packages/reader-visual/manifest.ts';
+export type { FixturePage, FixtureManifest, FixtureId, Rect, Rgb, PanelSet };
 
 export type Random = () => number;
 

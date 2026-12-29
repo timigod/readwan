@@ -66,3 +66,10 @@ test('ordinary templates keep their contents', () => {
   const html = clean('<template><p class="a">One</p><img src="art.jpg" alt=""/></template>', XHTML);
   assert.match(html, /<template><p class="a">One<\/p><img src="art.jpg" alt=""( )?\/><\/template>/);
 });
+
+test('scheme-like chapter names remain usable, script URLs do not', () => {
+  const text = clean('<a href="javascript-basics.xhtml">chapter</a><img src="vbscript.png"/><a href="vbscript:bad">bad</a>', XHTML);
+  assert.match(text, /javascript-basics.xhtml/);
+  assert.match(text, /vbscript.png/);
+  assert.doesNotMatch(text, /vbscript:/);
+});

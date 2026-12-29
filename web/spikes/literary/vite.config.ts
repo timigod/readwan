@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  resolve: { dedupe: ['@zip.js/zip.js', 'pdfjs-dist', '@noble/hashes'] },
   build: {
     target: 'es2023',
     // the polyfill uses fetch(), which the renderer pages are not allowed to do

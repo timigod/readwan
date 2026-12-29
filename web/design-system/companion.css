@@ -43,8 +43,8 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 /* A held panel: everything else falls back, with printer's corners to adjust it. */
 .companion .leaf, .companion .strip img { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .companion .strip > div { position: relative; }
-.leaf.has-pick { z-index: 1; }
-.pick { position: absolute; z-index: 2; box-shadow: 0 0 0 200vmax color-mix(in srgb, var(--page) 84%, transparent); }
+.leaf.has-pick { z-index: var(--layer-content); }
+.pick { position: absolute; z-index: var(--layer-overlay); box-shadow: 0 0 0 200vmax color-mix(in srgb, var(--page) 84%, transparent); }
 .corner { position: absolute; width: 44px; height: 44px; touch-action: none; }
 .corner::after { content: ""; position: absolute; width: 16px; height: 16px; border: solid var(--ink); border-width: 0; }
 .corner.nw { left: -22px; top: -22px; cursor: nwse-resize; } .corner.nw::after { left: 16px; top: 16px; border-top-width: 3px; border-left-width: 3px; }
@@ -56,7 +56,7 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 .crop.night-ink { filter: invert(1); }
 
 /* The slip: a loose sheet laid in the book. */
-.slip { position: absolute; z-index: 5; left: 0; right: 0; bottom: var(--keys, 0px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: min(66%, 580px, calc(var(--seen, 100vh) - 24px)); border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; overflow: hidden; }
+.slip { position: absolute; z-index: var(--layer-sheet); left: 0; right: 0; bottom: var(--keys, 0px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: min(66%, 580px, calc(var(--seen, 100vh) - 24px)); border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; overflow: hidden; }
 .slip > header { display: grid; grid-template-columns: 8px minmax(0, 1fr) var(--touch); gap: 0 12px; align-items: start; padding: 16px 10px 14px 20px; border-bottom: 1px solid var(--rule); }
 .slip > header .icon-button { margin: -8px 0 -8px; }
 .slip > header .quiet { margin-top: 5px; }
@@ -82,7 +82,7 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 .turn .a .past { padding-bottom: 6px; color: var(--ink-2); font: 400 var(--text-sm)/1.4 var(--font-ui); }
 .turn .a .past + p { margin-top: 0; }
 .turn .a + .text-button { margin-top: 4px; min-height: var(--touch); font-size: var(--text-sm); }
-.cite { position: relative; z-index: 1; margin: 0 -9px; padding: 0 9px; font: 600 0.9em/1 var(--font-ui); white-space: nowrap; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
+.cite { position: relative; z-index: var(--layer-content); margin: 0 -9px; padding: 0 9px; font: 600 0.9em/1 var(--font-ui); white-space: nowrap; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
 .cite::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
 .after .button { min-height: var(--touch); }
 .looking { position: relative; margin-top: 8px; padding-bottom: 8px; color: var(--ink-2); font-size: var(--text-sm); }
@@ -190,7 +190,7 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 
 /* ---------- Review tools, not part of the product. Cloth, so they never pass for paper. ---------- */
 
-.thumb { position: absolute; z-index: 8; right: 0; top: calc(var(--safe-t) + 72px); width: 44px; height: 52px; }
+.thumb { position: absolute; z-index: var(--layer-thumb); right: 0; top: calc(var(--safe-t) + 72px); width: 44px; height: 52px; }
 .thumb::after { content: ""; position: absolute; right: 0; top: 0; width: 16px; height: 52px; border-radius: 8px 0 0 8px; background: var(--weave), var(--cloth); box-shadow: 0 0 0 1px var(--rule-strong); }
 .plain { overflow: hidden; }
 .shell.solo { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
@@ -206,8 +206,8 @@ ol.senses.one { list-style: none; padding-left: 16px; }
 .journeys li a { display: flex; align-items: center; min-height: 48px; font: 400 1.1875rem/1.25 var(--font-display); text-decoration: none; }
 .journeys [aria-current] { font-weight: 650; }
 dialog.index { width: min(420px, calc(100vw - 24px)); max-height: min(80dvh, 720px); padding: var(--s4) 20px; overflow: hidden auto; }
-.index > header { position: sticky; z-index: 1; top: calc(var(--s4) * -1); display: flex; gap: var(--s2); margin-top: calc(var(--s4) * -1); padding: var(--s4) 0 var(--s2); background: var(--sheet); }
-.index .themes { position: sticky; z-index: 1; top: 52px; margin: 0; padding-bottom: var(--s3); background: var(--sheet); }
+.index > header { position: sticky; z-index: var(--layer-content); top: calc(var(--s4) * -1); display: flex; gap: var(--s2); margin-top: calc(var(--s4) * -1); padding: var(--s4) 0 var(--s2); background: var(--sheet); }
+.index .themes { position: sticky; z-index: var(--layer-content); top: 52px; margin: 0; padding-bottom: var(--s3); background: var(--sheet); }
 .index > header .icon-button { margin: 0 -10px 0 auto; }
 
 .review { height: 100vh; overflow: hidden; display: grid; grid-template: 64px minmax(0, 1fr) / 264px minmax(0, 1fr); color: var(--on-cloth); background: var(--weave), var(--cloth); }

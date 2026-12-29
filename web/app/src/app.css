@@ -204,7 +204,7 @@ dialog.sheet > header .icon-button:focus-visible {
   position: fixed;
   left: 50%;
   bottom: calc(var(--nav) + 14px + var(--safe-b));
-  z-index: 20;
+  z-index: var(--layer-notice);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -426,3 +426,4 @@ dialog.install-gate::backdrop {
   color: var(--ink-2);
   font-size: var(--text-sm);
 }
+::highlight(readwan-match) { background-color: var(--hl-straw); }

@@ -1,4 +1,4 @@
-import { openDatabase, result, deleteDatabase } from '../../../spikes/literary/src/offline/idb.ts';
+import { openDatabase, result, deleteDatabase } from '../../../../packages/reader-literary/offline/idb.ts';
 import type { Lexicon } from './starter-lexicon.ts';
 
 export const UNAVAILABLE = 'Connect once to save the dictionary on this device.';

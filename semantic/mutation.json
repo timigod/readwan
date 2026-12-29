@@ -1,6 +1,16 @@
 {
   "schemaVersion": 1,
   "modules": {
+    "reader-input": {
+      "source": "packages/core/reader-input.ts",
+      "tests": ["packages/core/test/reader-input.test.ts"],
+      "runner": "node"
+    },
+    "literary-excerpt": {
+      "source": "packages/reader-literary/excerpt.ts",
+      "tests": ["web/app/test/rules.test.ts"],
+      "runner": "node"
+    },
     "interaction-contract": {
       "source": "packages/core/interaction-contract.ts",
       "tests": ["packages/core/test/interaction-contract.test.ts", "web/app/src/app.test.ts"],
@@ -72,58 +82,88 @@
       "runner": "node"
     },
     "archive-limits": {
-      "source": "web/spikes/literary/src/archive-limits.ts",
+      "source": "packages/reader-literary/archive-limits.ts",
       "tests": ["web/spikes/literary/test/archive-limits.test.ts"],
       "runner": "node"
     },
     "pdf-geometry": {
-      "source": "web/spikes/literary/src/pdf-geometry.ts",
+      "source": "packages/reader-literary/pdf-geometry.ts",
       "tests": ["web/spikes/literary/test/pdf-geometry.test.ts"],
       "runner": "node"
     },
     "offline-protocol": {
-      "source": "web/spikes/literary/src/offline/protocol.ts",
+      "source": "packages/reader-literary/offline/protocol.ts",
       "tests": ["web/spikes/literary/test/protocol.test.ts"],
       "runner": "node"
     },
     "literary-bridge": {
-      "source": "web/spikes/literary/src/bridge.ts",
+      "source": "packages/reader-literary/bridge.ts",
       "tests": ["web/spikes/literary/test/bridge.test.ts"],
       "runner": "node"
     },
     "visual-spring": {
-      "source": "web/spikes/visual/src/rules/spring.ts",
+      "source": "packages/reader-visual/rules/spring.ts",
       "tests": ["web/spikes/visual/test/spring.test.ts"],
       "runner": "node"
     },
     "visual-strip-layout": {
-      "source": "web/spikes/visual/src/rules/strip-layout.ts",
+      "source": "packages/reader-visual/rules/strip-layout.ts",
       "tests": ["web/spikes/visual/test/strip-layout.test.ts"],
       "runner": "node"
     },
     "visual-residency": {
-      "source": "web/spikes/visual/src/rules/residency.ts",
+      "source": "packages/reader-visual/rules/residency.ts",
       "tests": ["web/spikes/visual/test/residency.test.ts"],
       "runner": "node"
     },
     "visual-camera": {
-      "source": "web/spikes/visual/src/rules/camera.ts",
+      "source": "packages/reader-visual/rules/camera.ts",
       "tests": ["web/spikes/visual/test/camera.test.ts"],
       "runner": "node"
     },
     "visual-views": {
-      "source": "web/spikes/visual/src/rules/views.ts",
+      "source": "packages/reader-visual/rules/views.ts",
       "tests": ["web/spikes/visual/test/views.test.ts"],
       "runner": "node"
     },
     "visual-gestures": {
-      "source": "web/spikes/visual/src/rules/gestures.ts",
+      "source": "packages/reader-visual/rules/gestures.ts",
       "tests": ["web/spikes/visual/test/gestures.test.ts"],
       "runner": "node"
     },
     "bench-browser-stats": {
       "source": "bench/browser/lib/stats.ts",
       "tests": ["bench/browser/test/stats.test.ts"],
+      "runner": "node"
+    },
+    "app-publication": {
+      "source": "web/app/src/publication.ts",
+      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
+      "runner": "node"
+    },
+    "app-catalogue": {
+      "source": "web/app/src/catalogue.ts",
+      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
+      "runner": "node"
+    },
+    "app-series": {
+      "source": "web/app/src/series.ts",
+      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
+      "runner": "node"
+    },
+    "app-arrivals": {
+      "source": "web/app/src/arrivals-rules.ts",
+      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
+      "runner": "node"
+    },
+    "app-shelf": {
+      "source": "web/app/src/shelf-rules.ts",
+      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
+      "runner": "node"
+    },
+    "app-positions": {
+      "source": "web/app/src/positions.ts",
+      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
       "runner": "node"
     },
     "app-rules": {

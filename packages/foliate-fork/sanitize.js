@@ -32,7 +32,7 @@ const REMOVED_ATTRIBUTES = new Set([
 const URL_ATTRIBUTES = new Set(['href', 'src', 'data', 'poster'])
 
 /** Browsers ignore control characters and spaces inside a scheme. */
-export const isScriptURL = value => /^(?:javascript|vbscript|livescript|data:(?:text\/html|application\/xhtml|image\/svg))/i
+export const isScriptURL = value => /^(?:javascript:|vbscript:|livescript:|data:(?:text\/html|application\/xhtml|image\/svg))/i
     // eslint-disable-next-line no-control-regex
     .test(value.replace(/[\u0000-\u0020\u007f-\u009f]+/g, ''))
 

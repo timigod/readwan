@@ -1,45 +1,34 @@
-import type { ThemeSettings } from '../../spikes/literary/src/bridge.ts';
-import { getBookStyles as base, PALETTES as plain } from '../../spikes/literary/src/theme.ts';
-import typeCss from '../../design-system/typography.css?raw';
-import tokens from '../../design-system/tokens.css?raw';
+import type { ThemeSettings } from '../../../packages/reader-literary/bridge.ts';
+import { getBookStyles as base, PALETTES as plain, prose } from '../../../packages/reader-literary/theme.ts';
+import { paperColors, readingFace } from '../../design-system/reading-tokens.ts';
 const files = import.meta.glob<string>('../../design-system/fonts/*.woff2', {
   query: '?inline',
   import: 'default',
   eager: true,
 });
-const rules = (source: string, selector: string) => source.split(selector + ' {')[1]?.split('}')[0] ?? '';
-const token = (name: string, key: string) =>
-  rules(tokens, `[data-theme="${name}"]`).split(`--${key}: `)[1].split(';')[0];
 /** The colours around the book are those of the app, so nothing shows where one ends. */
 export const PALETTES = Object.fromEntries(
-  Object.entries(plain).map(([name, colors]) => [
-    name,
-    { ...colors, page: token(name, 'page'), ink: token(name, 'ink') },
-  ]),
+  Object.entries(plain).map(([name, colors]) => [name, { ...colors, ...paperColors(name) }]),
 ) as typeof plain;
 export function getBookStyles(theme: ThemeSettings): [string, string] {
-  const face = ['literata', 'newsreader', 'atkinson', 'inter'].includes(theme.fontFamily)
-    ? theme.fontFamily
-    : 'literata';
+  const { family, files: variants, scale, leading } = readingFace(theme.fontFamily);
+  const { page, ink } = PALETTES[theme.name];
   // Lines that end where they like need no broken words. Justified ones do.
   const hyphens = theme.alignment === 'justify' ? 'auto' : 'none';
   const [first, last] = base({ ...theme, fontFamily: 'book' });
-  const fonts = typeCss
-    .split('\n')
-    .filter((line) => line.startsWith('@font-face') && line.includes('fonts/' + face))
-    .join('\n')
-    .replace(
-      /url\("fonts\/([^"]+)"\)/g,
-      (_, name) => 'url("' + files['../../design-system/fonts/' + name] + '")',
-    );
+  const fonts = variants
+    .map(({ face, style, weight, file }) => {
+      const url = files['../../design-system/fonts/' + file];
+      return `@font-face {font-family:${face};src:url("${url}") format("woff2");font-weight:${weight};font-style:${style};font-display:swap}`;
+    })
+    .join('\n');
   return [
     first,
     fonts +
       last +
       `
- html:root { ${rules(tokens, '[data-theme="' + theme.name + '"]')} ${rules(typeCss, '[data-face="' + face + '"]')}
- font-size:calc(${theme.fontSize}px * var(--read-scale))!important; background:var(--page)!important;color:var(--ink)!important}
- body,body :not(img,svg,svg *){font-family:var(--read-font)!important;line-height:var(--read-lead)}
+ html:root { --page:${page};--ink:${ink};font-size:calc(${theme.fontSize}px * ${scale})!important; background:var(--page)!important;color:var(--ink)!important}
+ body,${prose}{font-family:${family}!important;line-height:${leading}}
  body a:any-link,body a:any-link *{color:var(--ink)!important;text-decoration:underline}
  body img{max-width:100%}
  html:root,body,body *{-webkit-hyphens:${hyphens}!important;hyphens:${hyphens}!important}

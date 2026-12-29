@@ -15,7 +15,7 @@ import { Scene } from './Scene';
  * Find: a title is typed and one cover answers. Added, it says how far it is, takes its place on the
  * shelf, and joins the series it belongs to.
  *
- * It is drawn as the app draws it: the two halves of the library, the place a coming book keeps on
+ * It is drawn as the app draws it: the four tabs, the place a coming book keeps on
  * the shelf, its cover taking on colour from the foot up, and the edges of the books under a stack.
  * The numbers on the way are the scene's own. The book and its place in the series are real.
  */
@@ -129,7 +129,7 @@ export function Find() {
       pointer={{ wide: { x: 800, y: 210 }, compact: { x: 220, y: 260 } }}
       speed={1.1}
       story={story}
-      summary="A title is typed in Find more, and one cover answers: The Hound of the Baskervilles, by Arthur Conan Doyle. Added to the library, it keeps a place on the shelf and shows how far it is. When it arrives it joins the Sherlock Holmes series, which now holds four books."
+      summary="A title is typed in Find, and one cover answers: The Hound of the Baskervilles, by Arthur Conan Doyle. Added to the library, it keeps a place on the shelf and shows how far it is. When it arrives it joins the Sherlock Holmes series, which now holds four books."
     >
       {(s, _rect, layout) => {
         const phone = layout === 'compact';
@@ -140,16 +140,13 @@ export function Find() {
                 <div className="d-spine">
                   <b>Readwan</b>
                   <span><Icon name="reading" />Reading</span>
-                  <span data-on=""><Icon name="library" />Library</span>
+                  <span data-on={s.view === 'shelf' || undefined}><Icon name="library" />Library</span>
+                  <span data-on={s.view === 'find' || undefined}><Icon name="search" />Find</span>
                   <span><Icon name="account" />Account</span>
                 </div>
                 <div className="d-main">
                   <div className="d-head">
-                    <b className="m-title">Library</b>
-                    <span className="d-halves" data-second={s.view === 'find' || undefined}>
-                      <span data-on={s.view === 'shelf' || undefined}>On your shelf</span>
-                      <span data-on={s.view === 'find' || undefined}>Find more</span>
-                    </span>
+                    <b className="m-title">{s.view === 'find' ? 'Find' : 'Library'}</b>
                     <Press name="field" className="d-field" data-cursor="ibeam" data-has={(s.view === 'find' && s.query) || undefined}>
                       <Icon name="search" />
                       <span>{s.view === 'find' ? s.query || 'Title, series, or author' : 'Title or author'}</span>

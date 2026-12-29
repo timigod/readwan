@@ -1,6 +1,7 @@
-import { ReaderFrame } from '../../spikes/literary/src/reader-frame.ts';
-import type { RendererEvent, ThemeSettings } from '../../spikes/literary/src/bridge.ts';
-import { serveArchive } from '../../spikes/literary/src/archive-port.ts';
+import { Overlayer as Paint } from '../../../packages/foliate-fork/overlayer.js';
+import { ReaderFrame } from '../../../packages/reader-literary/reader-frame.ts';
+import type { RendererEvent, ThemeSettings } from '../../../packages/reader-literary/bridge.ts';
+import { serveArchive } from '../../../packages/reader-literary/archive-port.ts';
 import type { DualAnchor } from '../../../packages/foliate-fork/dual-anchor.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
 import { get, store, type Book } from './storage';
@@ -177,7 +178,21 @@ export async function epub(
     );
   }
   const pop = popover(book, surface, pack, ask);
+  let clearMatch = () => {};
+  function showMatch(cfi: string) {
+    clearMatch();
+    const layers = laidOut(cfi);
+    for (const { range, overlayer } of layers)
+      overlayer?.add('search', range, (rects) => Paint.highlight(rects, { color: ink('straw') }));
+    const timer = window.setTimeout(() => clearMatch(), 2500);
+    clearMatch = () => {
+      clearTimeout(timer);
+      for (const { overlayer } of layers) overlayer?.remove('search');
+      clearMatch = () => {};
+    };
+  }
   const close = async () => {
+    clearMatch();
     const closed = frame.waitFor((e): e is Extract<RendererEvent, { type: 'closed' }> => e.type === 'closed');
     frame.send({ type: 'close' });
     await Promise.race([closed, new Promise((r) => setTimeout(r, 200))]);
@@ -279,17 +294,25 @@ export async function epub(
     if (fallback) frame.send({ type: 'go-to', target: { fraction: place!.fraction } });
     frame.send({ type: 'show' });
     const screens = () => screensApi?.snapshot() ?? undefined;
+    let searchSource: ReturnType<typeof epubSource> | undefined;
     const search = () => {
       const { book, view } = text.opened()!;
-      return epubSource(
+      return (searchSource ??= epubSource(
         book.sections,
         event.toc,
         view as typeof view & {
           getCFI(index: number, range?: Range): string;
         },
-      );
+      ));
     };
-    return { frame, close, pop, text, surface, where, braces, tint, search, screens };
+    const direction = () => {
+      const opened = text.opened();
+      const doc = opened?.view.renderer.getContents()[0]?.doc;
+      if (doc?.body && doc.defaultView?.getComputedStyle(doc.body).writingMode === 'vertical-rl')
+        return 'vertical-rl' as const;
+      return (opened?.book as { dir?: string })?.dir === 'rtl' ? ('rtl' as const) : ('ltr' as const);
+    };
+    return { showMatch, direction, frame, close, pop, text, surface, where, braces, tint, search, screens };
   } catch (e) {
     await close();
     throw e;

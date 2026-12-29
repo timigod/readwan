@@ -58,3 +58,18 @@ test('PDF results use page targets and distinguish scans from missing matches', 
     { name: 'AbortError' },
   );
 });
+
+test('search reuses chapters and targets the whole matching range', async () => {
+  let reads = 0;
+  const source = epubSource([{
+    async createDocument() {
+      reads++;
+      return new JSDOM('<p>First <i>and</i> last.</p>').window.document;
+    }
+  }], [], { resolveNavigation: () => undefined, getCFI: (_, range) => range!.toString() });
+  const hits: SearchHit[] = [];
+  for (const query of ['first and', 'and last'])
+    await searchBook(source, query, new AbortController().signal, hit => hits.push(hit));
+  assert.deepEqual(hits.map(hit => hit.target), ['First and', 'and last']);
+  assert.equal(reads, 1);
+});

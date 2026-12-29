@@ -209,7 +209,7 @@ const setStylesImportant = (el, styles) => {
 }
 
 class View {
-    #observer = new ResizeObserver(() => this.expand())
+    #observer = new ResizeObserver(() => requestAnimationFrame(() => this.expand()))
     #element = document.createElement('div')
     #iframe = document.createElement('iframe')
     #contentRange = document.createRange()
@@ -249,7 +249,8 @@ class View {
     get document() {
         return this.#iframe.contentDocument
     }
-    async load(src, afterLoad, beforeRender) {
+    async load(chapter, afterLoad, beforeRender) {
+        const src = chapter.url
         if (typeof src !== 'string') throw new Error(`${src} is not string`)
         this.#iframe.setAttribute('sandbox', await getSandboxTokens())
         return new Promise((resolve, reject) => {
@@ -288,7 +289,7 @@ class View {
 
                 resolve()
             }, { once: true })
-            this.#iframe.src = src
+            chapter.show(this.#iframe)
         })
     }
     render(layout) {
@@ -586,7 +587,7 @@ export class Paginator extends HTMLElement {
         'max-inline-size', 'max-block-size', 'max-column-count',
     ]
     #root = this.attachShadow({ mode: 'closed' })
-    #observer = new ResizeObserver(() => this.render())
+    #observer = new ResizeObserver(() => requestAnimationFrame(() => this.render()))
     #top
     #chapter // the one being read
     #preloaded // laid out and painted underneath, ready to be raised
@@ -795,6 +796,7 @@ export class Paginator extends HTMLElement {
         }
     }
     open(book) {
+        this.resolveChapter = book.io?.resolveChapter ?? (url => ({url, show: frame => { frame.src = url }}))
         this.bookDir = book.dir
         this.sections = book.sections
         // Readwan patch: a footnote view opens the same book again
@@ -833,7 +835,7 @@ export class Paginator extends HTMLElement {
         try {
             const src = await section.load()
             this.#top.append(chapter.element)
-            await chapter.view.load(src, doc => {
+            await chapter.view.load(await this.resolveChapter(src), doc => {
                 if (doc.head) {
                     const $styleBefore = doc.createElement('style')
                     doc.head.prepend($styleBefore)
@@ -867,7 +869,7 @@ export class Paginator extends HTMLElement {
             }))
             await chapter.settle()
             if (chapter.destroyed || this.#destroyed) throw new Error('Reader was closed')
-            this.#observer.observe(chapter.container)
+            requestAnimationFrame(() => { if (!chapter.destroyed) this.#observer.observe(chapter.container) })
             chapter.view.expand()
             chapter.place(this.#resolveAnchor(chapter, anchor))
             // when a book opens there is no page yet that must stay up until then

@@ -5,7 +5,7 @@ import { getViewport } from './viewport.js'
 export class FixedLayout extends HTMLElement {
     static observedAttributes = ['zoom']
     #root = this.attachShadow({ mode: 'closed' })
-    #observer = new ResizeObserver(() => this.#render())
+    #observer = new ResizeObserver(() => requestAnimationFrame(() => this.#render()))
     #spreads
     #index = -1
     defaultViewport
@@ -43,11 +43,17 @@ export class FixedLayout extends HTMLElement {
     }
     async #createFrame({ index, src: srcOption }) {
         const srcOptionIsString = typeof srcOption === 'string'
-        const src = srcOptionIsString ? srcOption : srcOption?.src
+        const address = srcOptionIsString ? srcOption : srcOption?.src
+        const page = address && this.book.io?.resolveChapter
+            ? await this.book.io.resolveChapter(address)
+            : { url: address, show: frame => { frame.src = address } }
+        const src = page.url
         const onZoom = srcOptionIsString ? null : srcOption?.onZoom
         const element = document.createElement('div')
         element.setAttribute('dir', 'ltr')
         const iframe = document.createElement('iframe')
+        if (Number.isInteger(index) && index >= 0) iframe.dataset.index = String(index)
+        element.style.position = 'relative'
         element.append(iframe)
         Object.assign(iframe.style, {
             border: '0',
@@ -75,7 +81,7 @@ export class FixedLayout extends HTMLElement {
                     onZoom,
                 })
             }, { once: true })
-            iframe.src = src
+            page.show(iframe)
         })
     }
     #render(side = this.#side) {
@@ -127,6 +133,14 @@ export class FixedLayout extends HTMLElement {
                 flexShrink: '0',
                 marginBlock: 'auto',
             })
+            const layer = iframe.overlayer
+            if (layer) {
+                Object.assign(layer.element.style, {
+                    width: iframe.style.width, height: iframe.style.height,
+                    transform: iframe.style.transform, transformOrigin: 'top left',
+                })
+                layer.redraw()
+            }
             if (portrait && frame !== target) {
                 element.style.display = 'none'
             }
@@ -157,6 +171,16 @@ export class FixedLayout extends HTMLElement {
         }
         this.#render()
         for (const el of previous) el.remove()
+        for (const { doc, index } of this.getContents()) {
+            this.dispatchEvent(new CustomEvent('create-overlayer', { detail: {
+                doc, index, attach: layer => {
+                    const frame = doc.defaultView.frameElement
+                    frame.overlayer = layer
+                    frame.parentElement.append(layer.element)
+                },
+            }}))
+        }
+        this.#render()
     }
     #goLeft() {
         if (this.#center || this.#left?.blank) return
@@ -265,8 +289,15 @@ export class FixedLayout extends HTMLElement {
         this.#reportLocation(reason)
     }
     async select(target) {
-        await this.goTo(target)
-        // TODO
+        const resolved = await target
+        await this.goTo(resolved)
+        const doc = this.getContents().find(page => page.index === resolved.index)?.doc
+        const range = doc && resolved.anchor?.(doc)
+        if (range?.startContainer) {
+            const selection = doc.getSelection()
+            selection.removeAllRanges()
+            selection.addRange(range)
+        }
     }
     async goTo(target) {
         const { book } = this
@@ -291,9 +322,10 @@ export class FixedLayout extends HTMLElement {
         if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
     }
     getContents() {
-        return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
+        return Array.from(this.#root.querySelectorAll('iframe[data-index]'), frame => ({
             doc: frame.contentDocument,
-            // TODO: index, overlayer
+            index: Number(frame.dataset.index),
+            overlayer: frame.overlayer,
         }))
     }
     destroy() {

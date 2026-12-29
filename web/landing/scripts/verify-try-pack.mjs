@@ -47,7 +47,7 @@ async function read(engine, type, [view, width, height]) {
     const choose = async (format) => {
       await controls(true);
       await page.locator('.demo button').nth(books.findIndex((book) => book.format === format)).click();
-      await wait(`.demo button:nth-child(${books.findIndex((book) => book.format === format) + 1})[aria-pressed=true]`);
+      await page.locator(`.demo button:nth-child(${books.findIndex((book) => book.format === format) + 1})[aria-pressed=true]`).waitFor({state:"attached"});
       await wait('#stage[data-ready]');
     };
 
@@ -83,6 +83,7 @@ async function read(engine, type, [view, width, height]) {
       return assets.flat().map((request) => new URL(request.url).pathname);
     });
     assert.deepEqual(installed.filter((path) => /^\/assets\/(dict|dictionaries)\//.test(path)), []);
+    assert(!installed.includes('/assets/pdf.pack'), 'PDF resources were cached twice');
     await picture('shelf');
 
     // Manga: the left arrow is forwards.
@@ -196,7 +197,16 @@ async function read(engine, type, [view, width, height]) {
     await page.locator(`[data-book="${books[1].editionId}"]`).first().evaluate((link) => link.click());
     await wait('#stage[data-ready] .paged');
     await drawn('comic without a connection');
-    console.log(`PASS ${where}: shelf with ${books.length} real covers, manga, comic (${panels.join(' ')}), webtoon, book with footnote, PDF text, offline`);
+    await choose('epub');
+    await page.waitForFunction(() => {
+      const reader = document.querySelector('#stage iframe')?.contentWindow?.readwanRenderer;
+      return reader?.current?.view.renderer.getContents().some(({doc}) => doc.body?.textContent?.trim().length > 100);
+    });
+    await choose('pdf');
+    await wait('.textLayer span');
+    await wait('.pdf-sheet canvas:not(.preview)');
+    await drawn('PDF without a connection');
+    console.log(`PASS ${where}: shelf with ${books.length} real covers, manga, comic (${panels.join(' ')}), webtoon, book with footnote, PDF text, offline comic, EPUB and PDF`);
   } finally {
     await browser.close();
     await site.close().catch(() => {});

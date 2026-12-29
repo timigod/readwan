@@ -143,13 +143,18 @@ async function still(browser, engine, view) {
   const where = `${engine} ${view[0]}`;
   const { page, context, problems } = await open(browser, view, true);
   const ends = {};
+  assert.equal(await page.locator('.r-view').count(), 1);
+  assert.equal(await page.locator('[data-scene=offline] img').count(), 0);
   for (const name of SCENES) {
+    await show(page, name);
+    await scene(page,name).locator('.ss-stage').waitFor();
     assert(await scene(page, name).getAttribute('data-done'), `${where} ${name} is not finished under reduced motion`);
     assert.equal(await scene(page, name).locator('.again').count(), 0);
     ends[name] = await picture(page, name);
     assert.equal(await scene(page, name).locator('.ss-cursor').count(), 0, 'a still picture has no pointer');
   }
   assert.match(ends.hero, /Calculus Made Easy.*Page 22 of 292/);
+  assert.equal(await page.locator('.d-spine > span').count(), 4);
   assert.match(ends.find, /Sherlock Holmes.*4 books/);
   await page.getByRole('group', { name: 'Open a kind of book' }).getByRole('button', { name: 'Book', exact: true }).click();
   // The footnote opens right under its number and stays inside the reader, whenever the fonts arrive.
@@ -160,7 +165,7 @@ async function still(browser, engine, view) {
   });
   for (let tries = 0; (await placed()) && tries < 20; tries++) await page.waitForTimeout(100);
   assert.equal(await placed(), '', where);
-  assert.match(ends.ask, /Little Nemo.*Page 1.*No spoilers past page 1.*Who is at his bed\?.*An Oomp, a messenger from Slumberland/, where);
+  assert.match(ends.ask, /Little Nemo.*Page 1.*No spoilers past page 1.*Allow spoilers.*What is happening here\?.*An Oomp, a messenger from Slumberland/, where);
   // The slip lies inside the reader, and the line that says where answers stop is one line.
   assert.equal(await page.evaluate(() => {
     const [slip, reader, cue] = ['.a-paper', '.a-reader', '.a-cue'].map((part) => document.querySelector(`[data-scene=ask] ${part}`));
@@ -299,7 +304,8 @@ async function play(browser, engine, view, name, end) {
   const it = scene(page, name);
   if (name !== 'hero') {
     await page.waitForTimeout(600);
-    assert.notEqual(await picture(page, name), end, `${where} did not wait to be seen`);
+    assert.equal(await it.getAttribute('data-done'), null, `${where} did not wait to be seen`);
+    if (await it.locator('.ss-stage').count()) assert.notEqual(await picture(page, name), end);
   }
   await show(page, name);
   const started = performance.now();

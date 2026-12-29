@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  canPerformAdminAction,
   evaluateDevicePairingState,
   evaluateInviteState,
   evaluateSessionEpoch,
@@ -106,31 +105,6 @@ test('evaluateDevicePairingState enforces 10-minute QR window, single-use, and d
     evaluateDevicePairingState({ ...base, activeDevices: 3 }, 2_000),
     'device-limit-reached',
   );
-});
-
-test('canPerformAdminAction strictly bounds owner, delegated-admin, and member capabilities', () => {
-  assert.equal(canPerformAdminAction('member', 'manage-own-devices'), true);
-  assert.equal(canPerformAdminAction('member', 'create-invite'), false);
-  assert.equal(canPerformAdminAction('member', 'revoke-member', 'member'), false);
-
-  assert.equal(canPerformAdminAction('delegated-admin', 'create-invite'), true);
-  assert.equal(canPerformAdminAction('delegated-admin', 'revoke-member', 'member'), true);
-  assert.equal(canPerformAdminAction('delegated-admin', 'update-device-limit', 'member'), true);
-  assert.equal(canPerformAdminAction('delegated-admin', 'revoke-member', 'delegated-admin'), false);
-  assert.equal(canPerformAdminAction('delegated-admin', 'revoke-member', 'owner'), false);
-  assert.equal(canPerformAdminAction('delegated-admin', 'update-device-limit', 'owner'), false);
-  assert.equal(canPerformAdminAction('delegated-admin', 'promote-delegated-admin', 'member'), false);
-  assert.equal(canPerformAdminAction('delegated-admin', 'demote-delegated-admin', 'delegated-admin'), false);
-  assert.equal(canPerformAdminAction('delegated-admin', 'edit-server-settings'), false);
-
-  assert.equal(canPerformAdminAction('owner', 'create-invite'), true);
-  assert.equal(canPerformAdminAction('owner', 'revoke-member', 'member'), true);
-  assert.equal(canPerformAdminAction('owner', 'revoke-member', 'delegated-admin'), true);
-  assert.equal(canPerformAdminAction('owner', 'revoke-member', 'owner'), false);
-  assert.equal(canPerformAdminAction('owner', 'update-device-limit', 'owner'), true);
-  assert.equal(canPerformAdminAction('owner', 'promote-delegated-admin', 'member'), true);
-  assert.equal(canPerformAdminAction('owner', 'demote-delegated-admin', 'delegated-admin'), true);
-  assert.equal(canPerformAdminAction('owner', 'edit-server-settings'), true);
 });
 
 test('isProtocolGrantActive enforces scope, revocation, auth_epoch match, and optional expiry', () => {

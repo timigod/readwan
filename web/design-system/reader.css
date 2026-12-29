@@ -6,7 +6,7 @@
 /* A book keeps a strip under its text for its number and for what is offered, so neither is ever on the words. */
 [data-format="epub"] #stage { inset: var(--safe-t) 0 calc(var(--safe-b) + 24px); }
 .scrolled[data-format="epub"] #stage { bottom: calc(var(--safe-b) + var(--strip-h)); }
-.reveal { position: absolute; left: 50%; top: calc(var(--demo) + 8px); z-index: 6; padding: 10px 16px; background: var(--sheet); clip-path: inset(50%); transform: translateX(-50%); pointer-events: none; }
+.reveal { position: absolute; left: 50%; top: calc(var(--demo) + 8px); z-index: var(--layer-focus); padding: 10px 16px; background: var(--sheet); clip-path: inset(50%); transform: translateX(-50%); pointer-events: none; }
 .reveal:focus-visible { clip-path: none; pointer-events: auto; }
 
 /* Book */
@@ -19,7 +19,7 @@
 .flow header span { font: 500 var(--text-sm)/1 var(--font-ui); }
 .flow header h1 { margin-top: 0.35em; font: 400 2.4em/1.05 var(--read-head); letter-spacing: -0.02em; }
 /* At rest the page has one number at its foot, and nothing else. */
-.folio { position: absolute; z-index: 1; bottom: calc(var(--safe-b) + 22px); left: 0; right: 0; display: flex; justify-content: center; color: var(--ink-2); font-size: var(--text-xs); font-weight: 500; line-height: 1.3; font-variant-numeric: tabular-nums; pointer-events: none; }
+.folio { position: absolute; z-index: var(--layer-content); bottom: calc(var(--safe-b) + 22px); left: 0; right: 0; display: flex; justify-content: center; color: var(--ink-2); font-size: var(--text-xs); font-weight: 500; line-height: 1.3; font-variant-numeric: tabular-nums; pointer-events: none; }
 .two .book { max-width: 1120px; }
 .two .folio { left: 50%; right: auto; width: 1120px; max-width: calc(100% - 52px); transform: translateX(-50%); justify-content: space-around; }
 @media (min-width: 700px) {
@@ -60,15 +60,15 @@ mark.noted { border-bottom: 2px solid var(--ink); }
 .fin h2 { max-width: 22ch; margin-bottom: var(--s5); font: 400 clamp(1.75rem, 6vw, 2.5rem)/1.12 var(--font-display); letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
 .fin .button { width: min(300px, 100%); min-height: var(--touch); padding-block: 8px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
 .oled .fin, [data-theme="oled-dark"] .fin { background: var(--page); }
-#end { position: absolute; z-index: 2; inset: 0; outline: 0; background: var(--page); touch-action: manipulation; animation: rise var(--settle) var(--ease); }
+#end { position: absolute; z-index: var(--layer-overlay); inset: 0; outline: 0; background: var(--page); touch-action: manipulation; animation: rise var(--settle) var(--ease); }
 #end[hidden] { display: none; }
 #end .fin { height: 100%; }
 
 /* Your bookmark hangs over the top of the page. */
-.ribbon { position: absolute; z-index: 1; top: 0; right: calc(var(--safe-r) + 28px); width: 16px; height: calc(var(--safe-t) + 42px); background: var(--ribbon); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 8px), 0 100%); }
+.ribbon { position: absolute; z-index: var(--layer-content); top: 0; right: calc(var(--safe-r) + 28px); width: 16px; height: calc(var(--safe-t) + 42px); background: var(--ribbon); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 8px), 0 100%); }
 
 /* Controls */
-.hud { position: absolute; z-index: 3; left: 0; right: 0; background: var(--sheet); visibility: hidden; transition: transform var(--settle) var(--ease), visibility 0s var(--settle); }
+.hud { position: absolute; z-index: var(--layer-controls); left: 0; right: 0; background: var(--sheet); visibility: hidden; transition: transform var(--settle) var(--ease), visibility 0s var(--settle); }
 .hud.top { top: var(--demo); display: grid; grid-template-columns: minmax(88px, auto) minmax(0, 1fr) minmax(88px, auto); align-items: center; height: calc(50px + var(--safe-t)); padding: var(--safe-t) calc(var(--safe-r) + 6px) 0 calc(var(--safe-l) + 6px); border-bottom: 1px solid var(--rule); transform: translateY(calc(-100% - var(--demo))); }
 .has-demo .hud.top { height: 50px; padding-top: 0; }
 .hud .tools { justify-content: flex-end; }
@@ -111,7 +111,7 @@ mark.noted { border-bottom: 2px solid var(--ink); }
 .views[hidden] { display: none; }
 
 /* Things that sit just above the bottom edge: the direction chip and the way back. */
-.float { position: absolute; z-index: 2; left: 16px; right: 16px; bottom: calc(var(--safe-b) + 18px); display: grid; justify-items: center; gap: 8px; pointer-events: none; transition: transform var(--settle) var(--ease); }
+.float { position: absolute; z-index: var(--layer-overlay); left: 16px; right: 16px; bottom: calc(var(--safe-b) + 18px); display: grid; justify-items: center; gap: 8px; pointer-events: none; transition: transform var(--settle) var(--ease); }
 /* What is offered while reading stands under the page: in the margin of a book, or on a strip of its own. */
 [data-format="epub"] .float { bottom: calc(var(--safe-b) + 6px); }
 [data-format="pdf"] .float:has(.chip:not([hidden])) { left: 0; right: 0; bottom: 0; padding: 4px 16px calc(var(--safe-b) + 4px); background: var(--sheet); border-top: 1px solid var(--rule); pointer-events: auto; }
@@ -122,7 +122,7 @@ button.chip:active { transform: scale(0.97); }
 .chip .icon { width: 18px; height: 18px; }
 
 /* Panels: a bottom sheet in the hand, a card on a desk. */
-.panel { position: absolute; z-index: 5; left: 0; right: 0; bottom: 0; max-height: min(78%, 640px); overflow: hidden auto; overscroll-behavior: contain; padding: var(--s4) calc(var(--safe-r) + 20px) calc(var(--safe-b) + 20px) calc(var(--safe-l) + 20px); border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; }
+.panel { position: absolute; z-index: var(--layer-sheet); left: 0; right: 0; bottom: 0; max-height: min(78%, 640px); overflow: hidden auto; overscroll-behavior: contain; padding: var(--s4) calc(var(--safe-r) + 20px) calc(var(--safe-b) + 20px) calc(var(--safe-l) + 20px); border-radius: var(--radius-sheet) var(--radius-sheet) 0 0; }
 .panel:not([hidden]) { animation: rise var(--settle) var(--ease); }
 .panel > header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--s3); margin: -4px -10px 8px 0; }
 /* The list scrolls by itself, so the way to the other lists and what can be done with the book stay in reach. */
@@ -205,7 +205,7 @@ button.chip:active { transform: scale(0.97); }
 }
 
 /* Footnote and highlight bar */
-.pop { position: absolute; z-index: 4; width: min(380px, calc(100% - 32px)); }
+.pop { position: absolute; z-index: var(--layer-popover); width: min(380px, calc(100% - 32px)); }
 .pop.foot { padding: 6px 6px 18px 20px; font-family: var(--read-font); font-size: calc(1rem * var(--read-scale)); line-height: 1.55; }
 .pop.foot header { display: flex; align-items: center; justify-content: space-between; font: 600 var(--text-sm)/1 var(--font-ui); }
 .pop.foot p { padding-right: 14px; max-height: 40vh; overflow: auto; }
@@ -230,7 +230,7 @@ button.chip:active { transform: scale(0.97); }
 /* Demo */
 .demo { visibility: hidden; transform: translateY(-100%); transition: transform var(--settle) var(--ease), visibility 0s var(--settle); }
 .controls .demo { visibility: visible; transform: none; transition-delay: 0s; }
-.demo { position: absolute; z-index: 4; inset: 0 0 auto; height: var(--demo); display: flex; align-items: center; gap: var(--s2); padding: var(--safe-t) calc(var(--safe-r) + 8px) 0 calc(var(--safe-l) + 8px); background: var(--sheet); border-bottom: 1px solid var(--rule); }
+.demo { position: absolute; z-index: var(--layer-popover); inset: 0 0 auto; height: var(--demo); display: flex; align-items: center; gap: var(--s2); padding: var(--safe-t) calc(var(--safe-r) + 8px) 0 calc(var(--safe-l) + 8px); background: var(--sheet); border-bottom: 1px solid var(--rule); }
 .demo .seg { flex: 1; }
 .demo .seg { grid-auto-columns: auto; }
 .demo .seg button { padding: 0 4px; }
@@ -247,7 +247,7 @@ button.chip:active { transform: scale(0.97); }
   .demo .seg { position: absolute; left: 50%; width: 380px; transform: translateX(-50%); }
   .demo .wordmark { margin-right: auto; }
 }
-.drop { position: absolute; z-index: 9; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s3); padding: var(--s5); text-align: center; background: var(--page) var(--grain); }
+.drop { position: absolute; z-index: var(--layer-drop); inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s3); padding: var(--s5); text-align: center; background: var(--page) var(--grain); }
 .drop::before { content: ""; position: absolute; inset: 16px; border: 1px solid var(--rule-strong); outline: 1px solid var(--rule); outline-offset: -7px; border-radius: 2px; pointer-events: none; }
 .qr { display: grid; gap: var(--s4); }
 .qr header { display: flex; align-items: center; justify-content: space-between; margin: -10px -10px -6px 0; }

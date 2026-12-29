@@ -116,11 +116,7 @@ async function story(act: Act<Asking>, phone: boolean) {
   act.mark('held');
   await act.wait(1100);
   await act.click('ask-panel');
-  await act.set({ tools: false, slip: true });
-  act.mark('panel-slip');
-  await act.wait(1100);
-  await act.click('suggest');
-  await act.set({ turn: 'asked' });
+  await act.set({ tools: false, slip: true, turn: 'asked' });
   act.mark('looking');
   await act.wait(1400);
   await act.set({ turn: 'answered' });
@@ -134,14 +130,14 @@ async function story(act: Act<Asking>, phone: boolean) {
 const SLIPS = {
   passage: {
     line: 'Ask about this passage, or write a note',
-    suggests: ['Who is the wretch?', 'Why is he out in the rain?'],
+    suggests: ['What does this mean?', 'Why does it matter here?'],
     asked: QUESTION,
     looking: 'Reading back',
   },
   panel: {
     line: 'Ask about this panel, or write a note',
-    suggests: ['Who is at his bed?', 'What does the caption say?'],
-    asked: 'Who is at his bed?',
+    suggests: ['What does this say?', 'What is happening here?'],
+    asked: 'What is happening here?',
     looking: 'Looking',
   },
 };
@@ -150,7 +146,7 @@ const SLIPS = {
 function Slip({ s }: { s: Asking }) {
   const { line, suggests, asked, looking } = SLIPS[s.about];
   const [x, y, w, h] = PANEL;
-  const limit = <span className="a-limit">No spoilers past page {s.about === 'passage' ? 87 : 1}</span>;
+  const limit = <>No spoilers past page {s.about === 'passage' ? 87 : 1} · <span className="a-limit">Allow spoilers</span></>;
   return (
     <div className="a-slip" data-target="slip" data-on={s.slip || undefined} data-about={s.about}>
       <div className="m-sheet a-paper">
@@ -201,11 +197,11 @@ function Slip({ s }: { s: Asking }) {
                   <span className="a-a">
                     Not so far. He last saw it at his bedside, reaching for him <span className="a-cite">p. 86</span>. He ran down to the courtyard and has listened for it all night.
                   </span>
-                  <span className="a-past">Allow spoilers</span>
+
                 </>
               ) : (
                 <span className="a-a">
-                  An Oomp, a messenger from Slumberland. King Morpheus has sent for Nemo, and the Oomp has brought a spotted night horse to carry him.
+                  An Oomp, a messenger from Slumberland, is at Nemo’s bed. King Morpheus has sent for Nemo, and the Oomp has brought a spotted night horse to carry him.
                 </span>
               )}
             </div>
@@ -351,9 +347,10 @@ export function Ask() {
                   <Press name="ask" className="a-text"><Icon name="margin" />Ask</Press>
                 </div>
 
-                <div className="m-sheet a-pop a-bar a-panel-bar" data-on={s.tools || undefined} style={{ left: panel.x - reader.x, top: panel.y + panel.height + 16 - reader.y }}>
+                <div className="m-sheet a-pop a-bar a-panel-bar" data-on={s.tools || undefined} style={{ left: Math.max(8, Math.min(panel.x - reader.x, reader.width - 300)),  top: panel.y + panel.height + 16 - reader.y }}>
                   <span className="a-text">Note</span>
-                  <Press name="ask-panel" className="a-text"><Icon name="margin" />Ask</Press>
+                  <span className="a-text">Read text</span>
+                  <Press name="ask-panel" className="a-text">Explain panel</Press>
                 </div>
 
                 <Slip s={s} />

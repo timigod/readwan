@@ -7,15 +7,15 @@ import {
   framePanel,
   zoomAbout,
   type CameraPose,
-} from '../../spikes/visual/src/rules/camera.ts';
-import { GestureRecogniser } from '../../spikes/visual/src/rules/gestures.ts';
-import { confidentPanels, placeView } from '../../spikes/visual/src/rules/views.ts';
-import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
-import type { PagedReader } from '../../spikes/visual/src/engine/paged.ts';
+} from '../../../packages/reader-visual/rules/camera.ts';
+import { GestureRecogniser } from '../../../packages/reader-visual/rules/gestures.ts';
+import { confidentPanels, placeView } from '../../../packages/reader-visual/rules/views.ts';
+import type { VisualPage } from '../../../packages/reader-visual/manifest.ts';
+import type { PagedReader } from '../../../packages/reader-visual/engine/paged.ts';
 import type { ReadingDirection } from '../../../packages/core/interaction-contract.ts';
 import type { Sheet } from './pick';
 
-type Showing = { comic: PagedReader; pages: FixturePage[]; crop: boolean; direction: ReadingDirection };
+type Showing = { comic: PagedReader; pages: VisualPage[]; crop: boolean; direction: ReadingDirection };
 
 export function camera(host: HTMLElement, showing: () => Showing | undefined, signal: AbortSignal) {
   let byHand: CameraPose = FITTED;

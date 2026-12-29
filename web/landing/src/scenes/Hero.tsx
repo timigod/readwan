@@ -348,7 +348,7 @@ export function Hero() {
           const [place, where] = ({
             manga: s.turned ? [0.32, 'Page 10 of 31'] : [0.26, 'Page 8 of 31'],
             comic: [0.04, s.guided ? `Page 1 · Panel ${s.panel + 1} of ${PANEL_COUNT}` : 'Page 1 of 6'],
-            webtoon: s.sky ? [0.96, 'Page 2 of 2'] : [0.04, 'Page 1 of 2'],
+            webtoon: s.sky ? [0.96, '96%'] : [0.04, '4%'],
             book: [0.27, 'Page 87 of 324 · Chapter V'],
             pdf: [0.08, 'Page 22 of 292'],
           } as const satisfies Record<Format, readonly [number, string]>)[s.format];
@@ -370,26 +370,26 @@ export function Hero() {
                 <div className="r-room" style={{ height: room.h }}>
                   <span className="r-side" data-target="left" />
                   <span className="r-side r-side-right" data-target="right" />
-                  <div className="r-view" data-on={s.format === 'manga' || undefined}>
+                  {s.format === 'manga' && (<div className="r-view" data-on="">
                     <div className="r-spread" data-turned={s.turned || undefined} data-night={s.night || undefined}>
                       <img src={demons10} alt="" />
                       <img src={demons07} alt="" />
                     </div>
-                  </div>
-                  <div className="r-view" data-on={s.format === 'comic' || undefined}>
+                  </div>)}
+                  {s.format === 'comic' && (<div className="r-view" data-on="">
                     <Comic guided={s.guided} panel={s.panel} room={room} phone={phone} />
-                  </div>
-                  <div className="r-view r-webtoon" data-on={s.format === 'webtoon' || undefined}>
+                  </div>)}
+                  {s.format === 'webtoon' && (<div className="r-view r-webtoon" data-on="">
                     <div className="r-strip ss-scroll" data-target="strip" style={{ width: stripWide }}>
                       <img src={pepper} alt="" data-target="art" style={stripEnd ? { transform: `translateY(${-stripEnd}px)` } : undefined} />
                     </div>
-                  </div>
-                  <div className="r-view" data-on={s.format === 'book' || undefined}>
+                  </div>)}
+                  {s.format === 'book' && (<div className="r-view" data-on="">
                     <Pages picked={s.picked} kept={s.kept} foot={s.foot} />
-                  </div>
-                  <div className="r-view" data-on={s.format === 'pdf' || undefined}>
+                  </div>)}
+                  {s.format === 'pdf' && (<div className="r-view" data-on="">
                     <Sheet close={s.close} words={s.words} room={room} phone={phone} />
-                  </div>
+                  </div>)}
                 </div>
                 <Foot at={place} rtl={s.format === 'manga'} where={where} />
               </div>

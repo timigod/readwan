@@ -1,4 +1,4 @@
-import { done, result } from '../../../spikes/literary/src/offline/idb.ts';
+import { done, result } from '../../../../packages/reader-literary/offline/idb.ts';
 import { dbFor, LivePack, loaded, name, packSignal } from './state.ts';
 import { WordNet } from './wordnet.ts';
 import manifest from './en-wordnet-3.0.manifest.json' with { type: 'json' };

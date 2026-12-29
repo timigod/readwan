@@ -17,13 +17,13 @@ function read(fd: number, start: number, length: number) {
 
 // Only inspect the header. Never allocate memory according to an untrusted expanded size.
 function dimensions(data: Buffer) {
-  if (data.length >= 24 && data.toString('latin1', 0, 8) === '\x89PNG\r\n\x1a\n') {
+  if (data.length >= 24 && data.toString('ascii', 12, 16) === 'IHDR' && data.toString('latin1', 0, 8) === '\x89PNG\r\n\x1a\n') {
     return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
   }
-  if (data.length >= 10 && data.toString('ascii', 0, 3) === 'GIF') {
+  if (data.length >= 10 && /^GIF8[79]a$/.test(data.toString('ascii', 0, 6))) {
     return { width: data.readUInt16LE(6), height: data.readUInt16LE(8) };
   }
-  if (data.length >= 30 && data.toString('ascii', 8, 12) === 'WEBP') {
+  if (data.length >= 30 && data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP') {
     switch (data.toString('ascii', 12, 16)) {
       case 'VP8X': return { width: data.readUIntLE(24, 3) + 1, height: data.readUIntLE(27, 3) + 1 };
       case 'VP8 ': return { width: data.readUInt16LE(26) & 16383, height: data.readUInt16LE(28) & 16383 };
@@ -46,17 +46,31 @@ function dimensions(data: Buffer) {
   }
 }
 
+// Inspect only a bounded prefix, even when the first deflate block expands enormously.
 function imageHeader(fd: number, offset: number, length: number, method: number) {
-  if (method === 0) return dimensions(read(fd, offset, Math.min(length, headerLimit)));
-  // A short prefix normally includes the complete image header. A partial
-  // deflate stream is intentional, and a highly compressible prefix is bounded.
-  try {
-    return dimensions(inflateRawSync(read(fd, offset, Math.min(length, 4096)), {
-      finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: headerLimit,
-    }));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ERR_BUFFER_TOO_LARGE') throw error;
+  let size = Math.min(length, method === 0 ? headerLimit : 4096);
+  let data = read(fd, offset, size);
+  if (method === 8) {
+    for (;;) {
+      try {
+        data = inflateRawSync(data.subarray(0, size), {
+          finishFlush: size === length ? constants.Z_FINISH : constants.Z_SYNC_FLUSH,
+          maxOutputLength: headerLimit,
+        });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ERR_BUFFER_TOO_LARGE' || size < 2) throw error;
+        size = Math.floor(size / 2);
+      }
+    }
   }
+  const shape = dimensions(data);
+  if (shape?.width && shape.height) return shape;
+  // AVIF dimensions are inside nested boxes. A JPEG frame may follow a long metadata segment.
+  const avif = data.length >= 16 && data.toString('ascii', 4, 8) === 'ftyp'
+    && /avif|avis/.test(data.toString('ascii', 8, Math.min(data.length, data.readUInt32BE(0))));
+  if (avif || (!shape && size < length && data[0] === 0xff && data[1] === 0xd8)) return;
+  throw new Error('Invalid image header');
 }
 
 export function archivePages(fd: number, size: number) {

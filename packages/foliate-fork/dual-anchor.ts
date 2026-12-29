@@ -50,10 +50,12 @@ export function getTextIndex(doc: Document): TextIndex {
   const nodes: Text[] = [];
   const nodeOf: number[] = [];
   const offsetOf: number[] = [];
-  let text = '';
+  const chars: string[] = [];
+  let lastWasSpace = false;
   let lastBlock: Element | null = null;
   const push = (char: string, node: number, offset: number) => {
-    text += char;
+    chars.push(char);
+    lastWasSpace = char === ' ';
     nodeOf.push(node);
     offsetOf.push(offset);
   };
@@ -64,23 +66,24 @@ export function getTextIndex(doc: Document): TextIndex {
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     const index = nodes.push(node) - 1;
     const block = blockOf(node);
-    const crossedBlock = block !== lastBlock;
+    let crossedBlock = block !== lastBlock;
     lastBlock = block;
     for (let i = 0; i < node.data.length; i += 1) {
       const char = node.data[i]!;
       if (INVISIBLE.test(char)) continue;
       if (WHITESPACE.test(char)) {
-        if (text !== '' && !text.endsWith(' ')) push(' ', index, i);
+        if (chars.length && !lastWasSpace) push(' ', index, i);
         continue;
       }
       // adjacent paragraphs must not run together when the markup has no whitespace
-      if (crossedBlock && text !== '' && !text.endsWith(' ') && node.data.slice(0, i).trim() === '') {
+      if (crossedBlock && chars.length && !lastWasSpace) {
         push(' ', index, i);
       }
+      crossedBlock = false;
       push(char, index, i);
     }
   }
-  const built = { text, nodes, nodeOf: Uint32Array.from(nodeOf), offsetOf: Uint32Array.from(offsetOf) };
+  const built = { text: chars.join(''), nodes, nodeOf: Uint32Array.from(nodeOf), offsetOf: Uint32Array.from(offsetOf) };
   indexes.set(doc, built);
   return built;
 }

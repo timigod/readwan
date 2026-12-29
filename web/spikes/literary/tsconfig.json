@@ -13,6 +13,11 @@
     "exactOptionalPropertyTypes": true,
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
+    "paths": {
+      "@noble/hashes/*": ["./node_modules/@noble/hashes/*"],
+      "@zip.js/zip.js": ["./node_modules/@zip.js/zip.js/index.d.ts"],
+      "pdfjs-dist": ["./node_modules/pdfjs-dist/types/src/pdf.d.ts"]
+    },
     "noEmit": true
   },
   "include": ["**/*.ts", "../../../packages/foliate-fork/*.ts"],

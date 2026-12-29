@@ -738,7 +738,7 @@ const checks = {
     await until(async () => (await pageOf(p)) === 1, 'the page before the jump');
   },
 
-  async 'a paper opens on its first chapter, at a width to read'({ visit }) {
+  async 'a paper without an outline opens on page one, at a width to read'({ visit }) {
     for (const [size, least, most] of [
       ['phone', 370, 390],
       ['desktop', 760, 840],
@@ -746,11 +746,11 @@ const checks = {
       const p = await visit(size, undefined, '/?local=1');
       await local(p, await paper());
       await p.locator('.pdf-sheet canvas:not(.preview)').first().waitFor();
-      assert.equal(await p.locator('#stage').getAttribute('data-page'), '3', 'past the notices');
+      assert.equal(await p.locator('#stage').getAttribute('data-page'), '0', 'first page');
       const { width } = await box(p.locator('.pdf-sheet').first());
       assert(width >= least && width <= most, `${size}: ${width}px`);
       await controls(p);
-      assert.match(await text(p.locator('.scrub-label span').first()), /^Page 4 of 8/);
+      assert.match(await text(p.locator('.scrub-label span').first()), /^Page 1 of 8/);
       await rest(p);
       await p.keyboard.press('ArrowLeft');
       await p.waitForFunction(() => document.querySelector('#stage').dataset.page === '0');
@@ -908,6 +908,33 @@ const checks = {
         }),
       'search hit to land in Chapter 3',
     );
+    await until(() => epub(p).evaluate(() => window.readwanRenderer.current.view.renderer
+      .getContents().some(({ overlayer }) => !!overlayer?.element.querySelector('rect'))), 'match highlight');
+    await controls(p);
+    await p.locator('#find').click();
+    assert.equal(await p.locator('.panel input[type=search]').inputValue(), 'Part 3.15');
+    assert.equal(await text(hit), label);
+    await p.goBack();
+    await p.locator('.panel').waitFor({ state: 'hidden' });
+    assert(await p.locator('#stage').isVisible());
+    await p.goBack();
+    await p.locator('nav').waitFor();
+  },
+
+  async 'tab survives reload and each startup request can fail offline'({ visit }) {
+    const p = await visit('phone', library());
+    await p.locator('nav').getByText('Library', { exact: true }).click();
+    const hash = new URL(p.url()).hash;
+    assert.equal(hash.toLowerCase(), '#library');
+    for (const endpoint of ['auth/capabilities', 'account', 'capabilities', 'library']) {
+      const path = '**/api/' + endpoint;
+      await p.route(path, route => route.fulfill({ status: 503 }));
+      await p.reload();
+      await p.locator('nav').waitFor();
+      assert.equal(new URL(p.url()).hash, hash);
+      assert.equal(await p.locator('body').getAttribute('data-offline'), 'true', endpoint);
+      await p.unroute(path);
+    }
   },
 
   async 'epub page counts agree after font change and reopen'({ visit }) {

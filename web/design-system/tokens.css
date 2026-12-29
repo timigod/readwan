@@ -9,6 +9,18 @@
  */
 
 :root {
+  --layer-rear: -2;
+  --layer-behind: -1;
+  --layer-content: 1;
+  --layer-overlay: 2;
+  --layer-controls: 3;
+  --layer-popover: 4;
+  --layer-sheet: 5;
+  --layer-focus: 6;
+  --layer-thumb: 8;
+  --layer-drop: 9;
+  --layer-notice: 20;
+
   /* Type */
   --font-ui: "Inter", system-ui, sans-serif;
   --font-display: "Newsreader", "Iowan Old Style", Georgia, serif;

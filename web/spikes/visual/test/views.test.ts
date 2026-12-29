@@ -77,3 +77,14 @@ test('shift pairs the intro and cover without splitting drawings or crossing cha
   const list = pages(5, { 1: { split: 'first' }, 2: { split: 'second' }, 4: { chapter: 1 } });
   assert.deepEqual(buildViews(list, 'spread', true), [[0], [1, 2], [3], [4]]);
 });
+
+test('wide spreads always stand alone', () => {
+  for (const i of [1,2]) {
+    assert.deepEqual(buildViews(pages(3, {[i]: {w:300,h:200}}), 'spread'), [[0],[1],[2]]);
+    assert.deepEqual(buildViews(pages(3, {[i]: {w:200,h:200}}), 'spread'), [[0],[1,2]]);
+  }
+  const list = pages(3, { 1: { w: 300, h: 200, wide: true } });
+  assert.deepEqual(buildViews(list, 'spread'), [[0], [1], [2]]);
+  assert.deepEqual(buildViews(list, 'spread', true), [[0], [1], [2]]);
+  assert.deepEqual(buildViews(pages(4, { 2: {wide:true} }), 'spread'), [[0], [1], [2], [3]]);
+});

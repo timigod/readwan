@@ -6,7 +6,7 @@
 export const starterLicense = 'CC0-1.0';
 export interface Entry {
   partOfSpeech: string;
-  senses: { definition: string; usage: string }[];
+  senses: { partOfSpeech?: string; definition: string; usage: string }[];
 }
 export type Lexicon = Pick<ReadonlyMap<string, Entry>, 'size' | 'get'>;
 

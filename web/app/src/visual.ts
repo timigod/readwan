@@ -1,6 +1,6 @@
 import { imageSize } from 'image-size';
-import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
-import { WHOLE_PAGE } from '../../spikes/visual/src/rules/views.ts';
+import type { VisualPage } from '../../../packages/reader-visual/manifest.ts';
+import { WHOLE_PAGE } from '../../../packages/reader-visual/rules/views.ts';
 import type { Book } from './storage';
 import { visualPage } from './rules';
 import { pageFiles, readPage } from './archive';
@@ -19,7 +19,7 @@ export async function geometry(blob: Blob) {
   return out;
 }
 
-export async function source(b: Book, blob: Blob | undefined, urls: string[]): Promise<FixturePage[]> {
+export async function source(b: Book, blob: Blob | undefined, urls: string[]): Promise<VisualPage[]> {
   const pages = b.manifest?.chapters.flatMap((c) => c.pages);
   if (!blob && pages?.length)
     return pages.map((p, i) =>
@@ -44,6 +44,7 @@ export async function source(b: Book, blob: Blob | undefined, urls: string[]): P
     chapter: 0,
     chapterTop: 0,
     isGreyscale: !!b.file && b.format === 'manga',
+    wide: width > height,
     panels: boxes
       ? { orderConfidence: 1, confidence: 1, boxes: boxes.map(([x, y, w, h]) => ({ x, y, w, h })) }
       : null,

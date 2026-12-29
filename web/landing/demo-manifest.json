@@ -290,6 +290,7 @@
         "kind": "copy",
         "pageCount": 292,
         "titlePage": 5,
+        "openingPage": 12,
         "picturedPage": 22,
         "cover": "src/art/cover-calculus-made-easy.webp"
       },

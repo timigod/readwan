@@ -17,6 +17,33 @@ export function pageIndex(locator: ProgressLocator | undefined, count: number) {
     Math.min(count - 1, match ? Number(match[1]) : Math.floor((locator?.fraction ?? 0) * count)),
   );
 }
+/** PDF outlines use zero-based destinations. A heading and its notice can share one page. */
+export function pdfOpeningPage(
+  outline: readonly { label: string; href: string }[],
+  count: number,
+  openingPage = 0,
+) {
+  if (Number.isInteger(openingPage) && openingPage >= 1 && openingPage <= count) return openingPage;
+  const notices = new Set<string>();
+  for (const { label, href } of outline) {
+    switch (label.trim().toLowerCase()) {
+      case 'boilerplate':
+      case 'license':
+      case 'licence':
+      case 'project gutenberg license':
+      case "transcriber's note":
+      case 'transcriber’s note':
+        notices.add(href);
+    }
+  }
+  const first = outline.find(({ href }) => !notices.has(href));
+  if (first) return Number(first.href) + 1;
+  // Some editions bookmark only their notices. Keep the first unmarked page.
+  let page = 1;
+  while (page < count && notices.has(String(page - 1))) page++;
+  return page;
+}
+
 export function visualPage(page: PageManifest, file: string, second = false): VisualPage {
   const panels = page.panels;
   const ordered = panels && page.readingOrder?.map((id) => panels.find((p) => p.id === id));

@@ -186,10 +186,20 @@ async function read(engine, type, [view, width, height]) {
     await page.waitForTimeout(400);
     await picture('book');
 
-    // PDF: words, not only pictures of them.
+    // Match the visible page, since the viewer also renders neighbouring pages.
     await choose('pdf');
-    await wait('.textLayer span');
-    await wait('.pdf-sheet canvas:not(.preview)');
+    const pdf = books.find((book) => book.format === 'pdf');
+    assert.equal(pdf.openingPage, 12, where);
+    await wait(`#stage[data-page="${pdf.openingPage - 1}"]`);
+    const chapter = page.locator(`.pdf-page[aria-label="Page ${pdf.openingPage}"]`);
+    await chapter.locator('.textLayer span').first().waitFor();
+    await chapter.locator('.pdf-sheet canvas:not(.preview)').first().waitFor();
+    const text = await chapter.locator('.textLayer').textContent();
+    assert.match(text, /TO DELIVER YOU FROM THE PRELIMINARY/i, where);
+    assert.match(text, /a little bit of/i, where);
+    assert.equal(await page.locator('.scrub-label span').first().textContent(), 'Page 12 of 292 · Chapter I', where);
+    await drawn('PDF chapter one');
+    await controls(true);
     await picture('pdf');
 
     // Without a connection the shelf still opens.

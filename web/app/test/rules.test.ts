@@ -8,6 +8,7 @@ import {
   markName,
   ownKeys,
   paperWidth,
+  pdfOpeningPage,
   printed,
   reasonOf,
   releaseState,
@@ -79,6 +80,28 @@ test('page indices take precedence, foreign places use fraction, both clamp', ()
   assert.equal(pageIndex({ canonical: 'p:15', fraction: 0 }, 10), 9);
   assert.equal(pageIndex({ canonical: 'koreader:opaque', fraction: 0.6 }, 10), 6);
   assert.equal(pageIndex({ canonical: 'p:-2', fraction: 1 }, 10), 9);
+});
+test('PDF openings skip notice destinations, including a shared front matter heading', () => {
+  const title = { label: 'Title Page', href: '4' };
+  const outline = [
+    { label: 'Front Matter', href: '0' },
+    { label: '  BOILERPLATE ', href: '0' },
+    { label: "Transcriber's Note", href: '1' },
+    { label: 'Preface', href: '7' },
+  ];
+  assert.equal(pdfOpeningPage(outline, 292), 8);
+  for (const label of ['License', 'Licence', 'Project Gutenberg License', 'Transcriber’s Note'])
+    assert.equal(pdfOpeningPage([{ label, href: '0' }, title], 9), 5);
+  for (const label of ['License to travel', 'Introduction', ''])
+    assert.equal(pdfOpeningPage([{ label, href: '2' }, title], 9), 3);
+  assert.equal(pdfOpeningPage([], 9), 1);
+  assert.equal(pdfOpeningPage([{ label: 'Boilerplate', href: '3' }], 9), 1);
+  assert.equal(pdfOpeningPage(outline.slice(0, 3), 9), 3);
+  assert.equal(pdfOpeningPage(outline.slice(0, 2), 1), 1);
+  assert.equal(pdfOpeningPage(outline, 292, 12), 12);
+  assert.equal(pdfOpeningPage([title], 9, 1), 1);
+  assert.equal(pdfOpeningPage([], 9, 9), 9);
+  for (const invalid of [0, -1, 2.5, 10]) assert.equal(pdfOpeningPage([title], 9, invalid), 5);
 });
 test('panel order, confidence and spread halves survive the server adapter', () => {
   const a = { x: 0, y: 0, w: 0.5, h: 1 },

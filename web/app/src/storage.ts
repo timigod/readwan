@@ -19,6 +19,8 @@ export type Book = {
   defaultDirection: string;
   contentHash: string;
   pageCount: number;
+  /** One-based first page for a PDF sample. Saved positions take precedence. */
+  openingPage?: number;
   hasCover?: boolean;
   cover?: string;
   file?: string;

@@ -291,6 +291,7 @@ for (const { book, bytes, geometry, cover: front, sha256: digest } of built) {
     cover: front && `/assets/demo/${book.name}.jpg`,
     file: `/assets/demo/${file}`,
     geometry,
+    openingPage: book.build.openingPage,
     pageCount: geometry.length || book.build.pageCount || 0,
     contentHash: digest,
   });

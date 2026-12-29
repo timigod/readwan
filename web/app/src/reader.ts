@@ -33,6 +33,7 @@ import {
   HAPPENS,
   markName,
   paperWidth,
+  pdfOpeningPage,
   printed,
   openingView,
   pageIndex,
@@ -1711,7 +1712,7 @@ export async function reader(
       }
       toc = await pdf.outline().catch(() => []);
       outlined = toc.length > 0;
-      if (!resume && outlined) pdf.goTo(Number(toc[0].href) + 1);
+      if (!resume) pdf.goTo(pdfOpeningPage(toc, count, b.openingPage));
     } else {
       book = await epub(
         host,

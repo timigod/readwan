@@ -23,12 +23,18 @@ pub(crate) struct Turn<'a> {
     text: &'a str,
     image: Option<&'a str>,
     level: &'a str,
+    automatic_depth: bool,
     probe: bool,
     prompt: Option<&'a Prompt>,
 }
 
 impl<'a> Turn<'a> {
-    pub fn new(model: &'a ModelInfo, level: &'a str, prompt: Option<&'a Prompt>) -> Result<Self> {
+    pub fn new(
+        model: &'a ModelInfo,
+        level: &'a str,
+        automatic_depth: bool,
+        prompt: Option<&'a Prompt>,
+    ) -> Result<Self> {
         let image = prompt.and_then(|p| p.image.as_deref());
         if image.is_some() && !model.supports_vision {
             return Err(Error::Vision);
@@ -39,6 +45,7 @@ impl<'a> Turn<'a> {
             text: prompt.map_or("Ready?", |p| p.text.as_str()),
             image,
             level: level.trim(),
+            automatic_depth,
             probe: prompt.is_none(),
             prompt,
         })
@@ -54,9 +61,13 @@ impl<'a> Turn<'a> {
         })
     }
 
-    fn advertised(&self) -> bool {
-        self.model.advertised_thinking_levels
-            && self.model.thinking_levels.iter().any(|v| v == self.level)
+    // Only inferred defaults need translation to a boolean or token budget.
+    // A saved choice is independent of what the latest catalog advertises.
+    fn native_level(&self) -> bool {
+        !self.level.is_empty()
+            && (!self.automatic_depth
+                || (self.model.advertised_thinking_levels
+                    && self.model.thinking_levels.iter().any(|v| v == self.level)))
     }
 
     fn thinking_off(&self) -> bool {
@@ -82,7 +93,7 @@ impl<'a> Turn<'a> {
             "messages": messages,
             "options": {"num_predict": if self.probe { 5 } else { 1024 }}
         });
-        if self.model.supports_thinking_depth && !self.probe {
+        if !self.probe && (self.native_level() || self.model.supports_thinking_depth) {
             let off = self.thinking_off();
             let budget = match self.level.to_ascii_lowercase().as_str() {
                 "off" | "none" | "disabled" => 512,
@@ -90,12 +101,7 @@ impl<'a> Turn<'a> {
                 "high" | "xhigh" | "max" | "ultra" => 2048,
                 _ => 1024,
             };
-            // Catalogs stored before the capability flag used only off/on
-            // for the boolean control. Other listed strings are native.
-            let listed_string = !off
-                && !self.level.eq_ignore_ascii_case("on")
-                && self.model.thinking_levels.iter().any(|v| v == self.level);
-            body["think"] = if self.advertised() || listed_string {
+            body["think"] = if self.native_level() {
                 json!(self.level)
             } else {
                 json!(!off)
@@ -142,12 +148,7 @@ impl<'a> Turn<'a> {
         if self.probe && kind != Kind::DeviceOpenai {
             body["max_output_tokens"] = json!(if kind == Kind::Local { 5 } else { 256 });
         }
-        let sentinel =
-            self.level.eq_ignore_ascii_case("off") || self.level.eq_ignore_ascii_case("disabled");
-        if self.model.supports_thinking_depth
-            && !self.level.is_empty()
-            && (self.advertised() || !sentinel)
-        {
+        if !self.level.is_empty() {
             body["reasoning"] = json!({"effort": self.level});
         }
         Ok(req.json(&body))
@@ -162,7 +163,7 @@ impl<'a> Turn<'a> {
                 extra: Default::default(),
             });
         }
-        let thinking = self.model.supports_thinking_depth && !self.probe && !self.thinking_off();
+        let thinking = !self.probe && !self.thinking_off();
         let effort = match self.level.to_ascii_lowercase().as_str() {
             "low" | "minimal" => claude::Effort::Low,
             "high" => claude::Effort::High,
@@ -220,7 +221,7 @@ impl<'a> Turn<'a> {
         };
         let Access::Claude { account, .. } = access else {
             let mut body = json!(request);
-            if !self.probe && self.advertised() {
+            if !self.probe && self.native_level() {
                 body["output_config"]["effort"] = json!(self.level);
             }
             body["stream"] = json!(true);
@@ -228,7 +229,7 @@ impl<'a> Turn<'a> {
         };
         // The subscription codec signs a closed effort enum. Never silently
         // substitute a different identifier for one it cannot represent.
-        if !self.probe && self.advertised() && (!thinking || json!(effort) != self.level) {
+        if !self.probe && self.native_level() && (!thinking || json!(effort) != self.level) {
             return Err(Error::Invalid);
         }
         let identity = claude::SubscriptionIdentity {
@@ -281,7 +282,7 @@ impl<'a> Turn<'a> {
         if !self.probe {
             body["generationConfig"] = json!({"responseMimeType":"application/json","responseJsonSchema":crate::prompt::schema()});
         }
-        if !self.probe && self.advertised() {
+        if !self.probe && self.native_level() {
             body["generationConfig"]["thinkingConfig"] = json!({"thinkingLevel": self.level});
         } else if self.model.supports_thinking_depth && !self.probe && !self.thinking_off() {
             let lower = self.level.to_ascii_lowercase();
@@ -369,6 +370,7 @@ mod tests {
                 text: "hi",
                 image: None,
                 level,
+                automatic_depth: false,
                 probe: false,
                 prompt: None,
             };
@@ -406,6 +408,7 @@ mod tests {
                 text: "hi",
                 image: None,
                 level,
+                automatic_depth: true,
                 probe: false,
                 prompt: None,
             }
@@ -415,6 +418,7 @@ mod tests {
         assert_eq!(make(&string_model, "low")["think"], json!("low"));
         assert_eq!(make(&string_model, "high")["think"], json!("high"));
         assert_eq!(make(&string_model, "off")["think"], json!(false));
+        assert_eq!(make(&string_model, "")["think"], json!(false));
 
         let bool_model = ModelInfo {
             id: "deepseek-r1:latest".into(),

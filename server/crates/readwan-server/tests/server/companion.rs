@@ -832,6 +832,8 @@ async fn a_custom_model_does_not_replace_the_catalog_default_for_friends() {
     assert_eq!(response.json()["personal"]["hasKey"], false);
     assert_eq!(response.json()["ownerSharing"]["managed"], false);
     assert_eq!(response.json()["personal"]["modelId"], "custom-typed");
+    assert_eq!(response.json()["models"], response.json()["ownerSharing"]["friendsModels"]);
+    assert_eq!(response.json()["models"].as_array().unwrap().len(), 3);
     assert_eq!(response.json()["ownerSharing"]["friendsModelId"], "flagship");
     assert_eq!(requests.lock().unwrap()[0]["model"], "custom-typed");
 }
@@ -885,14 +887,16 @@ async fn router_catalogs_follow_the_selected_connection_and_refresh_on_a_miss() 
             };
             assert_eq!(models.as_array().unwrap().len(), 4);
             assert_eq!(vision, capable);
-            assert_eq!(depth, capable);
+            assert_eq!(depth, true);
+            let entry = models.as_array().unwrap().iter().find(|m| m["id"] == model).unwrap();
+            assert_eq!(entry["supportsThinkingDepth"], capable);
             assert_eq!(app.json(STATUS, &reader.who()).await["supportsVision"], capable);
             let response = app.send("POST", ASK, &reader.who(), Some(ask())).await;
             assert_eq!(events(&response).last().unwrap()["type"], "complete");
             let calls = log.lock().unwrap();
             let sent = calls.last().unwrap();
             assert_eq!(sent["model"], model);
-            assert_eq!(sent["reasoning"].get("effort"), capable.then(|| json!("long")).as_ref());
+            assert_eq!(sent["reasoning"]["effort"], "long");
         }
     }
 }
@@ -1315,6 +1319,9 @@ async fn connected_and_shared_levels_survive_an_unrelated_catalog() {
             let status = app.json(STATUS, &[]).await;
             assert_eq!(status["ownerSharing"]["friendsModelId"], model);
             assert_eq!(status["ownerSharing"]["friendsThinkingDepth"], level);
+            assert_eq!(status["models"].as_array().unwrap().len(), 1);
+            assert_eq!(status["models"][0]["id"], "listed");
+            assert_eq!(status["ownerSharing"]["friendsModels"], status["models"]);
             check_saved_level(&app, &log, model, level).await;
         }
     }
@@ -1339,7 +1346,9 @@ async fn only_pre_upgrade_rows_use_legacy_thinking_aliases() {
             .connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/auth.db")))
             .await.unwrap();
         sqlx::raw_sql("ALTER TABLE companion_connections DROP COLUMN preset_json;
-            ALTER TABLE companion_connections DROP COLUMN model_chosen;")
+            ALTER TABLE companion_connections DROP COLUMN model_chosen;
+            ALTER TABLE companion_connections DROP COLUMN automatic_depth;
+            ALTER TABLE companion_owner_settings DROP COLUMN friends_automatic_depth;")
             .execute(&db).await.unwrap();
         app = Instance::new(app.dir, &[]).await;
         let stored: (String, String) = sqlx::query_as("SELECT thinking_depth, friends_thinking_depth
@@ -1381,4 +1390,85 @@ async fn shared_preset_keeps_the_owners_choice_through_rediscovery() {
     assert_eq!(stream.last().unwrap()["type"], "complete");
     let calls = log.lock().unwrap();
     assert_eq!(calls.last().unwrap()["reasoning"]["effort"], "short");
+}
+
+#[tokio::test]
+async fn listed_models_without_effort_lists_keep_saved_levels_on_every_protocol() {
+    let log = Requests::default();
+    let router = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[{"id":"reader"}]})) }))
+        .route("/v1beta/models", get(|| async { Json(json!({"models":[
+            {"name":"models/gemini-2.5-flash"}, {"name":"models/gemini-3-flash"}
+        ]})) }))
+        .route("/api/tags", get(|| async { Json(json!({"models":[{"name":"reader"}]})) }))
+        .route("/api/show", post(|| async { Json(json!({"capabilities":["thinking"]})) }))
+        .route("/v1/responses", post(|State(log): State<Requests>, Json(body): Json<Value>| async move {
+            log.lock().unwrap().push(body);
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"
+        }))
+        .route("/v1/messages", post(|State(log): State<Requests>, Json(body): Json<Value>| async move {
+            log.lock().unwrap().push(body);
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+        }))
+        .route("/v1beta/models/{method}", post(|State(log): State<Requests>, Json(body): Json<Value>| async move {
+            log.lock().unwrap().push(body);
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+        }))
+        .route("/api/chat", post(|State(log): State<Requests>, Json(body): Json<Value>| async move {
+            log.lock().unwrap().push(body);
+            "{\"message\":{\"content\":\"OK\"},\"done\":true,\"done_reason\":\"stop\"}\n"
+        }))
+        .with_state(log.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let key = temp.path().join("key");
+    std::fs::write(&key, "fixture").unwrap();
+    for (kind, path, model, field, default) in [
+        ("responses_api", "/v1", "reader", "/reasoning/effort", json!("medium")),
+        ("messages_api", "/v1", "reader", "/output_config/effort", Value::Null),
+        ("gemini_api", "/v1beta", "gemini-2.5-flash", "/generationConfig/thinkingConfig/thinkingLevel", Value::Null),
+        ("gemini_api", "/v1beta", "gemini-3-flash", "/generationConfig/thinkingConfig/thinkingLevel", json!("MEDIUM")),
+        ("local", "/api", "reader", "/think", json!(false)),
+    ] {
+        let url = format!("{base}{path}");
+        let args = ["--ask-provider", kind, "--ask-url", &url, "--ask-key-file", key.to_str().unwrap(), "--ask-model", model];
+        let mut app = Instance::local(&args).await;
+        let status = app.json(STATUS, &[]).await;
+        let listed = status["models"].as_array().unwrap().iter().find(|m| m["id"] == model).unwrap();
+        assert_eq!(listed["advertisedThinkingLevels"], false);
+        for level in [None, Some("none"), Some("short"), Some("long"), Some("deliberate"), Some("medium"), Some("off"), Some("")] {
+            if let Some(level) = level {
+                let choice = json!({"audience":"personal","modelId":model,"thinkingDepth":level});
+                assert_eq!(app.send("PUT", MODEL, &[], Some(choice)).await.status, 200);
+                // A typed value that matches the inferred default is still a string after restart.
+                if level == "medium" {
+                    app = Instance::new(app.dir, &args).await;
+                }
+                let saved = app.json(STATUS, &[]).await;
+                assert_eq!(saved["personal"]["thinkingDepth"], level);
+                assert_eq!(saved["models"], status["models"]);
+                if !level.is_empty() {
+                    assert_eq!(saved["personal"]["supportsThinkingDepth"], true);
+                }
+            }
+            let stream = events(&app.send("POST", ASK, &[], Some(ask())).await);
+            assert_eq!(stream.last().unwrap()["type"], "complete", "{kind} {model} {level:?} {stream:?}");
+            let sent = log.lock().unwrap().pop().unwrap();
+            let expected = match level {
+                None => default.clone(),
+                Some("") if kind == "local" => json!(false),
+                Some("") => Value::Null,
+                Some(value) => json!(value),
+            };
+            assert_eq!(sent.pointer(field).unwrap_or(&Value::Null), &expected, "{kind} {model} {level:?}");
+            let budget = &sent["generationConfig"]["thinkingConfig"]["thinkingBudget"];
+            if model == "gemini-2.5-flash" && level.is_none() {
+                assert_eq!(budget, 4096);
+            } else {
+                assert!(budget.is_null());
+            }
+        }
+    }
 }

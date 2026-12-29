@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS companion_connections (
   updated_at INTEGER NOT NULL,
   preset_json TEXT,
   model_chosen INTEGER NOT NULL DEFAULT 0,
+  automatic_depth INTEGER NOT NULL DEFAULT 0,
   UNIQUE(account_id, audience)
 ) STRICT;
 -- Triggers cover existing databases as well as new ones.
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS companion_owner_settings (
   share_with_new_friends INTEGER NOT NULL DEFAULT 0,
   friends_model_id TEXT,
   friends_thinking_depth TEXT NOT NULL DEFAULT 'low',
+  friends_automatic_depth INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS companion_friend_grants (

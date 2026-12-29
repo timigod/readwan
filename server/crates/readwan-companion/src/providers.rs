@@ -27,6 +27,7 @@ pub(crate) trait CompanionProvider {
         &self,
         model: &ModelInfo,
         depth: &str,
+        automatic_depth: bool,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas>;
 }
@@ -515,7 +516,7 @@ impl HttpProvider {
     }
 
     pub async fn check(&self, model: &ModelInfo, depth: &str) -> Result<()> {
-        let mut stream = self.stream(model, depth, None).await?;
+        let mut stream = self.stream(model, depth, false, None).await?;
         let mut received = false;
         while let Some(chunk) = stream.next().await {
             match chunk? {
@@ -648,9 +649,10 @@ impl CompanionProvider for HttpProvider {
         &self,
         model: &ModelInfo,
         depth: &str,
+        automatic_depth: bool,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas> {
-        let turn = Turn::new(model, depth, prompt)?;
+        let turn = Turn::new(model, depth, automatic_depth, prompt)?;
         let post = |path: &str| self.authorized(self.client.post(format!("{}{path}", self.base)));
         let request = match self.kind {
             Kind::DeviceGoogle | Kind::GeminiApi => {
@@ -996,7 +998,10 @@ mod tests {
             let model = &models[0];
             assert!(model.supports_vision);
             service.check(model, "low").await.unwrap();
-            let deltas = service.stream(model, "xhigh", Some(&prompt)).await.unwrap();
+            let deltas = service
+                .stream(model, "xhigh", false, Some(&prompt))
+                .await
+                .unwrap();
             let parts = deltas.try_collect::<Vec<_>>().await.unwrap();
             assert!(matches!(&parts[0],Delta::Text(t)|Delta::Local(t) if t=="text"));
             assert!(matches!(&parts[1], Delta::Finish(_)));
@@ -1075,7 +1080,10 @@ mod cancellation {
         assert_eq!(models[0].id, "gemini-3-flash");
         assert_eq!(models[0].label, "Flash");
         assert!(models[0].supports_vision && models[0].supports_thinking_depth);
-        let mut response = http.stream(&models[0], "MEDIUM", None).await.unwrap();
+        let mut response = http
+            .stream(&models[0], "MEDIUM", false, None)
+            .await
+            .unwrap();
         let timeout = Duration::from_secs(5);
         assert_eq!(
             tokio::time::timeout(timeout, response.next())
@@ -1099,7 +1107,7 @@ mod cancellation {
         ] {
             let invalid = model_info(id, http.kind, &http.base, &Value::Null);
             assert!(matches!(
-                http.stream(&invalid, "LOW", None).await,
+                http.stream(&invalid, "LOW", false, None).await,
                 Err(Error::Invalid)
             ));
         }
@@ -1124,7 +1132,7 @@ mod cancellation {
             .await
             .unwrap();
         let model = model_info("m", http.kind, &http.base, &Value::Null);
-        let mut response = http.stream(&model, "medium", None).await.unwrap();
+        let mut response = http.stream(&model, "medium", false, None).await.unwrap();
         assert_eq!(
             response.next().await.unwrap().unwrap(),
             Delta::Text("first".into())

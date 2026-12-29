@@ -359,32 +359,20 @@ export async function askingScreens(
     const { personal: mine, ownerSharing: shared } = status();
     const theirs = audience === 'friends';
     const now = theirs ? (shared?.friendsModelId ?? '') : (mine.modelId ?? '');
-    let selectedLevel = (theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth) ?? '';
-    const listed = (theirs ? shared?.friendsModels : status().models) ?? [];
-    // A typed name may be absent from the service's list.
-    const models: CompanionModelInfo[] =
-      now && !listed.some((one) => one.id === now)
-        ? [
-            {
-              id: now,
-              label: now,
-              supportsVision: theirs ? !!shared?.friendsSupportsVision : !!mine.supportsVision,
-              supportsThinkingDepth: theirs
-                ? !!shared?.friendsSupportsThinkingDepth
-                : !!mine.supportsThinkingDepth,
-              thinkingLevels: selectedLevel ? [selectedLevel] : [],
-            },
-            ...listed,
-          ]
-        : listed;
+    const savedLevel = (theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth) ?? '';
+    const models = (theirs ? shared?.friendsModels : status().models) ?? [];
     const levelsOf = (info?: CompanionModelInfo): string[] => {
       if (!info) return [];
       if (info.thinkingLevels?.length) return info.thinkingLevels;
       return info.supportsThinkingDepth ? ['low', 'medium', 'high'] : [];
     };
+    // A refreshed catalog may list the name but lack the saved level.
+    const listed = models.find((one) => one.id === now);
+    const typed =
+      !models.length || (!!now && (!listed || (!!savedLevel && !levelsOf(listed).includes(savedLevel))));
+    let selectedLevel = typed ? '' : savedLevel;
     const choice = (id: string, name: string, words: string, on: boolean) =>
       `<label class="choice"><input type="radio" name="model" value="${esc(id)}" ${on ? 'checked' : ''} required><span><b>${esc(name)}</b>${words && `<span class="quiet">${esc(words)}</span>`}</span></label>`;
-    const typed = !models.length;
     const managed = theirs ? shared?.managed : mine.managed;
     const note = managed
       ? '<p class="quiet">Managed by this server.</p>'
@@ -397,21 +385,26 @@ export async function askingScreens(
             one.id,
             one.label || one.id,
             [one.tierNote, one.supportsVision ? 'Words and pictures.' : WORDS_ONLY].filter(Boolean).join(' '),
-            one.id === now,
+            !typed && one.id === now,
           ),
         )
         .join(
           '',
-        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', typed ? 'required' : '')}</div><fieldset id="time"><legend>Thinking level</legend><div class="seg" id="levels"></div><div id="custom-level" hidden>${field('level', 'Level (optional)', 'placeholder="e.g. low, medium, high, xhigh"')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
+        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', 'id="custom-model"')}</div><fieldset id="time"><legend>Thinking level</legend><div class="seg" id="levels"></div><div id="custom-level" hidden>${field('level', 'Level (optional)', 'placeholder="e.g. low, medium, high, xhigh"')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
       from,
       back,
     );
     const form = $<HTMLFormElement>('#choose', root),
       named = $('#named', form),
+      customModel = $<HTMLInputElement>('#custom-model', named),
       time = $('#time', form),
       levelsBox = $('#levels', form),
       customLevel = $('#custom-level', form),
       customLevelInput = $<HTMLInputElement>('input', customLevel);
+    if (typed && now) {
+      customModel.value = now;
+      customLevelInput.value = savedLevel;
+    }
     const chosen = () => String(new FormData(form).get('model') ?? '');
     const drawLevels = (levels: string[]) => {
       const current = levels.includes(selectedLevel)
@@ -434,12 +427,11 @@ export async function askingScreens(
     const look = () => {
       const other = !!form.querySelector('[name=model][value=""]:checked');
       named.hidden = !other;
-      $('input', named).toggleAttribute('required', other);
+      customModel.required = other;
       if (other) {
         time.hidden = false;
         levelsBox.hidden = true;
         customLevel.hidden = false;
-        if (!customLevelInput.value && selectedLevel) customLevelInput.value = selectedLevel;
         return;
       }
       customLevel.hidden = true;
@@ -449,15 +441,19 @@ export async function askingScreens(
       if (levels.length) drawLevels(levels);
     };
     look();
-    form.onchange = look;
+    form.querySelectorAll<HTMLInputElement>('[name=model]').forEach((radio) => {
+      radio.onchange = look;
+    });
     form.onsubmit = action(async () => {
       const other = !!form.querySelector('[name=model][value=""]:checked');
       const level = other
         ? customLevelInput.value.trim()
-        : (levelsBox.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.value ?? '');
+        : levelsBox.hidden
+          ? ''
+          : (levelsBox.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.value ?? '');
       const work = updateCompanionModel({
         audience,
-        modelId: chosen() || $<HTMLInputElement>('input', named).value.trim(),
+        modelId: chosen() || customModel.value.trim(),
         thinkingDepth: level,
       });
       if (!(await explained(work))) return;

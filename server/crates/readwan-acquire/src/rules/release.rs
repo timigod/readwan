@@ -114,6 +114,8 @@ pub struct Release {
     pub issue: Option<Numbers>,
     /// A number nothing explains: `Batman 001`.
     pub bare: Option<Numbers>,
+    /// Numbers in qualifiers, including runs that cannot override an explicit serial unit.
+    pub grouped_numbers: Vec<Numbers>,
     /// It says it is an omnibus, a trade paperback, a hardcover or a tankobon.
     pub collection: Option<EditionKind>,
     pub formats: Vec<FileFormat>,
@@ -124,6 +126,18 @@ pub struct Release {
     pub pixels: Option<u32>,
     /// One of the expected creators is named.
     pub names_creator: bool,
+}
+
+impl Release {
+    pub(super) fn specifies_units(&self) -> bool {
+        self.collection.is_some() || !self.grouped_numbers.is_empty() || self.has_number()
+    }
+
+    fn has_number(&self) -> bool {
+        [self.volume, self.chapter, self.issue, self.bare]
+            .iter()
+            .any(Option::is_some)
+    }
 }
 
 /// The two-letter code for a language, from its English name, its two- or three-letter code or
@@ -208,6 +222,7 @@ fn tokens(name: &str) -> Vec<Token> {
     let mut text = String::new();
     let (mut dash, mut space, mut hash) = (false, false, false);
     let (mut group, mut groups) = (0, 0);
+    let mut parents = Vec::new();
     for i in 0..=chars.len() {
         let c = chars.get(i).copied().unwrap_or(' ');
         if is_silent(c) {
@@ -234,12 +249,13 @@ fn tokens(name: &str) -> Vec<Token> {
         }
         match c {
             '(' | '[' | '{' => {
+                parents.push(group);
                 groups += 1;
                 group = groups;
                 space = true;
             }
             ')' | ']' | '}' => {
-                group = 0;
+                group = parents.pop().unwrap_or(0);
                 space = true;
             }
             '#' => hash = true,
@@ -250,6 +266,7 @@ fn tokens(name: &str) -> Vec<Token> {
                 group,
                 at: tokens.len(),
             }),
+            '.' if chars.get(i + 1) == Some(&'.') => dash = true,
             c if is_dash(c) => dash = true,
             _ => space = true,
         }
@@ -280,7 +297,9 @@ enum Unit {
 }
 
 impl Unit {
-    const WORDS: [(&'static str, Self); 16] = [
+    const WORDS: [(&'static str, Self); 18] = [
+        ("books", Self::Volume),
+        ("book", Self::Volume),
         ("volumes", Self::Volume),
         ("volume", Self::Volume),
         ("vols", Self::Volume),
@@ -311,70 +330,72 @@ fn marked(text: &str) -> Option<(Unit, Numbers)> {
     Some((unit, number(&text[digits..end])?))
 }
 
-/// The unit that starts at `i`, written `v01`, `Vol. 1`, `#1` or as a run of any of them, and
-/// how many tokens it takes.
-fn unit(tokens: &[Token], i: usize) -> Option<(Unit, Numbers, usize)> {
-    let one = |i: usize| -> Option<(Unit, Numbers, usize)> {
-        let token = tokens.get(i)?;
-        if token.hash {
-            return Some((Unit::Issue, number(&token.text)?, 1));
-        }
-        if let Some((unit, numbers)) = marked(&token.text) {
-            return Some((unit, numbers, 1));
-        }
-        // A lone "V" or "C" is a word of the title.
-        let (_, unit) = Unit::WORDS
-            .iter()
-            .find(|(word, _)| *word == token.text && word.len() > 1)?;
-        let next = tokens.get(i + 1).filter(|next| next.group == token.group)?;
-        Some((*unit, number(&next.text)?, 2))
+fn marked_unit(tokens: &[Token], i: usize) -> Option<(Unit, Numbers, usize)> {
+    let token = tokens.get(i)?;
+    if token.hash {
+        return Some((Unit::Issue, number(&token.text)?, 1));
+    }
+    if let Some((unit, numbers)) = marked(&token.text) {
+        return Some((unit, numbers, 1));
+    }
+    // A lone "V" or "C" is a word of the title.
+    let (_, unit) = Unit::WORDS
+        .iter()
+        .find(|(word, _)| *word == token.text && word.len() > 1)?;
+    let next = tokens.get(i + 1).filter(|next| next.group == token.group)?;
+    Some((*unit, number(&next.text)?, 2))
+}
+
+/// Read both endpoints with the same grammar, whether the unit is marked or bare.
+/// A pair joined by "and" only proves consecutive coverage when it is adjacent.
+fn numbered(tokens: &[Token], i: usize) -> Option<(Option<Unit>, Numbers, usize)> {
+    let token = &tokens[i];
+    if in_one(&tokens[i..]) {
+        return None;
+    }
+    let (unit, mut numbers, taken) = match marked_unit(tokens, i) {
+        Some((unit, n, len)) => (Some(unit), n, len),
+        None => (None, number(&token.text)?, 1),
     };
-    let (unit, mut numbers, mut taken) = one(i)?;
-    if let Some(next) = tokens
-        .get(i + taken)
-        .filter(|next| next.gap != Gap::Space && next.group == tokens[i].group)
+    let same_group = |at: usize| tokens.get(at).filter(|t| t.group == token.group);
+    let Some(next) = same_group(i + taken) else {
+        return Some((unit, numbers, taken));
+    };
+    let connector = matches!(next.text.as_str(), "to" | "and");
+    let at = i + taken + usize::from(connector);
+    if unit.is_none()
+        && next.text == "of"
+        && same_group(i + 2).is_some_and(|n| number(&n.text).is_some())
     {
-        let last = match one(i + taken) {
-            Some((same, last, more)) if same == unit => Some((last, more)),
+        return Some((unit, numbers, 3));
+    }
+    if (connector || next.gap != Gap::Space)
+        && let Some(end) = same_group(at)
+    {
+        let last = match marked_unit(tokens, at) {
+            Some((same, last, len)) if Some(same) == unit => Some((last, len)),
             Some(_) => None,
-            // `Vol. 1 - 3` is a run. `Vol. 1 - 100 Days` is a volume and its subtitle.
             None => {
-                let after = i + taken + 1;
-                let ends = next.gap == Gap::Hyphen
-                    || after == tokens.len()
-                    || tag(tokens, after).is_some();
-                number(&next.text)
-                    .filter(|last| ends && !is_year(last))
-                    .map(|last| (last, 1))
+                // "Vol. 1 - 100 Days" starts a subtitle, not a hundred-volume run.
+                let ends = connector
+                    || next.gap == Gap::Hyphen
+                    || token.group != 0
+                    || at + 1 == tokens.len()
+                    || tag(tokens, at + 1).is_some();
+                number(&end.text)
+                    .filter(|n| ends && (!is_year(n) || is_year(&numbers)))
+                    .map(|n| (n, 1))
             }
         };
-        if let Some((last, more)) = last.filter(|(last, _)| last.start >= numbers.start) {
+        if let Some((last, len)) = last
+            && (last.start > numbers.start || unit.is_some() && last.start == numbers.start)
+            && (next.text != "and" || last.start == numbers.start + 1.0)
+        {
             numbers.end = last.start;
-            taken += more;
+            return Some((unit, numbers, at + len - i));
         }
     }
     Some((unit, numbers, taken))
-}
-
-/// Unmarked numbers: `001`, `001-006`, `1 of 6`.
-fn plain(tokens: &[Token], i: usize) -> Option<(Numbers, usize)> {
-    let mut numbers = number(&tokens[i].text)?;
-    let next = tokens
-        .get(i + 1)
-        .filter(|next| next.group == tokens[i].group);
-    match next.map(|next| (next, number(&next.text))) {
-        Some((next, Some(last))) if next.gap == Gap::Hyphen && last.start > numbers.start => {
-            numbers.end = last.start;
-            Some((numbers, 2))
-        }
-        Some((next, None))
-            if next.text == "of"
-                && tokens.get(i + 2).is_some_and(|n| number(&n.text).is_some()) =>
-        {
-            Some((numbers, 3))
-        }
-        _ => Some((numbers, 1)),
-    }
 }
 
 fn is_year(numbers: &Numbers) -> bool {
@@ -392,8 +413,16 @@ enum Tag {
     Noise,
 }
 
+fn in_one(tokens: &[Token]) -> bool {
+    matches!(tokens, [n, middle, one, ..] if middle.text == "in" && one.text == "1"
+        && n.text.parse::<u16>().is_ok_and(|v| v >= 2))
+}
+
 /// The tag that starts at `i`, and how many tokens it takes.
 fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
+    if in_one(&tokens[i..]) {
+        return Some((Tag::Collection(EditionKind::Omnibus), 3));
+    }
     let word = tokens[i].text.as_str();
     let next = tokens
         .get(i + 1)
@@ -412,7 +441,7 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         ("no" | "without", "panels") => Tag::Noise,
         // Outside brackets it is a word like any other: "Broken Panels 001".
         ("panels", _) if tokens[i].group != 0 => return Some((Tag::Hint(Hint::Panels), 1)),
-        ("box", "set") => Tag::Collection(EditionKind::Omnibus),
+        ("box", "set") | ("complete", "series") => Tag::Collection(EditionKind::Omnibus),
         ("trade", "paperback") => Tag::Collection(EditionKind::Tpb),
         ("drm", "free") | ("no", "drm") | ("a", "novel") => Tag::Noise,
         _ => return one_word_tag(word).map(|tag| (tag, 1)),
@@ -456,7 +485,9 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "drm" | "encrypted" | "password" | "passworded" | "protected" => Tag::Hint(Hint::Protected),
         "sample" | "preview" | "excerpt" | "summary" | "summaries" | "cliffsnotes" | "ashcan"
         | "solicitation" | "solicitations" => Tag::Hint(Hint::Sample),
-        "omnibus" | "deluxe" | "compendium" => Tag::Collection(EditionKind::Omnibus),
+        "omnibus" | "deluxe" | "compendium" | "trilogy" | "boxset" => {
+            Tag::Collection(EditionKind::Omnibus)
+        }
         "tpb" | "collection" | "collected" => Tag::Collection(EditionKind::Tpb),
         "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),
         "tankobon" | "tankoubon" => Tag::Collection(EditionKind::Tankobon),
@@ -478,13 +509,6 @@ struct Reading {
 }
 
 impl Reading {
-    fn has_number(&self) -> bool {
-        let r = &self.release;
-        [r.volume, r.chapter, r.issue, r.bare]
-            .iter()
-            .any(Option::is_some)
-    }
-
     fn add_year(&mut self, at: usize, numbers: &Numbers) {
         self.years.push((at, numbers.start as u16));
     }
@@ -534,19 +558,21 @@ impl Reading {
         let mut number_next = false;
         let mut i = 0;
         while let Some(token) = tokens.get(i) {
-            if let Some((unit, numbers, taken)) = unit(tokens, i) {
+            let field = numbered(tokens, i);
+            if let Some((Some(unit), numbers, taken)) = field {
                 // The number before a marked one belongs to the title: `No. 6 v01`.
                 if self.release.bare.is_some() && !certain {
                     return None;
                 }
-                let late_volume =
-                    unit == Unit::Volume && self.has_number() && self.release.volume.is_none();
+                let late_volume = unit == Unit::Volume
+                    && self.release.has_number()
+                    && self.release.volume.is_none();
                 if !late_volume {
                     self.add_unit(unit, numbers, token.at);
                 }
                 (certain, number_next) = (true, true);
                 i += taken;
-            } else if let Some((numbers, taken)) = plain(tokens, i) {
+            } else if let Some((None, numbers, taken)) = field {
                 let padded = numbers.digits > 1 && token.text.starts_with('0');
                 let expected = number_next && token.gap != Gap::Dash;
                 if is_year(&numbers) {
@@ -581,60 +607,30 @@ impl Reading {
         Some(())
     }
 
-    /// Read structured bracket fields and retain unexplained words.
-    fn group(&mut self, tokens: &[Token]) -> bool {
-        let mut explained = true;
-        if let [n, middle, one, rest @ ..] = tokens
-            && n.text.parse::<u16>().is_ok_and(|v| v >= 2)
-            && middle.text == "in"
-            && one.text == "1"
-            && (rest.is_empty() || matches!(rest,[t] if t.text=="edition"))
-        {
-            self.release.collection = Some(EditionKind::Omnibus);
-            return true;
-        }
-        // "it" and "de" are languages only when a bracket holds nothing else.
-        let region = |word: &str| matches!(word, "us" | "gb" | "br");
-        if tokens
-            .iter()
-            .all(|token| language(&token.text).is_some() || region(&token.text))
-        {
-            self.release
-                .languages
-                .extend(tokens.iter().filter_map(|token| language(&token.text)));
-            return true;
-        }
-        let numbered = self.has_number();
-        let mut dated = false;
-        let mut i = 0;
-        while let Some(token) = tokens.get(i) {
-            if let Some((unit, numbers, taken)) = unit(tokens, i) {
-                // `Omnibus 1 (Vol. 1-3)` says what the omnibus holds.
-                if !numbered || (self.release.collection.is_some() && numbers.is_run()) {
-                    *self.slot(unit) = None;
-                    self.add_unit(unit, numbers, token.at);
+    fn group(&mut self, group: &Group, collected: bool) {
+        let numbered = self.release.has_number();
+        for &field in &group.fields {
+            match field {
+                Field::Tag(tag) => self.add_tag(tag),
+                Field::Year(at, year) => self.add_year(at, &year),
+                Field::Number(at, unit, numbers) => {
+                    self.release.grouped_numbers.push(numbers);
+                    // An explicit serial number takes precedence unless the group
+                    // describes what a collection holds. Keep the evidence either way.
+                    if numbered && !(collected && numbers.is_run()) {
+                        continue;
+                    }
+                    if let Some(unit) = unit {
+                        *self.slot(unit) = None;
+                        self.add_unit(unit, numbers, at);
+                    } else if numbers.is_run() {
+                        self.release.bare = Some(numbers);
+                        self.unit_at = Some(at);
+                    }
                 }
-                i += taken;
-            } else if let Some((numbers, taken)) = plain(tokens, i) {
-                if is_year(&numbers) && !dated {
-                    self.add_year(token.at, &numbers);
-                    dated = true;
-                } else if self.release.collection.is_some()
-                    && numbers.is_run()
-                    && !is_year(&numbers)
-                {
-                    self.release.bare = Some(numbers);
-                }
-                i += taken;
-            } else if let Some((tag, taken)) = tag(tokens, i) {
-                self.add_tag(tag);
-                i += taken;
-            } else {
-                explained = false;
-                i += 1;
+                Field::Unknown => {}
             }
         }
-        explained
     }
 
     fn finish(mut self, title: &[Token]) -> Release {
@@ -654,9 +650,68 @@ impl Reading {
     }
 }
 
+/// Classify a qualifier once. Title validation and unit selection consume the same fields.
+#[derive(Clone, Copy)]
+enum Field {
+    Tag(Tag),
+    Year(usize, Numbers),
+    Number(usize, Option<Unit>, Numbers),
+    Unknown,
+}
+
+struct Group {
+    tokens: Vec<Token>,
+    fields: Vec<Field>,
+}
+
+impl Group {
+    fn parse(tokens: &[Token]) -> Self {
+        // Short codes like "it" or "de" only name languages in a language-only group.
+        let languages = tokens
+            .iter()
+            .all(|t| language(&t.text).is_some() || matches!(t.text.as_str(), "us" | "gb" | "br"));
+        let mut fields = Vec::new();
+        let mut i = 0;
+        while let Some(t) = tokens.get(i) {
+            if languages {
+                if let Some(code) = language(&t.text) {
+                    fields.push(Field::Tag(Tag::Language(code)));
+                }
+                i += 1;
+            } else if let Some((unit, n, taken)) = numbered(tokens, i) {
+                if unit.is_none() && is_year(&n) {
+                    fields.push(Field::Year(t.at, n));
+                    // An ISO date contains a month and day, not two more units.
+                    if let [month, day, ..] = &tokens[i + taken..]
+                        && month.gap == Gap::Hyphen
+                        && day.gap == Gap::Hyphen
+                        && matches!(month.text.parse::<u8>(), Ok(1..=12))
+                        && matches!(day.text.parse::<u8>(), Ok(1..=31))
+                    {
+                        i += 2;
+                    }
+                } else {
+                    fields.push(Field::Number(t.at, unit, n));
+                }
+                i += taken;
+            } else if let Some((tag, taken)) = tag(tokens, i) {
+                fields.push(Field::Tag(tag));
+                i += taken;
+            } else {
+                fields.push(Field::Unknown);
+                i += 1;
+            }
+        }
+        Self {
+            tokens: tokens.to_vec(),
+            fields,
+        }
+    }
+}
+
 struct Name {
     outside: Vec<Token>,
-    groups: Vec<Vec<Token>>,
+    groups: Vec<Group>,
     /// From the end of the name, last first.
     extensions: Vec<FileFormat>,
 }
@@ -684,7 +739,7 @@ fn split(name: &str) -> Name {
         tokens(name).into_iter().partition(|token| token.group == 0);
     let groups = inside
         .chunk_by(|a, b| a.group == b.group)
-        .map(<[Token]>::to_vec)
+        .map(Group::parse)
         .collect();
     Name {
         outside,
@@ -699,8 +754,15 @@ impl Name {
         let mut reading = Reading::default();
         reading.release.formats.clone_from(&self.extensions);
         reading.outside(&self.outside[after..])?;
+        // A binding can follow its contents, as in "v01 [v04-v06] (Omnibus)".
+        let collected = reading.release.collection.is_some()
+            || self
+                .groups
+                .iter()
+                .flat_map(|g| &g.fields)
+                .any(|f| matches!(f, Field::Tag(Tag::Collection(_))));
         for group in &self.groups {
-            reading.group(group);
+            reading.group(group, collected);
         }
         // A concrete container takes priority over optional format tags. Keep explicit refusals.
         if self.extensions.first().is_some_and(|f| f.is_readable()) {
@@ -830,10 +892,10 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
 
     let first = skip_creators(tokens, 0, &creators);
     if names.is_book
-        && name
-            .groups
-            .iter()
-            .any(|g| skip_creators(g, 0, &creators) != g.len() && !Reading::default().group(g))
+        && name.groups.iter().any(|g| {
+            g.fields.iter().any(|f| matches!(f, Field::Unknown))
+                && skip_creators(&g.tokens, 0, &creators) != g.tokens.len()
+        })
     {
         return None;
     }
@@ -872,7 +934,7 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
             let after = skip_creators(tokens, end, &creators);
             let names_creator = named_in(&tokens[..start])
                 || after > end
-                || name.groups.iter().any(|g| named_in(g));
+                || name.groups.iter().any(|g| named_in(&g.tokens));
             let key = key_of(&tokens[start..end]);
             if !titles.contains(&key) && !(names_creator && without_subtitle.contains(&key)) {
                 return None;

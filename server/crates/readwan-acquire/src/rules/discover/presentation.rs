@@ -1,7 +1,7 @@
 //! A card joins tracks for browsing only. A request still identifies one track.
 use super::{
     FormatFamily::{self, *},
-    Provider, UnitKind, WorkRecord, anchor, group, isbn, publisher, publisher_key,
+    Provider, UnitKind, WorkRecord, anchor, direct, group, isbn, publisher, publisher_key,
 };
 use crate::rules::title::{key, same_person, words};
 use std::{cmp::Reverse, collections::HashSet};
@@ -177,8 +177,8 @@ fn explicit_unit_marker(title: &str) -> bool {
     let lower = title.to_ascii_lowercase();
     lower.ends_with("(comic)")
         || [
-            " volume ", " vol. ", " vol.", " vol ", " issue ", " tome ", " tomo ", " bd. ",
-            " bd ", " band ",
+            " volume ", " vol. ", " vol.", " vol ", " issue ", " tome ", " tomo ", " bd. ", " bd ",
+            " band ",
         ]
         .iter()
         .any(|marker| lower.contains(marker))
@@ -326,6 +326,42 @@ fn card_has_title(a: &WorkRecord, target: &str) -> bool {
     key(&a.title) == target || a.aliases.iter().any(|al| key(al) == target)
 }
 
+/// An issue listing alone cannot identify an older book as a printing of that run.
+/// A catalogue link or a run with its own collected editions supplies independent
+/// print evidence. Issue and edition counts measure depth, never identity.
+fn comic_print(card: &Card, book: &WorkRecord) -> bool {
+    let run = &card[0][0];
+    let credited = !book.creators.is_empty();
+    let shared = same_author(run, book) || shares_lead(run, book);
+    if credited && !run.creators.is_empty() && !shared {
+        return false;
+    }
+    let mut rows = card.iter().flatten();
+    if rows.clone().any(|r| direct(r, book) || direct(book, r)) {
+        return true;
+    }
+    let years = book.first_year.zip(run.first_year);
+    if prose_fiction(book) && !illustrated(book)
+        || credited && !shared && years.is_some_and(|(by, cy)| by > cy + 2)
+    {
+        return false;
+    }
+    let collected_run = anchor(run) && rows.any(|r| r.unit_kind == Some(UnitKind::Volume));
+    if credited
+        && run.creators.is_empty()
+        && !collected_run
+        && (years.is_some_and(|(by, cy)| by < cy) || art(book) && !art(run))
+    {
+        return false;
+    }
+    illustrated(book)
+        || book.provider == Provider::OpenLibrary
+        || (book.provider == Provider::Hardcover
+            && run.creators.is_empty()
+            && art(run)
+            && years.is_some_and(|(by, cy)| by == cy))
+}
+
 pub fn present(
     mut rows: Vec<WorkRecord>,
     query: &str,
@@ -397,40 +433,7 @@ pub fn present(
                     return false;
                 }
                 match a.family {
-                    Comic => {
-                        let earlier = r
-                            .first_year
-                            .zip(a.first_year)
-                            .is_some_and(|(by, cy)| by < cy);
-                        let classic_novel = (art(r)
-                            && !r.creators.is_empty()
-                            && a.creators.is_empty()
-                            && !art(a)
-                            && (a.unit_count.unwrap_or(0) <= 1 || r.evidence.popularity >= 10))
-                            || (prose_fiction(r)
-                                && (!illustrated(r) || r.evidence.popularity >= 10))
-                            || (earlier && r.evidence.popularity >= 20 && !r.creators.is_empty());
-                        let later_separate_book = a
-                            .first_year
-                            .zip(r.first_year)
-                            .is_some_and(|(cy, by)| by > cy + 2)
-                            && !r.creators.is_empty()
-                            && (a.creators.is_empty() || !same_author(a, r) && !shares_lead(a, r));
-                        let different_maker = !a.creators.is_empty()
-                            && !r.creators.is_empty()
-                            && !same_author(a, r)
-                            && !shares_lead(a, r);
-                        !classic_novel
-                            && !later_separate_book
-                            && !different_maker
-                            && (illustrated(r)
-                                || r.provider == Provider::OpenLibrary
-                                || (r.provider == Provider::Hardcover
-                                    && a.creators.is_empty()
-                                    && art(a)
-                                    && a.first_year.is_some()
-                                    && a.first_year == r.first_year))
-                    }
+                    Comic => comic_print(c, r),
                     Book => r.creators.is_empty() && !art(r) && !a.creators.is_empty(),
                     _ => {
                         let different_maker = !a.creators.is_empty()
@@ -480,11 +483,11 @@ pub fn present(
             !exact && !title.starts_with(&q),
             year.is_some_and(|y| r.first_year != Some(y)),
             !rows().any(art),
-            // A documented run and an established novel both outrank a loose printing.
+            // A bare listing must not outrank a credited work just because it is a serial.
+            !rows().any(|row| !row.creators.is_empty()),
             r.family == Book && (r.cover_url.is_none() || r.creators.is_empty()),
             unit.is_some_and(|u| !rows().any(|row| row.unit_kind == Some(u))),
             lang.is_some_and(|l| !rows().any(|row| language(row, l))),
-            !rows().any(|row| !row.creators.is_empty()),
             Reverse(rows().map(depth).max()),
             family.is_some_and(|f| r.family != f),
             title,
@@ -493,25 +496,26 @@ pub fn present(
     // Keep identity and edition grouping intact. Collapse only empty display cards,
     // after ranking, so the best matching run represents the stub.
     let mut covered = HashSet::new();
-    let mut stubs = HashSet::new();
+    let mut seen = HashSet::new();
     cards.retain(|card| {
         let lead = &card[0][0];
         let title = key(&lead.title);
-        let mut rows = card.iter().flatten();
-        if rows.clone().any(art) {
-            if rows.any(|row| !row.creators.is_empty()) {
-                covered.insert(title);
+        let rows = || card.iter().flatten();
+        let credited = rows().any(|r| !r.creators.is_empty());
+        let artwork = rows().any(art);
+        if credited || artwork {
+            if credited {
+                seen.insert((title.clone(), lead.family));
+                // A credit without a cover cannot stand in for another format.
+                if artwork {
+                    covered.insert(title);
+                }
             }
             return true;
         }
-        if rows.clone().any(|row| !row.creators.is_empty()) {
-            covered.insert(title);
-            return true;
-        }
         // A dated run with its own sequence of issues is a separate choice.
-        !covered.contains(&title)
-            && (rows.any(|r| r.first_year.is_some() && r.unit_count.is_some_and(|n| n > 1))
-                || stubs.insert((title, lead.family)))
+        rows().any(|r| r.first_year.is_some() && r.unit_count.is_some_and(|n| n > 1))
+            || !covered.contains(&title) && seen.insert((title, lead.family))
     });
     cards
 }

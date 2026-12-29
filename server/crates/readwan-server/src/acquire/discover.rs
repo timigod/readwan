@@ -373,14 +373,12 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             .map_err(ApiError::from)
     });
     let mut records = Vec::new();
-    let mut partial = false;
     let mut failed = None;
     let mut answered = false;
     for (family, result) in asked.into_iter().zip(join_all(searches).await) {
         match result {
             Ok(found) => {
-                if !found.failed.is_empty() {
-                    partial = true;
+                if found.partial {
                     failed_families.push(family)
                 }
                 answered = true;
@@ -407,7 +405,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         series.unit,
     );
     let (cards, conflicts) = service.remember_batch(&groups).await?;
-    partial |= conflicts;
+    let partial = conflicts || !failed_families.is_empty();
     for (key, saved) in cards {
         let group = saved.rows;
         let record = group
@@ -439,7 +437,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         works.push(card);
     }
     Ok(Json(
-        json!({"works":works,"failedFamilies":failed_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial||failed.is_some()}),
+        json!({"works":works,"failedFamilies":failed_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial}),
     ))
 }
 

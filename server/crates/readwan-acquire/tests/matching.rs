@@ -775,3 +775,66 @@ fn standalone_graphic_novels_and_oneshot_manga_accept_unnumbered_releases() {
         Rejection::WrongUnit
     );
 }
+
+#[test]
+fn standalone_books_and_pack_members_refuse_every_grouped_run_or_collection() {
+    use readwan_acquire::rules::{
+        pack::{member_conflicts, select_pack_member},
+        release::parse_release,
+    };
+    let book = wanted(
+        FormatFamily::Book,
+        "Dune",
+        "Frank Herbert",
+        1965,
+        Span::BOOK,
+    );
+    for (open, close) in [('[', ']'), ('(', ')'), ('{', '}')] {
+        for field in [
+            "1-3",
+            "01-03",
+            "1-6",
+            "v1-v3",
+            "Vol 1-3",
+            "Books 1-3",
+            "1..3",
+            "1 to 3",
+            "1&2",
+            "1 - 3",
+            "1\u{2013}3",
+            "#1-#3",
+            "Vol. 1 to Vol. 3",
+            "EPUB 1-3 Unabridged",
+            "Omnibus",
+            "Box Set",
+            "3-in-1",
+            "3-in-1 Edition",
+            "Collection",
+            "Complete Series",
+            "Trilogy",
+        ] {
+            let group = format!("{open}{field}{close}");
+            for name in [
+                format!("Dune {group}.epub"),
+                format!("{group} Frank Herbert - Dune [EPUB].epub"),
+                format!("Dune (Unabridged) {group} (1965).epub"),
+            ] {
+                let parsed = parse_release(&name);
+                assert!(
+                    parsed.collection.is_some()
+                        || parsed.grouped_numbers.iter().any(|n| n.is_run()),
+                    "{name}: {parsed:?}"
+                );
+                let c = Candidate {
+                    id: "one".into(),
+                    name: name.clone(),
+                    bytes: None,
+                };
+                assert_eq!(judge(&book, &c), Err(Rejection::WrongUnit), "{name}");
+                assert!(member_conflicts(&book, &name), "{name}");
+                assert!(member_conflicts(&book, &format!("file {group}.epub")));
+                assert_eq!(select_pack_member(&book, &[&name, "Dune.epub"]), Some(1));
+            }
+        }
+    }
+}

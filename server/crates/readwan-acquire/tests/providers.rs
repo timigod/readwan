@@ -1180,6 +1180,7 @@ async fn the_second_choice_answers_when_the_first_cannot() {
             .unwrap();
         assert_eq!(found.works[0].provider, Provider::ComicVine);
         assert_eq!(found.failed.len(), usize::from(failed));
+        assert_eq!(found.partial, failed);
     }
     let Fixture {
         clock,
@@ -1578,7 +1579,12 @@ async fn gcd_auth_is_optional_and_its_hourly_allowance_is_shared() {
 async fn gcd_answers_twenty_distinct_comic_searches_in_a_row() {
     let clock = ManualClock::new();
     let server = Server::start(&clock, |r, _| {
-        let name = r.path.trim_end_matches('/').rsplit('/').next().unwrap_or("Comic");
+        let name = r
+            .path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("Comic");
         Reply::ok(json!({
             "results": [{"id": 42, "name": name, "language": "en", "year_began": 2024}]
         }))
@@ -1651,10 +1657,12 @@ async fn a_failed_second_page_keeps_the_run_and_does_not_cache_a_partial_answer(
     let q = query(FormatFamily::Comic, "Wave");
     let first = router.search(&q).await.unwrap();
     assert_eq!(first.works.len(), 1);
+    assert!(first.partial);
     assert!(first.failed.is_empty(), "this catalogue did answer");
     assert_eq!(clock.elapsed(), 0);
     let second = router.search(&q).await.unwrap();
     assert_eq!(second.works.len(), 2);
+    assert!(!second.partial);
     assert!(second.failed.is_empty());
     assert_eq!(server.seen().len(), 4);
 }
@@ -1738,5 +1746,39 @@ async fn explicit_genres_require_an_explicit_search_and_a_cap_is_not_an_outage()
         let ids: std::collections::HashSet<_> =
             result.works.iter().map(|r| &r.external_id).collect();
         assert_eq!(ids.len(), total);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_strip_searches_stay_partial_after_family_filtering() {
+    for source in [Provider::AniList, Provider::MangaUpdates] {
+        let Fixture {
+            _folder,
+            clock,
+            store,
+        } = fixture().await;
+        let server = Server::start(&clock, move |_, i| {
+            if i > 0 {
+                return Reply::status(503, "unavailable");
+            }
+            match source {
+                Provider::AniList => Reply::ok(json!({"data":{"Page":{
+                    "pageInfo":{"hasNextPage":true}, "media":[]
+                }}})),
+                _ => Reply::ok(json!({"total_hits":2, "results":[
+                    {"record":{"series_id":1,"title":"Wave","type":"Webtoon"}}
+                ]})),
+            }
+        })
+        .await;
+        let router = MetadataRouter::new(store, vec![make(source, &server)]);
+        let found = router
+            .search(&query(FormatFamily::Manga, "Wave"))
+            .await
+            .unwrap();
+        assert!(server.seen().len() >= 2);
+        assert!(found.works.is_empty());
+        assert!(found.failed.is_empty());
+        assert!(found.partial, "{source:?}");
     }
 }

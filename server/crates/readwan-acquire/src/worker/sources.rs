@@ -3,6 +3,7 @@ use crate::{
     feeds::{Indexer, Query},
     rules::{
         containment::Collected,
+        quality::Quality,
         release::FileFormat,
         scoring::{Candidate, Wanted, coverage, judge, rank},
         title::key,
@@ -47,7 +48,15 @@ pub(super) struct Offer<'a> {
     pub candidate: Candidate,
     pub route: Route<'a>,
     pub claim: Option<Format>,
-    pub coverage: Option<Collected>,
+}
+
+/// Only a ranked release with proven coverage can be queued. Keep the prediction
+/// and score from that same reading of its name through transfer selection.
+pub(super) struct Eligible<'a> {
+    pub offer: Offer<'a>,
+    pub prediction: Quality,
+    pub score: i32,
+    pub coverage: Collected,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -105,7 +114,7 @@ impl Sources {
         &self,
         work_id: &str,
         wanted: &Wanted,
-    ) -> Result<(Vec<Offer<'_>>, Vec<Candidate>)> {
+    ) -> Result<(Vec<Eligible<'_>>, Vec<Candidate>)> {
         let title = &wanted.titles[0];
         let query = Search {
             work_id: work_id.into(),
@@ -151,7 +160,6 @@ impl Sources {
                     Offer {
                         candidate,
                         claim: d.format_hint,
-                        coverage: None,
                         route: Route::Provider(provider, d),
                     },
                 );
@@ -179,25 +187,24 @@ impl Sources {
                 };
                 // Prefer immediately downloadable sources (Usenet, direct providers, and cached
                 // cloud transfers) ahead of uncached torrents within the same quality tier.
-                let instant = |r: &crate::rules::scoring::Ranked| match &offers[&r.candidate.id]
-                    .route
-                {
-                    Route::Cloud(s) => cached.contains(s),
-                    Route::Nzb(_) | Route::Provider(..) => true,
-                };
+                let instant =
+                    |r: &crate::rules::scoring::Ranked| match &offers[&r.candidate.id].route {
+                        Route::Cloud(s) => cached.contains(s),
+                        Route::Nzb(_) | Route::Provider(..) => true,
+                    };
                 for same_tier in ranked.chunk_by_mut(|a, b| tier(a) == tier(b)) {
                     same_tier.sort_by_key(|r| !instant(r));
                 }
             }
         }
         let mut all: Vec<_> = offers.values().map(|o| o.candidate.clone()).collect();
-        all.sort_by_key(|c| (judge(wanted, c).is_err(), c.id.clone()));
+        let eligible: HashSet<_> = ranked.iter().map(|r| &r.candidate.id).collect();
+        all.sort_by_key(|c| (!eligible.contains(&c.id), c.id.clone()));
         Ok((
             ranked
                 .into_iter()
                 .filter_map(|r| {
                     let mut offer = offers.remove(&r.candidate.id)?;
-                    offer.coverage = Some(coverage(wanted, &r.release).ok()?);
                     if offer.claim.is_none() && r.release.formats.len() == 1 {
                         offer.claim = match r.release.formats.first()? {
                             FileFormat::Cbz | FileFormat::Cbr => Some(Format::Cbz),
@@ -206,7 +213,12 @@ impl Sources {
                             _ => None,
                         };
                     }
-                    Some(offer)
+                    Some(Eligible {
+                        offer,
+                        prediction: Quality::predicted(&r.release),
+                        score: r.score,
+                        coverage: coverage(wanted, &r.release).ok()?,
+                    })
                 })
                 .collect(),
             all,
@@ -284,7 +296,6 @@ impl Sources {
                     .or_insert_with(|| Offer {
                         candidate: hit.candidate,
                         claim: None,
-                        coverage: None,
                         route,
                     });
             }

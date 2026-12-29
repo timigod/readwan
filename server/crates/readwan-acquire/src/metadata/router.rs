@@ -28,6 +28,9 @@ pub struct MetadataRouter {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Search {
     pub works: Vec<WorkRecord>,
+    /// At least one provider returned an incomplete page or could not answer.
+    /// An empty page is still an answer, even if its continuation failed.
+    pub partial: bool,
     /// Providers that were asked and could not answer, for the owner to see.
     pub failed: Vec<(Provider, MetadataError)>,
 }
@@ -83,6 +86,7 @@ impl MetadataRouter {
         };
         let mut search = Search {
             works: vec![],
+            partial: false,
             failed: vec![],
         };
         let mut answered = false;
@@ -105,15 +109,19 @@ impl MetadataRouter {
             });
         for (name, result) in futures_util::future::join_all(lookups).await {
             match result {
-                Ok((rows, _)) => {
+                Ok((rows, partial)) => {
                     answered = true;
+                    search.partial |= partial;
                     search.works.extend(
                         rows.into_iter()
                             .filter(|r| r.family == query.family)
                             .take(query.limit as usize),
                     );
                 }
-                Err(error) => search.failed.push((name, error)),
+                Err(error) => {
+                    search.partial = true;
+                    search.failed.push((name, error));
+                }
             }
         }
         match search.failed.first() {

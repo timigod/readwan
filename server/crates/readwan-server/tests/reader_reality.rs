@@ -93,6 +93,14 @@ async fn rejected_editions_never_reach_publication() {
         "Frank Herbert - Dune [Abridged].epub",
         "Frank Herbert - Dune [Messiah].epub",
         "Dune (3-in-1).epub",
+        "Dune [1-3].epub",
+        "Dune [01-03].epub",
+        "Dune (1-6).epub",
+        "Dune [Vol 1-3].epub",
+        "Dune (Box Set).epub",
+        "Dune (3-in-1 Edition).epub",
+        "Dune {Books 1 to 3}.epub",
+        "Dune (Unabridged).epub",
         "Dune.epub",
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -145,7 +153,8 @@ async fn rejected_editions_never_reach_publication() {
             .fetch_one(&db)
             .await
             .unwrap();
-        if filename == "Dune.epub" {
+        if matches!(filename, "Dune.epub" | "Dune (Unabridged).epub") {
+            assert_eq!(result.state, State::Imported, "{filename}");
             assert_eq!(pending, 1, "{:?}", result.state);
         } else {
             assert_eq!(result.state, State::NeedsManual, "{filename}");

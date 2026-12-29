@@ -770,7 +770,13 @@ fn hardcover_comic_duplicates_and_foreign_editions_collapse_cleanly() {
     );
     let summary: Vec<(&str, FormatFamily, &[String])> = out
         .iter()
-        .map(|c| (c[0][0].title.as_str(), c[0][0].family, c[0][0].creators.as_slice()))
+        .map(|c| {
+            (
+                c[0][0].title.as_str(),
+                c[0][0].family,
+                c[0][0].creators.as_slice(),
+            )
+        })
         .collect();
     assert_eq!(summary.len(), 3);
     assert_eq!(summary[0].0, "Absolute Batman");
@@ -782,4 +788,55 @@ fn hardcover_comic_duplicates_and_foreign_editions_collapse_cleanly() {
     assert_eq!(summary[2].0, "Absolute Batman Incorporated");
     assert_eq!(summary[2].1, Comic);
     assert_eq!(summary[2].2, ["Grant Morrison"]);
+}
+
+#[test]
+fn an_earlier_credited_novel_leads_a_later_issue_listing_at_any_depth() {
+    for count in [0, 1, 9, 10, 100] {
+        for subjects in [
+            vec![],
+            vec!["Science fiction".into()],
+            vec!["Graphic novels".into()],
+        ] {
+            for covered in [true, false] {
+                let mut novel = named(1, Book, "Dune");
+                novel.creators = vec!["Frank Herbert".into()];
+                novel.first_year = Some(1965);
+                novel.binding = None;
+                novel.unit_kind = None;
+                novel.evidence.popularity = count;
+                novel.evidence.subjects = subjects.clone();
+                novel.cover_url = covered.then(|| "cover".into());
+                let mut comic = named(2, Comic, "Dune");
+                comic.creators.clear();
+                comic.first_year = Some(2020);
+                comic.unit_count = Some(2);
+                let mut rows = vec![comic, novel.clone()];
+                for _ in 0..2 {
+                    let out = present(rows.clone(), "Dune", Some("en"), None, None, None);
+                    assert_eq!(out[0][0][0], novel);
+                    assert_eq!(out[1][0][0].family, Comic);
+                    assert!(out[1][0][0].creators.is_empty());
+                    rows.reverse();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_direct_print_link_is_stronger_than_an_uncredited_namesake() {
+    let mut comic = named(1, Comic, "Tide");
+    comic.creators.clear();
+    comic.unit_count = Some(2);
+    let mut print = named(2, Book, "Tide");
+    print.first_year = Some(1999);
+    print.cover_url = Some("cover".into());
+    print
+        .evidence
+        .links
+        .push((comic.provider, comic.external_id.clone()));
+    let out = cards(vec![print, comic]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0][0][0].family, Comic);
 }

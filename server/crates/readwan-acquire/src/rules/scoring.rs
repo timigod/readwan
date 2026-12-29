@@ -251,17 +251,8 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
         wanted.standalone && wanted.unit.span.start() == 1.0 && wanted.unit.span.end() == 1.0;
     let held = match wanted.family {
         // A single book has no number. One that does is another part of a series, or all of it.
-        Book => {
-            if release.collection.is_some() {
-                return Err(Rejection::WrongUnit);
-            }
-            let numbered = release
-                .volume
-                .or(release.chapter)
-                .or(release.issue)
-                .or(release.bare);
-            vec![numbered.map_or(Ok(Span::BOOK), |_| Err(Rejection::WrongUnit))?]
-        }
+        Book if release.specifies_units() => return Err(Rejection::WrongUnit),
+        Book => vec![Span::BOOK],
         Manga | Webtoon => {
             // A release that lists chapters holds those, whatever volume they belong to.
             if let Some(chapters) = span(UnitKind::Chapter, release.chapter) {
@@ -613,6 +604,29 @@ mod tests {
             );
         }
         assert!(score(&dune(), "Dune.epub").is_ok());
+    }
+
+    #[test]
+    fn grouped_contents_are_distinct_from_the_serial_number_and_dates() {
+        for name in [
+            "Berserk v01 [v04-v06] (Omnibus).cbz",
+            "Berserk Omnibus v01 {Vol 4 to 6}.cbz",
+            "Berserk [4..6].cbz",
+        ] {
+            assert!(score(&berserk(5.), name).is_ok(), "{name}");
+            assert_eq!(score(&berserk(2.), name), Err(WrongUnit), "{name}");
+        }
+        assert_eq!(score(&berserk(2.), "Berserk [v1 & v3].cbz"), Err(WrongUnit));
+        for name in ["Dune (1965-08-01).epub", "Dune [1965] {Unabridged}.epub"] {
+            assert!(score(&dune(), name).is_ok(), "{name}");
+        }
+        for name in [
+            "Dune 3-in-1 Edition.epub",
+            "Dune [EPUB (1..3)].epub",
+            "Dune [1 & 3].epub",
+        ] {
+            assert!(score(&dune(), name).is_err(), "{name}");
+        }
     }
 
     #[test]

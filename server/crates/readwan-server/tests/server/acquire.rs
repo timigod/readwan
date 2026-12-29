@@ -2332,3 +2332,80 @@ async fn repeated_editions_share_a_source_and_fresh_search_bypasses_the_cache() 
     assert_eq!(detail["sources"], card["sources"]);
     assert_eq!(detail["partial"], false);
 }
+
+fn dune_comic() -> Value {
+    json!({"id":71, "name":"Dune", "language":"en", "year_began":2020,
+        "publishing_format":"ongoing series", "issue_descriptors":["1","2"],
+        "active_issues":["/api/issue/1/","/api/issue/2/"]})
+}
+
+#[tokio::test]
+async fn discover_reports_interrupted_catalogues_even_when_the_first_page_is_empty() {
+    for populated in [false, true] {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        let mirror = Router::new().route(
+            "/api/series/name/Dune/",
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    match (n, params.get("page").map(String::as_str)) {
+                        (0, None) => {
+                            let rows = if populated { vec![dune_comic()] } else { vec![] };
+                            (StatusCode::OK, Json(json!({"results":rows,"next":"?page=2"})))
+                        }
+                        (1, Some("2")) | (3, None) => (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
+                        (2, None) => (StatusCode::OK, Json(json!({"results":[]}))),
+                        _ => panic!("unexpected page {n}: {params:?}"),
+                    }
+                }
+            }),
+        );
+        let app = all_catalogues(mirror).await;
+        let url = "/api/discover?q=Dune&format=comic";
+        let interrupted = app.json(url, &[]).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(interrupted["partial"], true);
+        assert_eq!(interrupted["failedFamilies"], json!(["comic"]));
+        assert_eq!(interrupted["works"].as_array().unwrap().len(), usize::from(populated));
+        if populated {
+            assert_eq!(interrupted["works"][0]["externalId"], "71");
+        }
+        // Neither an empty nor a populated partial response can poison the cache.
+        let complete = app.json(url, &[]).await;
+        assert_eq!(complete["partial"], false);
+        assert_eq!(complete["failedFamilies"], json!([]));
+        assert_eq!(complete["works"], json!([]));
+        assert_eq!(app.json(url, &[]).await, complete);
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        let failed = app.get(&format!("{url}&fresh=1"), &[]).await;
+        assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+    }
+}
+
+#[tokio::test]
+async fn discover_all_and_books_lead_with_the_same_sparse_novel() {
+    let mirror = Router::new()
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/api/series/name/Dune/", get(|| async { Json(json!({"results":[dune_comic()]})) }))
+        .route(
+            "/search.json",
+            get(|| async {
+                Json(json!({"docs":[{"key":"/works/OL11W", "title":"Dune", "author_name":["Frank Herbert"],
+                    "first_publish_year":1965, "cover_i":11, "edition_count":1, "language":["eng"]}]}))
+            }),
+        );
+    let app = all_catalogues(mirror).await;
+    for format in ["", "book"] {
+        let results = app.json(&format!("/api/discover?q=Dune&format={format}"), &[]).await;
+        assert_eq!(results["partial"], false, "{results}");
+        let first = &results["works"][0];
+        assert_eq!(first["formatFamily"], "book");
+        assert_eq!(first["firstYear"], 1965);
+        assert_eq!(first["creators"], json!(["Frank Herbert"]));
+        if format == "book" {
+            assert_eq!(results["works"].as_array().unwrap().len(), 1);
+        }
+    }
+}

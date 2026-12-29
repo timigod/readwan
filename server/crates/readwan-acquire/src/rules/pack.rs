@@ -19,11 +19,7 @@ pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
     };
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let parsed = parse_release(name);
-    let identified = parsed.issue.is_some()
-        || parsed.volume.is_some()
-        || parsed.chapter.is_some()
-        || parsed.bare.is_some()
-        || parsed.collection.is_some()
+    let identified = parsed.specifies_units()
         || wanted.titles.iter().any(|title| {
             let expected = key(title);
             !expected.is_empty() && key(name).contains(&expected)

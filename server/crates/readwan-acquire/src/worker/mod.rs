@@ -174,20 +174,15 @@ impl Worker {
         };
         self.snapshots(&intent, &wanted, &all, &rejected).await?;
         let ranked: Vec<_> = offers
-            .iter()
-            .map(|o| o.candidate.clone())
-            .filter(|c| {
+            .into_iter()
+            .map(|o| (selection::key(&o.offer.candidate.id), o))
+            .filter(|(id, _)| {
                 intent
                     .selected_candidate
                     .as_ref()
-                    .is_none_or(|id| selection::key(&c.id) == *id)
+                    .is_none_or(|selected| selected == id)
             })
             .collect();
-        let prediction = |c: &crate::rules::scoring::Candidate| {
-            crate::rules::scoring::judge(&wanted, c)
-                .ok()
-                .map(|(r, s)| (Quality::predicted(&r), s))
-        };
         let mut inspected = self
             .store
             .jobs_of(&intent.id)
@@ -196,38 +191,33 @@ impl Worker {
             .filter(|j| j.outcome == Some(Quarantined))
             .count();
         let mut best = self.reserve(&intent).await?;
-        while let Some(candidate) = selection::next(&ranked, &rejected) {
+        while let Some((key, matched)) = selection::next(&ranked, &rejected) {
             if inspected >= 3 && intent.selected_candidate.is_none() {
                 break;
             }
-            let offer = offers
-                .iter()
-                .find(|o| o.candidate.id == candidate.id)
-                .ok_or(Error::Response)?;
+            let offer = &matched.offer;
             if intent.state != Searching {
                 intent = self.step(&intent, Move::to(Searching)).await?;
             }
-            let (prediction, score) = prediction(candidate).ok_or(Error::Response)?;
+            let prediction = matched.prediction;
             if best.as_ref().is_some_and(|(tier, _, _)| {
                 tier.as_str() >= prediction.tier(wanted.family, intent.span.kind())
             }) {
                 break;
             }
-            rejected.insert(selection::key(&candidate.id));
-            let runner_up = selection::next(&ranked, &rejected)
-                .and_then(|c| crate::rules::scoring::judge(&wanted, c).ok())
-                .map(|(r, _)| {
-                    Quality::predicted(&r)
-                        .tier(wanted.family, intent.span.kind())
-                        .to_owned()
-                });
+            rejected.insert(key.clone());
+            let runner_up = selection::next(&ranked, &rejected).map(|(_, next)| {
+                next.prediction
+                    .tier(wanted.family, intent.span.kind())
+                    .to_owned()
+            });
             let mut attempt = Attempt {
                 prediction,
-                score,
+                score: matched.score,
                 runner_up,
-                key: selection::key(&candidate.id),
+                key: key.clone(),
                 claim: offer.claim,
-                coverage: offer.coverage.clone(),
+                coverage: Some(matched.coverage.clone()),
                 ticket: None,
             };
 

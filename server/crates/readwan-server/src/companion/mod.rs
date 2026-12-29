@@ -1,8 +1,9 @@
 //! Companion routes accept only a person admitted by Auth::guard.
+mod context;
 use std::{convert::Infallible, sync::Arc};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{StatusCode, header::CACHE_CONTROL},
@@ -14,7 +15,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use futures_util::StreamExt;
-use readwan_auth::{Identity, Person, Role};
+use readwan_auth::{Identity, Person, Principal, Role};
 use readwan_companion::{Audience, Companion, Error, ModelChoice, ProviderKind, Reader};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,14 +41,15 @@ pub(crate) fn routes(service: Arc<Companion>) -> Router<App> {
         .route("/api/owner/companion/friends", get(friends))
         .route("/api/owner/companion/friends/{account_id}", put(grant))
         .route("/api/owner/companion/sharing", put(sharing))
+        .route("/api/companion/state", get(state))
+        .route("/api/companion/ops", post(ops))
+        .with_state(service.clone())
         .route(
             "/api/companion/ask",
             post(ask).layer(DefaultBodyLimit::max(2 << 20)),
         )
-        .route("/api/companion/state", get(state))
-        .route("/api/companion/ops", post(ops))
-        .route_layer(middleware::from_fn_with_state(service.clone(), authorize))
-        .with_state(service)
+        .layer(Extension(context::Cache::default()))
+        .route_layer(middleware::from_fn_with_state(service, authorize))
 }
 
 async fn authorize(
@@ -61,9 +63,10 @@ async fn authorize(
     }
     service.initialize().await?;
     let mut response = next.run(req).await;
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     Ok(response)
 }
 
@@ -75,7 +78,10 @@ impl From<Error> for ApiError {
                 StatusCode::CONFLICT,
                 "Your note changed on another device. Open the latest copy first.",
             ),
-            Error::Provider => (StatusCode::BAD_GATEWAY, "Check the service and model in Account."),
+            Error::Provider => (
+                StatusCode::BAD_GATEWAY,
+                "Check the service and model in Account.",
+            ),
             Error::SignIn => (
                 StatusCode::BAD_REQUEST,
                 "Sign-in is unavailable. Try again or use a secret key.",
@@ -85,7 +91,9 @@ impl From<Error> for ApiError {
                 "Could not open private reading data.",
             ),
             Error::Disconnected => (StatusCode::CONFLICT, "Connect a service in Account first."),
-            Error::Invalid | Error::Vision => (StatusCode::BAD_REQUEST, "Check the details and try again."),
+            Error::Invalid | Error::Vision => {
+                (StatusCode::BAD_REQUEST, "Check the details and try again.")
+            }
         };
         Self::Refused(status, message)
     }
@@ -148,7 +156,10 @@ struct Complete {
 }
 async fn complete(State(s): Service, Person(p): Person, body: Bytes) -> Reply {
     let input: Complete = from_json(&body)?;
-    poll_result(s.poll(&reader(p), &input.session_id, Some(&input.code)).await)
+    poll_result(
+        s.poll(&reader(p), &input.session_id, Some(&input.code))
+            .await,
+    )
 }
 
 async fn friends(State(s): Service, Person(p): Person) -> Reply {
@@ -171,25 +182,44 @@ struct Sharing {
 }
 async fn sharing(State(s): Service, Person(p): Person, body: Bytes) -> Reply {
     let r = reader(p);
-    s.sharing(&r, None, from_json::<Sharing>(&body)?.share_with_new_friends)
-        .await?;
+    s.sharing(
+        &r,
+        None,
+        from_json::<Sharing>(&body)?.share_with_new_friends,
+    )
+    .await?;
     Ok(Json(s.status(&r).await?))
 }
 
-async fn ask(State(s): Service, Person(p): Person, body: Bytes) -> Result<Response> {
-    let input = from_json(&body)?;
+async fn ask(
+    State(app): State<App>,
+    Extension(cache): Extension<context::Cache>,
+    Person(p): Person,
+    body: Bytes,
+) -> Result<Response> {
+    let s = app.companion.clone().ok_or(ApiError::NOT_FOUND)?;
+    let mut input = from_json(&body)?;
+    cache
+        .attach(&app, &Principal::Person(p.clone()), &mut input)
+        .await?;
     let stream = s
         .ask(reader(p), input)?
         .map(|v| Ok::<_, Infallible>(Event::default().data(v.to_string())));
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response())
 }
 #[derive(Deserialize)]
 struct Changes {
     #[serde(default)]
     since_revision: i64,
+    cursor: Option<String>,
 }
 async fn state(State(s): Service, Person(p): Person, Query(query): Query<Changes>) -> Reply {
-    Ok(Json(s.state(&reader(p), query.since_revision).await?))
+    Ok(Json(
+        s.state_page(&reader(p), query.since_revision, query.cursor.as_deref())
+            .await?,
+    ))
 }
 async fn ops(State(s): Service, Person(p): Person, body: Bytes) -> Reply {
     Ok(Json(s.apply(&reader(p), from_json(&body)?).await?))

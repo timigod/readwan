@@ -1,5 +1,5 @@
 // Answers written ahead of time for the books anyone can try. No model and no server is asked.
-import type { CompanionAnchor } from '../../../packages/core/companion-contract.ts';
+import type { CompanionAnchor, TaskId } from '../../../packages/core/companion-contract.ts';
 import { HAPPENS, SAYS, SO_FAR, subjectOf } from './rules.ts';
 import type { Book } from './storage.ts';
 
@@ -237,16 +237,23 @@ export function sampleAnswer(
   anchor: CompanionAnchor,
   question: string,
   panel: number | undefined,
+  task: TaskId | 'who' | undefined = new Map<string, TaskId | 'who'>([
+    [SO_FAR, 'story_so_far'],
+    [SAYS, 'read_text'],
+    [HAPPENS, 'explain_panel'],
+    ['Who is who so far?', 'who'],
+  ]).get(question),
 ) {
   const sample = ANSWERS[book.editionId];
-  if (question === SO_FAR) return sample.book;
-  if (/^who\b/i.test(question)) return sample.who ?? sample.book;
+  if (!task) return SAMPLE;
+  if (task === 'story_so_far') return sample.book;
+  if (task === 'who') return sample.who ?? sample.book;
   const subject = subjectOf(anchor);
   if (subject === 'book') return sample.book;
   const known = sample.pages?.[(anchor.pageIndex ?? 0) + 1];
   const [says, happens] = (panel === undefined ? undefined : known?.panels?.[panel]) ?? known?.all ?? [];
-  if (question === SAYS) return says ?? sample.says ?? sample.page;
-  if (question === HAPPENS && happens) return happens;
+  if (task === 'read_text') return says ?? sample.says ?? sample.page;
+  if (task === 'explain_panel' && happens) return happens;
   // The dictionary has what a word means. Only a model could say what it means in this line.
   if (subject === 'word')
     return `Here you would read what “${anchor.quote}” means in this line, told without what comes later.`;

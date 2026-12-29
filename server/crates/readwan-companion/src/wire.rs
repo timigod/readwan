@@ -4,7 +4,7 @@ use crate::{
     client_host::{GoogleHttp, headers},
     device_auth::Access,
     prompt::Prompt,
-    providers::Deltas,
+    providers::{Delta, Deltas},
     rules::ModelInfo,
 };
 use nanocode_backend_antigravity_client as google;
@@ -24,6 +24,7 @@ pub(crate) struct Turn<'a> {
     image: Option<&'a str>,
     level: &'a str,
     probe: bool,
+    prompt: Option<&'a Prompt>,
 }
 
 impl<'a> Turn<'a> {
@@ -39,6 +40,17 @@ impl<'a> Turn<'a> {
             image,
             level: level.trim(),
             probe: prompt.is_none(),
+            prompt,
+        })
+    }
+
+    fn prefix(&self) -> impl Iterator<Item = (bool, &str)> {
+        self.prompt.into_iter().flat_map(|p| {
+            std::iter::once((false, p.book.as_str())).chain(
+                p.history
+                    .iter()
+                    .flat_map(|h| [(false, h.question.as_str()), (true, h.answer.as_str())]),
+            )
         })
     }
 
@@ -55,9 +67,14 @@ impl<'a> Turn<'a> {
         if let Some(url) = self.image {
             user["images"] = json!([url.split_once(',').ok_or(Error::Invalid)?.1]);
         }
+        let mut messages = vec![
+            json!({"role":"system","content":format!("{}{}",self.system, if self.probe {""} else {crate::prompt::LOCAL_FORMAT})}),
+        ];
+        messages.extend(self.prefix().map(|(assistant,text)|json!({"role":if assistant{"assistant"}else{"user"},"content":text})));
+        messages.push(user);
         let mut body = json!({
             "model": self.model.id, "stream": true,
-            "messages": [{"role": "system", "content": self.system}, user],
+            "messages": messages,
             "options": {"num_predict": if self.probe { 5 } else { 1024 }}
         });
         if self.model.supports_thinking_depth && !self.probe {
@@ -112,8 +129,13 @@ impl<'a> Turn<'a> {
         if let Some(image) = self.image {
             content.push(ContentItem::input_image(image));
         }
-        let input = ResponseItem::message(MessageRole::User, content);
-        let mut body = json!({"model":self.model.id,"stream":true,"store":false,"instructions":self.system,"input":[input]});
+        let mut input:Vec<_>=self.prefix().map(|(assistant,text)|json!({"role":if assistant{"assistant"}else{"user"},"content":text})).collect();
+        input.push(json!(ResponseItem::message(MessageRole::User, content)));
+        let mut body = json!({"model":self.model.id,"stream":true,"store":false,"instructions":self.system,"input":input});
+        if let Some(prompt) = self.prompt {
+            body["prompt_cache_key"] = json!(prompt.cache_key);
+            body["text"] = json!({"format":{"type":"json_schema","name":"reading_note","strict":true,"schema":crate::prompt::schema()}});
+        }
         if self.probe && kind != Kind::DeviceOpenai {
             body["max_output_tokens"] = json!(if kind == Kind::Local { 5 } else { 256 });
         }
@@ -140,6 +162,28 @@ impl<'a> Turn<'a> {
             "max" | "ultra" => claude::Effort::Max,
             _ => claude::Effort::Medium,
         };
+        let mut messages: Vec<_> = self
+            .prefix()
+            .map(|(assistant, text)| {
+                claude::Message::text(
+                    if assistant {
+                        claude::Role::Assistant
+                    } else {
+                        claude::Role::User
+                    },
+                    text,
+                )
+            })
+            .collect();
+        if let Some(claude::ContentBlock::Text { extra, .. }) =
+            messages.first_mut().and_then(|m| m.content.first_mut())
+        {
+            extra.insert(
+                "cache_control".into(),
+                json!(claude::CacheControl::ephemeral()),
+            );
+        }
+        messages.push(message);
         let request = claude::MessagesRequest {
             model: self.model.id.clone(),
             max_tokens: if self.probe {
@@ -150,11 +194,11 @@ impl<'a> Turn<'a> {
                 1024
             },
             system: Some(Arc::new(json!(self.system))),
-            messages: vec![message],
+            messages,
             thinking: thinking.then(|| json!({"type":"adaptive"})),
-            output_config: thinking.then_some(claude::OutputConfig {
-                effort: Some(effort),
-                format: None,
+            output_config: (!self.probe).then_some(claude::OutputConfig {
+                effort: thinking.then_some(effort),
+                format: Some(json!({"type":"json_schema","schema":crate::prompt::schema()})),
             }),
             cache_control: None,
             speed: None,
@@ -214,8 +258,13 @@ impl<'a> Turn<'a> {
             let data = google::InlineData::from_data_url(image).ok_or(Error::Invalid)?;
             parts.push(google::Part::inline_data(data.mime_type, data.data));
         }
+        let mut contents:Vec<_>=self.prefix().map(|(assistant,text)|json!({"role":if assistant{"model"}else{"user"},"parts":[{"text":text}]})).collect();
+        contents.push(json!(google::Content::user(parts)));
         let mut body = json!({"systemInstruction":{"parts":[{"text":self.system}]},
-            "contents":[google::Content::user(parts)]});
+            "contents":contents});
+        if !self.probe {
+            body["generationConfig"] = json!({"responseMimeType":"application/json","responseJsonSchema":crate::prompt::schema()});
+        }
         if self.model.supports_thinking_depth && !self.probe && !self.thinking_off() {
             let lower = self.level.to_ascii_lowercase();
             let config = if model.starts_with("gemini-2") {
@@ -229,7 +278,7 @@ impl<'a> Turn<'a> {
                 let level = self.level.to_ascii_uppercase();
                 json!({"thinkingLevel": level})
             };
-            body["generationConfig"] = json!({"thinkingConfig":config});
+            body["generationConfig"]["thinkingConfig"] = config;
         }
         let endpoint = match access {
             Access::Google(credentials) => {
@@ -270,12 +319,12 @@ impl<'a> Turn<'a> {
             let mut call=std::pin::pin!(service.stream(&model,&body,&mut emit));
             let result=loop {
                 tokio::select! {
-                    Some(text)=rx.recv()=>yield text,
+                    Some(text)=rx.recv()=>yield Delta::Text(text),
                     result=&mut call=>break result,
                 }
             };
-            while let Ok(text)=rx.try_recv(){yield text;}
-            if result.map_err(|_|Error::Provider)?.finish_reason.as_deref()!=Some("STOP") {Err(Error::Provider)?;}
+            while let Ok(text)=rx.try_recv(){yield Delta::Text(text);}
+            yield Delta::Finish(result.map_err(|_|Error::Provider)?.finish_reason.ok_or(Error::Provider)?);
         }))
     }
 }
@@ -304,6 +353,7 @@ mod tests {
                 image: None,
                 level,
                 probe: false,
+                prompt: None,
             }
             .ollama()
             .unwrap()

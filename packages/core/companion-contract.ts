@@ -12,7 +12,6 @@ export type CompanionProviderKind =
   | 'local';
 export type ThinkingDepth = string;
 export type SpoilerScope = 'through_here' | 'spoilers_allowed';
-export type SpoilerDirective = 'allow' | 'keep_safe' | 'none';
 export type CompanionFocusKind = 'word' | 'passage' | 'panel' | 'region' | 'page' | 'book';
 export type CompanionTaskKind = 'define_here' | 'explain' | 'read_text' | 'discuss' | 'story_so_far';
 
@@ -45,13 +44,20 @@ export interface CompanionHistoryPair {
   evidenceFraction: number;
 }
 
+export type TaskId = 'define_here' | 'story_so_far' | 'explain_panel' | 'read_text' | 'ask';
+export type BookLocator = { sectionIndex: number; offset: number; cfi?: string } | { pageIndex: number };
+
 export interface CompanionAskRequest {
+  taskId?: TaskId;
+  locator?: BookLocator;
+  selectionLocator?: BookLocator;
+  after?: string[];
   threadId: string;
   editionId: string;
   editionHash: string;
   format: ReadingFormat;
   direction: ReadingDirection;
-  task: CompanionTaskKind;
+  task?: CompanionTaskKind;
   scope: SpoilerScope;
   horizonFraction: number;
   horizonLabel: string;
@@ -76,7 +82,11 @@ export type CompanionAskEvent =
       type: 'complete';
       answer: string;
       pastLimit: boolean;
-      notSettledSoFar: boolean;
+      notSettledSoFar: boolean | null;
+      nextScope?: SpoilerScope;
+      citations?: BookLocator[];
+      partial?: boolean;
+      finishReason?: string;
       suggestions: string[];
       citedPages: number[];
       usage?: { inputTokens: number; outputTokens: number };
@@ -85,6 +95,7 @@ export type CompanionAskEvent =
 
 export interface CompanionAccountStatus {
   canAsk: boolean;
+  catalogUnavailable?: boolean;
   source: 'personal' | 'shared' | 'none';
   supportsVision: boolean;
   models?: CompanionModelInfo[];
@@ -133,6 +144,10 @@ export interface DeviceAuthPollResponse {
 }
 
 export interface CompanionTurnRecord {
+  taskId?: TaskId;
+  citations?: BookLocator[];
+  partial?: boolean;
+  finishReason?: string;
   turnId: string;
   seq: number;
   question: string;
@@ -154,163 +169,6 @@ export interface CompanionThreadRecord {
   deleted: boolean;
   updatedAt: number;
   turns: CompanionTurnRecord[];
-}
-
-const WITHDRAW = new Set(
-  [
-    'no not dont never without avoid havent didnt wont cant isnt arent stop shouldnt wouldnt',
-    'couldnt disable deactivate off hide block mask mute pause reset revert restore cancel',
-    'withdraw revoke retract skip leave save hold keep withhold nothing nevermind forget scratch',
-  ]
-    .join(' ')
-    .split(' '),
-);
-const TOPICS = new Set(
-  [
-    'spoil spoiler spoilers ending later ahead next future ruin reveal beyond read rereading',
-    'reading happen happens plot twist outcome fate dies die secret secrets surprise limit',
-    'spoilerfree',
-  ]
-    .join(' ')
-    .split(' '),
-);
-const LIMITS = [
-  'no spoilers|spoiler free|give anything away|happens next|past here',
-  'further ahead|a surprise|only up to|up to page|up to chapter|for chapter|for this chapter',
-  'for this page|chapter only|page only|scene only|only this chapter|only this page|only this scene',
-  'stick to this|just in this|only in this|just on this|only on this',
-  'for volume|for part|for act|for scene|for section|about chapter|for page',
-  'minor spoilers|mild spoilers|rereading chapter|re reading chapter',
-  'for chapters|for pages|about chapters|just chapter|just page|through chapter|through page',
-]
-  .join('|')
-  .split('|');
-const SCOPED = [
-  'only|until|up to|up through|so far|except|just the|of chapter|of this|of the|for this|for the',
-  'but|however|though|although|unless|on second thought|changed my mind',
-  'after chapter|after page|after volume|after part|past chapter|past page|past volume|past part',
-  'before chapter|before page|before the ending',
-]
-  .join('|')
-  .split('|');
-const REPORTED = new Set('said says say asked asks wrote writes if'.split(' '));
-const LEADING = 'no problem at all|oh|no|yes|yeah|yep|sure|ok|okay|actually|well|hey|please|honestly'.split(
-  '|',
-);
-const WHOLE_BOOK = [
-  'for the whole book|for the entire book|for the full book|for the whole story|for the whole series',
-  'about the whole book|of the whole book|from the whole book|throughout the book',
-]
-  .join('|')
-  .split('|');
-const TRAILING = [
-  ...WHOLE_BOOK,
-  ...'please|thanks|thank you|just tell me|go ahead|thats fine|its fine|for me|anyway|now|already'.split('|'),
-];
-const CONSENT = new Set(
-  [
-    'spoilers are fine|spoilers fine|spoilers ok|spoilers okay|spoilers allowed|allow spoilers',
-    'turn on spoilers|enable spoilers|i want spoilers|give me spoilers|show me spoilers|spoil it',
-    'spoil me|spoil the book|spoil the ending|tell me the ending',
-    'i dont mind spoilers|i do not mind spoilers|dont mind spoilers|dont mind spoiler',
-    'do not mind spoilers|im rereading|i am rereading|im re reading|i am re reading',
-    'im rereading this book|i am rereading this book|im rereading it|i am rereading it',
-    'i read this before|ive read this before|i have read this before|i already read this',
-    'ive read this book before|i have read this book before',
-  ]
-    .join('|')
-    .split('|'),
-);
-
-const padded = (phrase: string) => ' ' + phrase + ' ';
-
-function statement(text: string) {
-  let clause = padded(text);
-  for (;;) {
-    const prefix = LEADING.find((phrase) => clause.startsWith(padded(phrase)));
-    if (!prefix) break;
-    clause = clause.slice(prefix.length + 1);
-  }
-  for (;;) {
-    const suffix = TRAILING.find((phrase) => clause.endsWith(padded(phrase)));
-    if (!suffix) break;
-    clause = clause.slice(0, -suffix.length - 1);
-  }
-  return clause.trim();
-}
-
-/** Only complete statements grant permission. A limit anywhere in the message wins. */
-export function detectSpoilerDirective(readerMessage: string): SpoilerDirective {
-  let directive: SpoilerDirective = 'none';
-  const message = readerMessage
-    .replace(/"[^"]+"|\u201c[^\u201d]+\u201d/g, ' ')
-    .toLowerCase()
-    .replace(/['\u2018\u2019]/g, '');
-  // Every consent phrase includes a topic. A later refusal need not repeat it.
-  const hasTopic = message.split(/[^\p{Alphabetic}\p{Number}]/u).some((word) => TOPICS.has(word));
-  for (const sentence of message.split(/(?<=[.!?])/)) {
-    const clauses = sentence
-      .split(/[,;]/)
-      .map((part) =>
-        part
-          .split(/[^\p{Alphabetic}\p{Number}]/u)
-          .filter(Boolean)
-          .join(' '),
-      )
-      .filter(Boolean)
-      .flatMap((part) => {
-        const at = part.indexOf(' and ');
-        if (at === -1 || !CONSENT.has(statement(part.slice(0, at)))) return [part];
-        return [part.slice(0, at), part.slice(at + ' and '.length)];
-      });
-    const text = padded(clauses.join(' '));
-    const scoped = WHOLE_BOOK.reduce((value, phrase) => value.replaceAll(padded(phrase), ' '), text);
-    if (LIMITS.some((phrase) => scoped.includes(padded(phrase)))) return 'keep_safe';
-    if (hasTopic && SCOPED.some((phrase) => scoped.includes(padded(phrase)))) return 'keep_safe';
-    const hasConsent = clauses.some((part) => CONSENT.has(statement(part)));
-    let allowed = false;
-    let followed = false;
-    let qualified = false;
-    for (const part of clauses) {
-      const clause = statement(part);
-      if (CONSENT.has(clause)) allowed = true;
-      else {
-        // Ignore conversational lead-ins only before a complete opt-in in this sentence.
-        if (!clause && !allowed && hasConsent) continue;
-        if (allowed) followed = true;
-        const words = part.split(' ');
-        // Distinguish a quoted or conditional permission from a follow-up question.
-        if (part.startsWith('if ')) {
-          qualified = true;
-          if (CONSENT.has(statement(part.slice(3)))) continue;
-        }
-        if (!allowed && words.some((word) => REPORTED.has(word))) qualified = true;
-        // An aside about what the reader knows is not a request to stop.
-        const aside = part.match(/^(?:i dont know|no problem)(?= |$)/);
-        const request = aside ? part.slice(aside[0].length) : part;
-        if (hasTopic && request.split(' ').some((word) => WITHDRAW.has(word))) return 'keep_safe';
-      }
-    }
-    // Asking about later events alone does not grant permission.
-    if (!allowed && text.includes(' happens later ')) return 'keep_safe';
-    if (allowed && qualified) return 'keep_safe';
-    if (allowed && (followed || !sentence.endsWith('?'))) directive = 'allow';
-  }
-  return directive;
-}
-
-export function resolveTurnScope(
-  requestedScope: SpoilerScope,
-  readerMessage: string,
-): { scope: SpoilerScope; changed: boolean } {
-  const directive = detectSpoilerDirective(readerMessage);
-  if (directive === 'keep_safe') {
-    return { scope: 'through_here', changed: requestedScope !== 'through_here' };
-  }
-  if (directive === 'allow') {
-    return { scope: 'spoilers_allowed', changed: requestedScope !== 'spoilers_allowed' };
-  }
-  return { scope: requestedScope, changed: false };
 }
 
 /**

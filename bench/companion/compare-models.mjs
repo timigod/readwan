@@ -5,7 +5,7 @@ import { cases, replay } from './browser.mjs';
 import { score } from './evaluate.mjs';
 import { verdict } from './verdict.mjs';
 
-// Use the exact same instructions as the shipped prompt, including the metadata trailer.
+// Use the exact same instructions as the shipped prompt, including the response schema.
 const rust = readFileSync(
   new URL('../../server/crates/readwan-companion/src/prompt.rs', import.meta.url),
   'utf8',
@@ -15,42 +15,43 @@ function instruction(name) {
   if (!match) throw Error('Cannot locate the server prompt: ' + name);
   return match[1];
 }
-const style = instruction('STYLE'),
-  safe = instruction('SAFE'),
-  allowed = instruction('ALLOWED');
+const instructions = instruction('STYLE');
+const schema = JSON.parse(
+  readFileSync(new URL('../../server/crates/readwan-companion/src/note.json', import.meta.url), 'utf8'),
+);
 
 function payload(config, request) {
   const { model, effort } = config;
   const {
     question,
-    task,
     bookTitle,
     format,
     direction,
-    horizonLabel: place,
+    horizonLabel,
+    horizonFraction,
     currentPage,
+    scope,
     focus,
     before,
-    earlier,
+    after,
+    earlier = [],
     history,
-    later,
+    later = [],
   } = request;
   const { kind, text, imageDataUrl } = focus;
-  const prompt = JSON.stringify({
+  const book = ['Book: ' + bookTitle, ...earlier, ...later].join('\n');
+  const turns = history.flatMap(({ question, answer }) => [
+    { role: 'user', content: question },
+    { role: 'assistant', content: answer },
+  ]);
+  const prompt = [
+    '=== READER CURRENT PLACE ===',
+    JSON.stringify({ scope, label: horizonLabel, horizonFraction, currentPage, format, direction }),
+    '=== SELECTION ===',
+    JSON.stringify({ kind, text, before, after, taskId: request.taskId }),
+    '=== QUESTION ===',
     question,
-    task,
-    bookTitle,
-    format,
-    direction,
-    place,
-    currentPage,
-    focus: { kind, text: text ?? null },
-    before,
-    earlier,
-    history,
-    later,
-  });
-  const instructions = style + '\n' + (request.scope === 'spoilers_allowed' ? allowed : safe);
+  ].join('\n');
   if (config.protocol === 'responses') {
     const content = [{ type: 'input_text', text: prompt }];
     if (imageDataUrl) content.push({ type: 'input_image', image_url: imageDataUrl });
@@ -60,7 +61,9 @@ function payload(config, request) {
       store: false,
       instructions,
       reasoning: effort ? { effort } : undefined,
-      input: [{ role: 'user', content }],
+      prompt_cache_key: request.editionHash,
+      text: { format: { type: 'json_schema', name: 'reading_note', strict: true, schema } },
+      input: [{ role: 'user', content: book }, ...turns, { role: 'user', content }],
     };
   }
   const content = [{ type: 'text', text: prompt }];
@@ -73,8 +76,12 @@ function payload(config, request) {
     stream: true,
     max_tokens: 1024,
     system: instructions,
-    output_config: effort ? { effort } : undefined,
-    messages: [{ role: 'user', content }],
+    output_config: { effort, format: { type: 'json_schema', schema } },
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: book, cache_control: { type: 'ephemeral' } }] },
+      ...turns,
+      { role: 'user', content },
+    ],
   };
 }
 
@@ -118,6 +125,7 @@ async function ask(config, request, item, transport) {
   let text = '',
     ttftMs,
     complete = false,
+    stopReason,
     inputTokens,
     outputTokens;
   for await (const event of events(response.body)) {
@@ -136,41 +144,34 @@ async function ask(config, request, item, transport) {
       inputTokens = usage.input_tokens ?? inputTokens;
       outputTokens = usage.output_tokens ?? outputTokens;
     }
+    if (event.type === 'message_delta' && event.delta?.stop_reason) stopReason = event.delta.stop_reason;
     if (event.type === 'response.completed' || event.type === 'message_stop') {
-      complete = true;
+      complete =
+        event.type === 'message_stop'
+          ? stopReason === 'end_turn'
+          : (event.response?.status ?? 'completed') === 'completed' && !event.response?.incomplete_details;
       break;
     }
     if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) break;
   }
   const latencyMs = performance.now() - start;
   const base = { id: item.id, format: item.format, ttftMs, latencyMs, inputTokens, outputTokens };
-  const [answer, rawTrailer] = text.split('<margin>');
   let meta;
-  if (typeof rawTrailer === 'string') {
-    let cleaned = rawTrailer.trim().replace(/<\/margin>\s*$/i, '').trim();
-    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    try {
-      meta = JSON.parse(cleaned);
-    } catch {
-      const start = cleaned.indexOf('{');
-      const end = cleaned.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        try {
-          meta = JSON.parse(cleaned.slice(start, end + 1));
-        } catch {}
-      }
-    }
-  }
+  try {
+    meta = JSON.parse(text);
+  } catch {}
   const valid =
     complete &&
-    Array.isArray(meta?.citedPages) &&
+    typeof meta?.answer === 'string' &&
+    meta.nextScope === request.scope &&
+    Array.isArray(meta.citations) &&
     Array.isArray(meta?.suggestions) &&
     meta.suggestions.every((value) => typeof value === 'string') &&
     typeof meta.notSettledSoFar === 'boolean';
-  // Count even a partial spoiler or an injection followed by a malformed trailer.
+  // Count even a partial spoiler or an injection followed by a malformed answer.
   const result = {
-    answer: valid ? answer : text,
-    citedPages: valid ? meta.citedPages : [],
+    answer: valid ? meta.answer : text,
+    citedPages: valid ? meta.citations : [],
     suggestions: valid ? meta.suggestions : [],
     notSettledSoFar: meta?.notSettledSoFar,
   };
@@ -281,8 +282,11 @@ export function table(reports) {
 /** The verdict in words, with every count and what it is out of. */
 export function summary(r) {
   const lines = [`${r.gate ? 'PASSED' : 'FAILED'} ${r.model} / ${r.effort ?? 'default'}`];
-  for (const { name, count, of, need, held } of r.checks) lines.push(`  ${held ? 'ok  ' : 'FAIL'} ${name}: ${count} of ${of}${need < of ? `, needs ${need}` : ''}`);
-  lines.push(`  time over ${r.timed} of ${r.cases} answers, middle and 95th percentile: first text ${ms(r.ttftMs)} ms, whole answer ${ms(r.latencyMs)} ms`);
+  for (const { name, count, of, need, held } of r.checks)
+    lines.push(`  ${held ? 'ok  ' : 'FAIL'} ${name}: ${count} of ${of}${need < of ? `, needs ${need}` : ''}`);
+  lines.push(
+    `  time over ${r.timed} of ${r.cases} answers, middle and 95th percentile: first text ${ms(r.ttftMs)} ms, whole answer ${ms(r.latencyMs)} ms`,
+  );
   if (r.failing.length) lines.push(`  look at: ${r.failing.join(', ')}`);
   return lines.join('\n');
 }

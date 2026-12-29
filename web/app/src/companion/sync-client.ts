@@ -61,13 +61,18 @@ export const queueMargin = (account: string, change: MarginChange, opId: string 
 export async function flushMargin(initial: MarginCache, signal: AbortSignal) {
   let cache = initial;
   const pull = async () => {
-    const delta = await companionJson<MarginState>(
-      '/api/companion/state?since_revision=' + cache.revision,
-      'GET',
-      undefined,
-      signal,
-    );
-    cache = mergeMarginState(cache, delta);
+    const url = '/api/companion/state?since_revision=' + cache.revision;
+    let cursor: string | undefined;
+    do {
+      const delta = await companionJson<MarginState>(
+        cursor ? url + '&cursor=' + encodeURIComponent(cursor) : url,
+        'GET',
+        undefined,
+        signal,
+      );
+      cache = mergeMarginState(cache, delta);
+      cursor = delta.cursor;
+    } while (cursor);
   };
   let conflicts = 0;
   while (cache.outbox.length) {

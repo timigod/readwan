@@ -5,6 +5,7 @@ import type {
 
 export interface MarginState {
   revision: number;
+  cursor?: string;
   threads: Thread[];
 }
 export type MarginChange =
@@ -24,7 +25,13 @@ export function mergeMarginState(cache: MarginCache, delta: MarginState): Margin
   const byId = new Map(cache.threads.map((row) => [row.id, row]));
   for (const row of delta.threads) {
     const old = byId.get(row.id);
-    if (!old || row.deleted || (!old.deleted && row.head > old.head)) byId.set(row.id, row);
+    if (!old || row.deleted) byId.set(row.id, row);
+    else if (!old.deleted && row.head >= old.head) {
+      const base = old.generation === row.generation ? old.turns : [];
+      const seq = base.at(-1)?.seq ?? -1;
+      const added = row.turns.filter((turn) => turn.seq > seq);
+      if (row.head > old.head || added.length) byId.set(row.id, { ...row, turns: [...base, ...added] });
+    }
   }
   return {
     revision: Math.max(cache.revision, delta.revision),
@@ -81,7 +88,11 @@ export function rebaseMargin(cache: MarginCache) {
         throw new RangeError('Mismatched note.');
       const turns = next.turns.reduce(extend, current?.turns ?? []);
       const thread = { ...next, turns, head };
-      ops.push({ ...op, expectedHead, thread });
+      ops.push({
+        ...op,
+        expectedHead,
+        thread: current && turns === current.turns ? { ...thread, turns: [] } : thread,
+      });
       rows.set(id, thread);
     }
   }

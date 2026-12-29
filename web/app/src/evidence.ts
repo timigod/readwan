@@ -1,5 +1,6 @@
 // What goes along with a question: the words or the picture it is about, and the book up to there.
 import type {
+  BookLocator,
   CompanionAnchor,
   CompanionFocusKind,
   SpoilerScope,
@@ -8,11 +9,9 @@ import { confidentPanels } from '../../spikes/visual/src/rules/views.ts';
 import type { FixturePage } from '../../spikes/visual/src/fixtures/spec.ts';
 import { dataURL } from '../../spikes/visual/src/worker/data-url.ts';
 import type { ReaderFrame } from '../../spikes/literary/src/reader-frame.ts';
-import { fitExcerpts, pagesOf, type AskInput, type Excerpt } from './companion/request.ts';
+import type { AskInput } from './companion/request.ts';
 import {
   sliceEpubContext,
-  readPaper,
-  slicePdfContext,
   sliceVisualRegion,
   sliceWebtoonViewport,
   type CropPlan,
@@ -21,17 +20,18 @@ import { cropUninvertedRegion, type CroppedImage } from './companion/crop.ts';
 import { pageResponse } from './archive';
 import { archiveFor } from './visual';
 import { check } from './network';
-import { MEANT, subjectOf, type Subject } from './rules';
+import { subjectOf } from './rules';
 import type { openPages } from './pdf';
 
-export type Evidence = Pick<AskInput, 'here' | 'kind' | 'selection' | 'image' | 'earlier' | 'later'>;
-export type About = { anchor: CompanionAnchor; question: string; scope: SpoilerScope };
-
-const PASSAGE = 80_000,
-  BOOK = 240_000;
-/** What a word means where it stands needs only the lines before it. A name needs the book. */
-const roomFor = (subject: Subject, question: string) =>
-  question === MEANT ? 0 : subject === 'book' ? BOOK : PASSAGE;
+export type Evidence = Pick<AskInput, 'here' | 'kind' | 'selection' | 'image' | 'selectionLocator'> & {
+  reference?: { page?: number; cfi: string };
+};
+export type About = {
+  anchor: CompanionAnchor;
+  question: string;
+  scope: SpoilerScope;
+  citation?: BookLocator;
+};
 
 /* ---------- a book ---------- */
 
@@ -39,6 +39,7 @@ type Section = { id: string; size: number; linear?: string; createDocument(): Pr
 type Target = { index: number; anchor?: (doc: Document) => Range | Element | number | null };
 type OpenBook = {
   view: {
+    getCFI(index: number, range?: Range): string;
     resolveNavigation(target: string): Target | undefined;
     lastLocation?: {
       cfi: string;
@@ -187,34 +188,6 @@ export function bookPages(frame: ReaderFrame) {
   const fractionAt = (index: number, at: number, length: number) =>
     Math.min(1, (before(index) + (sizes()[index] * at) / Math.max(1, length)) / Math.max(1, total()));
 
-  async function gather(
-    order: number[],
-    room: number,
-    near: 'first' | 'last',
-    cut: (index: number, text: string) => [from: number, to: number],
-  ) {
-    let all: Excerpt[] = [],
-      held = 0;
-    for (const index of order) {
-      // A long way from the reader only matters for the whole story.
-      if (!room || (room === PASSAGE && held > room)) break;
-      const text = await textOf(index);
-      const [from, to] = cut(index, text);
-      const marks = await marksIn(index);
-      const inside = marks
-        .filter((mark, i) => mark.at < to && (marks[i + 1]?.at ?? text.length) > from)
-        .map(({ page, at }) => ({ page, at: Math.max(0, at - from) }));
-      const excerpts = pagesOf(text.slice(from, to), inside, {
-        from: fractionAt(index, from, text.length),
-        span: sizes()[index] / Math.max(1, total()),
-        length: Math.max(1, text.length),
-      });
-      held += to - from;
-      all = near === 'last' ? [...excerpts, ...all] : [...all, ...excerpts];
-    }
-    return fitExcerpts(all, room, near);
-  }
-
   return {
     opened,
     /** The page a kept passage is on. */
@@ -233,67 +206,49 @@ export function bookPages(frame: ReaderFrame) {
       const inside = Math.min(1 - 1e-6, fraction) * sizes()[index];
       return { fraction: Math.min(1, (before(index) + inside) / Math.max(1, total())) };
     },
-    /** `shown` is the number under the page, which wins over a count of its letters. */
-    async evidence({ anchor, question, scope }: About, reading: string, shown?: number): Promise<Evidence> {
+    async evidence({ anchor, citation }: About, reading: string, shown?: number): Promise<Evidence> {
       const subject = subjectOf(anchor);
+      if (citation && 'sectionIndex' in citation) {
+        const { sectionIndex, offset, cfi } = citation;
+        const page = await pageAt(sectionIndex, offset);
+        return {
+          kind: 'book',
+          here: { fraction: 0, label: '' },
+          reference: { page, cfi: cfi || opened()!.view.getCFI(sectionIndex) },
+        };
+      }
       const read = await spot(reading);
       const chosen = anchor.locator ? await spot(cfiOf(anchor)) : undefined;
-      const past = chosen && (chosen.index - read.index || chosen.end - read.end) > 0;
-      // Keep the spoiler horizon strictly at the reading ribbon so skipped chapters never leak
-      // into safe evidence after a Contents jump.
-      const limit = read;
-      const counted = await pageAt(limit.index, Math.max(0, limit.end - 1));
-      const page = opened()!.book.pageList?.length ? counted : (shown ?? counted);
-      const fraction = fractionAt(limit.index, limit.end, limit.text.length);
-      const here = { fraction, page, label: page ? `page ${page}` : `${Math.round(fraction * 100)}%` };
-      const room = roomFor(subject, question);
-      const count = opened()!.book.sections.length;
-      const back = Array.from({ length: limit.index + 1 }, (_, i) => limit.index - i);
-      const earlier = await gather(back, room, 'last', (i, text) => [
-        0,
-        i === limit.index ? limit.end : text.length,
-      ]);
-      const later =
-        scope === 'spoilers_allowed'
-          ? await gather(
-              Array.from({ length: count - limit.index }, (_, i) => limit.index + i),
-              BOOK,
-              'first',
-              (i, text) => [i === limit.index ? limit.end : 0, text.length],
-            )
-          : undefined;
+      const fraction = fractionAt(read.index, read.end, read.text.length);
+      const here = {
+        fraction,
+        page: shown,
+        label: shown ? `page ${shown}` : `${Math.round(fraction * 100)}%`,
+        locator: { sectionIndex: read.index, offset: read.end, cfi: reading },
+      };
       let selection: Evidence['selection'];
       if (chosen) {
-        const tidy = (text: string) => text.replace(/\s+/g, ' ');
-        const lead = tidy(chosen.text.slice(0, chosen.start));
-        const text = anchor.quote ?? tidy(chosen.text.slice(chosen.start, chosen.end)).trim();
-        if (text) {
-          if (past) {
-            selection = {
-              text,
-              before:
-                scope === 'spoilers_allowed'
-                  ? sliceEpubContext({
-                      visibleText: lead + text,
-                      selectedText: text,
-                      here: lead.length + text.length,
-                    }).before
-                  : [],
-            };
-          } else {
-            selection = {
-              ...sliceEpubContext({
-                visibleText: lead + text,
-                selectedText: text,
-                here: lead.length + text.length,
-              }),
-              page: await pageAt(chosen.index, chosen.start),
-            };
-          }
-        }
+        const text = anchor.quote ?? chosen.text.slice(chosen.start, chosen.end).trim();
+        const lead = chosen.text.slice(Math.max(0, chosen.start - 2048), chosen.start);
+        const end =
+          chosen.index < read.index ? chosen.text.length : chosen.index === read.index ? read.end : 0;
+        const tail = chosen.text.slice(chosen.end, Math.min(end, chosen.end + 2048));
+        if (text)
+          selection = sliceEpubContext({
+            visibleText: lead + text + tail,
+            selectedText: text,
+            here: lead.length + text.length,
+          });
       }
       const kind = subject === 'panel' ? 'region' : subject;
-      return { here, kind, selection, earlier, later: later?.map(({ text }) => text) };
+      return {
+        here,
+        kind,
+        selection,
+        selectionLocator: chosen
+          ? { sectionIndex: chosen.index, offset: chosen.start, cfi: cfiOf(anchor) }
+          : undefined,
+      };
     },
   };
 }
@@ -406,7 +361,13 @@ export function picturePages(book: Pictures) {
           ? 'panel'
           : 'region';
       return {
-        here: { fraction, page, label: strip ? `${Math.round(fraction * 100)}%` : `page ${page}` },
+        selectionLocator: { pageIndex: anchor.pageIndex ?? page - 1 },
+        here: {
+          fraction,
+          page,
+          locator: { pageIndex: page - 1 },
+          label: strip ? `${Math.round(fraction * 100)}%` : `page ${page}`,
+        },
         kind,
         image,
       };
@@ -423,121 +384,89 @@ export type PdfWords = {
   rects: [number, number, number, number][];
   exactQuote: string;
 };
-const MOST_PAGES = 200;
-
-export function paperPages(open: () => ReturnType<typeof openPages>, count: () => number) {
-  let file: ReturnType<typeof openPages> | undefined;
-  const texts = new Map<number, ReturnType<typeof readPaper>>();
-  const opened = () => {
-    file ??= open();
-    file.catch(() => (file = undefined));
-    return file;
-  };
-  /** The lines of a page in the order they are read: down one column, then down the next. */
-  async function paperOf(page: number) {
-    if (!texts.has(page)) texts.set(page, readPaper(page, await (await opened()).pieces(page)));
-    return texts.get(page)!;
-  }
-  const textOf = async (page: number) => (await paperOf(page)).text;
-  /** Nearest first. Of a very long file, the far part is read here and there. */
-  async function gather(numbers: number[], room: number, near: 'first' | 'last') {
-    const close = numbers.slice(0, MOST_PAGES / 2),
-      far = numbers.slice(MOST_PAGES / 2),
-      every = Math.ceil(far.length / (MOST_PAGES / 2));
-    const all: Excerpt[] = [];
-    let held = 0;
-    for (const page of [...close, ...far.filter((_, i) => i % every === every - 1)]) {
-      if (!room || (room === PASSAGE && held > room)) break;
-      const words = (await textOf(page)).replace(/\s+/g, ' ').trim();
-      held += words.length;
-      if (words) all.push({ text: `Page ${page}. ${words}`, endFraction: page / count(), page });
-    }
-    return fitExcerpts(near === 'last' ? all.reverse() : all, room, near);
-  }
+// The viewer owns the document. Read the text layer and unfiltered backing tiles it already rendered.
+export function paperPages(_open: () => ReturnType<typeof openPages>, count: () => number) {
+  const sheet = (page: number) => document.querySelectorAll<HTMLElement>('.pdf-sheet')[page - 1];
   const wordsOf = ({ locator = '' }: CompanionAnchor): PdfWords | undefined =>
     locator.startsWith('{') ? JSON.parse(locator) : undefined;
-  async function cut(anchor: CompanionAnchor, plan: (size: { width: number; height: number }) => CropPlan) {
+  async function crop(anchor: CompanionAnchor) {
     const page = (anchor.pageIndex ?? 0) + 1;
-    const picture = await (await opened()).picture(page);
+    const source = sheet(page);
+    const preview = source?.querySelector<HTMLCanvasElement>('canvas.preview');
+    if (!preview?.width) throw Error('Bring the page into view and try again.');
+    const canvas = document.createElement('canvas');
+    const scale = 2048 / Math.max(preview.width, preview.height);
+    canvas.width = Math.max(1, Math.round(preview.width * scale));
+    canvas.height = Math.max(1, Math.round(preview.height * scale));
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(preview, 0, 0, canvas.width, canvas.height);
+    for (const tile of source.querySelectorAll<HTMLCanvasElement>('canvas:not(.preview)')) {
+      const { left, top, width, height } = tile.style;
+      ctx.drawImage(
+        tile,
+        (parseFloat(left) * canvas.width) / 100,
+        (parseFloat(top) * canvas.height) / 100,
+        (parseFloat(width) * canvas.width) / 100,
+        (parseFloat(height) * canvas.height) / 100,
+      );
+    }
+    const picture = await createImageBitmap(canvas);
+    canvas.width = 0;
     try {
-      return cropUninvertedRegion(plan(sizeOf(picture)), new Map([[page, picture]]));
+      const plan = sliceVisualRegion({ page, currentPage: page, ...sizeOf(picture), rect: anchor.normRect });
+      return cropUninvertedRegion(plan, new Map([[page, picture]]));
     } finally {
       picture.close();
     }
   }
-  const crop = (anchor: CompanionAnchor) => {
-    const page = (anchor.pageIndex ?? 0) + 1;
-    return cut(anchor, (size) =>
-      sliceVisualRegion({ page, currentPage: page, ...size, rect: anchor.normRect }),
-    );
-  };
   return {
     crop,
     wordsOf,
-    close: async () => void (await file?.catch(() => undefined))?.close(),
-    async evidence(
-      { anchor, question, scope }: About,
-      reading: { page: number },
-      pictures: boolean,
-    ): Promise<Evidence> {
+    close: async () => {},
+    async evidence({ anchor }: About, { page }: { page: number }, pictures: boolean): Promise<Evidence> {
       const subject = subjectOf(anchor);
-      const own = (anchor.pageIndex ?? 0) + 1;
-      const past = anchor.pageIndex !== undefined && own > reading.page;
-      const page = reading.page;
-      const room = roomFor(subject, question);
-      const earlier = await gather(
-        Array.from({ length: page }, (_, i) => page - i),
-        room,
-        'last',
-      );
-      const later =
-        scope === 'spoilers_allowed'
-          ? await gather(
-              Array.from({ length: count() - page }, (_, i) => page + 1 + i),
-              BOOK,
-              'first',
-            )
-          : undefined;
+      const own = (anchor.pageIndex ?? page - 1) + 1;
       const words = wordsOf(anchor);
       let selection: Evidence['selection'], image: CroppedImage | undefined;
       if (words) {
-        if (past) {
-          selection = { text: words.exactQuote, before: [] };
-        } else {
-          const [left, top] = [0, 1].map((side) => Math.min(...words.rects.map((r) => r[side])));
-          const [right, bottom] = [0, 1].map((side) =>
-            Math.max(...words.rects.map((r) => r[side] + r[side + 2])),
-          );
-          const x = Math.max(0, left - 0.02),
-            y = Math.max(0, top - 0.02);
-          const [firstLeft, firstTop, , firstHeight] = words.rects[0];
-          const from = (await paperOf(own)).upTo(firstLeft, firstTop + firstHeight / 2);
-          const slice = (size: { width: number; height: number }) =>
-            slicePdfContext({
-              page: own,
-              currentPage: page,
-              ...size,
-              ...from,
-              selectedText: words.exactQuote,
-              selectionBox: { x, y, w: Math.min(1, right + 0.02) - x, h: Math.min(1, bottom + 0.02) - y },
-            });
-          const { crop: raster, ...rest } = slice({ width: 1, height: 1 });
-          selection = rest;
-          // An equation, or something too short to be sure of, is also shown as it is printed.
-          if (raster && pictures) image = await cut(anchor, (size) => slice(size).crop!);
+        const visible = sheet(own)?.querySelector('.textLayer')?.textContent ?? '';
+        // The saved offset counts non-space UTF-16 units, just like the viewer's selection.
+        let start = 0,
+          end = 0,
+          seen = 0;
+        const stop = words.at + words.exactQuote.replace(/\s/g, '').length;
+        while (end < visible.length && seen < stop) {
+          if (seen === words.at) start = end;
+          if (!/\s/.test(visible[end])) seen++;
+          end++;
         }
-      } else if (!past && (subject === 'panel' || (subject === 'page' && pictures))) image = await crop(anchor);
-      if (subject === 'page') {
-        const text = (await textOf(own)).trim();
-        if (text) selection = past ? { text, before: [] } : { text, before: [], page: own };
-      }
+        const lead = visible.slice(Math.max(0, start - 2048), start);
+        selection = sliceEpubContext({
+          visibleText: lead + words.exactQuote + visible.slice(end, end + 2048),
+          selectedText: words.exactQuote,
+          here: lead.length + words.exactQuote.length,
+        });
+        if (pictures && own <= page && /[\p{Sm}²³√∫∑^]/u.test(words.exactQuote)) {
+          const x = Math.max(0, Math.min(...words.rects.map((r) => r[0])) - 0.02),
+            y = Math.max(0, Math.min(...words.rects.map((r) => r[1])) - 0.02);
+          image = await crop({
+            ...anchor,
+            normRect: {
+              x,
+              y,
+              w: Math.max(...words.rects.map((r) => r[0] + r[2])) + 0.02 - x,
+              h: Math.max(...words.rects.map((r) => r[1] + r[3])) + 0.02 - y,
+            },
+          });
+        }
+      } else if (own <= page && pictures && (subject === 'panel' || subject === 'page'))
+        image = await crop(anchor);
       return {
-        here: { fraction: page / count(), page, label: `page ${page}` },
+        here: { fraction: page / count(), page, label: `page ${page}`, locator: { pageIndex: page - 1 } },
         kind: subject === 'panel' ? 'region' : subject,
         selection,
         image,
-        earlier,
-        later: later?.map(({ text }) => text),
+        selectionLocator: { pageIndex: own - 1 },
       };
     },
   };

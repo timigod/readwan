@@ -66,6 +66,7 @@ impl Store {
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut *tx)
             .await?;
+        crate::connections::upgrade_thinking_levels(&mut tx).await?;
         let path = dir.join("companion.key");
         if !path.exists() && sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM companion_connections UNION ALL SELECT 1 FROM companion_threads)").fetch_one(&mut *tx).await? {
             return Err(Error::Storage);

@@ -547,7 +547,7 @@ impl Companion {
                 chosen,
                 depth: &depth,
                 audience: Audience::Personal,
-                managed: false,
+                preset: None,
             },
         )
         .await?;

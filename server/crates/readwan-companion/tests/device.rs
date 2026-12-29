@@ -477,7 +477,7 @@ async fn google_consent_is_bound_to_one_reader_and_revoked_with_the_account() {
                 .await
                 .is_err()
         );
-        assert!(sqlx::query("INSERT INTO companion_connections SELECT 'invalid',account_id,'friends',?,base_url,secret_ciphertext_or_blob,NULL,NULL,model_id,thinking_depth,supports_vision,supports_thinking_depth,catalog_json,managed,updated_at FROM companion_connections").bind(kind).execute(&db).await.is_err());
+        assert!(sqlx::query("INSERT INTO companion_connections SELECT 'invalid',account_id,'friends',?,base_url,secret_ciphertext_or_blob,NULL,NULL,model_id,thinking_depth,supports_vision,supports_thinking_depth,catalog_json,managed,updated_at,preset_json,model_chosen FROM companion_connections").bind(kind).execute(&db).await.is_err());
     }
     let pending = service
         .start(&reader, ProviderKind::DeviceGoogle)

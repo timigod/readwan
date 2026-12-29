@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS companion_connections (
   catalog_json TEXT NOT NULL,
   managed INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  preset_json TEXT,
+  model_chosen INTEGER NOT NULL DEFAULT 0,
   UNIQUE(account_id, audience)
 ) STRICT;
 -- Triggers cover existing databases as well as new ones.

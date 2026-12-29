@@ -370,7 +370,7 @@ async fn private_defaults_stay_separate_and_only_shared_questions_are_counted() 
         let body = requests.last().unwrap();
         assert!(body.to_string().contains("future-plot") && body.to_string().contains("old-spoiler"));
         assert_eq!(body["model"], "flagship");
-        assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["reasoning"]["effort"], "long");
     }
     let change = json!({"audience":"friends","modelId":"tiny","thinkingDepth":"medium"});
     assert_eq!(
@@ -626,7 +626,7 @@ async fn operator_keys_use_separate_origins_and_never_reach_tracing() {
     }
     for (log, model, depth) in [
         (personal_log, "gpt-5-private", "high"),
-        (shared_log, "gpt-5-shared", "low"),
+        (shared_log, "gpt-5-shared", "short"),
     ] {
         let calls = log.lock().unwrap();
         assert_eq!(calls.len(), 1);
@@ -892,7 +892,7 @@ async fn router_catalogs_follow_the_selected_connection_and_refresh_on_a_miss() 
             let calls = log.lock().unwrap();
             let sent = calls.last().unwrap();
             assert_eq!(sent["model"], model);
-            assert_eq!(sent["reasoning"].get("effort"), capable.then(|| json!("high")).as_ref());
+            assert_eq!(sent["reasoning"].get("effort"), capable.then(|| json!("long")).as_ref());
         }
     }
 }
@@ -1256,41 +1256,129 @@ async fn scoped_library_requests_and_one_invisible_retry_for_prose_consent() {
     assert_eq!(counts["friends"][0]["questionCount"], 10);
 }
 
+const LEVELS: [&str; 4] = ["none", "short", "long", "deliberate"];
+
+async fn check_saved_level(app: &Instance, log: &Requests, model: &str, level: &str) {
+    let status = app.json(STATUS, &[]).await;
+    assert_eq!(status["personal"]["modelId"], model);
+    assert_eq!(status["personal"]["thinkingDepth"], level, "{model}");
+    let stream = events(&app.send("POST", ASK, &[], Some(ask())).await);
+    assert_eq!(stream.last().unwrap()["type"], "complete");
+    let calls = log.lock().unwrap();
+    let sent = calls.last().unwrap();
+    assert_eq!(sent["model"], model);
+    assert_eq!(sent["reasoning"]["effort"], level, "{model}");
+}
+
 #[tokio::test]
 async fn native_thinking_levels_survive_save_restart_and_dispatch() {
-    let levels = ["none", "short", "long", "deliberate"];
-    let catalog = json!({"data":[
-        {"id":"reader","reasoning_efforts":levels,"default_reasoning_effort":"short"},
-        {"id":"legacy","thinkingLevels":["low","high"]}
-    ]});
+    let catalog = json!({"data":[{"id":"listed","reasoning_efforts":LEVELS,"default_reasoning_effort":"short"}]});
+    let (url, log) = catalog_service(Arc::new(Mutex::new(catalog))).await;
+    let args = ["--ask-url", &url, "--ask-model", "listed"];
+    let mut app = Instance::local(&args).await;
+    let status = app.json(STATUS, &[]).await;
+    assert_eq!(status["models"][0]["thinkingLevels"], json!(LEVELS));
+    assert_eq!(status["models"][0]["defaultThinkingLevel"], "short");
+    for model in ["listed", "custom-reader"] {
+        for level in LEVELS {
+            let choice = json!({"audience":"personal","modelId":model,"thinkingDepth":level});
+            let saved = app.send("PUT", MODEL, &[], Some(choice)).await;
+            assert_eq!(saved.status, 200);
+            assert_eq!(saved.json()["personal"]["thinkingDepth"], level);
+            check_saved_level(&app, &log, model, level).await;
+            app = Instance::new(app.dir, &args).await;
+            check_saved_level(&app, &log, model, level).await;
+        }
+    }
+    let changed = ["--ask-url", &url, "--ask-model", "listed", "--ask-depth", "short"];
+    app = Instance::new(app.dir, &changed).await;
+    check_saved_level(&app, &log, "listed", "short").await;
+}
+
+#[tokio::test]
+async fn connected_and_shared_levels_survive_an_unrelated_catalog() {
+    let catalog = json!({"data":[{"id":"listed","reasoning_efforts":LEVELS}]});
     let (url, log) = catalog_service(Arc::new(Mutex::new(catalog))).await;
     let mut app = Instance::local(&[]).await;
-    let config = json!({"provider":"local","baseUrl":url,"modelId":"reader","thinkingDepth":"long"});
-    assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.json()["personal"]["thinkingDepth"], "long");
-    for level in levels {
-        for audience in ["personal", "friends"] {
-            let choice = json!({"audience":audience,"modelId":"reader","thinkingDepth":level});
+    for model in ["listed", "custom-reader"] {
+        for level in LEVELS {
+            let config = json!({"provider":"local","baseUrl":url,"modelId":model,"thinkingDepth":level});
+            let connected = app.send("POST", CONNECT, &[], Some(config)).await;
+            assert_eq!(connected.status, 200);
+            assert_eq!(connected.json()["personal"]["thinkingDepth"], level);
+            assert_eq!(log.lock().unwrap().last().unwrap()["reasoning"]["effort"], level);
+            for audience in ["personal", "friends"] {
+                let choice = json!({"audience":audience,"modelId":model,"thinkingDepth":level});
+                assert_eq!(app.send("PUT", MODEL, &[], Some(choice)).await.status, 200);
+            }
+            app = Instance::new(app.dir, &[]).await;
+            let status = app.json(STATUS, &[]).await;
+            assert_eq!(status["ownerSharing"]["friendsModelId"], model);
+            assert_eq!(status["ownerSharing"]["friendsThinkingDepth"], level);
+            check_saved_level(&app, &log, model, level).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_pre_upgrade_rows_use_legacy_thinking_aliases() {
+    let catalog = json!({"data":[
+        {"id":"legacy","thinkingLevels":["low","high"]},
+        {"id":"native","thinkingLevels":LEVELS}
+    ]});
+    let (url, log) = catalog_service(Arc::new(Mutex::new(catalog))).await;
+    for (model, personal, friends) in [("legacy", "low", "high"), ("native", "short", "long")] {
+        let mut app = Instance::local(&[]).await;
+        let config = json!({"provider":"local","baseUrl":url,"modelId":model,"thinkingDepth":"short"});
+        assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
+        let choice = json!({"audience":"friends","modelId":model,"thinkingDepth":"long"});
+        assert_eq!(app.send("PUT", MODEL, &[], Some(choice)).await.status, 200);
+
+        // Restore the previous schema with both settings present before the first upgrade.
+        let db = SqlitePoolOptions::new()
+            .connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/auth.db")))
+            .await.unwrap();
+        sqlx::raw_sql("ALTER TABLE companion_connections DROP COLUMN preset_json;
+            ALTER TABLE companion_connections DROP COLUMN model_chosen;")
+            .execute(&db).await.unwrap();
+        app = Instance::new(app.dir, &[]).await;
+        let stored: (String, String) = sqlx::query_as("SELECT thinking_depth, friends_thinking_depth
+            FROM companion_connections JOIN companion_owner_settings ON owner_account_id=account_id")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(stored, (personal.into(), friends.into()));
+        check_saved_level(&app, &log, model, personal).await;
+        assert_eq!(app.json(STATUS, &[]).await["ownerSharing"]["friendsThinkingDepth"], friends);
+
+        for (audience, level) in [("personal", "long"), ("friends", "short")] {
+            let choice = json!({"audience":audience,"modelId":model,"thinkingDepth":level});
             assert_eq!(app.send("PUT", MODEL, &[], Some(choice)).await.status, 200);
         }
         app = Instance::new(app.dir, &[]).await;
-        let status = app.json(STATUS, &[]).await;
-        assert_eq!(status["models"][0]["thinkingLevels"], json!(levels));
-        assert_eq!(status["models"][0]["defaultThinkingLevel"], "short");
-        assert_eq!(status["personal"]["thinkingDepth"], level);
-        assert_eq!(status["ownerSharing"]["friendsThinkingDepth"], level);
-        assert_eq!(events(&app.send("POST", ASK, &[], Some(ask())).await).last().unwrap()["type"], "complete");
-        assert_eq!(log.lock().unwrap().last().unwrap()["reasoning"]["effort"], level);
+        check_saved_level(&app, &log, model, "long").await;
+        assert_eq!(app.json(STATUS, &[]).await["ownerSharing"]["friendsThinkingDepth"], "short");
     }
-    let db = SqlitePoolOptions::new()
-        .connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/auth.db")))
-        .await.unwrap();
-    for (saved, migrated) in [("short", "low"), ("long", "high")] {
-        sqlx::query("UPDATE companion_connections SET model_id='legacy',thinking_depth=?")
-            .bind(saved).execute(&db).await.unwrap();
-        assert_eq!(app.json(STATUS, &[]).await["personal"]["thinkingDepth"], migrated);
-        app.send("POST", ASK, &[], Some(ask())).await;
-        assert_eq!(log.lock().unwrap().last().unwrap()["reasoning"]["effort"], migrated);
-    }
-    let managed = Instance::local(&["--ask-url", &url, "--ask-model", "reader", "--ask-depth", "short"]).await;
-    assert_eq!(managed.json(STATUS, &[]).await["personal"]["thinkingDepth"], "short");
+}
+
+#[tokio::test]
+async fn shared_preset_keeps_the_owners_choice_through_rediscovery() {
+    let catalog = Arc::new(Mutex::new(json!({"data":[{"id":"listed","reasoning_efforts":LEVELS}]})));
+    let (url, log) = catalog_service(catalog.clone()).await;
+    let args = ["--mode", "friends", "--ask-friends-url", &url, "--ask-friends-model", "listed",
+        "--ask-friends-effort", "long"];
+    let mut app = Instance::local(&args).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Test reader").await;
+    let grant = format!("{FRIENDS}/{}", friend.id);
+    assert_eq!(app.send("PUT", &grant, &owner.who(), Some(json!({"enabled":true}))).await.status, 200);
+    let choice = json!({"audience":"friends","modelId":"custom-reader","thinkingDepth":"short"});
+    assert_eq!(app.send("PUT", MODEL, &owner.who(), Some(choice)).await.status, 200);
+    *catalog.lock().unwrap() = json!({"data":[{"id":"custom-reader","reasoning_efforts":["low","high"]}]});
+    app = Instance::new(app.dir, &args).await;
+    let status = app.json(STATUS, &owner.who()).await;
+    assert_eq!(status["ownerSharing"]["friendsThinkingDepth"], "short");
+    assert_eq!(status["ownerSharing"]["friendsModelId"], "custom-reader");
+    let stream = events(&app.send("POST", ASK, &friend.who(), Some(ask())).await);
+    assert_eq!(stream.last().unwrap()["type"], "complete");
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.last().unwrap()["reasoning"]["effort"], "short");
 }

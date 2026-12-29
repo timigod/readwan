@@ -82,20 +82,11 @@ pub fn validate_thinking_level(raw: &str) -> Result<String> {
     Ok(trimmed.into())
 }
 
-// The server validates environment variables before discovery. Defer migration until
-// the selected model is known.
+// Keep the server configuration entry point on the same syntax-only validator.
 pub use validate_thinking_level as normalize_thinking_level;
 
-fn stored_thinking_level(raw: &str, model: &rules::ModelInfo) -> String {
-    let level = validate_thinking_level(raw).unwrap_or_default();
-    if model.thinking_levels.contains(&level) {
-        return level;
-    }
-    match level.as_str() {
-        "short" | "Short" => "low".into(),
-        "long" | "Long" => "high".into(),
-        _ => level,
-    }
+fn stored_thinking_level(raw: &str) -> String {
+    validate_thinking_level(raw).unwrap_or_default()
 }
 
 pub(crate) fn default_thinking_level(model: &rules::ModelInfo, friends: bool) -> String {
@@ -148,7 +139,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_migrate_unadvertised_legacy_levels_when_reading_settings() {
+    fn native_levels_round_trip_without_a_catalog() {
         let levels = [
             "none",
             "short",
@@ -170,23 +161,12 @@ mod tests {
         for level in levels {
             let raw = format!(" {level} ");
             assert_eq!(validate_thinking_level(&raw).unwrap(), level);
-            assert_eq!(stored_thinking_level(&raw, &model), level);
+            assert_eq!(stored_thinking_level(&raw), level);
         }
-        let legacy = providers::model_info(
-            "reader",
-            ProviderKind::ResponsesApi,
-            "",
-            &serde_json::json!({
-                "reasoning_efforts":["low","high"]
-            }),
-        );
-        assert_eq!(stored_thinking_level("short", &legacy), "low");
-        assert_eq!(stored_thinking_level("long", &legacy), "high");
-        assert_eq!(stored_thinking_level("deliberate", &legacy), "deliberate");
         assert!(validate_thinking_level(&"x".repeat(40)).is_ok());
         for invalid in ["a/b", "a b", "é", &"x".repeat(41)] {
             assert!(validate_thinking_level(invalid).is_err());
-            assert_eq!(stored_thinking_level(invalid, &model), "");
+            assert_eq!(stored_thinking_level(invalid), "");
         }
     }
 }

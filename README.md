@@ -138,7 +138,7 @@ Measured on 28 December 2026 on a shared Linux machine, with a release build of 
 
 ## Make a page of downloads
 
-`readwan bake` turns a folder into a static web page that lists your books for download. It needs Node 22.18 or later and no server.
+`readwan bake` turns a folder into a static web page that lists your books for download. It needs Node 22.23 or later and no server.
 
 ```sh
 PATH="$PWD/packages/cli:$PATH" readwan bake ./books ./my-library --title "My library"

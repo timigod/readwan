@@ -80,7 +80,7 @@ const FILTERS: [Family | '', string][] = [
 ];
 const SCREENFUL = 24;
 /** How long someone stops typing before the catalogues are asked. */
-const PAUSE = 260;
+const PAUSE = 420;
 const RECENT = 5;
 
 const COMING = 'On the way';

@@ -876,6 +876,11 @@ impl Store {
                 holds,
             })
         });
+        let standalone = work.format_family == FormatFamily::Book
+            || (editions.is_empty() && work.latest_unit.is_none_or(|n| n <= 1.0))
+            || (work.status == WorkStatus::Completed
+                && editions.len() <= 1
+                && work.latest_unit.is_none_or(|n| n <= 1.0));
         Ok(Wanted {
             family: work.format_family,
             binding: work.binding,
@@ -888,6 +893,7 @@ impl Store {
             first_year: work.first_year.and_then(|year| year.try_into().ok()),
             series_volume: work.series_volume.and_then(|volume| volume.try_into().ok()),
             has_namesake,
+            standalone,
             unit: unit.map_or(
                 Collected {
                     span,

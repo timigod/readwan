@@ -47,6 +47,7 @@ mod tests {
             first_year: None,
             series_volume: None,
             has_namesake: false,
+            standalone: false,
             unit: Collected {
                 span: Span::one(UnitKind::Volume, 1.).unwrap(),
                 contents: vec![],

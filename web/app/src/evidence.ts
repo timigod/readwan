@@ -238,11 +238,12 @@ export function bookPages(frame: ReaderFrame) {
       const subject = subjectOf(anchor);
       const read = await spot(reading);
       const chosen = anchor.locator ? await spot(cfiOf(anchor)) : undefined;
-      // What was chosen may be past the page, after a jump. It has been seen all the same.
       const past = chosen && (chosen.index - read.index || chosen.end - read.end) > 0;
-      const limit = past ? chosen : read;
+      // Keep the spoiler horizon strictly at the reading ribbon so skipped chapters never leak
+      // into safe evidence after a Contents jump.
+      const limit = read;
       const counted = await pageAt(limit.index, Math.max(0, limit.end - 1));
-      const page = past || opened()!.book.pageList?.length ? counted : (shown ?? counted);
+      const page = opened()!.book.pageList?.length ? counted : (shown ?? counted);
       const fraction = fractionAt(limit.index, limit.end, limit.text.length);
       const here = { fraction, page, label: page ? `page ${page}` : `${Math.round(fraction * 100)}%` };
       const room = roomFor(subject, question);
@@ -266,15 +267,30 @@ export function bookPages(frame: ReaderFrame) {
         const tidy = (text: string) => text.replace(/\s+/g, ' ');
         const lead = tidy(chosen.text.slice(0, chosen.start));
         const text = anchor.quote ?? tidy(chosen.text.slice(chosen.start, chosen.end)).trim();
-        if (text)
-          selection = {
-            ...sliceEpubContext({
-              visibleText: lead + text,
-              selectedText: text,
-              here: lead.length + text.length,
-            }),
-            page: await pageAt(chosen.index, chosen.start),
-          };
+        if (text) {
+          if (past) {
+            selection = {
+              text,
+              before:
+                scope === 'spoilers_allowed'
+                  ? sliceEpubContext({
+                      visibleText: lead + text,
+                      selectedText: text,
+                      here: lead.length + text.length,
+                    }).before
+                  : [],
+            };
+          } else {
+            selection = {
+              ...sliceEpubContext({
+                visibleText: lead + text,
+                selectedText: text,
+                here: lead.length + text.length,
+              }),
+              page: await pageAt(chosen.index, chosen.start),
+            };
+          }
+        }
       }
       const kind = subject === 'panel' ? 'region' : subject;
       return { here, kind, selection, earlier, later: later?.map(({ text }) => text) };
@@ -466,7 +482,8 @@ export function paperPages(open: () => ReturnType<typeof openPages>, count: () =
     ): Promise<Evidence> {
       const subject = subjectOf(anchor);
       const own = (anchor.pageIndex ?? 0) + 1;
-      const page = anchor.pageIndex === undefined ? reading.page : Math.max(reading.page, own);
+      const past = anchor.pageIndex !== undefined && own > reading.page;
+      const page = reading.page;
       const room = roomFor(subject, question);
       const earlier = await gather(
         Array.from({ length: page }, (_, i) => page - i),
@@ -484,31 +501,35 @@ export function paperPages(open: () => ReturnType<typeof openPages>, count: () =
       const words = wordsOf(anchor);
       let selection: Evidence['selection'], image: CroppedImage | undefined;
       if (words) {
-        const [left, top] = [0, 1].map((side) => Math.min(...words.rects.map((r) => r[side])));
-        const [right, bottom] = [0, 1].map((side) =>
-          Math.max(...words.rects.map((r) => r[side] + r[side + 2])),
-        );
-        const x = Math.max(0, left - 0.02),
-          y = Math.max(0, top - 0.02);
-        const [firstLeft, firstTop, , firstHeight] = words.rects[0];
-        const from = (await paperOf(own)).upTo(firstLeft, firstTop + firstHeight / 2);
-        const slice = (size: { width: number; height: number }) =>
-          slicePdfContext({
-            page: own,
-            currentPage: page,
-            ...size,
-            ...from,
-            selectedText: words.exactQuote,
-            selectionBox: { x, y, w: Math.min(1, right + 0.02) - x, h: Math.min(1, bottom + 0.02) - y },
-          });
-        const { crop: raster, ...rest } = slice({ width: 1, height: 1 });
-        selection = rest;
-        // An equation, or something too short to be sure of, is also shown as it is printed.
-        if (raster && pictures) image = await cut(anchor, (size) => slice(size).crop!);
-      } else if (subject === 'panel' || (subject === 'page' && pictures)) image = await crop(anchor);
+        if (past) {
+          selection = { text: words.exactQuote, before: [] };
+        } else {
+          const [left, top] = [0, 1].map((side) => Math.min(...words.rects.map((r) => r[side])));
+          const [right, bottom] = [0, 1].map((side) =>
+            Math.max(...words.rects.map((r) => r[side] + r[side + 2])),
+          );
+          const x = Math.max(0, left - 0.02),
+            y = Math.max(0, top - 0.02);
+          const [firstLeft, firstTop, , firstHeight] = words.rects[0];
+          const from = (await paperOf(own)).upTo(firstLeft, firstTop + firstHeight / 2);
+          const slice = (size: { width: number; height: number }) =>
+            slicePdfContext({
+              page: own,
+              currentPage: page,
+              ...size,
+              ...from,
+              selectedText: words.exactQuote,
+              selectionBox: { x, y, w: Math.min(1, right + 0.02) - x, h: Math.min(1, bottom + 0.02) - y },
+            });
+          const { crop: raster, ...rest } = slice({ width: 1, height: 1 });
+          selection = rest;
+          // An equation, or something too short to be sure of, is also shown as it is printed.
+          if (raster && pictures) image = await cut(anchor, (size) => slice(size).crop!);
+        }
+      } else if (!past && (subject === 'panel' || (subject === 'page' && pictures))) image = await crop(anchor);
       if (subject === 'page') {
         const text = (await textOf(own)).trim();
-        if (text) selection = { text, before: [], page: own };
+        if (text) selection = past ? { text, before: [] } : { text, before: [], page: own };
       }
       return {
         here: { fraction: page / count(), page, label: `page ${page}` },

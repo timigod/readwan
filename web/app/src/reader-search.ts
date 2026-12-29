@@ -39,7 +39,6 @@ export function epubSource(
   view: {
     resolveNavigation(href: string): { index: number } | undefined;
     getCFI(index: number, range?: Range): string;
-    screens?: { before(index: number): number; count(index: number): number };
   },
 ): Source {
   const labels = new Map<number, string>();
@@ -72,13 +71,6 @@ export function epubSource(
           doc.querySelector('h1,h2,title')?.textContent?.trim() ||
           'Section ' + (index + 1),
         text,
-        ...(view.screens && {
-          page(offset: number) {
-            const { screens } = view;
-            const inside = Math.floor((offset / Math.max(1, text.length)) * screens!.count(index));
-            return screens!.before(index) + inside + 1;
-          },
-        }),
         target(offset) {
           const pos = positions.findLast((p) => p.start <= offset);
           if (!pos) return view.getCFI(index);

@@ -370,6 +370,31 @@ const walks = {
       assert.equal(shown.includes('The ship is lost'), allowed, question);
       assert.match(await limit(p).innerText(), allowed ? /^Spoilers allowed/ : /^No spoilers past/);
     }
+    await p.keyboard.press('Escape');
+    await slip(p).waitFor({ state: 'hidden' });
+
+    // Jumping ahead through Contents and highlighting there keeps the spoiler line at the ribbon.
+    await controls(p);
+    await p.locator('.hud .title').click();
+    await p.locator('.toc button').getByText('Epilogue', { exact: true }).click();
+    await p.waitForTimeout(350);
+    await select(p, 'The drama is done');
+    await p.locator('#ask').click();
+    const jumped = answer(p, 'companion/ask', 'POST');
+    await ask(p, 'What does this line mean?');
+    const jumpedReq = (await jumped).request().postDataJSON();
+    await answered(p);
+    assert.equal(jumpedReq.scope, 'through_here');
+    assert((jumpedReq.currentPage ?? 1) <= 3, `ribbon page moved to ${jumpedReq.currentPage}`);
+    assert.equal(jumpedReq.later, undefined);
+    const leaked = JSON.stringify({
+      before: jumpedReq.before,
+      earlier: jumpedReq.earlier,
+      above: up.asked.at(-1).before,
+      prior: up.asked.at(-1).earlier,
+    });
+    assert(!/Queequeg|Rokovoko|Chapel|ORPHANCANARY/.test(leaked), 'skipped chapters leaked: ' + leaked);
+    assert.match(jumpedReq.focus.text, /The drama is done/);
   },
 
   async refresh({ p, server, context }) {

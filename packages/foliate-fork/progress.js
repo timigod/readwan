@@ -166,8 +166,11 @@ export class ScreenPages {
             this.#index = index
         }
         const guess = this.count(index)
+        const prevReal = this.#real.get(index)
         const back = index < this.#index
         this.#real.set(index, pages)
+        if (this.#real.size === 1 && prevReal !== undefined && prevReal !== pages)
+            this.#held.clear()
         this.#index = index
         this.#page = page
         const each = this.#each
@@ -202,9 +205,12 @@ export class ScreenPages {
         this.#shape = snap.shape
         if (typeof snap.room === 'number' && snap.room > 0) this.#room = snap.room
         for (const [k, v] of snap.real ?? [])
-            if (!this.#real.has(k) && typeof v === 'number' && v > 0) this.#real.set(k, v)
+            if (!this.#real.has(k) && typeof v === 'number' && v > 0) {
+                this.#real.set(k, v)
+                this.#held.delete(k)
+            }
         for (const [k, v] of snap.held ?? [])
-            if (!this.#held.has(k) && typeof v === 'number' && v > 0) this.#held.set(k, v)
+            if (!this.#real.has(k) && typeof v === 'number' && v > 0) this.#held.set(k, v)
         const current = this.before(this.#index) + this.#page
         return { current, total: Math.max(this.total, current + 1) }
     }

@@ -382,6 +382,7 @@ mod tests {
             first_year: Some(2025),
             series_volume: None,
             has_namesake: false,
+            standalone: false,
             unit: Collected {
                 span: Span::one(kind, number).unwrap(),
                 contents: vec![],

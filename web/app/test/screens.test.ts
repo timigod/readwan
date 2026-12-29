@@ -64,3 +64,23 @@ test('saved screen counts restore the same page number when reopening at the sam
   assert.deepEqual(reopened.see({ index: 3, page: 2, pages: 6, shape, room: 1000 }), beforeClose);
   assert.equal(reopened.restore({ shape: 'other', real: [], held: [] }), null);
 });
+test('late font layout refreshes earlier held estimates and reopen restore overwrites fresh guesses', () => {
+  const sizes = [1500, 3000, 4500, 6000, 9000];
+  const session = new ScreenPages(sizes);
+  // Fallback font measures chapter 3 as 12 screens, then loaded font settles at 8 screens.
+  session.see({ index: 3, page: 0, pages: 12, shape: 'newsreader', room: 1000 });
+  const settled = session.see({ index: 3, page: 0, pages: 8, shape: 'newsreader', room: 1000 });
+  const fresh = new ScreenPages(sizes);
+  assert.deepEqual(fresh.see({ index: 3, page: 0, pages: 8, shape: 'newsreader', room: 1000 }), settled);
+
+  // Reopening at chapter 3 after visiting chapters 0..2 must recover the exact saved counts even
+  // after the initial open populated guessed #held counts for 0..2.
+  const walked = new ScreenPages(sizes);
+  walked.see({ index: 0, page: 0, pages: 2, shape, room: 1000 });
+  walked.see({ index: 1, page: 0, pages: 5, shape, room: 1000 });
+  walked.see({ index: 2, page: 0, pages: 3, shape, room: 1000 });
+  const before = walked.see({ index: 3, page: 1, pages: 8, shape, room: 1000 });
+  const reopened = new ScreenPages(sizes);
+  reopened.see({ index: 3, page: 1, pages: 8, shape, room: 1000 });
+  assert.deepEqual(reopened.restore(walked.snapshot()), before);
+});

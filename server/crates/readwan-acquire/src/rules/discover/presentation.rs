@@ -45,6 +45,16 @@ fn illustrated(r: &WorkRecord) -> bool {
     })
 }
 
+fn prose_fiction(r: &WorkRecord) -> bool {
+    r.evidence.subjects.iter().any(|s| {
+        let lower = s.to_ascii_lowercase();
+        !lower.contains("fictitious")
+            && !lower.contains("comic")
+            && !lower.contains("superhero")
+            && (lower == "fiction" || lower == "novels" || lower.ends_with(" fiction"))
+    })
+}
+
 fn strip(r: &WorkRecord) -> bool {
     matches!(r.family, Manga | Webtoon)
 }
@@ -71,20 +81,33 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
     if title.is_empty() || derivative(a) != derivative(b) {
         return false;
     }
-    if key(&a.title) != title && !(strip(a) && a.aliases.iter().any(|s| key(s) == title)) {
+    let exact_title = key(&a.title) == title;
+    if !exact_title && !(strip(a) && a.aliases.iter().any(|s| key(s) == title)) {
         return false;
     }
     match (a.family, b.family) {
         (Book, Book) => {
-            (shares_lead(a, b) || shares_lead(b, a)) && illustrated(a) == illustrated(b)
+            (shares_lead(a, b) || shares_lead(b, a))
+                && (illustrated(a) == illustrated(b)
+                    || a.first_year.is_some() && a.first_year == b.first_year)
         }
         (Manga | Webtoon, Comic) => {
             // A separate ongoing run with an earlier debut or a different credited
-            // creator is not evidence of a print edition.
+            // creator is not evidence of a print edition. An alias match never absorbs
+            // an unrelated later comic series from another year that carries no creator credit.
             !a.first_year.zip(b.first_year).is_some_and(|(x, y)| y < x)
-                && (b.creators.is_empty() || same_author(a, b))
+                && (same_author(a, b)
+                    || b.creators.is_empty()
+                        && (exact_title || a.first_year.is_some() && a.first_year == b.first_year))
         }
-        (Manga | Webtoon, Book) => illustrated(b),
+        (Manga | Webtoon, Book) => {
+            illustrated(b)
+                && !prose_fiction(b)
+                && !a.first_year.zip(b.first_year).is_some_and(|(x, y)| y < x)
+                && (same_author(a, b)
+                    || shares_lead(a, b)
+                    || exact_title && b.creators.is_empty())
+        }
         (Manga | Webtoon, Manga | Webtoon) => {
             a.provider != b.provider
                 && (same_author(a, b) || a.first_year.is_some() && a.first_year == b.first_year)
@@ -296,16 +319,39 @@ pub fn present(
                 }
                 match a.family {
                     Comic => {
-                        illustrated(r)
-                            || r.provider == Provider::OpenLibrary
-                                && !r
-                                    .evidence
-                                    .subjects
-                                    .iter()
-                                    .any(|s| s.eq_ignore_ascii_case("fiction"))
+                        let earlier = r
+                            .first_year
+                            .zip(a.first_year)
+                            .is_some_and(|(by, cy)| by < cy);
+                        let classic_novel = (prose_fiction(r)
+                            && (!illustrated(r) || r.evidence.popularity >= 10))
+                            || (earlier && r.evidence.popularity >= 20 && !r.creators.is_empty());
+                        let later_separate_book = a
+                            .first_year
+                            .zip(r.first_year)
+                            .is_some_and(|(cy, by)| by > cy + 2)
+                            && !r.creators.is_empty()
+                            && (a.creators.is_empty() || !same_author(a, r) && !shares_lead(a, r));
+                        let different_maker = !a.creators.is_empty()
+                            && !r.creators.is_empty()
+                            && !same_author(a, r)
+                            && !shares_lead(a, r);
+                        !classic_novel
+                            && !later_separate_book
+                            && !different_maker
+                            && (illustrated(r) || r.provider == Provider::OpenLibrary)
                     }
                     Book => r.creators.is_empty() && !art(r) && !a.creators.is_empty(),
-                    _ => r.creators.is_empty() || !art(r) || r.evidence.popularity == 0,
+                    _ => {
+                        let different_maker = !a.creators.is_empty()
+                            && !r.creators.is_empty()
+                            && !same_author(a, r)
+                            && !shares_lead(a, r);
+                        let alias_only = key(&a.title) != key(&r.title);
+                        !different_maker
+                            && !(alias_only && !r.creators.is_empty())
+                            && (r.creators.is_empty() || !art(r) || r.evidence.popularity == 0)
+                    }
                 }
             })
         {

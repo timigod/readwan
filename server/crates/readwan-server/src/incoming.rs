@@ -163,7 +163,7 @@ impl App {
     }
 
     /// Add books that were put straight into the library folder, and hide ones taken out of it.
-    pub async fn scan_library(&self) -> io::Result<()> {
+    pub async fn scan_library(&self) -> io::Result<Vec<Imported>> {
         let _scan = self.importing.lock().await;
         let _handoff = match &self.acquisition {
             Some(service) => Some(service.handoff.lock().await),
@@ -206,8 +206,11 @@ impl App {
                     Ok(Outcome::Unchanged(_)) => {}
                     Ok(outcome) => {
                         tracing::info!(file = %relative.display(), "added to the library");
-                        if let Outcome::Added(edition) = outcome {
-                            added.lock().unwrap_or_else(|e| e.into_inner()).push(edition);
+                        if let Outcome::Added(edition_id) = outcome {
+                            added.lock().unwrap_or_else(|e| e.into_inner()).push(Imported {
+                                file: relative.to_string_lossy().into_owned(),
+                                edition_id,
+                            });
                         }
                     }
                     Err(AddError::Later(reason)) => {
@@ -220,12 +223,13 @@ impl App {
                 }
             })
             .await;
-        self.tell_about_books(added.into_inner().unwrap_or_else(|e| e.into_inner()));
+        let added = added.into_inner().unwrap_or_else(|e| e.into_inner());
+        self.tell_about_books(added.iter().map(|book| book.edition_id.clone()).collect());
         self.library.mark_missing(&self.library_dir).await.map_err(io::Error::other)?;
         if let Some(service) = &self.acquisition {
             service.sync_missing(self).await.map_err(io::Error::other)?;
         }
-        Ok(())
+        Ok(added)
     }
 
     pub(crate) async fn watch_incoming(self) {
@@ -287,9 +291,14 @@ pub async fn import_now(State(app): State<App>, person: Person) -> Result<Json<I
     if person.0.role != Role::Owner {
         return Err(ApiError::FORBIDDEN);
     }
-    app.rescan.notify_one();
-    // Its own task, so closing the browser does not stop an import half way.
-    let report = tokio::spawn(async move { app.import_incoming_once().await }).await??;
+    // Its own task, so closing the browser does not stop an import or scan half way.
+    let report = tokio::spawn(async move {
+        let mut report = app.import_incoming_once().await?;
+        let scanned = app.scan_library().await?;
+        report.imported.extend(scanned);
+        Ok::<_, io::Error>(report)
+    })
+    .await??;
     Ok(Json(report))
 }
 

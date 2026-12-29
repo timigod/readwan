@@ -373,3 +373,90 @@ fn numbered_book_entries_collapse_under_their_canonical_series_and_comics_beat_n
     );
     assert_eq!(out[0][0][0].family, Comic);
 }
+
+#[test]
+fn prose_novels_survive_comic_namesakes_unrelated_manga_aliases_stay_apart_and_same_year_books_dedupe() {
+    // 1. Classic novel whose Open Library record lists a graphic-novel subject must not be dropped.
+    let mut hobbit_comic = named(1, Comic, "The Hobbit");
+    hobbit_comic.first_year = Some(1989);
+    hobbit_comic.creators.clear();
+    let mut hobbit_book = named(2, Book, "The Hobbit");
+    hobbit_book.external_id = "OL27482W".into();
+    hobbit_book.creators = vec!["J.R.R. Tolkien".into()];
+    hobbit_book.first_year = Some(1937);
+    hobbit_book.cover_url = Some("cover".into());
+    hobbit_book.evidence.popularity = 484;
+    hobbit_book.evidence.subjects = vec!["Fiction".into(), "Graphic novels".into()];
+    let out = present(
+        vec![hobbit_comic, hobbit_book],
+        "The Hobbit",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    assert!(
+        out.iter().any(|c| c[0][0].external_id == "OL27482W"),
+        "Tolkien's novel must keep its own card"
+    );
+
+    // 2. Manga alias must not absorb an unrelated book or later comic series.
+    let mut bat_manga = named(10, Manga, "Bat-Manga!");
+    bat_manga.creators = vec!["Jirou Kuwata".into()];
+    bat_manga.first_year = Some(1966);
+    bat_manga.aliases = vec!["Batman".into()];
+    let mut batman_book = named(11, Book, "Batman");
+    batman_book.creators = vec!["Alan Moore".into()];
+    batman_book.first_year = Some(1988);
+    batman_book.evidence.subjects = vec!["Comic books, strips".into()];
+    let mut batman_gcd = named(12, Comic, "Batman");
+    batman_gcd.creators.clear();
+    batman_gcd.first_year = Some(1971);
+    let out = present(
+        vec![bat_manga, batman_book, batman_gcd],
+        "Batman",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(out.len(), 3);
+
+    // 3. Manga adaptation of a classic novel must not absorb the original novel.
+    let mut gatsby_manga = named(20, Manga, "The Great Gatsby");
+    gatsby_manga.creators = vec!["Variety Art Works".into()];
+    gatsby_manga.first_year = Some(2009);
+    let mut gatsby_novel = named(21, Book, "The Great Gatsby");
+    gatsby_novel.creators = vec!["F. Scott Fitzgerald".into()];
+    gatsby_novel.first_year = Some(1925);
+    gatsby_novel.evidence.subjects = vec!["Graphic novels".into()];
+    let out = present(
+        vec![gatsby_manga, gatsby_novel],
+        "The Great Gatsby",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(out.len(), 2);
+
+    // 4. Two Open Library records for the same novel (same author and year) merge even when one
+    // carries a comics subject.
+    let mut lt_a = named(30, Book, "The Lightning Thief");
+    lt_a.creators = vec!["Rick Riordan".into()];
+    lt_a.first_year = Some(2005);
+    lt_a.evidence.subjects = vec!["Cartoons and comics".into()];
+    let mut lt_b = named(31, Book, "The Lightning Thief");
+    lt_b.creators = vec!["Rick Riordan".into()];
+    lt_b.first_year = Some(2005);
+    let out = present(
+        vec![lt_a, lt_b],
+        "The Lightning Thief",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].len(), 2);
+}

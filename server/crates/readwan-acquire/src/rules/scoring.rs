@@ -36,6 +36,9 @@ pub struct Wanted {
     pub series_volume: Option<u32>,
     /// Another work in the catalogue has this title, so a name alone proves nothing.
     pub has_namesake: bool,
+    /// True when the work is a single self-contained edition (standalone graphic novel,
+    /// one-shot manga, or single book) so unnumbered releases match unit 1.
+    pub standalone: bool,
     pub unit: Collected,
     pub collections: Vec<Collection>,
     /// Two-letter code.
@@ -233,6 +236,8 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
     let span =
         |kind, numbers: Option<Numbers>| numbers.and_then(|n| Span::new(kind, n.start, n.end));
     let mut certain = true;
+    let single_unit =
+        wanted.standalone && wanted.unit.span.start() == 1.0 && wanted.unit.span.end() == 1.0;
     let held = match wanted.family {
         // A single book has no number. One that does is another part of a series, or all of it.
         Book => {
@@ -249,8 +254,7 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
                 vec![chapters]
             } else if let Some(volumes) = release.volume {
                 numbered_volume(wanted, release, volumes)
-            } else {
-                let number = release.issue.or(release.bare).ok_or(Rejection::WrongUnit)?;
+            } else if let Some(number) = release.issue.or(release.bare) {
                 if release.collection.is_some() {
                     numbered_volume(wanted, release, number)
                 } else {
@@ -263,6 +267,10 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
                     };
                     span(kind, Some(number)).into_iter().collect()
                 }
+            } else if single_unit {
+                vec![wanted.unit.span]
+            } else {
+                return Err(Rejection::WrongUnit);
             }
         }
         Comic => match release.issue.or(release.bare) {
@@ -273,7 +281,11 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
                 numbered_volume(wanted, release, number)
             }
             Some(number) => span(UnitKind::Issue, Some(number)).into_iter().collect(),
-            None => numbered_volume(wanted, release, release.volume.ok_or(Rejection::WrongUnit)?),
+            None => match release.volume {
+                Some(volume) => numbered_volume(wanted, release, volume),
+                None if single_unit => vec![wanted.unit.span],
+                None => return Err(Rejection::WrongUnit),
+            },
         },
     };
     let whole = satisfied(&wanted.unit.span, &held);
@@ -496,6 +508,7 @@ mod tests {
             first_year: Some(first_year),
             series_volume: None,
             has_namesake: false,
+            standalone: family == FormatFamily::Book,
             unit: Collected {
                 span: unit,
                 contents: vec![],

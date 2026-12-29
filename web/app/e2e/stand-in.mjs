@@ -67,7 +67,12 @@ export const SEA = [
     firstYear: 1977,
     unitCount: 500,
   }),
-  work('moby-2', 'Moby Dick', 'book', { creators: ['Herman Melville'], firstYear: 1922, alreadyOwned: true }),
+  work('moby-2', 'Moby Dick', 'book', {
+    workKey: 'k-moby',
+    creators: ['Herman Melville'],
+    firstYear: 1922,
+    alreadyOwned: true,
+  }),
   work('laundry', 'Moonlit Laundry', 'webtoon', {
     art: 'moonlit-laundry',
     creators: ['Han Seo'],

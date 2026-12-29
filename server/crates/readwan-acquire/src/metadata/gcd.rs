@@ -342,9 +342,9 @@ impl Gcd {
                 burst: 2,
             },
             Limit {
-                requests: 60,
+                requests: 100,
                 window: Duration::from_secs(3600),
-                burst: 12,
+                burst: 25,
             },
         ];
         let api = Api::new(PROVIDER, connection, Default::default(), &limits, &[])?;
@@ -387,7 +387,10 @@ impl Gcd {
             SearchResponse::Page {
                 mut results,
                 next: Some(next),
-            } if next.contains("page=2") && query.year.is_none() => {
+            } if next.contains("page=2")
+                && query.year.is_none()
+                && results.len() < query.limit as usize =>
+            {
                 // A next link is evidence of pagination only. Never follow a supplied host.
                 let mut request = self
                     .api

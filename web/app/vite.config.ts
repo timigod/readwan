@@ -39,25 +39,39 @@ const edits: Record<string, (code: string, file: string) => string> = {
       ],
       // Turning the device over keeps the panel being read, not only its page. So does another theme.
       [
+        '  #panel: number | null = null;',
+        '  #panel: number | null = null;\n  #savedPanel: { page: number; panel: number } | null = null;',
+      ],
+      [
         'this.#view = options.startPage;',
         'this.#view = options.startPage;\n    this.#panel = options.startPanel ?? null;',
       ],
       ["v.includes(anchorPage)),\n      'first',", "v.includes(anchorPage)),\n      this.#panel ?? 'first',"],
       [
+        '  #enter(view: number, at: \'first\' | \'last\', forward = false): void {\n    this.#view = view;',
+        `  #enter(view: number, at: 'first' | 'last' | number, forward = false): void {
+    if (this.#savedPanel && !this.#views[view]?.includes(this.#savedPanel.page)) this.#savedPanel = null;
+    this.#view = view;`,
+      ],
+      [
         "(at === 'first' ? 0 : panels.length - 1)",
-        "(typeof at === 'number' ? at : at === 'first' ? 0 : panels.length - 1)",
+        "(typeof at === 'number' ? Math.min(panels.length - 1, Math.max(0, at)) : at === 'first' ? 0 : panels.length - 1)",
       ],
       // Between the panels and the whole page the camera moves. What is decoded stays, so the
       // screen is never empty. Only a pair of pages has to be laid out again.
       [
         '  goTo(page: number): void {',
         `  guide(on: boolean): void {
+    if (!on && this.#panel !== null) this.#savedPanel = { page: this.page, panel: this.#panel };
+    const keep = on && this.#savedPanel && this.view.includes(this.#savedPanel.page) ? this.#savedPanel : null;
+    if (on) this.#savedPanel = null;
     this.#options.guided = on;
-    this.#panel = null;
+    this.#panel = keep ? keep.panel : null;
     const { format, pages } = this.#manifest;
     const pairs = resolveFitPolicy(format, this.#options.device, this.#vw, this.#vh).layout === 'spread';
-    if (pairs || this.#views.length < pages.length) return this.#layout(this.page);
-    this.#panel = this.#panels(this.#view) && 0;
+    if (pairs || this.#views.length < pages.length) return this.#layout(keep ? keep.page : this.page);
+    const panels = this.#panels(this.#view);
+    this.#panel = panels ? (keep ? Math.min(panels.length - 1, keep.panel) : 0) : null;
     this.#aim(this.#restPose(), false);
     this.#request();
     this.#options.onProgress(this.page, pages.length);

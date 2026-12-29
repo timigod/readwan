@@ -1534,7 +1534,7 @@ async fn gcd_auth_is_optional_and_its_hourly_allowance_is_shared() {
         .unwrap()
         .with_basic_auth(Secret::new("reader"), Secret::new(TOKEN))
         .unwrap();
-    for i in 1..=12 {
+    for i in 1..=25 {
         let err = client.fetch(&i.to_string()).await.unwrap_err();
         assert_eq!(err, MetadataError::NotFound(Provider::Gcd));
         let printed = format!("{err} {client:?}");
@@ -1544,11 +1544,31 @@ async fn gcd_auth_is_optional_and_its_hourly_allowance_is_shared() {
         client.search(&any_query(&client)).await,
         Err(MetadataError::Busy { .. })
     ));
-    assert_eq!(server.seen().len(), 12);
+    assert_eq!(server.seen().len(), 25);
     assert!(server.seen().iter().all(|r| {
         r.header("authorization")
             .is_some_and(|s| s.starts_with("Basic "))
     }));
+}
+
+#[tokio::test]
+async fn gcd_answers_twenty_distinct_comic_searches_in_a_row() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |r, _| {
+        let name = r.path.trim_end_matches('/').rsplit('/').next().unwrap_or("Comic");
+        Reply::ok(json!({
+            "results": [{"id": 42, "name": name, "language": "en", "year_began": 2024}]
+        }))
+    })
+    .await;
+    let client = Gcd::at(server.connection()).unwrap();
+    for i in 1..=20 {
+        let q = query(FormatFamily::Comic, &format!("Series {i}"));
+        let found = client.search(&q).await.unwrap();
+        assert_eq!(found.len(), 1);
+        clock.advance(1_000);
+    }
+    assert_eq!(server.seen().len(), 20);
 }
 
 #[tokio::test]

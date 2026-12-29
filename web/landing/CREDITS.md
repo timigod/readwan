@@ -18,7 +18,7 @@ These five works are in the demo and in the pictures on the page. Two more cover
 - Licence: [Public Domain](https://creativecommons.org/publicdomain/mark/1.0/)
 - Credit: Six Sunday pages from the New York Herald, 1905 to 1908. Scans from Wikimedia Commons, public domain.
 - Changes: Saved as WebP. Panel positions measured for Guided View.
-- Demo file: 4.17 MB, SHA-256 `6351ca010e70277a6c24b6a0da8b75a447303eef7d0946be524fdd3f57111b3b`
+- Demo file: 4.17 MB, SHA-256 `1d4299d3a4b5d9fb238ad4afb91476973e4a8f374b222b9425bb48830f8c6384`
 
 ## Pepper&Carrot: The Potion of Flight
 

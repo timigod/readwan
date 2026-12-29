@@ -69,6 +69,7 @@ impl<'a> Turn<'a> {
                 _ => 1024,
             };
             let advertised = !off
+                && !self.level.eq_ignore_ascii_case("on")
                 && self
                     .model
                     .thinking_levels
@@ -322,5 +323,17 @@ mod tests {
         };
         assert_eq!(make(&bool_model, "high")["think"], json!(true));
         assert_eq!(make(&bool_model, "off")["think"], json!(false));
+
+        let capability_model = ModelInfo {
+            id: "qwen3:8b".into(),
+            label: "qwen3:8b".into(),
+            tier_note: None,
+            supports_vision: false,
+            supports_thinking_depth: true,
+            thinking_levels: vec!["off".into(), "on".into()],
+            default_thinking_level: Some("off".into()),
+        };
+        assert_eq!(make(&capability_model, "on")["think"], json!(true));
+        assert_eq!(make(&capability_model, "off")["think"], json!(false));
     }
 }

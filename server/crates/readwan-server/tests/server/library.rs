@@ -292,6 +292,12 @@ async fn owners_can_import_now_and_friends_cannot() {
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "admins are not owners");
     let done = app.send("POST", "/api/owner/import-now", &owner.who(), None).await;
     assert_eq!(done.json()["imported"][0]["file"], "a.cbz");
+
+    let dropped = app.library().join("Books/b.cbz");
+    fs::create_dir_all(dropped.parent().unwrap()).unwrap();
+    fs::write(&dropped, fixtures::comic(2, 20, None)).unwrap();
+    let scanned = app.send("POST", "/api/owner/import-now", &owner.who(), None).await;
+    assert_eq!(scanned.json()["imported"][0]["file"], "Books/b.cbz");
 }
 
 #[tokio::test]

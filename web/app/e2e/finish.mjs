@@ -195,13 +195,11 @@ const checks = {
     const { query } = world.calls.find(({ call }) => call === 'GET discover');
     assert.equal(query.lang, 'en');
     const titles = await p.locator('#found h3').allTextContents();
-    // The same book named twice is one, and stands where the first of the two did. Bare rows come last.
+    // Duplicate rows with the same server workKey merge in place, keeping server rank order.
     const once = SEA.filter(({ title }) => title !== 'Moby Dick');
     assert.deepEqual(
       titles,
-      [...once.filter((w) => w.coverPresent), ...once.filter((w) => !w.coverPresent)].map(
-        ({ title }) => title,
-      ),
+      once.map(({ title }) => title),
     );
     const cards = await p
       .locator('#found li')
@@ -523,7 +521,7 @@ const checks = {
     await p.keyboard.type('patience');
     const hits = panel.locator('.toc button, .hits button, li button').filter({ has: p.locator('mark') });
     await hits.first().waitFor();
-    assert.match(await text(hits.first().locator('strong')), /^Page \d+ · Chapter 1$/);
+    assert.equal(await text(hits.first().locator('strong')), 'Chapter 1');
     const words = new Set((PARAGRAPHS.join(' ') + ' Part').split(/[^A-Za-z]+/));
     for (const hit of (await hits.allInnerTexts()).slice(0, 8)) {
       const snippet = hit.split('\n').at(-1);
@@ -856,6 +854,94 @@ const checks = {
       .getByText(/Select a few words to ask about them or write a note\./)
       .waitFor();
     await check(p);
+  },
+
+  async 'guided view returns to the same panel'({ visit }) {
+    for (const size of ['phone', 'desktop']) {
+      const p = await visit(size, undefined, '/?demo=1');
+      await demo(p, 'Low Orbit');
+      await rest(p);
+      await p.locator('#stage[data-guided=true]').waitFor();
+      await p.keyboard.press('ArrowRight');
+      await p.waitForTimeout(180);
+      await p.keyboard.press('ArrowRight');
+      await p.waitForTimeout(180);
+      const before = await p.locator('#stage').evaluate((el) => ({
+        page: el.dataset.page,
+        panel: el.dataset.panel,
+      }));
+      assert(Number(before.panel) >= 1, `${size}: expected panel >= 1, got ${JSON.stringify(before)}`);
+      await controls(p);
+      await p.locator('#guided').click();
+      await p.locator('#stage[data-guided=false]').waitFor();
+      await p.locator('#guided').click();
+      await p.locator('#stage[data-guided=true]').waitFor();
+      const after = await p.locator('#stage').evaluate((el) => ({
+        page: el.dataset.page,
+        panel: el.dataset.panel,
+      }));
+      assert.deepEqual(after, before, `${size}: guided toggle did not return to the same panel`);
+    }
+  },
+
+  async 'search shows chapter titles and lands on the passage'({ visit }) {
+    const p = await visit('phone', undefined, '/?local=1');
+    await local(p, novel());
+    await controls(p);
+    await p.locator('#find').click();
+    await p.locator('.panel input[type=search]').fill('Part 3.15');
+    const hit = p.locator('.panel .toc button').first();
+    await hit.waitFor();
+    const label = await text(hit);
+    assert.match(label, /Chapter 3/);
+    assert.doesNotMatch(label, /\bp\.\s*\d+\b/i);
+    await hit.click();
+    await p.locator('.panel').waitFor({ state: 'hidden' });
+    await until(
+      () =>
+        epub(p).evaluate(() => {
+          const { view } = window.readwanRenderer.current;
+          return view.lastLocation?.range?.toString()?.includes('Part 3.15')
+            || view.renderer.getContents().some(({ doc, index }) =>
+              index === view.lastLocation?.section?.current && doc.body.innerText.includes('Part 3.15'),
+            );
+        }),
+      'search hit to land in Chapter 3',
+    );
+  },
+
+  async 'epub page counts agree after font change and reopen'({ visit }) {
+    const p = await visit('phone', undefined, '/?local=1');
+    await local(p, novel());
+    await controls(p);
+    await p.locator('.hud .title').click();
+    await p.locator('.toc button').getByText('Chapter 2', { exact: true }).click();
+    await p.locator('.panel').waitFor({ state: 'hidden' });
+    await p.keyboard.press('ArrowRight');
+    await p.waitForTimeout(250);
+    await p.keyboard.press('ArrowRight');
+    await p.waitForTimeout(250);
+    await controls(p);
+    await p.locator('.aa').click();
+    await p.locator('.panel').getByRole('button', { name: 'Larger' }).click();
+    await p.locator('.panel').getByRole('button', { name: 'Newsreader' }).click();
+    await p.locator('.panel header button').click();
+    await p.waitForTimeout(450);
+    const inside = await until(async () => {
+      const label = (await folio(p))?.trim() ?? '';
+      return /^\d+ of \d+$/.test(label) ? label : '';
+    }, 'settled folio after appearance change');
+    await controls(p);
+    await p.locator('#back').click();
+    await p.locator('nav').waitFor();
+    await tab(p, 'Reading');
+    const heroText = await text(p.locator('.hero'));
+    assert(heroText.includes(`Page ${inside}`), `hero "${heroText}" did not match "Page ${inside}"`);
+    await p.locator('.hero button, .hero a').first().click();
+    await settled(p);
+    await p.waitForTimeout(300);
+    const reopened = (await folio(p))?.trim() ?? '';
+    assert.equal(reopened, inside, `reopened folio "${reopened}" differed from "${inside}"`);
   },
 };
 

@@ -44,6 +44,7 @@ fn wanted(family: FormatFamily, title: &str, creator: &str, year: u16, unit: Spa
         first_year: Some(year),
         series_volume: None,
         has_namesake: false,
+        standalone: family == FormatFamily::Book,
         unit: Collected {
             span: unit,
             contents: vec![],
@@ -669,4 +670,101 @@ fn nothing_suitable_is_an_empty_list() {
         bytes: None,
     });
     assert_eq!(rank(&dune, traps), []);
+}
+
+#[test]
+fn standalone_graphic_novels_and_oneshot_manga_accept_unnumbered_releases() {
+    let mut watchmen = wanted(
+        FormatFamily::Comic,
+        "Watchmen",
+        "",
+        1987,
+        Span::one(UnitKind::Volume, 1.0).unwrap(),
+    );
+    watchmen.binding = Some(EditionKind::Tpb);
+    watchmen.standalone = true;
+    assert!(
+        judge(
+            &watchmen,
+            &Candidate {
+                id: "1".into(),
+                name: "Watchmen (1987) (Digital) (TPB).cbz".into(),
+                bytes: None,
+            },
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        judge(
+            &watchmen,
+            &Candidate {
+                id: "2".into(),
+                name: "Watchmen v02 (1987) (Digital) (TPB).cbz".into(),
+                bytes: None,
+            },
+        )
+        .unwrap_err(),
+        Rejection::WrongUnit
+    );
+
+    let mut maus = wanted(
+        FormatFamily::Comic,
+        "The Complete Maus",
+        "",
+        1996,
+        Span::one(UnitKind::Volume, 1.0).unwrap(),
+    );
+    maus.binding = Some(EditionKind::Hardcover);
+    maus.standalone = true;
+    assert!(
+        judge(
+            &maus,
+            &Candidate {
+                id: "3".into(),
+                name: "The Complete Maus (1996) (Digital).cbz".into(),
+                bytes: None,
+            },
+        )
+        .is_ok()
+    );
+
+    let mut look_back = wanted(
+        FormatFamily::Manga,
+        "Look Back",
+        "Tatsuki Fujimoto",
+        2022,
+        Span::one(UnitKind::Volume, 1.0).unwrap(),
+    );
+    look_back.standalone = true;
+    assert!(
+        judge(
+            &look_back,
+            &Candidate {
+                id: "4".into(),
+                name: "Look Back (2022) (Digital) (1r0n).cbz".into(),
+                bytes: None,
+            },
+        )
+        .is_ok()
+    );
+
+    let series = wanted(
+        FormatFamily::Comic,
+        "Watchmen",
+        "",
+        1986,
+        Span::one(UnitKind::Issue, 1.0).unwrap(),
+    );
+    assert_eq!(
+        judge(
+            &series,
+            &Candidate {
+                id: "5".into(),
+                name: "Watchmen (1986) (Digital).cbz".into(),
+                bytes: None,
+            },
+        )
+        .unwrap_err(),
+        Rejection::WrongUnit
+    );
 }

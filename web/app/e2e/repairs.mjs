@@ -2248,15 +2248,15 @@ const walks = {
     assert.equal(await quiet(), false);
     await guided(false);
     await p.locator('#guided').click();
-    await at({ guided: 'true', page: '0', panel: '0' });
+    await at({ guided: 'true', page: '0', panel: '1' });
     assert.equal(await drawing.evaluate((el) => el.isConnected), true);
-    await shows(p, first, 'the first panel once more');
-    assert.match(await label(), /^Page 1 of \d+ · Panel 1 of \d+$/);
+    await shows(p, upright, 'the same panel once more');
+    assert.equal(await label(), words);
 
     // Past the last panel is the next page. Back is the panel before.
     const count = Number(words.split(' ').at(-1));
     await p.evaluate(() => document.activeElement.blur());
-    for (let i = 1; i < count; i++) {
+    for (let i = 2; i < count; i++) {
       await p.keyboard.press('ArrowRight');
       await at({ page: '0', panel: String(i) });
     }

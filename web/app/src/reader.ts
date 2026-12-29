@@ -281,8 +281,8 @@ export async function reader(
     shades.classList.toggle('on', !!at);
     if (!box || !at) return;
     const { z } = framePanel(box, at, w, h);
-    shades.style.setProperty('--across', (box.w / at.source.w) * at.rect.w * z * 0.5 + 2 + 'px');
-    shades.style.setProperty('--down', (box.h / at.source.h) * at.rect.h * z * 0.5 + 2 + 'px');
+    shades.style.setProperty('--across', (box.w / at.source.w) * at.rect.w * z * 0.5 + 1 + 'px');
+    shades.style.setProperty('--down', (box.h / at.source.h) * at.rect.h * z * 0.5 + 1 + 'px');
   }
   /** The chapter of a PDF is in its outline. A book says its own. */
   const chapterHere = () =>
@@ -623,6 +623,7 @@ export async function reader(
     guide.ariaChecked = String(guided);
     host.dataset.guided = String(guided);
     comic?.guide(guided);
+    panelChanged();
     draw();
   }
   guide.onclick = () => chooseView(guided ? 'page' : 'panels');
@@ -1686,6 +1687,8 @@ export async function reader(
             };
           }
           if (event.type === 'moved') {
+            const prevCount = count;
+            const prevPage = pageLabels.get(event.position);
             if (event.totalPages) {
               totalReported = count = b.pageCount = event.totalPages;
             }
@@ -1698,6 +1701,7 @@ export async function reader(
             if (count) extra?.onPageCount?.(id, count, event.page, event.position, book?.screens());
             if (event.turned && !landed.length) side?.close();
             move({ canonical: event.position, fraction: event.fraction }, event.reading, !!event.turned);
+            if (ready && (count !== prevCount || (event.page && event.page !== prevPage))) draw();
             drawMargins();
           }
           if (event.type === 'jumped') remember({ ...previous, canonical: event.from });

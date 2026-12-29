@@ -102,6 +102,15 @@ impl Provider {
     /// JSON signals ready-path handoff. A binary response streams directly to staging.
     /// Both paths require independent verification before import.
     pub async fn fetch(&self, descriptor: &Descriptor, stage: &Stage) -> Result<PathBuf> {
+        self.fetch_for(descriptor, stage, None).await
+    }
+
+    pub(crate) async fn fetch_for(
+        &self,
+        descriptor: &Descriptor,
+        stage: &Stage,
+        wanted: Option<&crate::rules::scoring::Wanted>,
+    ) -> Result<PathBuf> {
         let request = Fetch {
             job_id: stage.job_id().into(),
             token: descriptor.token.clone(),
@@ -120,6 +129,11 @@ impl Provider {
             })
         {
             let ready: Ready = transport::decode(response).await?;
+            // Staging deliberately discards the original name. Check the
+            // exact selected member before a restart can see any bytes.
+            if wanted.is_some_and(|w| crate::rules::pack::member_conflicts(w, &ready.ready_path)) {
+                return Err(Error::AmbiguousPack);
+            }
             stage.ready(&ready.ready_path).await
         } else {
             stage.stream(response).await

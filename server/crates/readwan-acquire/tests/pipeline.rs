@@ -1664,3 +1664,91 @@ async fn standalone_deliveries_refuse_collection_names_before_staging() {
         .unwrap();
     assert_eq!(fs::read(chosen).unwrap(), epub());
 }
+
+#[tokio::test]
+async fn signed_listing_and_delivered_basename_must_both_match_before_staging() {
+    for (offer, member, accept) in [
+        ("Island", "Island.epub", true),
+        ("Island (Unabridged)", "Island.epub", true),
+        ("Island", "Island (Unabridged).epub", true),
+        ("Island [1-3]", "Island.epub", false),
+        ("Island [01-03]", "Island.epub", false),
+        ("Island (1-6)", "Island.epub", false),
+        ("Island {Vol 1-3}", "Island.epub", false),
+        ("Island Box Set", "Island.epub", false),
+        ("Island 3-in-1", "Island.epub", false),
+        ("Island", "Island [01-03].epub", false),
+        ("Island", "Island (1-6).epub", false),
+        ("Island", "Island {Vol 1-3}.epub", false),
+        ("Island", "Island Box Set.epub", false),
+        ("Island", "Island 3-in-1.epub", false),
+    ] {
+        let root = tempdir().unwrap();
+        let clock = ManualClock::new();
+        let store = common::store(root.path(), &clock).await;
+        let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+        let intent = request(&store, &work.id, Span::BOOK).await;
+        let folder = root.path().to_owned();
+        let server = Server::start(&clock, move |r, _| {
+            if r.path.ends_with("search") {
+                return Reply::ok(
+                    json!([{"id":"copy","name":offer,"format_hint":"epub","token":"copy"}]),
+                );
+            }
+            let dir = folder
+                .join("incoming/ready")
+                .join(r.json()["job_id"].as_str().unwrap());
+            fs::create_dir_all(&dir).unwrap();
+            // Another file in the same directory is not the selected delivery.
+            fs::write(
+                dir.join(if accept {
+                    "Island Box Set.epub"
+                } else {
+                    "Island.epub"
+                }),
+                epub(),
+            )
+            .unwrap();
+            fs::write(dir.join(member), epub()).unwrap();
+            Reply::ok(json!({"ready_path":member})).with("content-type", "application/json")
+        })
+        .await;
+        let sources = Sources {
+            providers: vec![(
+                "example".into(),
+                Provider::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+            )],
+            ..Default::default()
+        };
+        let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+            .await
+            .unwrap();
+        let done = worker.run(intent).await.unwrap();
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(root.path().join("acquire.db"))
+                .read_only(true),
+        )
+        .await
+        .unwrap();
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_publications")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            done.state,
+            if accept { Imported } else { NeedsManual },
+            "{offer}: {member}"
+        );
+        assert_eq!(pending, i64::from(accept), "{offer}: {member}");
+        assert_eq!(
+            server.seen().len(),
+            if accept || offer == "Island" { 2 } else { 1 }
+        );
+        if !accept {
+            for job in store.jobs_of(&done.id).await.unwrap() {
+                assert!(!Stage::new(root.path(), &job.id).unwrap().file().exists());
+            }
+        }
+    }
+}

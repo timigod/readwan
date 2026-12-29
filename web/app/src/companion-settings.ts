@@ -387,7 +387,7 @@ export async function askingScreens(
     const typed = !models.length;
     const managed = theirs ? shared?.managed : mine.managed;
     const note = managed
-      ? '<p class="quiet">Managed by this server. Changes last until the server restarts.</p>'
+      ? '<p class="quiet">Managed by this server.</p>'
       : '';
     page(
       theirs ? 'Model for friends' : 'Your model',

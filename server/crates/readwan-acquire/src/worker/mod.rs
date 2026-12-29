@@ -258,8 +258,16 @@ impl Worker {
             // A direct adapter streams during Downloading. Its opaque token
             // stays in memory and is never replayed after a restart.
             if let Route::Provider(client, descriptor) = &offer.route
-                && let Err(e) = client.fetch(descriptor, &stage).await
+                && let Err(e) = client.fetch_for(descriptor, &stage, Some(&wanted)).await
             {
+                if matches!(e, Error::AmbiguousPack) {
+                    return self
+                        .step(
+                            &intent,
+                            Move::to(NeedsManual).because(crate::rules::stages::PACK),
+                        )
+                        .await;
+                }
                 intent = self
                     .step(&intent, Move::to(FailedRetryable).because(&e.to_string()))
                     .await?;

@@ -14,6 +14,7 @@ import {
   type Host,
 } from './arrivals';
 import { Refused, api } from './network';
+import { searchNotice, type SearchStatus } from './find';
 import {
   FAMILIES,
   bare,
@@ -35,7 +36,6 @@ import {
   standsAlone,
   stretches,
   rankedWorks,
-  unanswered,
   unitName,
   unitState,
   unitTabs,
@@ -147,15 +147,13 @@ function mend(root: HTMLElement, titled: (el: Element) => Work | undefined) {
 
 /** The last answer stays while someone looks at a title, reads something or changes the tab. */
 let held:
-  | {
+  | (SearchStatus & {
       query: string;
       works: Work[];
       sources: Source[];
       /** Formats that were asked for on their own, because the first answer had none of them. */
       alone: Set<Family>;
-      partial?: boolean;
-      failedFamilies?: string[];
-    }
+    })
   | undefined;
 let filter: Family | '' = '';
 let shown = SCREENFUL;
@@ -287,9 +285,9 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     box.ariaBusy = 'false';
     box.classList.remove('stale');
     count();
-    const gaps = unanswered(held!, filter);
+    const gaps = searchNotice(held!, filter);
     if (!list.length)
-      return gaps ? failed() : said('Nothing found', 'Check the spelling, or try the author’s name.');
+      return gaps ? failed(gaps) : said('Nothing found', 'Check the spelling, or try the author’s name.');
     const most = Math.min(shown, list.length);
     let grid = box.querySelector<HTMLElement>('.catalog-grid:not(.waiting)');
     if (!grid) {
@@ -302,13 +300,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     const missed = $('.partial', box);
     missed.hidden = !gaps;
     if (gaps) {
-      const families = FILTERS.filter(([key]) => key && (!filter || key === filter) && held!.failedFamilies?.includes(key))
-        .map(([key], i) => {
-          const name = key === 'comic' ? 'Comics' : FAMILIES[key as Family];
-          return i ? name.toLowerCase() : name;
-        });
-      const missing = new Intl.ListFormat('en').format(families) || 'Some';
-      missed.innerHTML = `<span>${missing} catalogues did not answer.</span>${button('again', 'Try again', 'text-button')}`;
+      missed.innerHTML = `<span>${esc(gaps)}</span>${button('again', 'Try again', 'text-button')}`;
       bind(missed, 'again', () => search(held!.query, undefined, true));
     } else missed.replaceChildren();
     const drawn = new Map(
@@ -352,11 +344,9 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       box.innerHTML = `<p class="sr" role="status">Searching</p><ul class="catalog-grid waiting" aria-hidden="true">${'<li><div class="framed"><i></i></div><i></i><i></i></li>'.repeat(9)}</ul>`;
     else box.classList.add('stale');
     try {
-      const reply = await api<{
+      const reply = await api<SearchStatus & {
         works: Work[];
         providers?: Source[];
-        partial?: boolean;
-        failedFamilies?: string[];
       }>(
         'discover?' + new URLSearchParams({ q: words, ...(only && { format: only }), lang: LANGUAGE, ...(retry && { fresh: '1' }) }),
         undefined,
@@ -364,18 +354,21 @@ export function find(root: HTMLElement, host: Host, query?: string) {
         signal,
       );
       if (token !== generation) return;
-      const { partial, failedFamilies } = reply;
+      // A format-only response replaces that format's status, not the
+      // interruptions still visible on other tabs.
+      const affected = (status: SearchStatus) => [...(status.failedFamilies ?? []), ...(status.partialFamilies ?? [])];
+      const retained = only ? affected(held).filter((family) => family !== only) : [];
       const known = only ? held.works.filter((work) => work.formatFamily !== only) : [];
       held = {
         query: words,
         works: rankedWorks([...known, ...reply.works]),
         sources: reply.providers?.filter(({ name }) => name) ?? [],
         alone: new Set([...(only ? [...held.alone, only] : [])]),
-        partial,
-        failedFamilies,
+        partial: reply.partial,
+        failedFamilies: [...retained, ...affected(reply)],
       };
       // An answer for everything can leave out a format that has something of its own.
-      if (!only && filter && !works().length && !unanswered(held, filter)) return search(words, filter);
+      if (!only && filter && !works().length && !searchNotice(held, filter)) return search(words, filter);
       if (box.isConnected) fill();
     } catch (e) {
       if (token !== generation) return;

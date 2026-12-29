@@ -10,44 +10,41 @@ pub fn supported(name: &str) -> bool {
     })
 }
 
-/// A lone member can have a generic transport name. An explicit unit or a
-/// qualified variant of the requested title is stronger evidence and must agree.
+/// Every delivered basename goes through the same release judgment as
+/// its listing. A pack must prove the requested unit. A lone file may
+/// have a generic transport name, but cannot contradict the listing.
+fn member(path: &str) -> Candidate {
+    Candidate {
+        id: String::new(),
+        name: path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+        bytes: None,
+    }
+}
+
 pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
     use super::{
         release::parse_release,
         title::{key, words},
     };
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let parsed = parse_release(name);
-    let identified = parsed.specifies_units()
+    let candidate = member(path);
+    if judge(wanted, &candidate).is_ok() {
+        return false;
+    }
+    let parsed = parse_release(&candidate.name);
+    parsed.specifies_units()
         || wanted.titles.iter().any(|title| {
             let expected = key(title);
-            !expected.is_empty() && key(name).contains(&expected)
+            !expected.is_empty() && key(&candidate.name).contains(&expected)
         })
-        || words(&parsed.title).len() > 1;
-    identified
-        && judge(
-            wanted,
-            &Candidate {
-                id: String::new(),
-                name: name.to_owned(),
-                bytes: None,
-            },
-        )
-        .is_err()
+        || words(&parsed.title).len() > 1
 }
 
 pub fn select_pack_member(wanted: &Wanted, entries: &[&str]) -> Option<usize> {
     let mut hits = entries.iter().enumerate().filter_map(|(i, path)| {
-        let name = path.rsplit(['/', '\\']).next()?;
-        if !supported(name) {
+        let candidate = member(path);
+        if !supported(&candidate.name) {
             return None;
         }
-        let candidate = Candidate {
-            id: String::new(),
-            name: name.to_owned(),
-            bytes: None,
-        };
         let (release, _) = judge(wanted, &candidate).ok()?;
         let held = coverage(wanted, &release).ok()?;
         (held.span == wanted.unit.span).then_some(i)

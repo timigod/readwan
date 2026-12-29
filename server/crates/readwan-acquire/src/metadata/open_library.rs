@@ -30,6 +30,10 @@ pub struct OpenLibrary(Api);
 #[derive(Deserialize)]
 struct SearchAnswer {
     docs: Vec<Doc>,
+    #[serde(rename = "numFound")]
+    num_found: Option<usize>,
+    #[serde(rename = "num_found")]
+    num_found_legacy: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -176,14 +180,36 @@ impl OpenLibrary {
         Api::new(PROVIDER, connection, HeaderMap::new(), &limits, &[]).map(Self)
     }
 
-    async fn find(&self, query: &str, limit: u32) -> Result<Vec<WorkRecord>> {
-        let request = self.0.get(&["search.json"])?.query(&[
-            ("q", query),
-            ("fields", FIELDS),
-            ("limit", &limit.to_string()),
-        ]);
-        let answer: SearchAnswer = self.0.json("search", request).await?;
-        Ok(answer.docs.into_iter().filter_map(Doc::record).collect())
+    async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
+        super::paginate(
+            PROVIDER,
+            budget,
+            |rows| rows.len() >= q.limit as usize,
+            |page: super::PageNumber| async move {
+                let mut request = self.0.get(&["search.json"])?.query(&[
+                    ("q", q.text.as_str()),
+                    ("fields", FIELDS),
+                    ("limit", &q.limit.to_string()),
+                ]);
+                if page.index > 0 {
+                    request = request.query(&[("page", page.index + 1)]);
+                }
+                let answer: SearchAnswer = self
+                    .0
+                    .search_json("search", request, page.index > 0)
+                    .await?;
+                let n = answer.docs.len();
+                let more = answer
+                    .num_found
+                    .or(answer.num_found_legacy)
+                    .is_some_and(|count| count > page.offset + n);
+                Ok((
+                    answer.docs.into_iter().filter_map(Doc::record).collect(),
+                    page.next(n, more),
+                ))
+            },
+        )
+        .await
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -208,8 +234,18 @@ impl OpenLibrary {
         };
         // A work names its authors by id. The search index has their names.
         let mut record = self
-            .find(&format!("key:\"/works/{id}\""), 1)
+            .find(
+                &SearchQuery {
+                    family: FormatFamily::Book,
+                    language: None,
+                    year: None,
+                    text: format!("key:\"/works/{id}\""),
+                    limit: 1,
+                },
+                Duration::from_secs(7),
+            )
             .await?
+            .0
             .into_iter()
             .find(|record| record.external_id == id)
             .ok_or(MetadataError::NotFound(PROVIDER))?;
@@ -251,8 +287,12 @@ impl MetadataProvider for OpenLibrary {
         &[FormatFamily::Book]
     }
 
-    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(self.find(&query.text, query.limit))
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(self.find(q, budget))
     }
 
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {

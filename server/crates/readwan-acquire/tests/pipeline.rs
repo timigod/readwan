@@ -1609,3 +1609,58 @@ fn declared_short_comics_are_complete_unless_pages_are_missing() {
         }
     }
 }
+
+#[tokio::test]
+async fn standalone_deliveries_refuse_collection_names_before_staging() {
+    use readwan_acquire::rules::pack::{member_conflicts, select_pack_member};
+    let root = tempdir().unwrap();
+    let store = common::store(root.path(), &ManualClock::new()).await;
+    let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+    let wanted = store
+        .wanted(&work.id, Span::BOOK, Some("en"))
+        .await
+        .unwrap();
+    let client = Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
+    let spool = root.path().join("spool");
+    fs::create_dir_all(&spool).unwrap();
+    for (i, name) in [
+        "Island [01-03].epub",
+        "Island (1-6).epub",
+        "Island {Vol 1-3}.epub",
+        "Island Box Set.epub",
+        "Island 3-in-1.epub",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = spool.join(name);
+        fs::write(&file, epub()).unwrap();
+        let stage = Stage::new(root.path(), &format!("job{i}")).unwrap();
+        assert!(matches!(
+            client
+                .collect_for(&file, &spool, &stage, Some(&wanted))
+                .await,
+            Err(Error::AmbiguousPack)
+        ));
+        assert!(!stage.file().exists());
+        for ext in ["epub", "pdf", "zip"] {
+            let path = format!("folder/{}.{}", name.trim_end_matches(".epub"), ext);
+            assert!(member_conflicts(&wanted, &path));
+            assert_eq!(select_pack_member(&wanted, &[&path, "notes.txt"]), None);
+            assert_eq!(
+                select_pack_member(&wanted, &[&path, "Island.epub"]),
+                Some(1)
+            );
+        }
+    }
+    let stage = Stage::new(root.path(), "multi").unwrap();
+    let job = spool.join("pack");
+    fs::create_dir(&job).unwrap();
+    fs::write(job.join("Island Box Set.epub"), b"wrong").unwrap();
+    fs::write(job.join("Island (Unabridged).epub"), epub()).unwrap();
+    let chosen = client
+        .collect_for(&job, &spool, &stage, Some(&wanted))
+        .await
+        .unwrap();
+    assert_eq!(fs::read(chosen).unwrap(), epub());
+}

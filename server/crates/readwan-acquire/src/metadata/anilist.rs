@@ -141,7 +141,7 @@ impl AniList {
             .await?;
         reply
             .get("data")
-            .filter(|v| v.is_object())
+            .filter(|v| v.is_object() && reply["errors"].as_array().is_none_or(Vec::is_empty))
             .cloned()
             .ok_or(MetadataError::Malformed(SOURCE))
     }
@@ -153,54 +153,38 @@ impl MetadataProvider for AniList {
     fn families(&self) -> &'static [FormatFamily] {
         &[FormatFamily::Manga, FormatFamily::Webtoon]
     }
-    fn search<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(async move {
-            Ok(self
-                .page(q, Duration::from_secs(7))
-                .await?
-                .0
-                .into_iter()
-                .filter(|r| r.family == q.family)
-                .take(q.limit as usize)
-                .collect())
-        })
-    }
     fn page<'a>(
         &'a self,
         q: &'a SearchQuery,
         budget: Duration,
     ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
         Box::pin(async move {
-            let deadline = tokio::time::Instant::now() + budget;
-            let mut rows = Vec::new();
             let query = format!(
                 "query($search:String!,$limit:Int!,$page:Int!) {{ Page(page:$page,perPage:$limit) {{ pageInfo {{ hasNextPage }} media(search:$search,type:MANGA,format_not:NOVEL,isAdult: false,sort:[SEARCH_MATCH,POPULARITY_DESC]) {{ {FIELDS} }} }} }}"
             );
-            for page in 1..=super::MAX_PAGES {
-                let call = self.query(
-                    query.clone(),
-                    json!({"search":q.text,"limit":q.limit,"page":page}),
-                );
-                let answer = tokio::time::timeout_at(deadline, call)
-                    .await
-                    .unwrap_or(Err(MetadataError::Unreachable(SOURCE)));
-                let data = match answer {
-                    Ok(d) => d,
-                    Err(_) if page > 1 => break,
-                    Err(e) => return Err(e),
-                };
-                let Some(media) = data["Page"]["media"].as_array() else {
-                    if page > 1 {
-                        break;
+            super::paginate(
+                SOURCE,
+                budget,
+                |rows| rows.len() >= q.limit as usize,
+                |page: super::PageNumber| {
+                    let call = self.query(
+                        query.clone(),
+                        json!({"search":q.text,"limit":q.limit,"page":page.index + 1}),
+                    );
+                    async move {
+                        let data = call.await?;
+                        let media = data["Page"]["media"]
+                            .as_array()
+                            .ok_or(MetadataError::Malformed(SOURCE))?;
+                        let more = data["Page"]["pageInfo"]["hasNextPage"] == true;
+                        Ok((
+                            media.iter().filter_map(record).collect(),
+                            page.next(media.len(), more),
+                        ))
                     }
-                    return Err(MetadataError::Malformed(SOURCE));
-                };
-                rows.extend(media.iter().filter_map(record));
-                if data["Page"]["pageInfo"]["hasNextPage"] != true {
-                    return Ok((rows, false));
-                }
-            }
-            Ok((rows, true))
+                },
+            )
+            .await
         })
     }
     fn fetch<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {

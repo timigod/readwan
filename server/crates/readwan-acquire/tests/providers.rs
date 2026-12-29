@@ -1689,7 +1689,8 @@ async fn continuation_and_language_precede_the_result_limit_and_cache() {
         assert!(found.failed.is_empty());
         assert_eq!(found.works[0].external_id, "99");
     }
-    assert_eq!(server.seen().len(), 6);
+    // English was full on page one. The French search needed both continuations.
+    assert_eq!(server.seen().len(), 4);
 }
 
 #[tokio::test]
@@ -1780,5 +1781,87 @@ async fn interrupted_strip_searches_stay_partial_after_family_filtering() {
         assert!(found.works.is_empty());
         assert!(found.failed.is_empty());
         assert!(found.partial, "{source:?}");
+    }
+}
+
+fn search_batch(source: Provider, ids: std::ops::RangeInclusive<usize>, more: bool) -> Value {
+    let total = *ids.end() + usize::from(more);
+    let next = more.then_some("https://mirror.invalid/elsewhere?q=ignored&page=2");
+    let rows = ids.map(|id| {
+        let title = format!("Saga {id}");
+        match source {
+            Provider::OpenLibrary => json!({"key":format!("/works/OL{id}W"),"title":title}),
+            Provider::Hardcover => json!({"document":{"id":id,"title":title,"slug":format!("saga-{id}")}}),
+            Provider::MangaUpdates => json!({"record":{"series_id":id,"title":title,"type":"Manga"}}),
+            Provider::AniList => json!({"id":id,"title":{"english":title},"format":"MANGA","countryOfOrigin":"JP","siteUrl":format!("https://anilist.co/manga/{id}")}),
+            Provider::Metron => json!({"id":id,"series":title}),
+            Provider::Gcd | Provider::ComicVine => json!({"id":id,"name":title,"language":"en"}),
+        }
+    }).collect::<Vec<_>>();
+    match source {
+        Provider::OpenLibrary => json!({"numFound":total,"num_found":total,"docs":rows}),
+        Provider::Hardcover => json!({"data":{"search":{"results":{"found":total,"hits":rows}}}}),
+        Provider::MangaUpdates => json!({"total_hits":total,"results":rows}),
+        Provider::AniList => {
+            json!({"data":{"Page":{"pageInfo":{"hasNextPage":more},"media":rows}}})
+        }
+        Provider::Metron | Provider::Gcd => json!({"next":next,"results":rows}),
+        Provider::ComicVine => {
+            json!({"status_code":1,"number_of_total_results":total,"results":rows})
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_catalogue_stops_at_the_limit_and_retries_interrupted_windows() {
+    for &source in Provider::ALL {
+        let Fixture {
+            _folder,
+            clock,
+            store,
+        } = fixture().await;
+        let server = Server::start(&clock, move |r, n| {
+            let page = match source {
+                Provider::Hardcover | Provider::AniList => r.json()["variables"]["page"].as_u64(),
+                Provider::MangaUpdates => r.json()["page"].as_u64(),
+                _ => r.param("page").map(|s| s.parse::<u64>().unwrap()),
+            }
+            .unwrap_or(1);
+            assert_eq!(page, if matches!(n, 1 | 3) { 2 } else { 1 }, "{source:?}");
+            if source == Provider::Metron {
+                assert_eq!(r.param("q"), Some("Saga"));
+                assert_eq!(r.path, "/base/series/");
+            }
+            match n {
+                0 | 2 => Reply::ok(search_batch(source, 1..=2, true)),
+                1 => Reply::status(503, "interrupted"),
+                3 => Reply::ok(search_batch(source, 3..=3, false)),
+                4 => Reply::ok(search_batch(source, 1..=10, true)),
+                _ => panic!("unnecessary continuation for {source:?}"),
+            }
+        })
+        .await;
+        let provider = make(source, &server);
+        let q = any_query(provider.as_ref());
+        let router = MetadataRouter::new(store, vec![provider]);
+        let interrupted = router.search(&q).await.unwrap();
+        assert!(
+            interrupted.partial && interrupted.failed.is_empty(),
+            "{source:?}"
+        );
+        assert_eq!(interrupted.works.len(), 2, "{source:?}");
+        for _ in 0..2 {
+            let complete = router.search(&q).await.unwrap();
+            assert!(!complete.partial, "{source:?}");
+            assert_eq!(complete.works.len(), 3, "{source:?}");
+        }
+        let capped = router
+            .search_page(&q, Duration::from_secs(7), true)
+            .await
+            .unwrap();
+        assert!(!capped.partial, "{source:?}");
+        assert_eq!(capped.works.len(), 10, "{source:?}");
+        assert_eq!(router.search(&q).await.unwrap(), capped);
+        assert_eq!(server.seen().len(), 5, "{source:?}");
     }
 }

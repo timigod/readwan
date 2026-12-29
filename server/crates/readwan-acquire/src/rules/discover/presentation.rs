@@ -362,6 +362,23 @@ fn comic_print(card: &Card, book: &WorkRecord) -> bool {
             && years.is_some_and(|(by, cy)| by == cy))
 }
 
+/// Artwork can reorder peers without moving a derivative or a looser
+/// title/year match above the work the reader searched for.
+pub fn match_tier(
+    r: &WorkRecord,
+    normalized_query: &str,
+    year: Option<i64>,
+) -> (bool, bool, bool, bool) {
+    let title = key(&r.title);
+    let exact = title == normalized_query || r.aliases.iter().any(|s| key(s) == normalized_query);
+    (
+        derivative(r),
+        !exact,
+        !exact && !title.starts_with(normalized_query),
+        year.is_some_and(|y| r.first_year != Some(y)),
+    )
+}
+
 pub fn present(
     mut rows: Vec<WorkRecord>,
     query: &str,
@@ -475,13 +492,11 @@ pub fn present(
     cards.sort_by_cached_key(|c| {
         let r = &c[0][0];
         let title = key(&r.title);
-        let exact = title == q || r.aliases.iter().any(|s| key(s) == q);
         let rows = || c.iter().flatten();
         (
-            derivative(r),
-            !exact,
-            !exact && !title.starts_with(&q),
-            year.is_some_and(|y| r.first_year != Some(y)),
+            match_tier(r, &q, year),
+            !rows().any(|row| row.cover_url.is_some()),
+            // Among otherwise bare peers, keep the existing print evidence tie-break.
             !rows().any(art),
             // A bare listing must not outrank a credited work just because it is a serial.
             !rows().any(|row| !row.creators.is_empty()),

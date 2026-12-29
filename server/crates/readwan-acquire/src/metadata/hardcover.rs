@@ -25,8 +25,8 @@ const SITE: &str = "https://hardcover.app";
 /// How Hardcover marks audiobooks.
 const AUDIO: i64 = 2;
 
-const SEARCH: &str = r#"query Search($text: String!, $limit: Int!) {
-  search(query: $text, query_type: "Book", per_page: $limit, page: 1) { results }
+const SEARCH: &str = r#"query Search($text: String!, $limit: Int!, $page: Int!) {
+  search(query: $text, query_type: "Book", per_page: $limit, page: $page) { results }
 }"#;
 
 const BOOK: &str = r#"query Book($id: Int!) {
@@ -64,6 +64,7 @@ struct SearchField {
 
 #[derive(Deserialize)]
 struct Results {
+    found: Option<usize>,
     #[serde(default)]
     hits: Vec<Hit>,
 }
@@ -210,7 +211,14 @@ impl Hardcover {
             .0
             .post(&["graphql"])?
             .json(&json!({ "query": query, "variables": variables }));
-        let answer: Answer<T> = self.0.json("graphql", request).await?;
+        let answer: Answer<T> = self
+            .0
+            .search_json(
+                "graphql",
+                request,
+                variables["page"].as_u64().is_some_and(|n| n > 1),
+            )
+            .await?;
         // What GraphQL errors say can repeat the question, so only that there were any is kept.
         answer
             .data
@@ -218,18 +226,35 @@ impl Hardcover {
             .ok_or(MetadataError::Malformed(PROVIDER))
     }
 
-    async fn find(&self, query: &SearchQuery) -> Result<Vec<WorkRecord>> {
-        let data: SearchData = self
-            .ask(SEARCH, json!({ "text": query.text, "limit": query.limit }))
-            .await?;
-        let hits = data
-            .search
-            .map(|search| search.results.hits)
-            .unwrap_or_default();
-        Ok(hits
-            .into_iter()
-            .filter_map(|hit| hit.document.record())
-            .collect())
+    async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
+        super::paginate(
+            PROVIDER,
+            budget,
+            |rows| rows.len() >= q.limit as usize,
+            |page: super::PageNumber| async move {
+                let data: SearchData = self
+                    .ask(
+                        SEARCH,
+                        json!({ "text": q.text, "limit": q.limit, "page":page.index+1 }),
+                    )
+                    .await?;
+                let Some(search) = data.search else {
+                    return Ok((vec![], None));
+                };
+                let results = search.results;
+                let n = results.hits.len();
+                let more = results.found.is_some_and(|count| count > page.offset + n);
+                Ok((
+                    results
+                        .hits
+                        .into_iter()
+                        .filter_map(|hit| hit.document.record())
+                        .collect(),
+                    page.next(n, more),
+                ))
+            },
+        )
+        .await
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -287,8 +312,12 @@ impl MetadataProvider for Hardcover {
         &[FormatFamily::Book]
     }
 
-    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(self.find(query))
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(self.find(q, budget))
     }
 
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {

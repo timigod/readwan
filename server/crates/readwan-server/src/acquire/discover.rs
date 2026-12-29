@@ -128,8 +128,11 @@ pub(super) fn public_link(value: &str) -> Option<&str> {
 
 fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> Value {
     let mut names = std::collections::HashSet::new();
-    let credits: Vec<_> = record.credits.iter()
-        .filter(|c| public_link(&c.url).is_some() && names.insert(c.name.trim().to_lowercase())).collect();
+    let credits: Vec<_> = record
+        .credits
+        .iter()
+        .filter(|c| public_link(&c.url).is_some() && names.insert(c.name.trim().to_lowercase()))
+        .collect();
     json!({
         "provider": record.provider, "externalId": record.external_id, "workId": id,
         "layoutUnknown": record.evidence.layout_unknown, "formatFamily": record.family, "title": record.title, "creators": record.creators,
@@ -360,7 +363,10 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         v => Some(readwan_acquire::rules::release::language(v).unwrap_or(v)),
     };
     let requested = if all { series.family } else { families.first().copied() };
+    // Keep the legacy union for older readers. New readers use the subset
+    // with visible results to distinguish an interruption from an outage.
     let mut failed_families = vec![];
+    let mut unanswered_families = vec![];
     let asked = families.clone();
     let fresh = input.fresh == Some(1);
     let searches = families.into_iter().map(|family| async move {
@@ -385,6 +391,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
                 records.extend(found.works);
             }
             Err(error) => {
+                unanswered_families.push(family);
                 failed_families.push(family);
                 failed = Some(error)
             }
@@ -406,7 +413,16 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     );
     let (cards, conflicts) = service.remember_batch(&groups).await?;
     let partial = conflicts || !failed_families.is_empty();
-    for (key, saved) in cards {
+    let q = readwan_acquire::rules::title::key(series.title);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+    let artwork = join_all(
+        cards
+            .iter()
+            .enumerate()
+            .map(|(i, (key, saved))| super::covers::artwork(&app, key, &saved.rows, (i < 12).then_some(deadline))),
+    )
+    .await;
+    for ((key, saved), art) in cards.into_iter().zip(artwork) {
         let group = saved.rows;
         let record = group
             .iter()
@@ -432,12 +448,19 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let run =
             group.iter().find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
         card["firstYear"] = json!(run.first_year);
-        super::canonical::enrich(&mut card, &key, &group, service.books.is_some());
+        super::canonical::enrich(&mut card, &key, &group, art);
         card["sources"] = super::canonical::sources(std::iter::once(record).chain(&group));
-        works.push(card);
+        let tier = readwan_acquire::rules::discover::presentation::match_tier(record, &q, year.map(i64::from));
+        works.push((tier, art, card));
     }
+    works.sort_by_key(|(tier, art, _)| (*tier, *art));
+    let works: Vec<_> = works.into_iter().map(|(_, _, card)| card).collect();
+    let partial_families: Vec<_> = failed_families
+        .iter()
+        .filter(|family| works.iter().any(|card| card["formatFamily"] == family.as_str()))
+        .collect();
     Ok(Json(
-        json!({"works":works,"failedFamilies":failed_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial}),
+        json!({"works":works,"failedFamilies":failed_families,"partialFamilies":partial_families,"unansweredFamilies":unanswered_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial}),
     ))
 }
 
@@ -465,9 +488,13 @@ pub(super) async fn track(
     let active = service.store.on_the_way(&work.id).await?;
     let mut result = summary(&record, Some(&work.id), !held.is_empty(), !active.is_empty());
     let key = service.remember(std::slice::from_ref(&record)).await?;
-    super::canonical::enrich(&mut result, &key, std::slice::from_ref(&record), service.books.is_some());
+    let group = std::slice::from_ref(&record);
+    let artwork = super::covers::artwork(app, &key, group, None).await;
+    super::canonical::enrich(&mut result, &key, group, artwork);
     result["description"] = json!(record.description);
-    result["partial"] = json!(detail_partial || (record.family != FormatFamily::Book && record.latest_unit.is_some_and(|n| n > 10000.)));
+    result["partial"] = json!(
+        detail_partial || (record.family != FormatFamily::Book && record.latest_unit.is_some_and(|n| n > 10000.))
+    );
     result["observedLatestUnit"] = json!(observed);
     result["aliases"] = json!(record.aliases);
     result["seriesVolume"] = json!(record.series_volume);

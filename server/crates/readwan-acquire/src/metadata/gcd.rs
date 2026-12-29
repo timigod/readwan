@@ -379,67 +379,60 @@ impl Gcd {
     }
 
     async fn find(&self, query: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
-        let deadline = tokio::time::Instant::now() + budget;
-        let mut partial = false;
         let name = query.text.trim();
-        let response = if let Some(year) = query.year {
-            self.get(&["series", "name", name, "year", &year.to_string(), ""])
-                .await?
-        } else {
-            self.get(&["series", "name", name, ""]).await?
-        };
-        let (mut series, mut next) = match response {
-            SearchResponse::Page { results, next } => (results, next),
-            SearchResponse::List(results) => (results, None),
-        };
-        let mut seen = std::collections::HashSet::new();
-        while let Some(link) = next.take() {
-            // Continuations supply query parameters only. Never forward credentials to another host.
-            let Some(url) = Url::parse("https://gcd.invalid/").unwrap().join(&link).ok() else {
-                partial = true;
-                break;
-            };
-            let params: Vec<_> = url.query_pairs().filter(|(k, _)| k != "format").collect();
-            if params.is_empty()
-                || seen.len() + 1 >= super::MAX_PAGES as usize
-                || !seen.insert(url.query().unwrap_or_default().to_owned())
-            {
-                partial = true;
-                break;
-            }
-            let mut request = if let Some(year) = query.year {
-                self.api
-                    .get(&["series", "name", name, "year", &year.to_string(), ""])?
-            } else {
-                self.api.get(&["series", "name", name, ""])?
-            }
-            .query(&[("format", "json")])
-            .query(&params);
-            if let Some((user, password)) = &self.credentials {
-                request = request.basic_auth(user.expose(), Some(password.expose()));
-            }
-            match tokio::time::timeout_at(deadline, self.api.json_once("gcd", request)).await {
-                Ok(Ok(SearchResponse::Page {
-                    results,
-                    next: more,
-                })) => {
-                    series.extend(results);
-                    next = more;
+        let (mut runs, partial) = super::paginate(
+            PROVIDER,
+            budget,
+            |runs: &[Run]| {
+                // Only usable, distinct runs fill this window. A page of foreign
+                // translations must not hide the requested language on the next page.
+                let mut selected: Vec<&Run> = vec![];
+                for run in runs {
+                    if query
+                        .language
+                        .as_deref()
+                        .is_none_or(|l| run.language.as_deref().is_none_or(|lang| lang == l))
+                        && !selected.iter().any(|prior| run.duplicates(prior))
+                    {
+                        selected.push(run);
+                        if selected.len() >= query.limit as usize {
+                            return true;
+                        }
+                    }
                 }
-                Ok(Ok(SearchResponse::List(results))) => series.extend(results),
-                _ => {
-                    partial = true;
-                    break;
+                false
+            },
+            |link: String| async move {
+                let params = super::continuation(PROVIDER, &link)?;
+                let mut request = if let Some(year) = query.year {
+                    self.api
+                        .get(&["series", "name", name, "year", &year.to_string(), ""])?
+                } else {
+                    self.api.get(&["series", "name", name, ""])?
                 }
-            }
-        }
-        series.retain(|s| {
-            query
-                .year
-                .is_none_or(|y| s.year_began == Some(i64::from(y)))
-        });
+                .query(&[("format", "json")])
+                .query(&params);
+                if let Some((user, password)) = &self.credentials {
+                    request = request.basic_auth(user.expose(), Some(password.expose()));
+                }
+                let (series, next) = match self.api.json_once("gcd", request).await? {
+                    SearchResponse::Page { results, next } => (results, next),
+                    SearchResponse::List(results) => (results, None),
+                };
+                let runs = series
+                    .into_iter()
+                    .filter(|s| {
+                        query
+                            .year
+                            .is_none_or(|y| s.year_began == Some(i64::from(y)))
+                    })
+                    .filter_map(Series::parse)
+                    .collect();
+                Ok((runs, next))
+            },
+        )
+        .await?;
         let title = key(&query.text);
-        let mut runs: Vec<_> = series.into_iter().filter_map(Series::parse).collect();
         runs.sort_by_cached_key(|r| {
             (
                 query
@@ -488,9 +481,6 @@ impl MetadataProvider for Gcd {
     }
     fn families(&self) -> &'static [FormatFamily] {
         &[FormatFamily::Comic]
-    }
-    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(async move { Ok(self.find(query, Duration::from_secs(7)).await?.0) })
     }
     fn page<'a>(
         &'a self,

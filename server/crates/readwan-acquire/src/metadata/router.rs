@@ -153,7 +153,7 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        let asked = format!("v5|{}|{asked}", query.language.as_deref().unwrap_or("*"));
+        let asked = format!("v6|{}|{asked}", query.language.as_deref().unwrap_or("*"));
         let flight = {
             let mut shared = self.shared.lock().unwrap();
             shared.retain(|_, v| v.strong_count() > 0);
@@ -182,7 +182,7 @@ impl MetadataRouter {
                 let (mut works, partial) = provider
                     .page(query, budget.saturating_sub(Duration::from_millis(350)))
                     .await?;
-                // A truncated page should never replace a complete result in the cache.
+                // An interrupted search should never replace a complete result in the cache.
                 if partial {
                     return Ok((works, true));
                 }

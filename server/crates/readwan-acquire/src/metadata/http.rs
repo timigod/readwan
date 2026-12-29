@@ -134,6 +134,18 @@ impl Api {
         self.json_attempts(resource, request, TRIES).await
     }
 
+    /// A continuation failure should be visible while earlier rows are still
+    /// usable. Leave the next attempt to a fresh search and honor Retry-After.
+    pub(super) async fn search_json<T: DeserializeOwned>(
+        &self,
+        resource: &'static str,
+        request: RequestBuilder,
+        continuation: bool,
+    ) -> Result<T> {
+        self.json_attempts(resource, request, if continuation { 1 } else { TRIES })
+            .await
+    }
+
     /// Observe Retry-After for subsequent calls without spending another request now.
     pub fn json_once<T: DeserializeOwned>(
         &self,

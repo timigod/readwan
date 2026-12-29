@@ -194,22 +194,108 @@ fn numbered_editions(
 pub trait MetadataProvider: Send + Sync {
     fn provider(&self) -> Provider;
     fn families(&self) -> &'static [FormatFamily];
-    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>>;
-    fn observations<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        self.search(q)
+    fn search<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
+        Box::pin(async move {
+            Ok(self
+                .observations(q)
+                .await?
+                .into_iter()
+                .filter(|r| r.family == q.family)
+                .take(q.limit as usize)
+                .collect())
+        })
     }
+    fn observations<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
+        Box::pin(async move { Ok(self.page(q, Duration::from_secs(7)).await?.0) })
+    }
+    /// The flag means an interrupted search. A full result window is complete
+    /// even if the catalogue advertises more pages.
     fn page<'a>(
         &'a self,
         q: &'a SearchQuery,
-        _budget: Duration,
-    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
-        Box::pin(async move { Ok((self.observations(q).await?, false)) })
-    }
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>>;
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>>;
 }
 
 /// Every page of a long list costs a request. After this many the list is long enough.
 const MAX_PAGES: u32 = 5;
+
+/// Retain earlier answers (including an empty first page) on interruption.
+/// Stop before inspecting the next cursor when the requested window is full.
+async fn paginate<
+    T,
+    C: Default + Eq + std::hash::Hash + Clone,
+    F: Future<Output = Result<(Vec<T>, Option<C>)>>,
+>(
+    provider: Provider,
+    budget: Duration,
+    full: impl Fn(&[T]) -> bool,
+    mut fetch: impl FnMut(C) -> F,
+) -> Result<(Vec<T>, bool)> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut cursor = C::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = vec![];
+    for page in 1..=MAX_PAGES {
+        if !seen.insert(cursor.clone()) {
+            break;
+        }
+        let answer = tokio::time::timeout_at(deadline, fetch(cursor))
+            .await
+            .unwrap_or(Err(MetadataError::Unreachable(provider)));
+        match answer {
+            Ok((batch, next)) => {
+                rows.extend(batch);
+                if full(&rows) {
+                    return Ok((rows, false));
+                }
+                let Some(next) = next else {
+                    return Ok((rows, false));
+                };
+                cursor = next;
+            }
+            Err(e) if page == 1 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok((rows, true))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct PageNumber {
+    index: u32,
+    offset: usize,
+}
+impl PageNumber {
+    fn next(self, received: usize, more: bool) -> Option<Self> {
+        more.then_some(Self {
+            index: self.index + 1,
+            offset: self.offset + received,
+        })
+    }
+}
+
+/// Only reuse paging parameters. The configured API owns the host, path,
+/// credentials and original query, even for absolute continuation links.
+fn continuation(provider: Provider, link: &str) -> Result<Vec<(String, String)>> {
+    if link.is_empty() {
+        return Ok(vec![]);
+    }
+    let url = Url::parse("https://catalogue.invalid/")
+        .unwrap()
+        .join(link)
+        .map_err(|_| MetadataError::Malformed(provider))?;
+    let params: Vec<_> = url
+        .query_pairs()
+        .into_owned()
+        .filter(|(k, _)| !matches!(k.as_str(), "format" | "q" | "year_began"))
+        .collect();
+    if params.is_empty() {
+        return Err(MetadataError::Malformed(provider));
+    }
+    Ok(params)
+}
 
 /// Ids are numbers at every provider but Open Library. Anything else is not sent.
 fn numeric_id(provider: Provider, id: &str) -> Result<u64> {
@@ -279,6 +365,26 @@ fn plain_text(html: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_timeout_or_loop_after_an_answer_preserves_only_delivered_rows() {
+        for timeout in [true, false] {
+            let result = paginate(
+                Provider::Metron,
+                Duration::from_millis(20),
+                |_| false,
+                |page: u32| async move {
+                    if page == 1 && timeout {
+                        std::future::pending().await
+                    }
+                    Ok((vec![page], Some(1)))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, (if timeout { vec![0] } else { vec![0, 1] }, true));
+        }
+    }
 
     #[test]
     fn years_are_found_in_any_date() {

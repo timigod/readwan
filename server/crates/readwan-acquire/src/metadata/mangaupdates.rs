@@ -238,29 +238,25 @@ impl MangaUpdates {
         let include_explicit = crate::rules::title::words(&q.text)
             .iter()
             .any(|word| explicit(word));
-        let mut seen = 0;
-        let mut rows = Vec::new();
-        let deadline = tokio::time::Instant::now() + budget;
-        let mut partial = true;
-        for page in 1..=super::MAX_PAGES {
-            let mut payload = json!({"search":q.text,"perpage":size});
-            if page > 1 {
-                payload["page"] = json!(page);
-            }
-            let request = self.0.post(&["series", "search"])?.json(&payload);
-            let result =
-                tokio::time::timeout_at(deadline, self.0.json::<SearchAnswer>("series", request))
-                    .await
-                    .unwrap_or(Err(MetadataError::Unreachable(PROVIDER)));
-            let answer = match result {
-                Ok(v) => v,
-                Err(_) if page > 1 => break,
-                Err(e) => return Err(e),
-            };
-            let n = answer.results.len();
-            seen += n;
-            rows.extend(
-                answer
+        let (mut rows, partial) = super::paginate(
+            PROVIDER,
+            budget,
+            |rows| rows.len() >= q.limit as usize,
+            |page: super::PageNumber| async move {
+                let mut payload = json!({"search":q.text,"perpage":size});
+                if page.index > 0 {
+                    payload["page"] = json!(page.index + 1);
+                }
+                let request = self.0.post(&["series", "search"])?.json(&payload);
+                let answer: SearchAnswer = self
+                    .0
+                    .search_json("series", request, page.index > 0)
+                    .await?;
+                let n = answer.results.len();
+                let more = answer
+                    .total_hits
+                    .map_or(n >= size as usize, |count| count > page.offset + n);
+                let rows = answer
                     .results
                     .into_iter()
                     .filter(|hit| {
@@ -271,15 +267,12 @@ impl MangaUpdates {
                                     .is_some_and(explicit)
                             })
                     })
-                    .filter_map(|hit| hit.record.record()),
-            );
-            partial = answer
-                .total_hits
-                .map_or(n >= size as usize, |count| count > seen);
-            if !partial || n == 0 {
-                break;
-            }
-        }
+                    .filter_map(|hit| hit.record.record())
+                    .collect();
+                Ok((rows, page.next(n, more)))
+            },
+        )
+        .await?;
         rows.sort_by_key(|r| r.evidence.doujinshi);
         Ok((rows, partial))
     }
@@ -300,9 +293,6 @@ impl MangaUpdates {
 }
 
 impl MetadataProvider for MangaUpdates {
-    fn observations<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(async move { Ok(self.find(q, Duration::from_secs(7)).await?.0) })
-    }
     fn page<'a>(
         &'a self,
         q: &'a SearchQuery,
@@ -316,19 +306,6 @@ impl MetadataProvider for MangaUpdates {
 
     fn families(&self) -> &'static [FormatFamily] {
         &[FormatFamily::Manga, FormatFamily::Webtoon]
-    }
-
-    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(async move {
-            Ok(self
-                .find(query, Duration::from_secs(7))
-                .await?
-                .0
-                .into_iter()
-                .filter(|r| r.family == query.family)
-                .take(query.limit as usize)
-                .collect())
-        })
     }
 
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {

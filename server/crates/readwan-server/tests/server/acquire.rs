@@ -681,7 +681,7 @@ async fn all_catalogues(mirror: Router) -> Instance {
     let path = dir.path().join("acquire.toml");
     let ani = listen(Router::new().route("/", post(|| async { Json(json!({"data":{"Page":{"media":[]}}})) }))).await;
     let config = format!(
-        "anilist_url = '{ani}'\ngcd_url = '{base}/api'\nopen_library_url = '{base}'\nmangaupdates_url = '{base}'"
+        "local_catalogue = true\nanilist_url = '{ani}'\ngcd_url = '{base}/api'\nopen_library_url = '{base}'\nmangaupdates_url = '{base}'"
     );
     fs::write(&path, config).unwrap();
     Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await
@@ -769,6 +769,7 @@ async fn all_keeps_results_when_a_catalogue_stalls_and_another_fails() {
             .await
             .unwrap();
     assert_eq!(found["works"].as_array().unwrap().len(), 1);
+    assert_eq!(found["unansweredFamilies"], json!(["book"]));
     assert_eq!(found["works"][0]["unitKind"], "volume");
 }
 
@@ -1941,8 +1942,15 @@ async fn frozen_catalogues_rank_all_eight_titles_and_coalesce_the_cold_requests(
         assert_eq!(first["title"], title);
         assert_eq!(first["formatFamily"], family);
         assert_eq!(first["firstYear"], year, "{title}");
-        assert_eq!(first["coverPresent"], true, "{title}");
-        assert!(first["coverUrl"].as_str().unwrap().starts_with("/api/discover/cover/"));
+        // These frozen GCD series rows contain no issue artwork, and the
+        // offline fixture has no artwork service to verify a fallback.
+        if family == "comic" {
+            assert_eq!(first["coverPresent"], false, "{title}");
+            assert!(first["coverUrl"].is_null());
+        } else {
+            assert_eq!(first["coverPresent"], true, "{title}");
+            assert!(first["coverUrl"].as_str().unwrap().starts_with("/api/discover/cover/"));
+        }
         if family == "webtoon" || family == "manga" {
             assert!(!first["creators"].as_array().unwrap().is_empty())
         }
@@ -2092,10 +2100,11 @@ async fn apple_art_is_last_after_primary_and_isbn_and_never_uses_another_run() {
     );
     let runs = app.json("/api/acquire/search?q=Absolute+Batman&format=comic", &[]).await;
     let run = &runs["works"][0];
-    assert_eq!(run["coverPresent"], true);
-    let url = run["coverUrl"].as_str().unwrap();
+    assert_eq!(run["coverPresent"], false);
+    assert!(run["coverUrl"].is_null());
+    let url = format!("/api/discover/cover/{}", run["workKey"].as_str().unwrap());
     for _ in 0..2 {
-        assert_eq!(app.get(url, &[]).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(app.get(&url, &[]).await.status, StatusCode::NOT_FOUND);
     }
     assert_eq!(seen.lock().unwrap()[4..], ["/search"]);
 }
@@ -2367,6 +2376,8 @@ async fn discover_reports_interrupted_catalogues_even_when_the_first_page_is_emp
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         assert_eq!(interrupted["partial"], true);
         assert_eq!(interrupted["failedFamilies"], json!(["comic"]));
+        assert_eq!(interrupted["unansweredFamilies"], json!([]));
+        assert_eq!(interrupted["partialFamilies"], if populated { json!(["comic"]) } else { json!([]) });
         assert_eq!(interrupted["works"].as_array().unwrap().len(), usize::from(populated));
         if populated {
             assert_eq!(interrupted["works"][0]["externalId"], "71");
@@ -2408,4 +2419,188 @@ async fn discover_all_and_books_lead_with_the_same_sparse_novel() {
             assert_eq!(results["works"].as_array().unwrap().len(), 1);
         }
     }
+}
+
+#[tokio::test]
+async fn metron_follows_empty_and_populated_pages_and_retries_only_interruptions() {
+    for nrows in [0, 10] {
+        for fail_once in [false, true] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            let mirror =
+                Router::new().route("/series/name/Island/", get(|| async { Json(json!({"results":[]})) })).route(
+                    "/series/",
+                    get(move |Query(params): Query<HashMap<String, String>>| {
+                        let n = seen.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            assert_eq!(params["q"], "Island");
+                            if params.get("page").is_some_and(|p| p == "2") {
+                                if fail_once && n == 1 {
+                                    return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+                                }
+                                return (
+                                    StatusCode::OK,
+                                    Json(json!({"count":nrows+1,"next":null,"results":[
+                                        {"id":11,"series":"Island","year_began":2015}
+                                    ]})),
+                                );
+                            }
+                            let rows = (1..=nrows)
+                                .map(|id| {
+                                    json!({"id":id,"series":format!("Island Chronicles {id}"),
+                            "year_began":2000+id})
+                                })
+                                .collect::<Vec<_>>();
+                            (StatusCode::OK, Json(json!({"count":nrows+1,"next":"?q=Island&page=2","results":rows})))
+                        }
+                    }),
+                );
+            let base = listen(mirror).await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = write_settings(dir.path(), json!({"gcd_url":base,"metron":{"url":base,"password_file":"key"}}));
+            let app = Instance::new(dir, &["--acquire-config", &path, "--metron-user", "reader"]).await;
+            let url = "/api/discover?q=Island&format=comic";
+            if fail_once {
+                let interrupted = app.json(url, &[]).await;
+                assert_eq!(interrupted["partial"], true);
+                assert_eq!(interrupted["failedFamilies"], json!(["comic"]));
+                assert_eq!(interrupted["unansweredFamilies"], json!([]));
+                assert_eq!(interrupted["partialFamilies"], if nrows > 0 { json!(["comic"]) } else { json!([]) });
+                assert_eq!(interrupted["works"].as_array().unwrap().len(), nrows);
+            }
+            let complete = app.json(url, &[]).await;
+            assert_eq!(complete["partial"], false);
+            assert_eq!(complete["failedFamilies"], json!([]));
+            assert_eq!(complete["partialFamilies"], json!([]));
+            assert_eq!(complete["works"][0]["title"], "Island");
+            assert_eq!(app.json(url, &[]).await, complete);
+            assert_eq!(calls.load(Ordering::SeqCst), if fail_once { 4 } else { 2 });
+        }
+    }
+}
+
+#[tokio::test]
+async fn popular_searches_with_more_hits_than_the_window_have_no_failure_banner() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mirror = Router::new()
+        .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+        .route("/api/series/name/{name}/", get(|| async { Json(json!({"results":[]})) }))
+        .route(
+            "/series/search",
+            post(move |Json(body): Json<Value>| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert!(body["page"].is_null());
+                    let rows = (1..=50)
+                        .map(|id| {
+                            json!({"record":{
+                                "series_id":id, "title":format!("Example {id}"),
+                                "type":if id <= 25 {"Manga"} else {"Webtoon"}
+                            }})
+                        })
+                        .collect::<Vec<_>>();
+                    Json(json!({"total_hits":999,"results":rows}))
+                }
+            }),
+        );
+    let app = all_catalogues(mirror).await;
+    for q in ["Dune", "Absolute+Batman", "Solo+Leveling", "Moby-Dick", "Naruto", "One+Piece", "Saga", "Berserk"] {
+        let url = format!("/api/discover?q={q}");
+        let reply = app.json(&url, &[]).await;
+        assert_eq!(reply["partial"], false, "{q}");
+        assert_eq!(reply["failedFamilies"], json!([]), "{q}");
+        assert_eq!(reply["partialFamilies"], json!([]), "{q}");
+        for family in ["manga", "webtoon"] {
+            assert_eq!(
+                reply["works"].as_array().unwrap().iter().filter(|r| r["formatFamily"] == family).count(),
+                25,
+                "{q}"
+            );
+        }
+        assert_eq!(app.json(&url, &[]).await, reply);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
+}
+
+#[tokio::test]
+async fn absolute_batman_verified_art_leads_and_cached_misses_stay_off_cards() {
+    use axum::{extract::OriginalUri, response::IntoResponse};
+    let misses = Arc::new(AtomicUsize::new(0));
+    let count = misses.clone();
+    let mirror = Router::new()
+        .route("/search.json", get(|| async {
+            Json(json!({"docs":[
+                {"key":"/works/OL16586709W","title":"Absolute Batman hush","cover_i":749064},
+                {"key":"/works/OL21338785W","title":"Absolute Batman : the Dark Knight","author_name":["Frank Miller"],"cover_i":13193524},
+                {"key":"/works/OL17470836W","title":"Absolute Batman Robin Batman Reborn","author_name":["Grant Morrison"],"cover_i":7643862},
+                {"key":"/works/OL21083898W","title":"Absolute Batman Incorporated","isbn":["9781401251215"]},
+                {"key":"/works/OL21130612W","title":"Absolute Batman Year One","author_name":["Frank Miller"],"first_publish_year":2016,"isbn":["9781401243791"]},
+                {"key":"/works/OL45337868W","title":"Absolute Batman: The Long Halloween (2026 Edition)","isbn":["9781799506584"]}
+            ]}))
+        }))
+        .route("/series/name/Absolute%20Batman/", get(|| async {
+            Json(json!({"results":[batman_trade(),
+                {"id":108742,"name":"Absolute Batman: Year One","language":"en","year_began":2017,"publisher":"/api/publisher/54/","issue_descriptors":["1","2"]},
+                {"id":228397,"name":"Absolute Batman 2025 Annual","language":"en","year_began":2025,"publisher":"/api/publisher/54/","issue_descriptors":["1"]}
+            ]}))
+        }))
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/", post(|| async { Json(json!({"data":{"Page":{"media":[]}}})) }))
+        .route("/search", get(|Query(p): Query<HashMap<String, String>>| async move {
+            let title = &p["term"];
+            let results = if matches!(title.as_str(), "Absolute Batman" | "Absolute Batman 2025 Annual") {
+                vec![json!({"kind":"ebook","trackName":format!("{title} (2025-) #1"),"genres":["Comics & Graphic Novels"],
+                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/right/100x100bb.jpg"})]
+            } else { vec![] };
+            Json(json!({"results":results}))
+        }))
+        .fallback(get(move |OriginalUri(uri): OriginalUri| {
+            let count = count.clone();
+            async move {
+                match uri.path() {
+                    "/b/id/13193524-L.jpg" | "/b/id/7643862-L.jpg" | "/image/thumb/Publication/right/600x600bb.jpg" => {
+                        let mut bytes = Vec::new();
+                        image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode_image(&image::RgbImage::new(64,96)).unwrap();
+                        ([("content-type","image/jpeg")],bytes).into_response()
+                    }
+                    _ => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                }
+            }
+        }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base,"gcd_url":base,"mangaupdates_url":base,
+        "itunes_url":format!("{base}/search")}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let url = "/api/discover?q=Absolute+Batman";
+    let result = app.json(url, &[]).await;
+    assert_eq!(result["partial"], false, "{result}");
+    let rows = result["works"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(rows[0]["title"], "Absolute Batman");
+    for (index, row) in rows.iter().enumerate() {
+        let present =
+            matches!(row["externalId"].as_str().unwrap(), "226633" | "228397" | "OL21338785W" | "OL17470836W");
+        assert_eq!(row["coverPresent"], present, "{}", row["title"]);
+        assert_eq!(present, index < 4, "{}", row["title"]);
+        let endpoint = format!("/api/discover/cover/{}", row["workKey"].as_str().unwrap());
+        let response = app.get(&endpoint, &[]).await;
+        assert_eq!(response.status, if present { StatusCode::OK } else { StatusCode::NOT_FOUND });
+        if present {
+            assert_eq!(row["coverUrl"], endpoint);
+            assert_eq!(response.header("content-type"), "image/jpeg");
+        } else {
+            assert!(row["coverUrl"].is_null());
+        }
+    }
+    assert_eq!(misses.load(Ordering::SeqCst), 4);
+    assert_eq!(app.json(url, &[]).await, result);
+    assert_eq!(misses.load(Ordering::SeqCst), 4, "misses must be cached too");
 }

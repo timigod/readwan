@@ -37,14 +37,10 @@ pub(super) fn sources<'a>(records: impl Iterator<Item = &'a WorkRecord>) -> Valu
     Value::Array(records.filter(|r| seen.insert(r.provider)).map(source).collect())
 }
 
-pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord], books: bool) {
+pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord], artwork: super::covers::Artwork) {
     let mut counts = json!({});
-    let mut art = books && super::covers::subject(rows).is_some();
+    let art = artwork != super::covers::Artwork::Missing;
     for r in rows {
-        art |= r.cover_url.as_deref().and_then(super::covers::allowed).is_some()
-            || r.provider == Provider::Metron && r.cover_url.is_none() && r.unit_count.is_some_and(|n| n > 0)
-            || r.evidence.isbns.iter().any(|n| readwan_acquire::rules::discover::isbn(n).is_some())
-            || r.provider == Provider::Gcd && super::covers::comic_run(r);
         let n = r.unit_count.or_else(|| r.latest_unit.map(|n| n as usize));
         for (field, count) in [
             ("volumes", r.evidence.volumes.or(if r.unit_kind == Some(UnitKind::Volume) { n } else { None })),
@@ -597,7 +593,8 @@ pub(super) async fn details(
         drop(lookups);
         records.extend(rows);
     }
-    enrich(&mut result, &key, &records, service.books.is_some());
+    let artwork = super::covers::artwork(&app, &key, &records, None).await;
+    enrich(&mut result, &key, &records, artwork);
     if family == FormatFamily::Comic
         && let Some(run) = records.iter().find(|r| r.unit_kind == Some(UnitKind::Issue))
     {

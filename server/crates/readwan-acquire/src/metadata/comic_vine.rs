@@ -148,8 +148,20 @@ impl ComicVine {
         resource: &'static str,
         request: RequestBuilder,
     ) -> Result<(T, Option<usize>)> {
+        self.ask_page(resource, request, false).await
+    }
+
+    async fn ask_page<T: DeserializeOwned>(
+        &self,
+        resource: &'static str,
+        request: RequestBuilder,
+        continuation: bool,
+    ) -> Result<(T, Option<usize>)> {
         let request = request.query(&[("api_key", self.key.expose().trim()), ("format", "json")]);
-        let answer: Answer = self.api.json(resource, request).await?;
+        let answer: Answer = self
+            .api
+            .search_json(resource, request, continuation)
+            .await?;
         match answer.status_code {
             1 => serde_json::from_value(answer.results)
                 .map(|results| (results, answer.number_of_total_results))
@@ -162,19 +174,31 @@ impl ComicVine {
         }
     }
 
-    async fn find(&self, query: &SearchQuery) -> Result<Vec<WorkRecord>> {
-        let request = self.api.get(&["search", ""])?.query(&[
-            ("resources", "volume"),
-            ("query", &query.text),
-            ("limit", &SEARCH_PAGE.to_string()),
-            ("field_list", VOLUME_FIELDS),
-        ]);
-        let (volumes, _) = self.ask::<Vec<Volume>>("search", request).await?;
-        Ok(volumes
-            .into_iter()
-            .filter_map(Volume::record)
-            .take(query.limit as usize)
-            .collect())
+    async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
+        super::paginate(
+            PROVIDER,
+            budget,
+            |rows| rows.len() >= q.limit as usize,
+            |page: super::PageNumber| async move {
+                let request = self.api.get(&["search", ""])?.query(&[
+                    ("resources", "volume"),
+                    ("query", &q.text),
+                    ("limit", &SEARCH_PAGE.to_string()),
+                    ("field_list", VOLUME_FIELDS),
+                    ("page", &(page.index + 1).to_string()),
+                ]);
+                let (volumes, total) = self
+                    .ask_page::<Vec<Volume>>("search", request, page.index > 0)
+                    .await?;
+                let n = volumes.len();
+                let more = total.is_some_and(|count| count > page.offset + n);
+                Ok((
+                    volumes.into_iter().filter_map(Volume::record).collect(),
+                    page.next(n, more),
+                ))
+            },
+        )
+        .await
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -247,8 +271,12 @@ impl MetadataProvider for ComicVine {
         &[FormatFamily::Comic]
     }
 
-    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(self.find(query))
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(self.find(q, budget))
     }
 
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {

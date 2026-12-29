@@ -168,19 +168,32 @@ impl Metron {
         Api::new(PROVIDER, connection, headers, &limits, &[]).map(Self)
     }
 
-    async fn find(&self, query: &SearchQuery) -> Result<Vec<WorkRecord>> {
-        // An empty last segment gives the closing slash the service insists on.
-        let mut request = self.0.get(&["series", ""])?.query(&[("q", &query.text)]);
-        if let Some(year) = query.year {
-            request = request.query(&[("year_began", year)]);
-        }
-        let page: Page<Row> = self.0.json("series", request).await?;
-        Ok(page
-            .results
-            .into_iter()
-            .filter_map(Row::record)
-            .take(query.limit as usize)
-            .collect())
+    async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
+        super::paginate(
+            PROVIDER,
+            budget,
+            |rows| rows.len() >= q.limit as usize,
+            |link: String| async move {
+                let params = super::continuation(PROVIDER, &link)?;
+                let mut request = self
+                    .0
+                    .get(&["series", ""])?
+                    .query(&[("q", &q.text)])
+                    .query(&params);
+                if let Some(year) = q.year {
+                    request = request.query(&[("year_began", year)]);
+                }
+                let page: Page<Row> = self
+                    .0
+                    .search_json("series", request, !link.is_empty())
+                    .await?;
+                Ok((
+                    page.results.into_iter().filter_map(Row::record).collect(),
+                    page.next,
+                ))
+            },
+        )
+        .await
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -299,8 +312,12 @@ impl MetadataProvider for Metron {
         &[FormatFamily::Comic]
     }
 
-    fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(self.find(query))
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(self.find(q, budget))
     }
 
     fn fetch<'a>(&'a self, external_id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {

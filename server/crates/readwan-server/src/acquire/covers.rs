@@ -36,7 +36,7 @@ pub(super) fn allowed(raw: &str) -> Option<Url> {
         }
         "s4.anilist.co" if u.path().starts_with("/file/anilistcdn/media/manga/cover/") => {}
         "files1.comics.org" | "files2.comics.org" | "files3.comics.org" | "files4.comics.org" | "www.comics.org"
-            if u.path().starts_with("/img/gcd/covers/") => {}
+            if u.path().starts_with("/img/gcd/covers/") || u.path().starts_with("/img/gcd/covers_by_id/") => {}
         "cdn.mangaupdates.com" if u.path().starts_with("/image/") => {}
         "assets.hardcover.app" | "static.metron.cloud" | "comicvine.gamespot.com" => {}
         _ if apple_cdn(&u) => {}
@@ -73,9 +73,19 @@ fn archive_target(from: &Url, target: &Url) -> bool {
     };
     if from.host_str() == Some("covers.openlibrary.org") {
         let parts: Vec<_> = target.path().split('/').collect();
-        return host == "archive.org"
-            && target.query().is_none()
-            && matches!(parts.as_slice(),["","download",dir,zip,file] if dir.starts_with("l_covers_") && zip.starts_with(dir) && zip.ends_with(".zip") && file.ends_with("-L.jpg") && file.trim_end_matches("-L.jpg").bytes().all(|c|c.is_ascii_digit()));
+        let ["", "download", dir, zip, file] = parts.as_slice() else { return false };
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+        let Some(id) = file.strip_suffix("-L.jpg").filter(|id| digits(id)) else { return false };
+        // The older collection uses olcovers74/olcovers74-L.zip/749064-L.jpg.
+        let legacy = dir.strip_prefix("olcovers").is_some_and(|n| digits(n) && id.starts_with(n))
+            && *zip == format!("{dir}-L.zip");
+        let current = dir.strip_prefix("l_covers_").is_some_and(digits)
+            && zip
+                .strip_prefix(*dir)
+                .and_then(|s| s.strip_prefix('_'))
+                .and_then(|s| s.strip_suffix(".zip"))
+                .is_some_and(digits);
+        return host == "archive.org" && target.query().is_none() && (legacy || current);
     }
     let Some(prefix) = host.strip_suffix(".us.archive.org").and_then(|h| h.strip_prefix("ia")) else {
         return false;
@@ -92,11 +102,11 @@ fn archive_target(from: &Url, target: &Url) -> bool {
         && pairs.iter().any(|(k, v)| k == "file" && v == file)
         && pairs.iter().any(|(k, v)| k == "archive" && v.ends_with(&format!("/items/{zip}")) && !v.contains(".."))
 }
-async fn image(mut url: Url, mirror: Option<&Url>) -> Option<Vec<u8>> {
+async fn image(mut url: Url, mirror: Option<&Books>) -> Option<Vec<u8>> {
     // A loopback test service receives only a validated artwork path, never
     // an arbitrary destination supplied in a catalogue response.
     if let Some(base) = mirror {
-        let mut local = base.clone();
+        let mut local = base.endpoint.clone();
         local.set_path(url.path());
         url = local;
     }
@@ -108,14 +118,19 @@ async fn image(mut url: Url, mirror: Option<&Url>) -> Option<Vec<u8>> {
         {
             return None;
         }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(host, &ips)
-            .timeout(Duration::from_secs(5))
-            .user_agent("Readwan (+https://readwan.org)")
-            .build()
-            .ok()?;
+        let client = if let Some(local) = mirror.filter(|_| host.parse::<IpAddr>().is_ok()) {
+            // The fixed numeric loopback endpoint needs no per-request DNS pin.
+            local.client.clone()
+        } else {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve_to_addrs(host, &ips)
+                .timeout(Duration::from_secs(5))
+                .user_agent("Readwan (+https://readwan.org)")
+                .build()
+                .ok()?
+        };
         let mut r = client.get(url.clone()).send().await.ok()?;
         if r.status().is_redirection() && ol {
             let target = Url::parse(r.headers().get("location")?.to_str().ok()?).ok()?;
@@ -379,51 +394,108 @@ pub(super) async fn cached(path: &std::path::Path) -> Option<Vec<u8>> {
     .ok()?
 }
 
+// A new cover URL, ISBN or fallback subject must invalidate a prior miss.
+// Search and detail can present the same members in different orders.
+fn signature(rows: &[WorkRecord]) -> String {
+    let mut inputs: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{:?}:{}:{:?}:{:?}:{}:{:?}:{:?}",
+                r.provider, r.external_id, r.cover_url, r.evidence.isbns, r.title, r.first_year, r.creators
+            )
+        })
+        .collect();
+    inputs.sort_unstable();
+    inputs.dedup();
+    inputs.join("\n")
+}
+
+async fn missed(service: &super::Acquisition, key: &str, signature: &str) -> bool {
+    service
+        .cover_misses
+        .lock()
+        .await
+        .get(key)
+        .is_some_and(|(old, when)| old == signature && when.elapsed() < Duration::from_secs(900))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Artwork {
+    Cached,
+    Listed,
+    Missing,
+}
+
+pub(super) async fn artwork(
+    app: &App,
+    key: &str,
+    rows: &[WorkRecord],
+    probe_until: Option<tokio::time::Instant>,
+) -> Artwork {
+    let service = app.acquire();
+    let path = app.library.cover_path(&format!("discover/{key}"));
+    if cached(&path).await.is_some() {
+        return Artwork::Cached;
+    }
+    if missed(service, key, &signature(rows)).await {
+        return Artwork::Missing;
+    }
+    let listed = rows.iter().any(|r| r.cover_url.as_deref().and_then(allowed).is_some());
+    // Bound first-screen probes by a single deadline. Never claim a fallback
+    // from a credit, ISBN, issue count or configured service alone.
+    if let Some(deadline) = probe_until
+        && (!service.local_catalogue || service.books.as_ref().is_some_and(|b| loopback(&b.endpoint)))
+        && (listed
+            || subject(rows).is_some()
+            || rows.iter().any(|r| !r.evidence.isbns.is_empty() || r.provider == Provider::Metron))
+        && let Ok(result) = tokio::time::timeout_at(deadline, lookup_cover(app, key, false, Some(rows))).await
+    {
+        return if result.is_some() { Artwork::Cached } else { Artwork::Missing };
+    }
+    if listed { Artwork::Listed } else { Artwork::Missing }
+}
+
 static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
 static FETCH: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 pub(crate) async fn load(app: &App, key: &str) -> Option<Vec<u8>> {
     fetch(app, key, false).await
 }
 pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>> {
-    tokio::time::timeout(Duration::from_secs(10), lookup_cover(app, key, refresh)).await.ok().flatten()
+    tokio::time::timeout(Duration::from_secs(10), lookup_cover(app, key, refresh, None)).await.ok().flatten()
 }
-async fn lookup_cover(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>> {
+async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkRecord]>) -> Option<Vec<u8>> {
     use futures_util::{StreamExt, stream};
     let service = app.acquire();
     let stripe = key.bytes().fold(0usize, |n, c| (n * 31 + c as usize) % LOCKS.len());
     let _lock = LOCKS[stripe].lock().await;
-    let mut rows = service.display_members(key).await.ok()?;
+    let mut rows = match known {
+        Some(rows) => rows.to_vec(),
+        None => service.display_members(key).await.ok()?,
+    };
     let path = app.library.cover_path(&format!("discover/{key}"));
     if !refresh && let Some(bytes) = cached(&path).await {
         return Some(bytes);
     }
     let lookup = service.books.as_ref().zip(subject(&rows).cloned());
+    let signature = signature(&rows);
+    if !refresh && missed(service, key, &signature).await {
+        return None;
+    }
     rows.sort_by_key(|r| match r.provider {
         Provider::AniList | Provider::Hardcover | Provider::ComicVine | Provider::Metron => 0,
         Provider::MangaUpdates => 1,
         _ => 2,
     });
-    let mut urls = vec![];
-    let mut numbers = vec![];
-    for row in &rows {
-        urls.extend(row.cover_url.as_deref().and_then(allowed));
-        numbers.extend(row.evidence.isbns.iter().filter_map(|n| isbn(n)));
-    }
-    let signature = format!("{urls:?}{numbers:?}{:?}", lookup.as_ref().map(|(_, r)| (term(r), &r.creators)));
-    {
-        let mut misses = service.cover_misses.lock().await;
-        misses.retain(|_, (_, when)| when.elapsed() < Duration::from_secs(900));
-        if !refresh && misses.get(key).is_some_and(|(old, _)| old == &signature) {
-            return None;
-        }
-    }
+    let mut urls: Vec<_> = rows.iter().filter_map(|r| r.cover_url.as_deref().and_then(allowed)).collect();
+    let mut numbers: Vec<_> = rows.iter().flat_map(|r| r.evidence.isbns.iter().filter_map(|n| isbn(n))).collect();
     let mut tried = std::collections::HashSet::new();
-    let mirror = service.books.as_ref().map(|b| &b.endpoint).filter(|u| service.local_catalogue && loopback(u));
+    let mirror = service.books.as_ref().filter(|b| service.local_catalogue && loopback(&b.endpoint));
     for round in 0..3 {
         if round == 2
             && let Some((books, row)) = &lookup
         {
-            urls.extend(books.search(row).await?);
+            urls.extend(books.search(row).await.unwrap_or_default());
         }
         if round == 1 && (!service.local_catalogue || mirror.is_some()) {
             for row in &rows {
@@ -466,7 +538,9 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>> {
             }
         }
     }
-    service.cover_misses.lock().await.insert(key.to_owned(), (signature, std::time::Instant::now()));
+    let mut misses = service.cover_misses.lock().await;
+    misses.retain(|_, (_, when)| when.elapsed() < Duration::from_secs(900));
+    misses.insert(key.to_owned(), (signature, std::time::Instant::now()));
     None
 }
 pub(super) async fn get(State(app): State<App>, _: Person, Path(key): Path<String>) -> Result<Response> {
@@ -509,6 +583,16 @@ mod tests {
         assert!(archive_target(&ol, &archive));
         assert!(archive_target(&archive, &last));
         assert!(!archive_target(&ol, &last));
+        let old = allowed("https://covers.openlibrary.org/b/id/749064-L.jpg").unwrap();
+        let archive = Url::parse("https://archive.org/download/olcovers74/olcovers74-L.zip/749064-L.jpg").unwrap();
+        let last = Url::parse("https://ia800106.us.archive.org/view_archive.php?archive=/35/items/olcovers74/olcovers74-L.zip&file=749064-L.jpg").unwrap();
+        assert!(archive_target(&old, &archive));
+        assert!(archive_target(&archive, &last));
+        assert!(!archive_target(
+            &old,
+            &Url::parse("https://archive.org/download/olcovers74/wrong.zip/749064-L.jpg").unwrap()
+        ));
+        assert!(allowed("https://files1.comics.org/img/gcd/covers_by_id/1437/w400/1437867.jpg").is_some());
     }
     #[tokio::test]
     #[ignore = "uses public catalogue artwork"]

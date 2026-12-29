@@ -577,20 +577,6 @@ fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
     })
 }
 
-/// XMP is optional. Ignore malformed or excessively large metadata without losing the PDF.
-fn xmp_title(doc: &lopdf::Document) -> Option<String> {
-    let stream = doc.catalog().ok()?.get_deref(b"Metadata", doc).ok()?.as_stream().ok()?;
-    let bytes = stream.get_plain_content_with_limit(1 << 20).ok()?;
-    let xml = roxmltree::Document::parse_with_options(
-        std::str::from_utf8(&bytes).ok()?,
-        roxmltree::ParsingOptions { nodes_limit: 50_000, ..Default::default() },
-    )
-    .ok()?;
-    let title = xml.descendants().find(|node| node.has_tag_name(("http://purl.org/dc/elements/1.1/", "title")))?;
-    // Dublin Core titles can be plain text or an rdf:Alt list of translations.
-    title.descendants().filter(|node| node.is_text()).find_map(|node| clean(node.text()?))
-}
-
 /// Preserve range serving for older documents even if metadata cannot be read.
 fn pdf_facts(
     path: &Path,
@@ -643,7 +629,7 @@ fn pdf_facts(
         }
         // Only reuse a verified cover when verification already had the embedded title.
         if !verified || facts.title.is_none() {
-            facts.title = facts.title.or_else(|| xmp_title(&doc));
+            facts.title = facts.title.or_else(|| verifier::pdf_xmp_title(&doc).and_then(|t| clean(&t)));
             return Ok((facts, Some(doc)));
         }
     }

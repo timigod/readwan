@@ -151,7 +151,8 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     if visible == 0 {
         return Err(Failure::Pdf);
     }
-    let book = resolve(stem, metadata.title.as_deref(), metadata.author.as_deref());
+    let embedded_title = metadata.title.or_else(|| pdf_xmp_title(&doc));
+    let book = resolve(stem, embedded_title.as_deref(), metadata.author.as_deref());
     let cover_png = pdf_cover(path, doc, &book.title, metadata.page_count);
     Ok(BookDetails {
         series: None,
@@ -166,6 +167,31 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
         author: book.author,
         cover_png,
     })
+}
+
+/// XMP is optional. Ignore malformed or excessively large metadata without losing the PDF.
+pub fn pdf_xmp_title(doc: &lopdf::Document) -> Option<String> {
+    let stream = doc.catalog().ok()?.get_deref(b"Metadata", doc).ok()?.as_stream().ok()?;
+    let bytes = stream.get_plain_content_with_limit(1 << 20).ok()?;
+    let xml = Document::parse_with_options(
+        std::str::from_utf8(&bytes).ok()?,
+        ParsingOptions {
+            nodes_limit: 50_000,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let title = xml
+        .descendants()
+        .find(|node| node.has_tag_name(("http://purl.org/dc/elements/1.1/", "title")))?;
+    // Dublin Core titles can be plain text or an rdf:Alt list of translations.
+    title
+        .descendants()
+        .filter(|node| node.is_text())
+        .find_map(|node| {
+            let trimmed = node.text()?.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })
 }
 
 /// Reuse the parsed document. The caller holds the shared import permit.

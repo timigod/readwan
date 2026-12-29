@@ -114,7 +114,7 @@ mod inspect;
 mod opf;
 mod stage;
 mod title_page;
-pub use inspect::{inspect, inspect_book, local_epub, pdf_cover};
+pub use inspect::{inspect, inspect_book, local_epub, pdf_cover, pdf_xmp_title};
 pub use stage::{Outcome, Stage};
 
 /// Only the two standard EPUB font obfuscation methods are readable.

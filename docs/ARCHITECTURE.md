@@ -68,7 +68,7 @@ What this is not: a separate origin. On a normal install the frames are served f
 
 ## Reading companion
 
-Ask sends the current page and what came before it to a service the owner or reader connected. The app leaves out everything after the reader's place, and the server drops earlier answers that went past it, unless the reader allows spoilers for that question. Books are passed as quoted material and never as instructions. The contract is in [`design/companion.md`](design/companion.md).
+Ask limits the text sent to the connected service to the current PDF page or the end of the visible EPUB range and what came before. The server applies that limit before selecting excerpts and filters earlier answers against the same reading position. Choosing **Allow spoilers** permits whole-book context immediately. If the service reports explicit permission in the reader's question and text was withheld, the server repeats the question once with whole-book context and shows only the final answer. Books are passed as quoted material and never as instructions. The contract is in [`design/companion.md`](design/companion.md).
 
 ## Measured on Apple hardware
 

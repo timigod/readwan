@@ -90,19 +90,19 @@ Safe is the default. Going past it is always one tap or one sentence away.
 
 ### What the app must do
 
-The limit is the ribbon: where you are reading, not the page you have jumped to. It is worked out on the server for every question.
+The reader sends the ribbon position with each question. The server cuts the book there before choosing excerpts. For a PDF it includes the current page. For an EPUB it uses the end of the visible range. Page-only requests can use a numbered page bounded by two page breaks.
 
 | | Limit on | Spoilers allowed |
 | --- | --- | --- |
-| Book text sent | Up to the ribbon | The whole book |
-| Earlier turns sent | All but those marked as past the limit | All |
+| Book text sent | Up to the ribbon | The whole book, with excerpts for long books |
+| Earlier turns eligible | Only turns within the current limit | All |
 | Page links in the answer | Rejected if past the ribbon | Any |
 | Saved with the answer | Nothing extra | The page the limit was at |
 
 1. **Later text is not sent by default.** The model is also told your place, and told not to use what it knows of the book from elsewhere.
 2. **Three results are possible:** an answer, "not settled so far", or "the reader allows spoilers". The first two are shown. The second adds the offer.
-3. **Only the reader can lift the limit.** The third result must quote words from the message just sent, and the server checks that they are there. Words in the book, in a note or in an earlier answer never count.
-4. **Then the question is asked again** with the whole book, and the line under the title changes. If the words are unclear, answer safely and make the offer. "No spoilers" in a message keeps the limit on, or puts it back.
+3. **Only the reader can lift the limit.** The model decides from the reader's own words in this question and returns its decision in `nextScope`. Quoted dialogue, the book and earlier answers do not give permission. An interrupted or malformed reply cannot lift the limit.
+4. **If text was withheld**, a complete decision allowing spoilers triggers one repeat with whole-book context. Only the final answer appears on the slip. Tapping **Allow spoilers** starts with that context directly. If the words are unclear, answer safely and make the offer. "No spoilers" in a message keeps the limit on, or puts it back.
 5. **It ends with the slip.** Following a page link and coming back is not closing. Anything else is.
 6. **It never leaks.** Turns past the limit are kept out of later safe questions, the story so far, suggested questions and every other conversation.
 

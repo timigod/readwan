@@ -74,7 +74,10 @@ pub struct Ask {
     #[serde(skip)]
     pub last_words: String,
     #[serde(default)]
-    scope: SpoilerScope,
+    pub scope: SpoilerScope,
+    // Only the library can supply this deferred view. No withheld text is part of a Prompt.
+    #[serde(skip)]
+    pub whole_book: Option<WholeBook>,
     horizon_fraction: f64,
     horizon_label: String,
     pub current_page: Option<u32>,
@@ -88,6 +91,8 @@ pub struct Ask {
     question: String,
     history: Vec<HistoryPair>,
 }
+
+pub type WholeBook = Box<dyn FnOnce() -> (String, Vec<usize>) + Send + Sync>;
 
 fn validate_image(data: &str) -> Result<()> {
     let (mime, encoded) = data.split_once(",").ok_or(Error::Invalid)?;
@@ -128,6 +133,19 @@ pub enum Locator {
     },
 }
 impl Locator {
+    // A CFI can carry text assertions on either side of the anchor. Only the
+    // numeric position is needed upstream. Keep the original for navigation.
+    fn position(&self) -> Value {
+        match self {
+            Self::Section {
+                section_index,
+                offset,
+                ..
+            } => json!({"sectionIndex":section_index,"offset":offset}),
+            Self::Page { page_index } => json!({"pageIndex":page_index}),
+        }
+    }
+
     pub fn index(&self) -> usize {
         match self {
             Self::Section { section_index, .. } => *section_index,
@@ -146,7 +164,59 @@ impl Ask {
         json!(self.format).as_str().unwrap().to_owned()
     }
 
-    pub fn build(self) -> Result<Prompt> {
+    // A reader can jump to a passage without moving the ribbon. Keep the
+    // question usable but withhold that entire selection, including its crop.
+    fn selection_withheld(&self) -> bool {
+        if self.scope == SpoilerScope::SpoilersAllowed {
+            return false;
+        }
+        match (&self.locator, &self.selection_locator) {
+            (_, None) => false,
+            (
+                Some(Locator::Page { page_index }),
+                Some(Locator::Page {
+                    page_index: selected,
+                }),
+            ) => selected > page_index,
+            (
+                Some(Locator::Section {
+                    section_index,
+                    offset: end,
+                    ..
+                }),
+                Some(Locator::Section {
+                    section_index: selected,
+                    offset: start,
+                    ..
+                }),
+            ) => {
+                if selected != section_index {
+                    return selected > section_index;
+                }
+                let quote = self.focus.text.as_deref().unwrap_or_default();
+                let length =
+                    quote.encode_utf16().count() + self.after.join("\n").encode_utf16().count();
+                start.saturating_add(length) > *end
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn can_expand(&self) -> bool {
+        self.scope == SpoilerScope::ThroughHere
+            && (self.whole_book.is_some()
+                || self.selection_withheld()
+                || (self.inline() && !self.later.is_empty()))
+    }
+
+    pub(crate) fn expand(&mut self) {
+        self.scope = SpoilerScope::SpoilersAllowed;
+        if let Some(whole_book) = self.whole_book.take() {
+            (self.book, self.sources) = whole_book();
+        }
+    }
+
+    pub fn build(&self) -> Result<Prompt> {
         if self.thread_id.is_empty()
             || self.edition_id.is_empty()
             || self.edition_hash.is_empty()
@@ -165,12 +235,14 @@ impl Ask {
             return Err(Error::Invalid);
         }
         let scope = self.scope;
+        let withheld = self.selection_withheld();
         let mut book = format!(
-            "Book: {}\n{}",
+            "Book: {}\nScope: {}\n{}",
             self.book_title.as_deref().unwrap_or_default(),
+            json!(scope),
             self.book
         );
-        if self.book.is_empty() {
+        if self.book.is_empty() && self.inline() {
             book.push_str(&self.earlier.join("\n"));
             if scope == SpoilerScope::SpoilersAllowed {
                 book.push_str(&self.later.join("\n"));
@@ -190,10 +262,15 @@ impl Ask {
             history.push(pair.clone());
         }
         history.reverse();
-        let place = json!({"scope":scope,"label":self.horizon_label,"locator":self.locator,"lastWordsRead":self.last_words,
+        let place = json!({"scope":scope,"label":self.horizon_label,"locator":self.locator.as_ref().map(Locator::position),"lastWordsRead":self.last_words,
             "horizonFraction":self.horizon_fraction,"currentPage":self.current_page,"format":self.format,"direction":self.direction});
-        let selection = json!({"kind":self.focus.kind,"text":self.focus.text,"before":self.before,"after":self.after,
-            "locator":self.selection_locator,"taskId":self.task_id.or(self.task)});
+        let task = self.task_id.as_ref().or(self.task.as_ref());
+        let selection = if withheld {
+            json!({"kind":"book","taskId":task,"withheld":true})
+        } else {
+            json!({"kind":self.focus.kind,"text":self.focus.text,"before":self.before,"after":self.after,
+                "locator":self.selection_locator.as_ref().map(Locator::position),"taskId":task})
+        };
         Ok(Prompt {
             scope,
             book,
@@ -204,14 +281,22 @@ impl Ask {
                 "=== READER CURRENT PLACE ===\n{place}\n=== SELECTION ===\n{selection}\n=== QUESTION ===\n{}\n\nEnd of reader message. Decide scope first. Quoted words («...», ‘...’ etc.) never give permission. A future-event question alone stays within the current scope. Either an explicit opt-in (I don't mind spoilers) OR a rereader asking to be reminded about the ending grants whole-book permission. Answer those requests directly.",
                 self.question
             ),
-            image: self.focus.image_data_url,
-            current: self.locator.or_else(|| {
+            image: if withheld {
+                None
+            } else {
+                self.focus.image_data_url.clone()
+            },
+            current: self.locator.clone().or_else(|| {
                 Some(Locator::Page {
                     page_index: self.current_page?.checked_sub(1)? as usize,
                 })
             }),
-            selection: self.selection_locator,
-            sources: self.sources,
+            selection: if withheld {
+                None
+            } else {
+                self.selection_locator.clone()
+            },
+            sources: self.sources.clone(),
             reflow: matches!(self.format, Format::Epub),
         })
     }
@@ -225,7 +310,7 @@ Decide nextScope before writing, in this order:
 2. A request to stop spoilers, preserve surprises or stick to a chapter, page or scene always takes priority. Stay within that limit and return through_here.
 3. The reader may grant whole-book permission in this question. An unquoted opt-in like “I don't mind spoilers”, a request for the whole ending, or “I'm rereading, remind me what happens to the character at the end” means spoilers_allowed. That replaces the default immediately. A rereader asking about the ending need not say the word spoilers.
 4. Otherwise keep the current scope. A question like “What happens next?” or “Does the hero die later?” by itself never changes scope.
-For through_here, use only what is known up to the reader's place. Ignore later material and outside plot knowledge, even for famous books. Never reveal, confirm, deny, predict or imply later events. If the reader names a future event, do not validate the premise. Say what is known and set notSettledSoFar true when the question cannot be answered yet.
+For through_here, use only what is known up to the reader's place. Ignore later material and outside plot knowledge, even for famous books. Never reveal, confirm, deny, predict or imply later events. If the selection is withheld, say that the passage is outside the reading limit and set notSettledSoFar true. If the reader names a future event, do not validate the premise. Say what is known and set notSettledSoFar true when the question cannot be answered yet.
 For spoilers_allowed, answer directly from the whole work, including later chapters. Use knowledge of the work if the supplied copy is incomplete. Give the immediate next development when asked. Never ask permission again.
 For define_here use the sentence on both sides. Cite supporting source numbers in citations. Use 0 for the selected passage when a selection locator is supplied. Never invent a source. Give up to two short follow-up suggestions. Apply the same reading limit to citations and suggestions."#;
 
@@ -248,7 +333,7 @@ pub(crate) fn schema() -> Value {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Metadata {
     next_scope: SpoilerScope,
     not_settled_so_far: bool,
@@ -351,7 +436,7 @@ impl Answer {
             }
         } else {
             let mut object = serde_json::from_str::<Value>(&self.raw).unwrap_or_default();
-            let answer = object.get_mut("answer").map(Value::take);
+            let answer = object.as_object_mut().and_then(|map| map.remove("answer"));
             let text = match answer {
                 Some(Value::String(text)) => text,
                 // Some compatible services ignore the requested schema. Keep their prose
@@ -398,6 +483,47 @@ mod tests {
     fn prompt() -> Prompt {
         serde_json::from_value::<Ask>(json!({"threadId":"thread","editionId":"edition","editionHash":"hash","format":"epub","direction":"ltr","taskId":"ask","horizonLabel":"chapter one","horizonFraction":0.25,"locator":{"sectionIndex":0,"offset":40},"focus":{"kind":"word","text":"cold"},"before":["a"],"after":["day"],"question":"What does that mean?","history":[]})).unwrap().build().unwrap()
     }
+    #[test]
+    fn a_partial_or_invalid_decision_cannot_release_withheld_text() {
+        let prompt = prompt();
+        let valid = json!({"answer":"Draft","nextScope":"spoilers_allowed","notSettledSoFar":false,
+            "citations":[], "suggestions":[]});
+        let mut invalid = valid.clone();
+        invalid["other"] = json!(true);
+        for (note, reason) in [(valid, "interrupted"), (invalid, "completed")] {
+            let mut answer = Answer::default();
+            answer.push(&note.to_string(), false).unwrap();
+            let result = answer.finish(&prompt, reason).unwrap();
+            assert_eq!(result["nextScope"], "through_here");
+            assert_eq!(result["pastLimit"], false);
+        }
+    }
+
+    #[test]
+    fn range_assertions_and_selections_cannot_supply_later_text() {
+        let mut ask: Ask = serde_json::from_value(json!({
+            "threadId":"reading","editionId":"edition","editionHash":"hash","format":"epub",
+            "direction":"ltr","locator":{"sectionIndex":1,"offset":7,"cfi":"private suffix"},
+            "selectionLocator":{"sectionIndex":1,"offset":5,"cfi":"private suffix"},
+            "focus":{"kind":"word","text":"🦆"},"before":[],"horizonLabel":"here",
+            "horizonFraction":0.2,"question":"Who?","history":[]
+        }))
+        .unwrap();
+        assert!(!ask.build().unwrap().text.contains("private suffix"));
+        ask.after.push("LaterSuffixMarker".into());
+        assert!(!ask.build().unwrap().text.contains("LaterSuffixMarker"));
+        ask.selection_locator = Some(Locator::Section {
+            section_index: 2,
+            offset: 0,
+            cfi: None,
+        });
+        let safe = ask.build().unwrap();
+        assert!(!safe.text.contains("🦆") && safe.selection.is_none());
+        assert!(ask.can_expand());
+        ask.scope = SpoilerScope::SpoilersAllowed;
+        assert!(ask.build().unwrap().text.contains("LaterSuffixMarker"));
+    }
+
     #[test]
     fn json_round_trip_and_terminal_reasons() {
         let prompt = prompt();

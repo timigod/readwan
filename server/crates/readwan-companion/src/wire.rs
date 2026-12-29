@@ -54,6 +54,11 @@ impl<'a> Turn<'a> {
         })
     }
 
+    fn advertised(&self) -> bool {
+        self.model.advertised_thinking_levels
+            && self.model.thinking_levels.iter().any(|v| v == self.level)
+    }
+
     fn thinking_off(&self) -> bool {
         self.level.is_empty()
             || matches!(
@@ -85,14 +90,12 @@ impl<'a> Turn<'a> {
                 "high" | "xhigh" | "max" | "ultra" => 2048,
                 _ => 1024,
             };
-            let advertised = !off
+            // Catalogs stored before the capability flag used only off/on
+            // for the boolean control. Other listed strings are native.
+            let listed_string = !off
                 && !self.level.eq_ignore_ascii_case("on")
-                && self
-                    .model
-                    .thinking_levels
-                    .iter()
-                    .any(|level| level == self.level);
-            body["think"] = if advertised {
+                && self.model.thinking_levels.iter().any(|v| v == self.level);
+            body["think"] = if self.advertised() || listed_string {
                 json!(self.level)
             } else {
                 json!(!off)
@@ -139,9 +142,12 @@ impl<'a> Turn<'a> {
         if self.probe && kind != Kind::DeviceOpenai {
             body["max_output_tokens"] = json!(if kind == Kind::Local { 5 } else { 256 });
         }
-        let advertised = self.model.thinking_levels.iter().any(|level| level.eq_ignore_ascii_case(self.level));
-        let sentinel = self.level.eq_ignore_ascii_case("off") || self.level.eq_ignore_ascii_case("disabled");
-        if self.model.supports_thinking_depth && !self.level.is_empty() && (advertised || !sentinel) {
+        let sentinel =
+            self.level.eq_ignore_ascii_case("off") || self.level.eq_ignore_ascii_case("disabled");
+        if self.model.supports_thinking_depth
+            && !self.level.is_empty()
+            && (self.advertised() || !sentinel)
+        {
             body["reasoning"] = json!({"effort": self.level});
         }
         Ok(req.json(&body))
@@ -214,9 +220,17 @@ impl<'a> Turn<'a> {
         };
         let Access::Claude { account, .. } = access else {
             let mut body = json!(request);
+            if !self.probe && self.advertised() {
+                body["output_config"]["effort"] = json!(self.level);
+            }
             body["stream"] = json!(true);
             return Ok(req.header("accept", "text/event-stream").json(&body));
         };
+        // The subscription codec signs a closed effort enum. Never silently
+        // substitute a different identifier for one it cannot represent.
+        if !self.probe && self.advertised() && (!thinking || json!(effort) != self.level) {
+            return Err(Error::Invalid);
+        }
         let identity = claude::SubscriptionIdentity {
             account_uuid: Some(account.clone()),
             ..Default::default()
@@ -267,7 +281,9 @@ impl<'a> Turn<'a> {
         if !self.probe {
             body["generationConfig"] = json!({"responseMimeType":"application/json","responseJsonSchema":crate::prompt::schema()});
         }
-        if self.model.supports_thinking_depth && !self.probe && !self.thinking_off() {
+        if !self.probe && self.advertised() {
+            body["generationConfig"]["thinkingConfig"] = json!({"thinkingLevel": self.level});
+        } else if self.model.supports_thinking_depth && !self.probe && !self.thinking_off() {
             let lower = self.level.to_ascii_lowercase();
             let config = if model.starts_with("gemini-2") {
                 let budget = match lower.as_str() {
@@ -337,6 +353,41 @@ mod tests {
     use crate::rules::ModelInfo;
 
     #[test]
+    fn native_string_levels_override_boolean_and_enum_defaults() {
+        let levels = ["none", "short", "long", "deliberate"];
+        let model = crate::providers::model_info(
+            "reader",
+            Kind::Local,
+            "http://localhost/api",
+            &json!({"thinking":{"values":levels}}),
+        );
+        let client = Client::new();
+        for level in levels {
+            let turn = Turn {
+                model: &model,
+                system: "sys",
+                text: "hi",
+                image: None,
+                level,
+                probe: false,
+                prompt: None,
+            };
+            assert_eq!(turn.ollama().unwrap()["think"], level);
+            let request = turn
+                .messages(
+                    client.post("http://localhost/messages"),
+                    &Access::Key("fixture".into()),
+                )
+                .unwrap()
+                .build()
+                .unwrap();
+            let body: Value =
+                serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body["output_config"]["effort"], level);
+        }
+    }
+
+    #[test]
     fn ollama_passes_advertised_string_thinking_level_and_keeps_bool_for_boolean_models() {
         let string_model = ModelInfo {
             id: "qwen3:latest".into(),
@@ -344,6 +395,7 @@ mod tests {
             tier_note: None,
             supports_vision: false,
             supports_thinking_depth: true,
+            advertised_thinking_levels: true,
             thinking_levels: vec!["low".into(), "medium".into(), "high".into()],
             default_thinking_level: Some("medium".into()),
         };
@@ -370,6 +422,7 @@ mod tests {
             tier_note: None,
             supports_vision: false,
             supports_thinking_depth: true,
+            advertised_thinking_levels: false,
             thinking_levels: vec![],
             default_thinking_level: None,
         };
@@ -382,6 +435,7 @@ mod tests {
             tier_note: None,
             supports_vision: false,
             supports_thinking_depth: true,
+            advertised_thinking_levels: false,
             thinking_levels: vec!["off".into(), "on".into()],
             default_thinking_level: Some("off".into()),
         };

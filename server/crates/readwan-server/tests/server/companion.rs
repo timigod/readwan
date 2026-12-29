@@ -1116,3 +1116,181 @@ async fn advertised_none_overrides_the_default_effort_on_the_wire() {
         }
     }
 }
+
+fn marked_book() -> Vec<u8> {
+    fixtures::zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+        ("book.opf", br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Coast</dc:title><dc:language>en</dc:language></metadata>
+          <manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+          <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest>
+          <spine><itemref idref="a"/><itemref idref="b"/></spine></package>"#),
+        ("a.xhtml", br#"<html><body><p><span role="doc-pagebreak" title="1"/>Opening. Still on page one.</p><p><span role="doc-pagebreak" title="2"/>FuturePage</p></body></html>"#),
+        ("b.xhtml", b"<html><body><p>FutureChapter</p></body></html>"),
+    ])
+}
+
+fn marked_pdf() -> Vec<u8> {
+    use lopdf::{Document, Stream, dictionary};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let font = doc.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+    let resources = doc.add_object(dictionary! {"Font"=>dictionary!{"F1"=>font}});
+    let mut kids = vec![];
+    for line in ["Opening. Still on page one.", "FuturePage", "FutureChapter"] {
+        let contents = doc.add_object(Stream::new(dictionary! {}, format!("BT /F1 12 Tf ({line}) Tj ET").into_bytes()));
+        let page = doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"Resources"=>resources,
+            "MediaBox"=>vec![0.into(),0.into(),600.into(),800.into()],"Contents"=>contents});
+        kids.push(page.into());
+    }
+    doc.objects.insert(pages, dictionary! {"Type"=>"Pages","Count"=>3,"Kids"=>kids}.into());
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    doc.trailer.set("Root", root);
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[tokio::test]
+async fn scoped_library_requests_and_one_invisible_retry_for_prose_consent() {
+    let log = Requests::default();
+    // Script the structured decisions independently of the wording of each question.
+    let router = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[{"id":"reader"}]})) }))
+        .route("/v1/responses", post(|State(log): State<Requests>, Json(body): Json<Value>| async move {
+            let mut calls = log.lock().unwrap();
+            let turn = calls.len();
+            calls.push(body);
+            let (next, answer) = match turn {
+                0 | 2 => ("through_here", "The opening."),
+                5 if calls[turn]["input"][0]["content"].as_str().unwrap().contains("FutureChapter") =>
+                    ("spoilers_allowed", "The ending."),
+                5 => ("through_here", "The opening."),
+                3 => ("spoilers_allowed", "Discard this draft."),
+                _ => ("spoilers_allowed", "The ending."),
+            };
+            let note = json!({"answer":answer,"nextScope":next,"citations":[1,2],"notSettledSoFar":false,"suggestions":[]});
+            let delta = json!({"type":"response.output_text.delta","delta":note.to_string()});
+            format!("data: {delta}\n\ndata: {{\"type\":\"response.completed\"}}\n\n")
+        })).with_state(log.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let app = Instance::friends(&["--ask-friends-url", &url, "--ask-friends-model", "reader"]).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Test reader").await;
+    let who = friend.who();
+    let grant = format!("{FRIENDS}/{}", friend.id);
+    assert_eq!(app.send("PUT", &grant, &owner.who(), Some(json!({"enabled":true}))).await.status, 200);
+    for (format, bytes, locator) in [
+        ("epub", marked_book(), json!({"sectionIndex":0,"offset":9})),
+        ("pdf", marked_pdf(), json!({"pageIndex":0})),
+    ] {
+        let id = app.add(&format!("Books/Coast.{format}"), &bytes).await;
+        let library = app.json("/api/library", &who).await;
+        let item = library["items"].as_array().unwrap().iter().find(|item| item["editionId"] == id).unwrap();
+        let hash = &item["contentHash"];
+        let mut input = json!({"threadId":"reading","editionId":id,"editionHash":hash,"format":format,
+            "direction":"ltr","taskId":"discuss","locator":locator,"currentPage":1,"horizonLabel":"p. 1",
+            "horizonFraction":0.03,"focus":{"kind":"book"},"before":[],"history":[]});
+        log.lock().unwrap().clear();
+        for (scope, question, expected) in [
+            ("through_here", "Who is speaking here?", 1),
+            ("spoilers_allowed", "What happens next?", 2),
+            ("through_here", "What have I learned?", 3),
+            ("through_here", "I am rereading and don't mind spoilers, remind me what happens at the end", 5),
+        ] {
+            input["scope"] = json!(scope);
+            input["question"] = json!(question);
+            let stream = events(&app.send("POST", ASK, &who, Some(input.clone())).await);
+            assert_eq!(log.lock().unwrap().len(), expected);
+            assert_eq!(stream.last().unwrap()["type"], "complete");
+            if expected == 5 {
+                assert_eq!(stream.last().unwrap()["nextScope"], "spoilers_allowed");
+                assert_eq!(stream.last().unwrap()["answer"], "The ending.");
+                assert_eq!(stream.iter().filter(|e| e["type"] == "delta").count(), 1);
+                assert!(!json!(stream).to_string().contains("Discard"));
+            }
+        }
+        {
+            let calls = log.lock().unwrap();
+            for (i, body) in calls.iter().enumerate() {
+                let allowed = matches!(i, 1 | 4);
+                let book = body["input"][0]["content"].as_str().unwrap();
+                assert_eq!(&body["prompt_cache_key"], hash);
+                assert!(book.contains("Opening. Still on page one."), "{book}");
+                assert_eq!(body.to_string().contains("FuturePage"), allowed);
+                assert_eq!(body.to_string().contains("FutureChapter"), allowed);
+                assert_eq!(body["input"][0], calls[usize::from(allowed)]["input"][0]);
+                if allowed {
+                    assert!(book.find("[Source 1]").unwrap() < book.find("[Source 2]").unwrap());
+                } else {
+                    assert!(!book.contains("[Source 2]"));
+                }
+            }
+        }
+        if format == "epub" {
+            input["locator"]["cfi"] = json!("epubcfi(/6/2!/4/2:9)");
+            input["question"] = json!("Who is speaking?");
+            input["selectionLocator"] = json!({"sectionIndex":1,"offset":0});
+            input["focus"] = json!({"kind":"passage","text":"FutureChapter"});
+            input["before"] = json!(["FuturePage"]);
+            let result = events(&app.send("POST", ASK, &who, Some(input)).await);
+            assert_eq!(result.last().unwrap()["type"], "complete");
+            let calls = log.lock().unwrap();
+            let first = calls[5].to_string();
+            assert!(first.contains("Opening.") && !first.contains("Still on page one."));
+            assert!(!first.contains("FuturePage") && !first.contains("FutureChapter"));
+            assert!(first.contains("withheld"));
+        } else {
+            // The model can grant permission at the end without a redundant retry.
+            input["locator"] = json!({"pageIndex":2});
+            input["currentPage"] = json!(3);
+            let result = events(&app.send("POST", ASK, &who, Some(input)).await);
+            assert_eq!(result.last().unwrap()["type"], "complete");
+        }
+        assert_eq!(log.lock().unwrap().len(), 6);
+    }
+    let counts = app.json(FRIENDS, &owner.who()).await;
+    assert_eq!(counts["friends"][0]["questionCount"], 10);
+}
+
+#[tokio::test]
+async fn native_thinking_levels_survive_save_restart_and_dispatch() {
+    let levels = ["none", "short", "long", "deliberate"];
+    let catalog = json!({"data":[
+        {"id":"reader","reasoning_efforts":levels,"default_reasoning_effort":"short"},
+        {"id":"legacy","thinkingLevels":["low","high"]}
+    ]});
+    let (url, log) = catalog_service(Arc::new(Mutex::new(catalog))).await;
+    let mut app = Instance::local(&[]).await;
+    let config = json!({"provider":"local","baseUrl":url,"modelId":"reader","thinkingDepth":"long"});
+    assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.json()["personal"]["thinkingDepth"], "long");
+    for level in levels {
+        for audience in ["personal", "friends"] {
+            let choice = json!({"audience":audience,"modelId":"reader","thinkingDepth":level});
+            assert_eq!(app.send("PUT", MODEL, &[], Some(choice)).await.status, 200);
+        }
+        app = Instance::new(app.dir, &[]).await;
+        let status = app.json(STATUS, &[]).await;
+        assert_eq!(status["models"][0]["thinkingLevels"], json!(levels));
+        assert_eq!(status["models"][0]["defaultThinkingLevel"], "short");
+        assert_eq!(status["personal"]["thinkingDepth"], level);
+        assert_eq!(status["ownerSharing"]["friendsThinkingDepth"], level);
+        assert_eq!(events(&app.send("POST", ASK, &[], Some(ask())).await).last().unwrap()["type"], "complete");
+        assert_eq!(log.lock().unwrap().last().unwrap()["reasoning"]["effort"], level);
+    }
+    let db = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/auth.db")))
+        .await.unwrap();
+    for (saved, migrated) in [("short", "low"), ("long", "high")] {
+        sqlx::query("UPDATE companion_connections SET model_id='legacy',thinking_depth=?")
+            .bind(saved).execute(&db).await.unwrap();
+        assert_eq!(app.json(STATUS, &[]).await["personal"]["thinkingDepth"], migrated);
+        app.send("POST", ASK, &[], Some(ask())).await;
+        assert_eq!(log.lock().unwrap().last().unwrap()["reasoning"]["effort"], migrated);
+    }
+    let managed = Instance::local(&["--ask-url", &url, "--ask-model", "reader", "--ask-depth", "short"]).await;
+    assert_eq!(managed.json(STATUS, &[]).await["personal"]["thinkingDepth"], "short");
+}

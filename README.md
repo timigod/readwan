@@ -110,7 +110,7 @@ It also works with KOReader and with apps that read OPDS catalogues. That part i
 
 - Word meanings come from a dictionary on your device, and work offline.
 - Answers need a service you connect in **Account**: a subscription, a secret key, or a model on the same machine.
-- Readwan sends that service the page and what came before it, never what comes after, unless you choose **Allow spoilers** for a question.
+- Readwan sends book text only up to your place. To include later pages, choose **Allow spoilers** or tell the service in your question that spoilers are fine.
 - What you ask is kept as a private note beside the text.
 
 ## Security

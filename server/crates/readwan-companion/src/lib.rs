@@ -67,8 +67,7 @@ choice!(ProviderKind {
 choice!(Audience { Personal, Friends });
 
 /// Validate a provider-native thinking/reasoning level string.
-/// Accepts legacy "short"/"long" only for smooth migration of older saved rows/env vars.
-pub fn normalize_thinking_level(raw: &str) -> Result<String> {
+pub fn validate_thinking_level(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -80,16 +79,23 @@ pub fn normalize_thinking_level(raw: &str) -> Result<String> {
     {
         return Err(Error::Invalid);
     }
-    Ok(match trimmed {
-        "short" | "Short" => "low".into(),
-        "long" | "Long" => "high".into(),
-        other => other.into(),
-    })
+    Ok(trimmed.into())
 }
 
-/// Normalize a stored thinking level from SQLite without failing on legacy values.
-pub(crate) fn stored_thinking_level(raw: &str) -> String {
-    normalize_thinking_level(raw).unwrap_or_default()
+// The server validates environment variables before discovery. Defer migration until
+// the selected model is known.
+pub use validate_thinking_level as normalize_thinking_level;
+
+fn stored_thinking_level(raw: &str, model: &rules::ModelInfo) -> String {
+    let level = validate_thinking_level(raw).unwrap_or_default();
+    if model.thinking_levels.contains(&level) {
+        return level;
+    }
+    match level.as_str() {
+        "short" | "Short" => "low".into(),
+        "long" | "Long" => "high".into(),
+        _ => level,
+    }
 }
 
 pub(crate) fn default_thinking_level(model: &rules::ModelInfo, friends: bool) -> String {
@@ -134,5 +140,53 @@ impl ProviderKind {
     }
     fn messages(self) -> bool {
         matches!(self, Self::MessagesApi | Self::DeviceAnthropic)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_migrate_unadvertised_legacy_levels_when_reading_settings() {
+        let levels = [
+            "none",
+            "short",
+            "long",
+            "deliberate",
+            "Short",
+            "Long",
+            "Live.v1-2_3",
+        ];
+        let model = providers::model_info(
+            "reader",
+            ProviderKind::ResponsesApi,
+            "",
+            &serde_json::json!({
+                "reasoning_efforts":levels, "default_reasoning_effort":"short"
+            }),
+        );
+        assert_eq!(model.thinking_levels, levels);
+        for level in levels {
+            let raw = format!(" {level} ");
+            assert_eq!(validate_thinking_level(&raw).unwrap(), level);
+            assert_eq!(stored_thinking_level(&raw, &model), level);
+        }
+        let legacy = providers::model_info(
+            "reader",
+            ProviderKind::ResponsesApi,
+            "",
+            &serde_json::json!({
+                "reasoning_efforts":["low","high"]
+            }),
+        );
+        assert_eq!(stored_thinking_level("short", &legacy), "low");
+        assert_eq!(stored_thinking_level("long", &legacy), "high");
+        assert_eq!(stored_thinking_level("deliberate", &legacy), "deliberate");
+        assert!(validate_thinking_level(&"x".repeat(40)).is_ok());
+        for invalid in ["a/b", "a b", "é", &"x".repeat(41)] {
+            assert!(validate_thinking_level(invalid).is_err());
+            assert_eq!(stored_thinking_level(invalid, &model), "");
+        }
     }
 }

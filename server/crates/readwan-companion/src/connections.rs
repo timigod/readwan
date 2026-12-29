@@ -1,12 +1,11 @@
 use crate::{
     Audience, Error, ProviderKind as Kind, Reader, Result, default_thinking_level,
     device_auth::{Access, Devices, Endpoints, Tokens},
-    normalize_thinking_level,
     prompt::{Answer, Ask},
     providers::{CompanionProvider, Delta, HttpProvider, configured_url, model_info},
     rules::{ModelInfo, SpoilerScope, default_friends_model},
     store::{Store, now},
-    stored_thinking_level,
+    stored_thinking_level, validate_thinking_level,
 };
 use futures_util::{StreamExt, stream::BoxStream};
 use serde::Deserialize;
@@ -203,7 +202,7 @@ impl Companion {
                 let configured_depth = config
                     .thinking_depth
                     .as_deref()
-                    .map(normalize_thinking_level)
+                    .map(validate_thinking_level)
                     .transpose()?;
                 let mut base = url.as_str().trim_end_matches('/').to_owned();
                 if config.provider == Kind::Local && url.path() == "/" {
@@ -248,9 +247,10 @@ impl Companion {
                 };
                 let fallback = model_info(name, config.provider, &base, &Value::Null);
                 let chosen = models.iter().find(|m| m.id == name).unwrap_or(&fallback);
-                let depth = configured_depth.unwrap_or_else(|| {
-                    default_thinking_level(chosen, audience == Audience::Friends)
-                });
+                let depth = match configured_depth {
+                    Some(raw) => stored_thinking_level(&raw, chosen),
+                    None => default_thinking_level(chosen, audience == Audience::Friends),
+                };
                 self.save(
                     &mut tx,
                     &id,
@@ -363,7 +363,7 @@ impl Companion {
         let custom = model_info(&selected, config.provider, &provider.base, &Value::Null);
         let chosen = models.iter().find(|m| m.id == selected).unwrap_or(&custom);
         let depth = match config.thinking_depth.as_deref() {
-            Some(raw) => normalize_thinking_level(raw)?,
+            Some(raw) => validate_thinking_level(raw)?,
             None => default_thinking_level(chosen, false),
         };
         provider.check(chosen, &depth).await?;
@@ -446,7 +446,7 @@ impl Companion {
                 .execute(&mut *tx)
                 .await?;
         }
-        let chosen_depth = normalize_thinking_level(&choice.thinking_depth)?;
+        let chosen_depth = validate_thinking_level(&choice.thinking_depth)?;
         match choice.audience {
             Audience::Friends => {
                 sqlx::query("INSERT INTO companion_owner_settings(owner_account_id,friends_model_id,friends_thinking_depth,updated_at)
@@ -496,7 +496,7 @@ impl Companion {
                     .unseal(&c.context("key"), &c.secret_ciphertext_or_blob)?
                     .trim()
                     .is_empty();
-            let depth = stored_thinking_level(&c.thinking_depth);
+            let depth = stored_thinking_level(&c.thinking_depth, &m);
             status["personal"] = json!({"connected":true,"managed":c.managed,"hasKey":has_key,"provider":c.provider_kind,"modelId":m.id,
                 "thinkingDepth":depth,"supportsVision":m.supports_vision,"supportsThinkingDepth":m.supports_thinking_depth});
         }
@@ -508,7 +508,6 @@ impl Companion {
             let settings:Option<(Option<String>,String,bool)>=sqlx::query_as("SELECT friends_model_id,friends_thinking_depth,share_with_new_friends FROM companion_owner_settings WHERE owner_account_id=?")
                 .bind(&reader.id).fetch_optional(&mut *tx).await?;
             let (model, raw_depth, auto) = settings.unwrap_or((None, "low".into(), false));
-            let depth = stored_thinking_level(&raw_depth);
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM companion_friend_grants g
                 JOIN accounts a ON a.id=g.friend_account_id
                 WHERE g.owner_account_id=? AND g.enabled=1 AND a.role!='owner' AND a.revoked_at IS NULL")
@@ -524,6 +523,10 @@ impl Companion {
                 .filter(|_| model.is_some())
                 .map(|c| c.model())
                 .transpose()?;
+            let depth = selected.as_ref().map_or_else(
+                || validate_thinking_level(&raw_depth).unwrap_or_default(),
+                |m| stored_thinking_level(&raw_depth, m),
+            );
             status["ownerSharing"] = json!({"managed":connection.is_some_and(|c| c.managed),
                 "friendsModelId":model,"friendsThinkingDepth":depth,
                 "friendsSupportsVision":selected.as_ref().is_some_and(|m| m.supports_vision),
@@ -579,7 +582,8 @@ impl Companion {
         self: &Arc<Self>,
         reader: &Reader,
         prompt: &crate::prompt::Prompt,
-    ) -> Result<crate::providers::Deltas> {
+        previous: Option<&Connection>,
+    ) -> Result<(crate::providers::Deltas, Connection)> {
         let mut tx = self.store.begin(reader, false).await?;
         let (c, shared_use) = match personal(&mut tx, &reader.id).await? {
             Some(c) => (c, false),
@@ -591,6 +595,11 @@ impl Companion {
             ),
         };
         tx.commit().await?;
+        if previous.is_some_and(|old| {
+            old.id != c.id || old.model_id != c.model_id || old.thinking_depth != c.thinking_depth
+        }) {
+            return Err(Error::Disconnected);
+        }
         let model = c.model()?;
         if prompt.image.is_some() && !model.supports_vision {
             return Err(Error::Vision);
@@ -615,40 +624,64 @@ impl Companion {
         }) {
             return Err(Error::Disconnected);
         }
-        if shared_use {
+        if shared_use && previous.is_none() {
             sqlx::query("INSERT INTO companion_usage_counters VALUES(?,date('now'),1) ON CONFLICT(account_id,day_utc) DO UPDATE SET question_count=question_count+1")
                 .bind(&reader.id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
-        let depth = stored_thinking_level(&c.thinking_depth);
-        provider.stream(&model, &depth, Some(prompt)).await
+        let depth = stored_thinking_level(&c.thinking_depth, &model);
+        Ok((provider.stream(&model, &depth, Some(prompt)).await?, c))
     }
 
-    pub fn ask(self: Arc<Self>, reader: Reader, ask: Ask) -> Result<BoxStream<'static, Value>> {
-        let prompt = ask.build()?;
+    pub fn ask(self: Arc<Self>, reader: Reader, mut ask: Ask) -> Result<BoxStream<'static, Value>> {
+        let mut prompt = ask.build()?;
         Ok(Box::pin(async_stream::stream! {
-            let allowed=prompt.scope==SpoilerScope::SpoilersAllowed;
-            yield json!({"type":"scope","scope":prompt.scope,"reason":if allowed{"reader_opt_in"}else{"reader_limit"}});
-            let mut stream=match self.start_answer(&reader,&prompt).await {
-                Ok(s)=>s,Err(e)=>{yield error_event(e);return}
-            };
-            let mut answer=Answer::default();
-            let mut reason=String::from("interrupted");
-            while let Some(chunk)=stream.next().await {
-                let (s,local)=match chunk {
-                    Ok(Delta::Text(s))=>(s,false),
-                    Ok(Delta::Local(s))=>(s,true),
-                    Ok(Delta::Finish(stop))=>{reason=stop;break}
-                    Ok(Delta::Failure(code,message))=>{yield json!({"type":"error","code":code,"message":message});return}
-                    Err(_)=>break,
+            let mut previous = None;
+            loop {
+                let allowed = prompt.scope == SpoilerScope::SpoilersAllowed;
+                yield json!({"type":"scope","scope":prompt.scope,"reason":if allowed{"reader_opt_in"}else{"reader_limit"}});
+                let (mut stream, connection) = match self.start_answer(&reader, &prompt, previous.as_ref()).await {
+                    Ok(s) => s,
+                    Err(e) => { yield error_event(e); return }
                 };
-                match answer.push(&s,local) {
-                    Ok(Some(text))=>yield json!({"type":"delta","text":text}),
-                    Ok(None)=>(),
-                    Err(_)=>break,
+                // nextScope arrives after the prose. Hold the provisional answer only
+                // while a complete, validated note could require another request.
+                let provisional = ask.can_expand();
+                let mut answer = Answer::default();
+                let mut reason = String::from("interrupted");
+                while let Some(chunk) = stream.next().await {
+                    let (s, local) = match chunk {
+                        Ok(Delta::Text(s)) => (s, false),
+                        Ok(Delta::Local(s)) => (s, true),
+                        Ok(Delta::Finish(stop)) => { reason = stop; break }
+                        Ok(Delta::Failure(code,message)) => { yield json!({"type":"error","code":code,"message":message}); return }
+                        Err(_) => break,
+                    };
+                    match answer.push(&s, local) {
+                        Ok(Some(text)) if !provisional => yield json!({"type":"delta","text":text}),
+                        Ok(_) => (),
+                        Err(_) => break,
+                    }
                 }
+                let done = match answer.finish(&prompt, &reason) {
+                    Ok(done) => done,
+                    Err(e) => { yield error_event(e); return }
+                };
+                if provisional && done["pastLimit"] == true {
+                    ask.expand();
+                    prompt = match ask.build() {
+                        Ok(full) => full,
+                        Err(e) => { yield error_event(e); return }
+                    };
+                    previous = Some(connection);
+                    continue;
+                }
+                if provisional {
+                    yield json!({"type":"delta","text":done["answer"]});
+                }
+                yield done;
+                return;
             }
-            yield answer.finish(&prompt,&reason).unwrap_or_else(error_event);
         }))
     }
 }

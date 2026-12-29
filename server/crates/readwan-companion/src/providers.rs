@@ -217,7 +217,7 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
     let vision = vision_support(info).unwrap_or(default_vision);
     let mut advertised_levels = Vec::new();
     let push_level = |out: &mut Vec<String>, raw: &str| {
-        if let Ok(clean) = crate::normalize_thinking_level(raw)
+        if let Ok(clean) = crate::validate_thinking_level(raw)
             && !clean.is_empty()
             && !out.iter().any(|existing| existing == &clean)
         {
@@ -266,7 +266,7 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
         .or_else(|| info["default_reasoning_level"].as_str())
         .or_else(|| info["defaultThinkingLevel"].as_str())
         .or_else(|| info["default_thinking_level"].as_str())
-        .and_then(|s| crate::normalize_thinking_level(s).ok())
+        .and_then(|s| crate::validate_thinking_level(s).ok())
         .filter(|s| !s.is_empty());
     let thinking = if !advertised_levels.is_empty() {
         true
@@ -314,7 +314,8 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
                 _ => has(&["gpt-5", "gpt-6", "o3", "o4"]),
             })
     };
-    let thinking_levels = if !advertised_levels.is_empty() {
+    let advertised_thinking_levels = !advertised_levels.is_empty();
+    let thinking_levels = if advertised_thinking_levels {
         advertised_levels
     } else if thinking {
         match kind {
@@ -350,6 +351,7 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
         supports_vision: vision,
         supports_thinking_depth: !thinking_levels.is_empty(),
         thinking_levels,
+        advertised_thinking_levels,
         default_thinking_level,
         tier_note: None,
     }
@@ -626,7 +628,10 @@ impl CompanionProvider for HttpProvider {
             if let Some(detail) = detail {
                 let mut model = detail;
                 model.label.clone_from(&models[i].label);
-                if models[i].supports_thinking_depth {
+                if models[i].advertised_thinking_levels
+                    || (!model.advertised_thinking_levels && models[i].supports_thinking_depth)
+                {
+                    model.advertised_thinking_levels = models[i].advertised_thinking_levels;
                     model.supports_thinking_depth = true;
                     model.thinking_levels.clone_from(&models[i].thinking_levels);
                     model

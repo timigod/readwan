@@ -5,7 +5,10 @@ use crate::{
     library::{Format, open_unchanged},
 };
 use readwan_auth::{Principal, Scope};
-use readwan_companion::prompt::{Ask, Locator};
+use readwan_companion::{
+    prompt::{Ask, Locator},
+    rules::SpoilerScope,
+};
 use roxmltree::{Document, ParsingOptions};
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,6 +25,8 @@ const MAX_UNITS: usize = 4096;
 struct Index {
     first: usize,
     units: Vec<String>,
+    // Printed page starts in each spine item, keyed by absolute section index.
+    pages: HashMap<usize, Vec<(Option<u32>, usize)>>,
 }
 impl Index {
     fn contains(&self, position: usize) -> bool {
@@ -89,21 +94,60 @@ impl Cache {
             })
             .await?
         };
-        let offset = match input.locator {
-            Some(Locator::Section { offset, .. }) => offset,
-            _ => 0,
+        units.attach(input, kind, index)
+    }
+}
+
+impl Index {
+    fn attach(self: Arc<Self>, input: &mut Ask, kind: Format, index: usize) -> Result<()> {
+        let Some(local) = index
+            .checked_sub(self.first)
+            .filter(|&i| i < self.units.len())
+        else {
+            return Ok(());
         };
-        let local = index.saturating_sub(units.first);
-        if let Some(unit) = units.units.get(local)
-            && offset > 0
-        {
-            let end = byte_at(unit, offset);
-            input.last_words =
-                unit[unit.ceil_char_boundary(end.saturating_sub(240))..end].to_owned();
+        let unit = &self.units[local];
+        let (offset, end) = match (&kind, &input.locator) {
+            (Format::Epub, Some(Locator::Section { offset, cfi, .. })) => {
+                let mut end = byte_at(unit, *offset);
+                // The reader sends the exact end of the displayed range. A page-only
+                // client can instead identify a printed page between two explicit breaks.
+                if cfi.is_none()
+                    && let Some(page) = input.current_page
+                    && let Some(marks) = self.pages.get(&index)
+                    && let Some(pair) = marks
+                        .windows(2)
+                        .find(|pair| pair[0].0 == Some(page) && pair[0].1 <= end && end < pair[1].1)
+                {
+                    end = pair[1].1;
+                }
+                input.last_words =
+                    unit[unit.ceil_char_boundary(end.saturating_sub(240))..end].to_owned();
+                (*offset, end)
+            }
+            (Format::Pdf, Some(Locator::Page { .. })) => (0, unit.len()),
+            (Format::Pdf, None) if input.current_page.is_some_and(|n| n > 0) => (0, unit.len()),
+            _ if input.scope == SpoilerScope::SpoilersAllowed => (0, 0),
+            _ => return Err(ApiError::bad("Missing or invalid reading position.")),
+        };
+        if input.scope == SpoilerScope::ThroughHere {
+            // Restrict the view before budgeting. Even the distant excerpts and
+            // the window for an oversized chapter can only see authorized text.
+            let mut visible: Vec<_> = self.units[..=local].iter().map(String::as_str).collect();
+            visible[local] = &unit[..end];
+            (input.book, input.sources) = prefix(&visible, local, offset, PREFIX_BYTES, self.first);
+            if end < unit.len() || self.units[local + 1..].iter().any(|text| !text.is_empty()) {
+                input.whole_book = Some(Box::new(move || self.whole(local, offset)));
+            }
+        } else {
+            (input.book, input.sources) = self.whole(local, offset);
         }
-        (input.book, input.sources) =
-            prefix(&units.units, local, offset, PREFIX_BYTES, units.first);
         Ok(())
+    }
+
+    fn whole(&self, local: usize, offset: usize) -> (String, Vec<usize>) {
+        let all: Vec<_> = self.units.iter().map(String::as_str).collect();
+        prefix(&all, local, offset, PREFIX_BYTES, self.first)
     }
 }
 
@@ -118,7 +162,7 @@ fn byte_at(text: &str, offset: usize) -> usize {
 }
 
 fn prefix(
-    units: &[String],
+    units: &[&str],
     index: usize,
     offset: usize,
     budget: usize,
@@ -140,12 +184,12 @@ fn prefix(
         (units.len() * 192).min(budget / 4)
     };
     for i in order {
-        let unit = &units[i];
+        let unit = units[i];
         if room < unit.len() + 32 + reserve {
             if i == center {
                 let length = room.saturating_sub(reserve + 32);
                 let byte = byte_at(unit, offset);
-                let start = unit.floor_char_boundary(
+                let start = unit.ceil_char_boundary(
                     byte.saturating_sub(length / 2)
                         .min(unit.len().saturating_sub(length)),
                 );
@@ -163,7 +207,7 @@ fn prefix(
     let mut text = String::new();
     let mut sources = Vec::new();
     for (i, part) in pieces.into_iter().enumerate() {
-        let unit = &units[i];
+        let unit = units[i];
         let part = if part.is_empty() {
             &unit[..unit.floor_char_boundary(excerpt.min(unit.len()))]
         } else {
@@ -217,6 +261,7 @@ fn index_near(
     Index {
         first,
         units: units.into(),
+        pages: HashMap::new(),
     }
 }
 
@@ -254,16 +299,28 @@ fn parse(xml: &str) -> Option<Document<'_>> {
     )
     .ok()
 }
-fn chapter(xml: &str) -> Option<String> {
+fn chapter(xml: &str, pages: &mut Vec<(Option<u32>, usize)>) -> Option<String> {
     let doc = parse(xml)?;
     let body = doc.descendants().find(|n| n.has_tag_name("body"))?;
     let mut text = String::new();
     let mut block = None;
-    for node in body.descendants().filter(|n| n.is_text()) {
+    for node in body.descendants() {
+        let page_break = node.attribute("role") == Some("doc-pagebreak")
+            || node.attribute(("http://www.idpf.org/2007/ops", "type")) == Some("pagebreak");
+        if !node.is_text() && !page_break {
+            continue;
+        }
         if node.ancestors().any(|n| {
             n.has_attribute("hidden")
                 || matches!(n.tag_name().name(), "script" | "style" | "rt" | "rp")
         }) {
+            continue;
+        }
+        if page_break {
+            let label = node
+                .attribute("title")
+                .or_else(|| node.attribute("aria-label"));
+            pages.push((label.and_then(|s| s.parse().ok()), text.len()));
             continue;
         }
         let parent = node.ancestors().find(|n| {
@@ -283,7 +340,7 @@ fn chapter(xml: &str) -> Option<String> {
                     | "section"
             )
         });
-        if parent != block {
+        if text.is_empty() || parent != block {
             text.push('\n')
         }
         block = parent;
@@ -331,7 +388,8 @@ fn epub(file: File, position: usize) -> Option<Index> {
         .descendants()
         .filter(|n| n.has_tag_name("itemref"))
         .collect();
-    Some(index_near(spine.len(), position, |i| {
+    let mut pages = HashMap::new();
+    let mut index = index_near(spine.len(), position, |i| {
         let entry = spine[i].attribute("idref").and_then(|id| paths.get(id));
         let Some(path) = entry else {
             return Some(String::new());
@@ -345,15 +403,52 @@ fn epub(file: File, position: usize) -> Option<Index> {
         }
         Some(
             read(&mut zip, path, &mut room)
-                .and_then(|xml| chapter(&xml))
+                .and_then(|xml| chapter(&xml, pages.entry(i).or_default()))
                 .unwrap_or_default(),
         )
-    }))
+    });
+    index.pages = pages;
+    Some(index)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_end_is_exclusive_even_in_oversized_sections_and_after_cache_reuse() {
+        let first = "海".repeat(PREFIX_BYTES);
+        let index = Arc::new(Index {
+            first: 8,
+            units: vec![
+                "Previous".into(),
+                format!("{first}🦆FuturePage"),
+                "FutureChapter".into(),
+            ],
+            ..Default::default()
+        });
+        for (offset, suffix) in [
+            (PREFIX_BYTES + 2, "🦆"),
+            (PREFIX_BYTES + 1, "海"),
+            (0, "Previous"),
+        ] {
+            let mut ask: Ask = serde_json::from_value(serde_json::json!({
+                "threadId":"reading","editionId":"edition","editionHash":"hash",
+                "format":"epub","direction":"ltr","locator":{"sectionIndex":9,"offset":offset},
+                "horizonLabel":"here","horizonFraction":0.3,"focus":{"kind":"book"},
+                "question":"Who is speaking?", "before":[], "history":[]
+            }))
+            .unwrap();
+            index.clone().attach(&mut ask, Format::Epub, 9).unwrap();
+            assert!(ask.book.len() <= PREFIX_BYTES);
+            assert!(ask.book.ends_with(suffix));
+            assert!(!ask.book.contains("Future") && !ask.last_words.contains("Future"));
+            assert_eq!(ask.sources, if offset == 0 { vec![9] } else { vec![9, 10] });
+            let (whole, ids) = ask.whole_book.take().unwrap()();
+            assert!(whole.contains("FutureChapter"));
+            assert_eq!(ids, [9, 10, 11]);
+        }
+    }
+
     #[test]
     fn pdf_text_keeps_the_physical_page_order() {
         use lopdf::{Document, Stream, dictionary};
@@ -394,13 +489,7 @@ mod tests {
         assert!(index.contains(8999));
         assert!(!index.contains(0));
         assert_eq!(index.units.len(), MAX_UNITS);
-        let (text, ids) = prefix(
-            &index.units,
-            8999 - index.first,
-            0,
-            PREFIX_BYTES,
-            index.first,
-        );
+        let (text, ids) = index.whole(8999 - index.first, 0);
         assert!(text.contains("[Source 9000]\npage 9000"));
         assert!(ids.contains(&9000));
         assert_eq!(byte_at("a🦆b", 3), 5);
@@ -437,13 +526,14 @@ mod tests {
 
     #[test]
     fn text_follows_dom_and_excludes_hidden_content() {
-        assert_eq!(chapter("<html><head><title>Ignore</title></head><body><p>A <b>word</b>.</p><script>oops</script><p hidden=''>secret</p><p>Next.</p></body></html>").unwrap(),"\nA word.\nNext.");
+        assert_eq!(chapter("<html><head><title>Ignore</title></head><body><p>A <b>word</b>.</p><script>oops</script><p hidden=''>secret</p><p>Next.</p></body></html>", &mut vec![]).unwrap(),"\nA word.\nNext.");
     }
     #[test]
     fn stable_small_prefix_and_whole_neighbours_with_distant_outlines() {
         let units = (0..10)
             .map(|i| format!("Chapter {i} {}", "海".repeat(500)))
             .collect::<Vec<_>>();
+        let units = units.iter().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(
             prefix(&units, 1, 0, 20000, 0),
             prefix(&units, 9, 5, 20000, 0)
@@ -451,7 +541,7 @@ mod tests {
         let (text, ids) = prefix(&units, 6, 12, 7000, 0);
         assert!(text.len() <= 7000);
         assert_eq!(ids, (1..=10).collect::<Vec<_>>());
-        assert!(text.contains(&units[5]) && text.contains(&units[6]) && text.contains(&units[7]));
-        assert!(!text.contains(&units[0]));
+        assert!(text.contains(units[5]) && text.contains(units[6]) && text.contains(units[7]));
+        assert!(!text.contains(units[0]));
     }
 }

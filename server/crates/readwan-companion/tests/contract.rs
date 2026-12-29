@@ -26,6 +26,7 @@ fn reader_policy_matches_typescript() {
                     supports_vision: mask & (1 << i) != 0,
                     supports_thinking_depth: false,
                     thinking_levels: vec![],
+                    advertised_thinking_levels: false,
                     default_thinking_level: None,
                     tier_note: None,
                 })

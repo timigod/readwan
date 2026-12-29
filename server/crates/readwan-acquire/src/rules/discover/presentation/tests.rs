@@ -655,3 +655,36 @@ fn covered_matches_lead_and_repeated_empty_cards_collapse() {
         ]
     );
 }
+
+#[test]
+fn exact_coverless_comic_beats_unrelated_covered_titles() {
+    let mut comic = named(1, Comic, "Absolute Batman");
+    comic.first_year = Some(2024);
+    comic.unit_count = Some(3);
+    comic.cover_url = None;
+    let mut annual = named(2, Comic, "Absolute Batman 2025 Annual");
+    annual.cover_url = Some("art".into());
+    let mut year_one = named(3, Comic, "Absolute Batman: Year One");
+    year_one.cover_url = None;
+    let mut unrelated = named(4, Webtoon, "Absolute Bachelor");
+    unrelated.cover_url = Some("art".into());
+
+    let out = present(
+        vec![unrelated, year_one, annual, comic],
+        "Absolute Batman",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    let titles: Vec<&str> = out.iter().map(|c| c[0][0].title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Absolute Batman",
+            "Absolute Batman 2025 Annual",
+            "Absolute Batman: Year One",
+            "Absolute Bachelor",
+        ]
+    );
+}

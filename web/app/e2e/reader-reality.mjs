@@ -131,9 +131,13 @@ async function edges(p) {
   const folio = p.locator('.folio');
   await p.waitForFunction(() => /^\d+ of \d+$/.test(document.querySelector('.folio').textContent));
   const first = parseInt(await folio.textContent());
+  // Outer 20 px stays inert for iOS/mobile system edge swipes; just inside it turns reliably.
+  await p.touchscreen.tap(385, 422);
+  await p.waitForTimeout(350);
+  assert.equal(parseInt(await folio.textContent()), first, 'outer edge gutter stays inert');
   for (const [x, expected] of [
-    [385, first + 1],
-    [5, first],
+    [364, first + 1],
+    [26, first],
   ]) {
     await p.touchscreen.tap(x, 422);
     await p.waitForFunction((n) => parseInt(document.querySelector('.folio').textContent) === n, expected);

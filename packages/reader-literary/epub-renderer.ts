@@ -395,7 +395,7 @@ export function startRenderer(options: Presenter = {}) {
     return {
       kind: 'tap',
       zone: x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center',
-      inInertEdgeGutter: innerWidth >= 600 && (x <= EDGE_GUTTER_PX || x >= innerWidth - EDGE_GUTTER_PX),
+      inInertEdgeGutter: x <= EDGE_GUTTER_PX || x >= innerWidth - EDGE_GUTTER_PX,
       hitLink,
     };
   }
@@ -446,7 +446,9 @@ export function startRenderer(options: Presenter = {}) {
       cancelMouseTurn();
       const point = pointerPoint(event);
       down =
-        event.isPrimary && event.button === 0
+        event.isPrimary &&
+        event.button === 0 &&
+        (popoverOpen || (point.x > EDGE_GUTTER_PX && point.x < innerWidth - EDGE_GUTTER_PX))
           ? { ...point, t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
           : null;
     });

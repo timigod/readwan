@@ -408,11 +408,11 @@ pub fn present(
         let exact = title == q || r.aliases.iter().any(|s| key(s) == q);
         let rows = || c.iter().flatten();
         (
-            !rows().any(art),
             derivative(r),
             !exact,
             !exact && !title.starts_with(&q),
             year.is_some_and(|y| r.first_year != Some(y)),
+            !rows().any(art),
             // A documented run and an established novel both outrank a loose printing.
             r.family == Book && (r.cover_url.is_none() || r.creators.is_empty()),
             unit.is_some_and(|u| !rows().any(|row| row.unit_kind == Some(u))),

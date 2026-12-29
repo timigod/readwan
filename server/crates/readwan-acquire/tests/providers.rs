@@ -680,16 +680,6 @@ async fn a_429_is_waited_out_for_as_long_as_it_says() {
         })
         .await;
         let client = make(*provider, &server);
-        if matches!(provider, Provider::Gcd | Provider::AniList) {
-            assert_eq!(
-                client.search(&any_query(&*client)).await,
-                Err(MetadataError::Busy {
-                    provider: *provider,
-                    retry_after: Duration::from_secs(7)
-                })
-            );
-            assert_eq!(server.seen().len(), 1);
-        }
         assert_eq!(
             client.search(&any_query(&*client)).await,
             Ok(vec![]),
@@ -736,23 +726,28 @@ async fn a_long_429_is_reported_and_respected() {
 }
 
 #[tokio::test]
+async fn every_catalogue_retries_a_transient_503_on_the_first_page() {
+    for &source in Provider::ALL {
+        let clock = ManualClock::new();
+        let server = Server::start(&clock, move |_, n| match n {
+            0 | 1 => Reply::status(503, "busy"),
+            _ => Reply::ok(search_batch(source, 1..=1, false)),
+        })
+        .await;
+        let client = make(source, &server);
+        let rows = client.search(&any_query(&*client)).await.unwrap();
+        assert_eq!(rows.len(), 1, "{source:?}");
+        assert_eq!(server.seen().len(), 3, "{source:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_503_obeys_each_providers_retry_budget() {
     for provider in Provider::ALL {
         let clock = ManualClock::new();
         let server = Server::start(&clock, |_, _| Reply::status(503, "<html>down</html>")).await;
         let client = make(*provider, &server);
         let answer = client.search(&any_query(&*client)).await;
-        if matches!(provider, Provider::Gcd | Provider::AniList) {
-            assert_eq!(
-                answer,
-                Err(MetadataError::Busy {
-                    provider: *provider,
-                    retry_after: Duration::from_secs(2)
-                })
-            );
-            assert_eq!(server.seen().len(), 1);
-            continue;
-        }
         assert_eq!(
             answer,
             Err(MetadataError::Busy {
@@ -1744,10 +1739,38 @@ async fn explicit_genres_require_an_explicit_search_and_a_cap_is_not_an_outage()
             .await
             .unwrap();
         assert!(result.failed.is_empty());
+        assert!(!result.partial, "{title}");
+        assert_eq!(
+            router
+                .search(&query(FormatFamily::Manga, title))
+                .await
+                .unwrap(),
+            result
+        );
         let ids: std::collections::HashSet<_> =
             result.works.iter().map(|r| &r.external_id).collect();
         assert_eq!(ids.len(), total);
     }
+    // Five filtered pages, then four pages for each unrestricted search.
+    assert_eq!(server.seen().len(), 5 + 4 + 4);
+}
+
+#[tokio::test]
+async fn an_empty_numbered_page_ends_search_despite_an_advertised_total() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, n| match n {
+        0 => Reply::ok(json!({"numFound":999, "docs":[dune_doc()]})),
+        _ => Reply::ok(json!({"numFound":999, "docs":[]})),
+    })
+    .await;
+    let client = make(Provider::OpenLibrary, &server);
+    let (rows, partial) = client
+        .page(&any_query(&*client), Duration::from_secs(7))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!partial);
+    assert_eq!(server.seen().len(), 2);
 }
 
 #[tokio::test]
@@ -1764,7 +1787,7 @@ async fn interrupted_strip_searches_stay_partial_after_family_filtering() {
             }
             match source {
                 Provider::AniList => Reply::ok(json!({"data":{"Page":{
-                    "pageInfo":{"hasNextPage":true}, "media":[]
+                    "pageInfo":{"hasNextPage":true}, "media":[{"format":"NOVEL"}]
                 }}})),
                 _ => Reply::ok(json!({"total_hits":2, "results":[
                     {"record":{"series_id":1,"title":"Wave","type":"Webtoon"}}

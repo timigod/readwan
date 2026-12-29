@@ -415,7 +415,11 @@ impl Gcd {
                 if let Some((user, password)) = &self.credentials {
                     request = request.basic_auth(user.expose(), Some(password.expose()));
                 }
-                let (series, next) = match self.api.json_once("gcd", request).await? {
+                let (series, next) = match self
+                    .api
+                    .search_json("gcd", request, !link.is_empty())
+                    .await?
+                {
                     SearchResponse::Page { results, next } => (results, next),
                     SearchResponse::List(results) => (results, None),
                 };

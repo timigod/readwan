@@ -184,6 +184,16 @@ impl Client {
     }
 
     pub async fn download(&self, id: u64, file_id: u64, stage: &Stage) -> Result<PathBuf> {
+        stage
+            .stream(self.request_download(id, file_id).await?, None, false)
+            .await
+    }
+
+    pub(crate) async fn request_download(
+        &self,
+        id: u64,
+        file_id: u64,
+    ) -> Result<reqwest::Response> {
         let link: String = data(self.http.get(self.endpoint("requestdl")?).query(&[
             ("token", self.token.expose()),
             ("torrent_id", &id.to_string()),
@@ -195,9 +205,7 @@ impl Client {
         if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
             return Err(Error::Address);
         }
-        stage
-            .stream(transport::send(self.http.get(url)).await?)
-            .await
+        transport::send(self.http.get(url)).await
     }
 }
 
@@ -212,9 +220,7 @@ mod tests {
         rustls::{self, pki_types::PrivatePkcs8KeyDer},
     };
 
-    #[tokio::test]
-    async fn cache_before_creation_then_https_only_without_forwarding_credentials() {
-        const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+    async fn fixture() -> (Client, String, tokio::net::TcpListener, TlsAcceptor) {
         let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
         let cert = key.cert.der().clone();
         let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -236,8 +242,139 @@ mod tests {
             .tls_certs_only([reqwest::Certificate::from_der(&cert).unwrap()])
             .build()
             .unwrap();
+        (client, base, listener, TlsAcceptor::from(Arc::new(tls)))
+    }
+
+    #[tokio::test]
+    async fn conflicting_cloud_paths_and_download_names_stop_before_staging() {
+        use crate::{
+            Store, SystemClock,
+            db::NewWork,
+            rules::containment::Span,
+            state::{Admission, Move, NewIntent},
+            types::{FormatFamily::Book, State::*},
+            worker::{Sources, Worker},
+        };
+        for (name, disposition) in [
+            ("Island [01-03]/book.epub", None),
+            (r"delivery\Island Box Set\Island.epub", None),
+            (
+                "book.epub",
+                Some(r#"attachment; filename="Island Box Set.epub""#),
+            ),
+            ("book.epub", Some("attachment; filename=Island.3-in-1.epub")),
+            (
+                "Island.epub",
+                Some("attachment; filename=Island.3-in-1.epub"),
+            ),
+            (
+                "book.epub",
+                Some("attachment; filename*=UTF-8''Island%20%5B01-03%5D.epub"),
+            ),
+        ] {
+            let (client, base, listener, acceptor) = fixture().await;
+            let service = tokio::spawn(async move {
+                let mut files = vec![json!({"id":4,"name":name,"size":4})];
+                if name == "Island.epub" {
+                    files.push(json!({"id":5,"name":"Island Box Set.epub","size":4}));
+                }
+                let mut replies = vec![(
+                    "/torrents/mylist?",
+                    String::new(),
+                    json!({
+                        "success":true, "data":{"id":17,"download_finished":true,
+                            "download_present":true,"files":files}
+                    })
+                    .to_string(),
+                )];
+                if let Some(header) = disposition {
+                    replies.push((
+                        "/torrents/requestdl?",
+                        String::new(),
+                        json!({"success":true,"data":format!("{base}/file")}).to_string(),
+                    ));
+                    replies.push((
+                        "/file",
+                        format!("Content-Disposition: {header}\r\n"),
+                        "book".into(),
+                    ));
+                }
+                for (path, headers, body) in replies {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(acceptor.accept(socket).await.unwrap());
+                    let mut request = String::new();
+                    while !request.ends_with("\r\n\r\n") {
+                        assert_ne!(stream.read_line(&mut request).await.unwrap(), 0);
+                    }
+                    assert!(request.starts_with(&format!("GET {path}")));
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                    stream.shutdown().await.unwrap();
+                }
+            });
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(
+                &root.path().join("acquire.db"),
+                Arc::new(SystemClock::default()),
+            )
+            .await
+            .unwrap();
+            let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+            let Admission::Created(mut intent) = store
+                .request(&NewIntent {
+                    work_id: &work.id,
+                    account_id: "reader",
+                    follow_id: None,
+                    span: Span::BOOK,
+                    approved: true,
+                    cap: None,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            let sources = Sources {
+                cloud: Some(client),
+                ..Default::default()
+            };
+            let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+                .await
+                .unwrap();
+            let ticket = json!({"key":"copy", "ticket":{"Cloud":17}}).to_string();
+            for step in [
+                Move::to(Searching),
+                Move::to(Queued),
+                Move::to(Downloading).transfer(&ticket),
+            ] {
+                intent = store
+                    .transition(&intent.id, intent.generation, &step)
+                    .await
+                    .unwrap();
+            }
+            let done = worker.run(intent).await.unwrap();
+            assert_eq!(done.state, NeedsManual, "{name} {disposition:?}");
+            assert_eq!(done.note.as_deref(), Some(crate::rules::stages::PACK));
+            let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_publications")
+                .fetch_one(&store.pool)
+                .await
+                .unwrap();
+            assert_eq!(pending, 0);
+            let job = &store.jobs_of(&done.id).await.unwrap()[0];
+            let stage = Stage::new(root.path(), &job.id).unwrap();
+            assert_eq!(std::fs::read_dir(stage.directory()).unwrap().count(), 0);
+            service.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn cache_before_creation_then_https_only_without_forwarding_credentials() {
+        const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+        let (client, base, listener, acceptor) = fixture().await;
         let service = tokio::spawn(async move {
-            let acceptor = TlsAcceptor::from(Arc::new(tls));
             for i in 0..9 {
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut stream = BufReader::new(acceptor.accept(socket).await.unwrap());

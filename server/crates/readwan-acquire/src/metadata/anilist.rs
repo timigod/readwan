@@ -129,16 +129,20 @@ impl AniList {
         )
         .map(Self)
     }
-    async fn query(&self, query: String, variables: Value) -> Result<Value> {
-        let reply: Value = self
+    async fn query(
+        &self,
+        query: String,
+        variables: Value,
+        page: Option<super::PageNumber>,
+    ) -> Result<Value> {
+        let request = self
             .0
-            .json_once(
-                "media",
-                self.0
-                    .post(&[])?
-                    .json(&json!({ "query":query,"variables":variables })),
-            )
-            .await?;
+            .post(&[])?
+            .json(&json!({ "query":query,"variables":variables }));
+        let reply: Value = match page {
+            Some(page) => self.0.search_json("media", request, page.index > 0).await?,
+            None => self.0.json_once("media", request).await?,
+        };
         reply
             .get("data")
             .filter(|v| v.is_object() && reply["errors"].as_array().is_none_or(Vec::is_empty))
@@ -170,6 +174,7 @@ impl MetadataProvider for AniList {
                     let call = self.query(
                         query.clone(),
                         json!({"search":q.text,"limit":q.limit,"page":page.index + 1}),
+                        Some(page),
                     );
                     async move {
                         let data = call.await?;
@@ -191,7 +196,7 @@ impl MetadataProvider for AniList {
         Box::pin(async move {
             let query = format!("query($id:Int!) {{ Media(id: $id, type: MANGA) {{ {FIELDS} }} }}");
             let data = self
-                .query(query, json!({"id":numeric_id(SOURCE,id)?}))
+                .query(query, json!({"id":numeric_id(SOURCE,id)?}), None)
                 .await?;
             let work = record(&data["Media"])
                 .filter(|r| r.external_id == id)

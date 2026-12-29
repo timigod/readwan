@@ -1,5 +1,8 @@
 //! Pack names are hints. Only one exact member can establish a unit.
-use super::scoring::{Candidate, Wanted, coverage, judge};
+use super::{
+    release::parse_release,
+    scoring::{Candidate, Wanted, coverage, judge},
+};
 
 pub fn supported(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -13,20 +16,38 @@ pub fn supported(name: &str) -> bool {
 /// Every delivered basename goes through the same release judgment as
 /// its listing. A pack must prove the requested unit. A lone file may
 /// have a generic transport name, but cannot contradict the listing.
-fn member(path: &str) -> Candidate {
+fn candidate(name: &str) -> Candidate {
     Candidate {
         id: String::new(),
-        name: path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+        name: name.to_owned(),
         bytes: None,
     }
 }
 
+// A serial can live in a folder naming the entire run. For a standalone
+// title, a collection anywhere in the delivered path contradicts the offer.
+fn member(wanted: &Wanted, path: &str) -> Option<Candidate> {
+    let mut parts = path.rsplit(['/', '\\']);
+    let file = parts.next()?;
+    if wanted.standalone
+        && parts.any(|dir| {
+            // A folder can be just a qualifier ("Box Set", "01-03").
+            // Read it as a group so its first word is not lost as a title.
+            let group = parse_release(&format!("[{dir}]"));
+            (group.collection.is_some() || group.grouped_numbers.iter().any(|n| n.is_run()))
+                && judge(wanted, &candidate(dir)).is_err()
+        })
+    {
+        return None;
+    }
+    Some(candidate(file))
+}
+
 pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
-    use super::{
-        release::parse_release,
-        title::{key, words},
+    use super::title::{key, words};
+    let Some(candidate) = member(wanted, path) else {
+        return true;
     };
-    let candidate = member(path);
     if judge(wanted, &candidate).is_ok() {
         return false;
     }
@@ -41,7 +62,7 @@ pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
 
 pub fn select_pack_member(wanted: &Wanted, entries: &[&str]) -> Option<usize> {
     let mut hits = entries.iter().enumerate().filter_map(|(i, path)| {
-        let candidate = member(path);
+        let candidate = member(wanted, path)?;
         if !supported(&candidate.name) {
             return None;
         }
@@ -88,6 +109,7 @@ mod tests {
         assert!(!member_conflicts(&w, "book.cbz"));
         assert!(member_conflicts(&w, "Tide v02.cbz"));
         assert!(!member_conflicts(&w, "Tide v01.cbz"));
+        assert!(!member_conflicts(&w, "Tide v01-14/Tide v01.cbz"));
     }
 
     #[test]

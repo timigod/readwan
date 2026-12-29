@@ -239,7 +239,7 @@ async fn paginate<
     let mut rows = vec![];
     for page in 1..=MAX_PAGES {
         if !seen.insert(cursor.clone()) {
-            break;
+            return Ok((rows, true));
         }
         let answer = tokio::time::timeout_at(deadline, fetch(cursor))
             .await
@@ -256,10 +256,10 @@ async fn paginate<
                 cursor = next;
             }
             Err(e) if page == 1 => return Err(e),
-            Err(_) => break,
+            Err(_) => return Ok((rows, true)),
         }
     }
-    Ok((rows, true))
+    Ok((rows, false))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -269,7 +269,7 @@ struct PageNumber {
 }
 impl PageNumber {
     fn next(self, received: usize, more: bool) -> Option<Self> {
-        more.then_some(Self {
+        (received != 0 && more).then_some(Self {
             index: self.index + 1,
             offset: self.offset + received,
         })

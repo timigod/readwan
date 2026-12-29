@@ -1,5 +1,9 @@
 use super::{BookDetails, Failure, Format, inspect::inspect_as};
-use crate::{Error, Result, types::FormatFamily};
+use crate::{
+    Error, Result,
+    rules::{pack, scoring::Wanted},
+    types::FormatFamily,
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -106,6 +110,42 @@ fn move_once(from: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Check every supplied name, including a fallback beside an extended
+// filename. Semicolons inside a quoted parameter are part of its value.
+fn disposition_conflicts(wanted: &Wanted, header: &str) -> bool {
+    let mut quoted = false;
+    let mut escaped = false;
+    header
+        .split(|c| {
+            if escaped {
+                escaped = false;
+            } else if quoted && c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = !quoted;
+            }
+            c == ';' && !quoted
+        })
+        .any(|part| {
+            let Some((key, value)) = part.split_once('=') else {
+                return false;
+            };
+            let value = value.trim().trim_matches('"');
+            if key.trim().eq_ignore_ascii_case("filename") {
+                return pack::member_conflicts(wanted, value);
+            }
+            if key.trim().eq_ignore_ascii_case("filename*")
+                && let Some((charset, rest)) = value.split_once('\'')
+                && charset.eq_ignore_ascii_case("utf-8")
+                && let Some((_, encoded)) = rest.split_once('\'')
+            {
+                let name = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+                return pack::member_conflicts(wanted, &name);
+            }
+            false
+        })
 }
 
 impl Stage {
@@ -226,9 +266,28 @@ impl Stage {
         result
     }
 
-    pub(crate) async fn stream(&self, mut response: reqwest::Response) -> Result<PathBuf> {
+    pub(crate) async fn stream(
+        &self,
+        mut response: reqwest::Response,
+        wanted: Option<&Wanted>,
+        selected_from_pack: bool,
+    ) -> Result<PathBuf> {
         if response.status() != reqwest::StatusCode::OK {
             return Err(Error::Failed);
+        }
+        if let Some(wanted) = wanted
+            && response
+                .headers()
+                .get_all(reqwest::header::CONTENT_DISPOSITION)
+                .iter()
+                .any(|header| {
+                    disposition_conflicts(wanted, &String::from_utf8_lossy(header.as_bytes()))
+                })
+        {
+            return Err(Error::AmbiguousPack);
+        }
+        if selected_from_pack {
+            self.single_unit().await?;
         }
         self.write(Input::Http(&mut response)).await
     }

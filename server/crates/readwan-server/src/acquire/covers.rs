@@ -77,7 +77,7 @@ fn archive_target(from: &Url, target: &Url) -> bool {
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
         let Some(id) = file.strip_suffix("-L.jpg").filter(|id| digits(id)) else { return false };
         // The older collection uses olcovers74/olcovers74-L.zip/749064-L.jpg.
-        let legacy = dir.strip_prefix("olcovers").is_some_and(|n| digits(n) && id.starts_with(n))
+        let legacy = id.parse::<u64>().is_ok_and(|id| id > 0 && *dir == format!("olcovers{}", id / 10_000))
             && *zip == format!("{dir}-L.zip");
         let current = dir.strip_prefix("l_covers_").is_some_and(digits)
             && zip
@@ -87,7 +87,11 @@ fn archive_target(from: &Url, target: &Url) -> bool {
                 .is_some_and(digits);
         return host == "archive.org" && target.query().is_none() && (legacy || current);
     }
-    let Some(prefix) = host.strip_suffix(".us.archive.org").and_then(|h| h.strip_prefix("ia")) else {
+    let Some(prefix) = host
+        .strip_suffix(".us.archive.org")
+        .or_else(|| host.strip_suffix(".ca.archive.org"))
+        .and_then(|h| h.strip_prefix("ia").or_else(|| h.strip_prefix("dn")))
+    else {
         return false;
     };
     let Some((zip, file)) = from.path().trim_start_matches("/download/").rsplit_once('/') else {
@@ -422,7 +426,7 @@ async fn missed(service: &super::Acquisition, key: &str, signature: &str) -> boo
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Artwork {
-    Cached,
+    Verified,
     Listed,
     Missing,
 }
@@ -436,7 +440,7 @@ pub(super) async fn artwork(
     let service = app.acquire();
     let path = app.library.cover_path(&format!("discover/{key}"));
     if cached(&path).await.is_some() {
-        return Artwork::Cached;
+        return Artwork::Verified;
     }
     if missed(service, key, &signature(rows)).await {
         return Artwork::Missing;
@@ -451,7 +455,7 @@ pub(super) async fn artwork(
             || rows.iter().any(|r| !r.evidence.isbns.is_empty() || r.provider == Provider::Metron))
         && let Ok(result) = tokio::time::timeout_at(deadline, lookup_cover(app, key, false, Some(rows))).await
     {
-        return if result.is_some() { Artwork::Cached } else { Artwork::Missing };
+        return if result.is_some() { Artwork::Verified } else { Artwork::Missing };
     }
     if listed { Artwork::Listed } else { Artwork::Missing }
 }
@@ -594,6 +598,50 @@ mod tests {
         ));
         assert!(allowed("https://files1.comics.org/img/gcd/covers_by_id/1437/w400/1437867.jpg").is_some());
     }
+    #[test]
+    fn legacy_cover_buckets_and_archive_mirrors_are_exact() {
+        let ol = allowed("https://covers.openlibrary.org/b/id/1-L.jpg").unwrap();
+        let target = |bucket, id| {
+            Url::parse(&format!(
+                "https://archive.org/download/olcovers{bucket}/olcovers{bucket}-L.zip/{id}-L.jpg"
+            ))
+            .unwrap()
+        };
+        for id in [1, 42, 987, 9999] {
+            assert!(archive_target(&ol, &target(0, id)));
+        }
+        assert!(archive_target(&ol, &target(1, 10000)));
+        assert!(!archive_target(&ol, &target(0, 10000)));
+        assert!(!archive_target(&ol, &target(7, 749064)));
+        assert!(!archive_target(&ol, &target(0, 0)));
+        let archive = target(0, 1);
+        let mirror = |host| {
+            Url::parse(&format!(
+                "https://{host}/view_archive.php?archive=/35/items/olcovers0/olcovers0-L.zip&file=1-L.jpg"
+            ))
+            .unwrap()
+        };
+        for host in [
+            "ia1.us.archive.org",
+            "ia42.ca.archive.org",
+            "dn7.us.archive.org",
+            "dn88.ca.archive.org",
+        ] {
+            assert!(archive_target(&archive, &mirror(host)), "{host}");
+        }
+        for host in [
+            "dn.ca.archive.org",
+            "iax.us.archive.org",
+            "ia1.xx.archive.org",
+            "dn4.ca.archive.org.test",
+            "other.us.archive.org",
+            "dn12.extra.us.archive.org",
+            "127.0.0.1",
+        ] {
+            assert!(!archive_target(&archive, &mirror(host)), "{host}");
+        }
+    }
+
     #[tokio::test]
     #[ignore = "uses public catalogue artwork"]
     async fn live_collection() {

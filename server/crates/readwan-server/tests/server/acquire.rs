@@ -2363,7 +2363,7 @@ async fn discover_reports_interrupted_catalogues_even_when_the_first_page_is_emp
                             let rows = if populated { vec![dune_comic()] } else { vec![] };
                             (StatusCode::OK, Json(json!({"results":rows,"next":"?page=2"})))
                         }
-                        (1, Some("2")) | (3, None) => (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
+                        (1, Some("2")) | (3..=5, None) => (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
                         (2, None) => (StatusCode::OK, Json(json!({"results":[]}))),
                         _ => panic!("unexpected page {n}: {params:?}"),
                     }
@@ -2391,7 +2391,7 @@ async fn discover_reports_interrupted_catalogues_even_when_the_first_page_is_emp
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         let failed = app.get(&format!("{url}&fresh=1"), &[]).await;
         assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
-        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        assert_eq!(requests.load(Ordering::SeqCst), 6);
     }
 }
 
@@ -2603,4 +2603,116 @@ async fn absolute_batman_verified_art_leads_and_cached_misses_stay_off_cards() {
     assert_eq!(misses.load(Ordering::SeqCst), 4);
     assert_eq!(app.json(url, &[]).await, result);
     assert_eq!(misses.load(Ordering::SeqCst), 4, "misses must be cached too");
+}
+
+#[tokio::test]
+async fn discovery_ranks_the_issue_year_even_when_the_card_selects_a_later_trade() {
+    let issue = || {
+        json!({
+            "id":216143,"name":"Absolute Batman","language":"en","year_began":2024,
+            "publisher":"/api/publisher/54/","issue_descriptors":["1","2","3","4"]
+        })
+    };
+    let mirror = Router::new()
+        .route(
+            "/series/name/Absolute%20Batman/",
+            get(move || async move { Json(json!({"results":[issue(), batman_trade()]})) }),
+        )
+        .route(
+            "/series/name/Absolute%20Batman/year/2024/",
+            get(move || async move { Json(json!({"results":[issue()]})) }),
+        )
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/", post(|| async { Json(json!({"data":{"Page":{"media":[]}}})) }))
+        .route(
+            "/search.json",
+            get(|| async {
+                Json(json!({"docs":[{
+                    "key":"/works/OL1W","title":"Absolute Batman","author_name":["Alex Smith"],
+                    "first_publish_year":1990,"cover_i":123
+                }]}))
+            }),
+        );
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base, "gcd_url":base, "mangaupdates_url":base}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    // Remember both bindings before the catalogue applies its year filter.
+    let initial = app.json("/api/discover?q=Absolute+Batman&format=comic", &[]).await;
+    assert_eq!(initial["works"][0]["counts"]["issues"], 4);
+    assert_eq!(initial["works"][0]["counts"]["volumes"], 3);
+    let result = app.json("/api/discover?q=Absolute+Batman+TPB+2024", &[]).await;
+    assert_eq!(result["partial"], false, "{result}");
+    let rows = result["works"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{result}");
+    assert_eq!(rows[0]["externalId"], "226633", "{result}");
+    assert_eq!(rows[0]["firstYear"], 2024);
+    assert_eq!(rows[1]["firstYear"], 1990);
+}
+
+#[tokio::test]
+async fn discovery_only_promises_verified_covers_beyond_the_inline_window() {
+    use axum::{extract::OriginalUri, response::IntoResponse};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mirror = Router::new()
+        .route(
+            "/search.json",
+            get(|| async {
+                let docs = (1..=14)
+                    .map(|n| {
+                        json!({
+                            "key":format!("/works/OL{n}W"),"title":format!("Shore {n:02}"),"cover_i":n
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Json(json!({"docs":docs}))
+            }),
+        )
+        .fallback(get(move |OriginalUri(uri): OriginalUri| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if matches!(uri.path(), "/b/id/11-L.jpg" | "/b/id/14-L.jpg") {
+                    let mut bytes = Vec::new();
+                    image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                        .encode_image(&image::RgbImage::new(64, 96))
+                        .unwrap();
+                    return ([("content-type", "image/jpeg")], bytes).into_response();
+                }
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base,"itunes_url":format!("{base}/search")}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let url = "/api/discover?q=Shore&format=book";
+    let result = app.json(url, &[]).await;
+    let rows = result["works"].as_array().unwrap();
+    assert_eq!(rows.len(), 14);
+    assert_eq!(calls.load(Ordering::SeqCst), 12);
+    assert_eq!(rows[0]["externalId"], "OL11W");
+    assert_eq!(rows[0]["coverPresent"], true);
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|r| r["coverPresent"] == false && r["coverUrl"].is_null())
+    );
+    for (id, status) in [("OL14W", StatusCode::OK), ("OL13W", StatusCode::NOT_FOUND)] {
+        let row = rows.iter().find(|r| r["externalId"] == id).unwrap();
+        let endpoint = format!("/api/discover/cover/{}", row["workKey"].as_str().unwrap());
+        assert_eq!(app.get(&endpoint, &[]).await.status, status);
+        let next = app.json(url, &[]).await;
+        assert_eq!(next["works"][0]["externalId"], "OL11W");
+        assert_eq!(next["works"][1]["externalId"], "OL14W");
+        assert_eq!(next["works"][1]["coverPresent"], true);
+        assert_eq!(next["works"][2]["coverPresent"], false);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 14);
 }

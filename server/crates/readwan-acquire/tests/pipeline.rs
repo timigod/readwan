@@ -562,7 +562,7 @@ async fn download_error_then_quarantine_then_success_using_real_ranker() {
         let data = r.json();
         match data["token"].as_str().unwrap() {
             "opaque-best" => Reply::status(503, KEY),
-            "opaque-bad" => Reply::ok("MZ invalid"),
+            "opaque-bad" => Reply::ok("MZ invalid").with("content-disposition", r#"attachment; filename="Seabird 001.cbz""#),
             "opaque-ok" => {
                 let dir = folder.join("incoming/ready").join(data["job_id"].as_str().unwrap());
                 fs::create_dir_all(&dir).unwrap();
@@ -1621,7 +1621,8 @@ async fn standalone_deliveries_refuse_collection_names_before_staging() {
         .await
         .unwrap();
     let client = Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
-    let spool = root.path().join("spool");
+    // This local directory is not evidence about the delivered book.
+    let spool = root.path().join("Island Box Set");
     fs::create_dir_all(&spool).unwrap();
     for (i, name) in [
         "Island [01-03].epub",
@@ -1653,6 +1654,31 @@ async fn standalone_deliveries_refuse_collection_names_before_staging() {
             );
         }
     }
+    for (n, (path, valid)) in [
+        ("Island [01-03]/book.epub", false),
+        ("delivery/Island Box Set/files/Island.epub", false),
+        ("Box Set/Island.epub", false),
+        ("01-03/Island.epub", false),
+        ("Island (Unabridged)/Island.epub", true),
+        ("New Downloads/Island (Unabridged).epub", true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = spool.join(path);
+        let job = file.parent().unwrap();
+        fs::create_dir_all(job).unwrap();
+        fs::write(&file, epub()).unwrap();
+        let stage = Stage::new(root.path(), &format!("folder{n}")).unwrap();
+        let result = client.collect_for(job, &spool, &stage, Some(&wanted)).await;
+        if *valid {
+            assert_eq!(fs::read(result.unwrap()).unwrap(), epub());
+        } else {
+            assert!(matches!(result, Err(Error::AmbiguousPack)), "{path}");
+            assert_eq!(fs::read_dir(stage.directory()).unwrap().count(), 0);
+            assert_eq!(select_pack_member(&wanted, &[path, "other.epub"]), None);
+        }
+    }
     let stage = Stage::new(root.path(), "multi").unwrap();
     let job = spool.join("pack");
     fs::create_dir(&job).unwrap();
@@ -1666,8 +1692,8 @@ async fn standalone_deliveries_refuse_collection_names_before_staging() {
 }
 
 #[tokio::test]
-async fn signed_listing_and_delivered_basename_must_both_match_before_staging() {
-    for (offer, member, accept) in [
+async fn signed_listing_and_delivery_must_both_match_before_staging() {
+    let ready = [
         ("Island", "Island.epub", true),
         ("Island (Unabridged)", "Island.epub", true),
         ("Island", "Island (Unabridged).epub", true),
@@ -1682,7 +1708,21 @@ async fn signed_listing_and_delivered_basename_must_both_match_before_staging() 
         ("Island", "Island {Vol 1-3}.epub", false),
         ("Island", "Island Box Set.epub", false),
         ("Island", "Island 3-in-1.epub", false),
-    ] {
+        ("Island", "Island [01-03]/book.epub", false),
+        ("Island", "Island Box Set/sub/Island.epub", false),
+    ];
+    let binary = [
+        r#"attachment; filename="Island Box Set.epub""#,
+        "attachment; filename=Island.3-in-1.epub",
+        "attachment; filename=Island.epub; filename*=UTF-8''Island%20%5B01-03%5D.epub",
+        "attachment; FILENAME*=utf-8'en'Island%20Box%20Set%2Fbook.epub",
+        r#"attachment; other="x;y"; filename="Island; Box Set.epub""#,
+    ];
+    for (offer, member, accept, stream) in ready
+        .into_iter()
+        .map(|(o, m, a)| (o, m, a, false))
+        .chain(binary.into_iter().map(|h| ("Island", h, false, true)))
+    {
         let root = tempdir().unwrap();
         let clock = ManualClock::new();
         let store = common::store(root.path(), &clock).await;
@@ -1694,6 +1734,9 @@ async fn signed_listing_and_delivered_basename_must_both_match_before_staging() 
                 return Reply::ok(
                     json!([{"id":"copy","name":offer,"format_hint":"epub","token":"copy"}]),
                 );
+            }
+            if stream {
+                return Reply::ok("binary").with("content-disposition", member);
             }
             let dir = folder
                 .join("incoming/ready")
@@ -1709,6 +1752,7 @@ async fn signed_listing_and_delivered_basename_must_both_match_before_staging() 
                 epub(),
             )
             .unwrap();
+            fs::create_dir_all(dir.join(member).parent().unwrap()).unwrap();
             fs::write(dir.join(member), epub()).unwrap();
             Reply::ok(json!({"ready_path":member})).with("content-type", "application/json")
         })
@@ -1746,8 +1790,16 @@ async fn signed_listing_and_delivered_basename_must_both_match_before_staging() 
             if accept || offer == "Island" { 2 } else { 1 }
         );
         if !accept {
+            if offer == "Island" {
+                assert_eq!(
+                    done.note.as_deref(),
+                    Some(readwan_acquire::rules::stages::PACK),
+                    "{member}"
+                );
+            }
             for job in store.jobs_of(&done.id).await.unwrap() {
-                assert!(!Stage::new(root.path(), &job.id).unwrap().file().exists());
+                let stage = Stage::new(root.path(), &job.id).unwrap();
+                assert_eq!(fs::read_dir(stage.directory()).unwrap().count(), 0);
             }
         }
     }

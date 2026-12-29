@@ -136,7 +136,7 @@ impl Provider {
             }
             stage.ready(&ready.ready_path).await
         } else {
-            stage.stream(response).await
+            stage.stream(response, wanted, false).await
         }
     }
 }

@@ -377,11 +377,13 @@ impl Sources {
                         let names: Vec<_> = many.iter().map(|f| f.name.as_str()).collect();
                         let index = crate::rules::pack::select_pack_member(wanted, &names)
                             .ok_or(Error::AmbiguousPack)?;
-                        stage.single_unit().await?;
                         many[index]
                     }
                 };
-                cloud.download(*id, file.id, stage).await?;
+                let response = cloud.request_download(*id, file.id).await?;
+                stage
+                    .stream(response, Some(wanted), files.len() > 1)
+                    .await?;
             }
         }
         Ok(true)

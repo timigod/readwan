@@ -415,14 +415,12 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let partial = conflicts || !failed_families.is_empty();
     let q = readwan_acquire::rules::title::key(series.title);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-    let artwork = join_all(
-        cards
-            .iter()
-            .enumerate()
-            .map(|(i, (key, saved))| super::covers::artwork(&app, key, &saved.rows, (i < 12).then_some(deadline))),
-    )
+    const INLINE_COVERS: usize = 12;
+    let artwork = join_all(cards.iter().enumerate().map(|(i, (key, saved))| {
+        super::covers::artwork(&app, key, &saved.rows, (i < INLINE_COVERS).then_some(deadline))
+    }))
     .await;
-    for ((key, saved), art) in cards.into_iter().zip(artwork) {
+    for (i, ((key, saved), art)) in cards.into_iter().zip(artwork).enumerate() {
         let group = saved.rows;
         let record = group
             .iter()
@@ -448,9 +446,15 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let run =
             group.iter().find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
         card["firstYear"] = json!(run.first_year);
-        super::canonical::enrich(&mut card, &key, &group, art);
+        // Keep the catalogue hint for sorting, but do not advertise an
+        // unverified cover outside the inline lookup window.
+        let visible = match art {
+            super::covers::Artwork::Listed if i >= INLINE_COVERS => super::covers::Artwork::Missing,
+            _ => art,
+        };
+        super::canonical::enrich(&mut card, &key, &group, visible);
         card["sources"] = super::canonical::sources(std::iter::once(record).chain(&group));
-        let tier = readwan_acquire::rules::discover::presentation::match_tier(record, &q, year.map(i64::from));
+        let tier = readwan_acquire::rules::discover::presentation::match_tier(run, &q, year.map(i64::from));
         works.push((tier, art, card));
     }
     works.sort_by_key(|(tier, art, _)| (*tier, *art));

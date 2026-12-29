@@ -146,35 +146,36 @@ impl Client {
         wanted: Option<&Wanted>,
     ) -> Result<PathBuf> {
         let (storage, spool) = (storage.to_owned(), spool.to_owned());
-        let files = tokio::task::spawn_blocking(move || completed_files(&storage, &spool))
+        let (root, files) = tokio::task::spawn_blocking(move || completed_files(&storage, &spool))
             .await
             .map_err(|_| Error::Storage)??;
-        let file = match files.as_slice() {
+        let names = files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .ok_or(Error::UnsafePath)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let file = match names.as_slice() {
             [] => return Err(Error::Failed),
-            [one]
-                if wanted.is_some_and(|w| {
-                    crate::rules::pack::member_conflicts(w, &one.to_string_lossy())
-                }) =>
-            {
+            [one] if wanted.is_some_and(|w| crate::rules::pack::member_conflicts(w, one)) => {
                 return Err(Error::AmbiguousPack);
             }
-            [one] => one,
-            many => {
+            [_] => &files[0],
+            _ => {
                 let wanted = wanted.ok_or(Error::Failed)?;
-                let names: Vec<_> = many
-                    .iter()
-                    .map(|p| p.to_str().unwrap_or_default())
-                    .collect();
                 let index = select_pack_member(wanted, &names).ok_or(Error::AmbiguousPack)?;
                 stage.single_unit().await?;
-                &many[index]
+                &files[index]
             }
         };
         stage.copy_from(file).await
     }
 }
 
-fn completed_files(storage: &Path, spool: &Path) -> Result<Vec<PathBuf>> {
+fn completed_files(storage: &Path, spool: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
     let root = spool.canonicalize()?;
     if storage.symlink_metadata()?.is_symlink() {
         return Err(Error::UnsafePath);
@@ -184,11 +185,11 @@ fn completed_files(storage: &Path, spool: &Path) -> Result<Vec<PathBuf>> {
         return Err(Error::UnsafePath);
     }
     if !path.is_dir() {
-        return Ok(vec![path]);
+        return Ok((root, vec![path]));
     }
     let mut book = Vec::new();
     collect_files(&path, &root, 4, &mut book)?;
-    Ok(book)
+    Ok((root, book))
 }
 
 // Refuse the entire job if a subtree cannot be checked for a second book.

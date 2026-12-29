@@ -177,7 +177,18 @@ fn numbered_series_stem(title: &str) -> Option<String> {
         // Strip trailing `Vol. N` / `Volume N` / `Book N` / `Part N` / `Issue N` / `vN` markers.
         let lower = s.to_ascii_lowercase();
         let mut trimmed_vol = false;
-        for marker in [" volume ", " vol. ", " vol ", " book ", " part ", " issue ", " no. ", " v"] {
+        for marker in [
+            " volume ",
+            " vol. ",
+            " vol.",
+            " vol ",
+            " book ",
+            " part ",
+            " issue ",
+            " no. ",
+            " no.",
+            " v",
+        ] {
             if let Some(idx) = lower.rfind(marker) {
                 let tail = s[idx + marker.len()..].trim();
                 let digits = tail.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("");

@@ -276,6 +276,20 @@ test('a place is told in pages where there are pages', () => {
   assert.equal(place({ format: 'epub', pageCount: 10, progress: at(0.5) }), '50% read');
   assert.equal(place({ format: 'epub', bookPages: 300, progress: at(0.5) }), 'Page 151 of 300');
   assert.equal(place({ format: 'epub', bookPages: 300, progress: at(1) }), 'Page 300 of 300');
+  assert.equal(
+    place({ format: 'epub', bookPages: 234, bookPage: 21, bookPageAt: 'epubcfi(/6/8)', progress: at(0.07, 1, false, 'epubcfi(/6/8)') }),
+    'Page 21 of 234',
+  );
+  assert.equal(
+    place({ format: 'epub', bookPages: 234, bookPage: 21, bookPageAt: 'epubcfi(/6/4)', progress: at(0.5, 1, false, 'epubcfi(/6/8)') }),
+    'Page 118 of 234',
+  );
+  assert.equal(place({ format: 'epub', bookPages: 234, bookPage: 21 }), 'Page 1 of 234');
+  assert.equal(place({ format: 'epub', bookPages: 234, bookPage: 21, bookPageAt: 'p:1' }), 'Page 1 of 234');
+  assert.equal(
+    place({ format: 'epub', bookPages: 234, bookPage: 0, bookPageAt: 'p:1', progress: at(0.5, 1, false, 'p:1') }),
+    'Page 118 of 234',
+  );
   assert.equal(place({ format: 'pdf', bookPages: 300, pageCount: 4 }), 'Page 1 of 4');
 });
 

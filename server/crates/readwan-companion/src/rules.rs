@@ -188,7 +188,7 @@ const SCOPED: &[&str] = &[
     "before page",
     "before the ending",
 ];
-const REPORTED: &[&str] = &["said", "says", "asked", "asks", "wrote", "writes", "if"];
+const REPORTED: &[&str] = &["said", "says", "say", "asked", "asks", "wrote", "writes", "if"];
 const LEADING: &[&str] = &[
     "no problem at all",
     "oh",
@@ -338,6 +338,7 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
             .iter()
             .any(|part| CONSENT.contains(&statement(part)));
         let mut allowed = false;
+        let mut followed = false;
         let mut qualified = false;
         for part in &clauses {
             let padded = format!("{part} ");
@@ -348,6 +349,9 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
                 // Ignore conversational lead-ins only before a complete opt-in in this sentence.
                 if clause.is_empty() && !allowed && has_consent {
                     continue;
+                }
+                if allowed {
+                    followed = true;
                 }
                 let words = part.split_ascii_whitespace().collect::<Vec<_>>();
                 if let Some(rest) = part.strip_prefix("if ") {
@@ -376,7 +380,7 @@ pub fn detect_spoiler_directive(message: &str) -> SpoilerDirective {
         if allowed && qualified {
             return SpoilerDirective::KeepSafe;
         }
-        if allowed && (clauses.len() > 1 || !sentence.ends_with('?')) {
+        if allowed && (followed || !sentence.ends_with('?')) {
             directive = SpoilerDirective::Allow;
         }
     }

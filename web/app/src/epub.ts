@@ -3,7 +3,7 @@ import type { RendererEvent, ThemeSettings } from '../../spikes/literary/src/bri
 import { serveArchive } from '../../spikes/literary/src/archive-port.ts';
 import type { DualAnchor } from '../../../packages/foliate-fork/dual-anchor.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
-import { store, type Book } from './storage';
+import { get, store, type Book } from './storage';
 import { epubSource } from './reader-search';
 import { notice } from './ui';
 import { bytesOf } from './bytes';
@@ -226,6 +226,7 @@ export async function epub(
       (e): e is Extract<RendererEvent, { type: 'opened' | 'open-failed' }> =>
         e.type === 'opened' || e.type === 'open-failed',
     );
+    const savedPages = await get<{ screens?: unknown }>('pages:' + id).catch(() => undefined);
     const fallback = place?.canonical.startsWith('koreader:');
     frame.send(
       {
@@ -241,8 +242,43 @@ export async function epub(
     );
     const event = await Promise.race([ready, failed]);
     if (event.type === 'open-failed') throw Error();
+    const openedView = text.opened()?.view as
+      | {
+          lastLocation?: {
+            cfi?: string;
+            fraction?: number;
+            tocItem?: { label?: string };
+            time?: { section?: number };
+          };
+          screens?: {
+            snapshot(): unknown;
+            restore(snap: unknown): { current: number; total: number } | null;
+          };
+        }
+      | undefined;
+    const screensApi = openedView?.screens;
+    const restored =
+      savedPages && typeof savedPages === 'object' && savedPages.screens
+        ? screensApi?.restore(savedPages.screens)
+        : null;
+    const cfi = openedView?.lastLocation?.cfi;
+    if (restored && cfi) {
+      const loc = openedView!.lastLocation!;
+      const totalPages = Math.max(1, restored.total);
+      onEvent({
+        type: 'moved',
+        position: cfi,
+        fraction: loc.fraction ?? 0,
+        atEnd: (loc.fraction ?? 0) >= 1,
+        page: Math.min(totalPages, restored.current + 1),
+        totalPages,
+        ...(loc.tocItem?.label ? { chapterTitle: loc.tocItem.label } : {}),
+        ...(loc.time?.section ? { minutesLeftInChapter: Math.max(1, Math.round(loc.time.section)) } : {}),
+      });
+    }
     if (fallback) frame.send({ type: 'go-to', target: { fraction: place!.fraction } });
     frame.send({ type: 'show' });
+    const screens = () => screensApi?.snapshot() ?? undefined;
     const search = () => {
       const { book, view } = text.opened()!;
       return epubSource(
@@ -254,7 +290,7 @@ export async function epub(
         },
       );
     };
-    return { frame, close, pop, text, surface, where, braces, tint, search };
+    return { frame, close, pop, text, surface, where, braces, tint, search, screens };
   } catch (e) {
     await close();
     throw e;

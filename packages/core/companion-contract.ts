@@ -192,7 +192,7 @@ const SCOPED = [
 ]
   .join('|')
   .split('|');
-const REPORTED = new Set('said says asked asks wrote writes if'.split(' '));
+const REPORTED = new Set('said says say asked asks wrote writes if'.split(' '));
 const LEADING = 'no problem at all|oh|no|yes|yeah|yep|sure|ok|okay|actually|well|hey|please|honestly'.split(
   '|',
 );
@@ -265,6 +265,7 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
     if (hasTopic && SCOPED.some((phrase) => scoped.includes(padded(phrase)))) return 'keep_safe';
     const hasConsent = clauses.some((part) => CONSENT.has(statement(part)));
     let allowed = false;
+    let followed = false;
     let qualified = false;
     for (const part of clauses) {
       const clause = statement(part);
@@ -272,6 +273,7 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
       else {
         // Ignore conversational lead-ins only before a complete opt-in in this sentence.
         if (!clause && !allowed && hasConsent) continue;
+        if (allowed) followed = true;
         const words = part.split(' ');
         // Distinguish a quoted or conditional permission from a follow-up question.
         if (part.startsWith('if ')) {
@@ -288,7 +290,7 @@ export function detectSpoilerDirective(readerMessage: string): SpoilerDirective 
     // Asking about later events alone does not grant permission.
     if (!allowed && text.includes(' happens later ')) return 'keep_safe';
     if (allowed && qualified) return 'keep_safe';
-    if (allowed && (clauses.length > 1 || !sentence.endsWith('?'))) directive = 'allow';
+    if (allowed && (followed || !sentence.endsWith('?'))) directive = 'allow';
   }
   return directive;
 }

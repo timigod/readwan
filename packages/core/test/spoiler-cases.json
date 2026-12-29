@@ -278,7 +278,8 @@
     "Tell me the ending. Please no.",
     "No. Tell me the ending.",
     "Tell me the ending, no, tell me the ending.",
-    "No, what about the ending?"
+    "No, what about the ending?",
+    "What does the button say, 'Allow spoilers'?"
   ],
   "allow": [
     "Spoilers are fine",
@@ -444,6 +445,7 @@
     "Remind me of the character.",
     "What happens lately?",
     "No.",
-    "What happens laterally?"
+    "What happens laterally?",
+    "Wait, spoilers allowed?"
   ]
 }

@@ -137,7 +137,8 @@ button.chip:active { transform: scale(0.97); }
 .panel[data-kind="Appearance"] > header .heading { font-size: var(--text-lg); }
 .panel[data-kind="Appearance"] .group { padding: var(--s1) 0; }
 .panel[data-kind="Appearance"] .setting { min-height: 44px; font-size: var(--text-sm); font-weight: 500; }
-.panel[data-kind="Appearance"] .setting .seg { flex: none; width: min(64%, 236px); }
+.panel[data-kind="Appearance"] .setting .seg { flex: none; width: min(66%, 248px); }
+.panel[data-kind="Appearance"] .seg button { padding: 0 6px; }
 .panel > header .heading { overflow-wrap: anywhere; text-wrap: balance; }
 .panel > header .icon-button { align-self: start; }
 .panel .group { padding: var(--s3) 0; }
@@ -152,13 +153,13 @@ button.chip:active { transform: scale(0.97); }
 .swatches { --ring: var(--ink); }
 .faces { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 /* Each face in its own letters. The one in use is a raised label with an ink edge. */
-.faces button { position: relative; min-height: 36px; padding: 0 2px; border-radius: var(--radius-control); color: var(--ink-2); background: var(--well); font-family: var(--read-font); font-size: calc(var(--text-sm) * var(--read-scale)); transition: transform var(--quick) var(--ease); }
+.faces button { position: relative; min-height: 36px; padding: 0 4px; border-radius: var(--radius-control); color: var(--ink-2); background: var(--well); font-family: var(--read-font); font-size: calc(var(--text-sm) * var(--read-scale)); white-space: nowrap; transition: transform var(--quick) var(--ease); }
 .faces button:active { transform: scale(0.98); }
 .faces [aria-pressed="true"] { color: var(--ink); background: var(--raise); box-shadow: 0 0 0 1.5px var(--ink); }
 /* One of a few: a tray, and a paper label that lies on the choice. */
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 3px; border-radius: calc(var(--radius-control) + 3px); background: var(--well); }
 .faces button::after, .seg button::after { content: ""; position: absolute; inset: -5px 0; }
-.seg button { position: relative; min-height: 32px; padding: 0 var(--s2); border-radius: var(--radius-control); color: var(--ink-2); font-size: var(--text-sm); font-weight: 600; transition: transform var(--quick) var(--ease); }
+.seg button { position: relative; min-height: 32px; padding: 0 var(--s2); border-radius: var(--radius-control); color: var(--ink-2); font-size: var(--text-sm); font-weight: 600; white-space: nowrap; transition: transform var(--quick) var(--ease); }
 .seg button:active { transform: scale(0.98); }
 .seg [aria-pressed="true"] { color: var(--ink); background: var(--raise); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 13%, transparent), 0 1px 2px rgb(0 0 0 / 0.14), 0 3px 8px -4px rgb(0 0 0 / 0.3); }
 .seg button:focus-visible { outline-offset: -2px; border-radius: var(--radius-control); }
@@ -198,7 +199,8 @@ button.chip:active { transform: scale(0.97); }
 .actions button .icon { color: var(--ink-2); }
 .actions button:disabled { color: var(--ink-2); cursor: default; }
 @media (min-width: 700px) {
-  .panel, .panel[data-kind="Appearance"] { inset: calc(var(--demo) + var(--safe-t) + 58px) 12px auto auto; width: 348px; max-height: calc(100% - var(--demo) - 180px); border-radius: var(--radius-sheet); padding: var(--s4) 22px 22px; }
+  .panel { inset: calc(var(--demo) + var(--safe-t) + 58px) 12px auto auto; width: 348px; max-height: calc(100% - var(--demo) - 180px); border-radius: var(--radius-sheet); padding: var(--s4) 22px 22px; }
+  .panel[data-kind="Appearance"] { inset: calc(var(--demo) + var(--safe-t) + 58px) 12px auto auto; width: 396px; max-height: calc(100% - var(--demo) - 180px); border-radius: var(--radius-sheet); padding: var(--s4) 22px 22px; }
   .panel.left { right: auto; left: 50%; transform: translateX(-50%); width: 384px; }
 }
 

@@ -72,11 +72,32 @@ const zip = (entries) => zipSync(entries, { mtime: new Date('2024-01-01T00:00Z')
 const stored = (bytes) => [bytes, { level: 0 }];
 const xml = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 
-/** Pages in order, with the credit inside the archive so it travels with the file. */
-function cbz(book, pages) {
+/** Pages in order, with the credit (and optional ACBF panels) inside the archive so they travel with the file. */
+function cbz(book, pages, panelLists = []) {
   const info = `<?xml version="1.0" encoding="utf-8"?>\n<ComicInfo><Title>${xml(book.title)}</Title><Writer>${xml(book.creator)}</Writer><Notes>${xml(`${book.credit} ${book.changes}`)}</Notes><Web>${xml(book.sourceUrl)}</Web><PageCount>${pages.length}</PageCount><Manga>${book.format === 'manga' ? 'YesAndRightToLeft' : 'No'}</Manga></ComicInfo>\n`;
   const entries = { 'ComicInfo.xml': strToU8(info) };
-  pages.forEach(({ data }, i) => (entries[String(i + 1).padStart(3, '0') + '.webp'] = stored(data)));
+  const acbfPages = [];
+  pages.forEach(({ data, width, height }, i) => {
+    const file = String(i + 1).padStart(3, '0') + '.webp';
+    entries[file] = stored(data);
+    const boxes = panelLists[i];
+    if (Array.isArray(boxes) && boxes.length >= 2) {
+      const frames = boxes
+        .map(([x, y, w, h]) => {
+          const x0 = Math.max(0, Math.min(width - 1, Math.round(x * width)));
+          const y0 = Math.max(0, Math.min(height - 1, Math.round(y * height)));
+          const x1 = Math.max(x0 + 1, Math.min(width, Math.round((x + w) * width)));
+          const y1 = Math.max(y0 + 1, Math.min(height, Math.round((y + h) * height)));
+          return `<frame points="${x0},${y0} ${x1},${y0} ${x1},${y1} ${x0},${y1}"/>`;
+        })
+        .join('');
+      acbfPages.push(`<page><image href="${file}"/>${frames}</page>`);
+    }
+  });
+  if (acbfPages.length) {
+    const acbf = `<?xml version="1.0" encoding="utf-8"?>\n<ACBF xmlns="http://www.acbf.info/xml/acbf/1.1"><body>${acbfPages.join('')}</body></ACBF>\n`;
+    entries['ComicBook.acbf'] = strToU8(acbf);
+  }
   return zip(entries);
 }
 
@@ -111,12 +132,13 @@ const builders = {
     };
   },
 
-  /** Whole pages with the panels measured by hand, so Guided View needs no detection. */
+  /** Whole pages with the panels measured by hand, embedded as ACBF so Guided View works everywhere. */
   async pages(book, files) {
     const pages = await Promise.all(files.map((file) => webp(sharp(file), book.build.quality)));
+    const panelLists = book.downloads.map((d) => d.panels);
     return {
-      bytes: cbz(book, pages),
-      geometry: pages.map(({ width, height }, i) => ({ width, height, boxes: book.downloads[i].panels })),
+      bytes: cbz(book, pages, panelLists),
+      geometry: pages.map(({ width, height }, i) => ({ width, height, boxes: panelLists[i] })),
       cover: await cover(sharp(files[0])),
     };
   },

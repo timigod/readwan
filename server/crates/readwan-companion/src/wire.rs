@@ -62,13 +62,23 @@ impl<'a> Turn<'a> {
         });
         if self.model.supports_thinking_depth && !self.probe {
             let off = self.thinking_off();
-            let (think, budget) = match self.level.to_ascii_lowercase().as_str() {
-                "off" | "none" | "disabled" => (false, 512),
-                "low" | "minimal" => (true, 512),
-                "high" | "xhigh" | "max" | "ultra" => (true, 2048),
-                _ => (!off, 1024),
+            let budget = match self.level.to_ascii_lowercase().as_str() {
+                "off" | "none" | "disabled" => 512,
+                "low" | "minimal" => 512,
+                "high" | "xhigh" | "max" | "ultra" => 2048,
+                _ => 1024,
             };
-            body["think"] = json!(think);
+            let advertised = !off
+                && self
+                    .model
+                    .thinking_levels
+                    .iter()
+                    .any(|level| level == self.level);
+            body["think"] = if advertised {
+                json!(self.level)
+            } else {
+                json!(!off)
+            };
             body["options"]["num_predict"] = json!(budget);
         }
         Ok(body)
@@ -266,5 +276,51 @@ impl<'a> Turn<'a> {
             while let Ok(text)=rx.try_recv(){yield text;}
             if result.map_err(|_|Error::Provider)?.finish_reason.as_deref()!=Some("STOP") {Err(Error::Provider)?;}
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::ModelInfo;
+
+    #[test]
+    fn ollama_passes_advertised_string_thinking_level_and_keeps_bool_for_boolean_models() {
+        let string_model = ModelInfo {
+            id: "qwen3:latest".into(),
+            label: "qwen3".into(),
+            tier_note: None,
+            supports_vision: false,
+            supports_thinking_depth: true,
+            thinking_levels: vec!["low".into(), "medium".into(), "high".into()],
+            default_thinking_level: Some("medium".into()),
+        };
+        let make = |model: &ModelInfo, level: &str| {
+            Turn {
+                model,
+                system: "sys",
+                text: "hi",
+                image: None,
+                level,
+                probe: false,
+            }
+            .ollama()
+            .unwrap()
+        };
+        assert_eq!(make(&string_model, "low")["think"], json!("low"));
+        assert_eq!(make(&string_model, "high")["think"], json!("high"));
+        assert_eq!(make(&string_model, "off")["think"], json!(false));
+
+        let bool_model = ModelInfo {
+            id: "deepseek-r1:latest".into(),
+            label: "deepseek-r1".into(),
+            tier_note: None,
+            supports_vision: false,
+            supports_thinking_depth: true,
+            thinking_levels: vec![],
+            default_thinking_level: None,
+        };
+        assert_eq!(make(&bool_model, "high")["think"], json!(true));
+        assert_eq!(make(&bool_model, "off")["think"], json!(false));
     }
 }

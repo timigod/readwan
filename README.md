@@ -104,7 +104,7 @@ It also works with KOReader and with apps that read OPDS catalogues. That part i
 
 ## Find books, and ask about them
 
-**Find more** searches book, manga and comic catalogues, asks for what you choose, and puts it on the shelf with its series. `READWAN_ACQUIRE_ENABLED=true` turns on the two catalogues that need no key, Open Library and MangaUpdates. Readwan comes with no source of files. A download needs an indexer or a source that you connect. See [how to connect them](server/crates/readwan-server/README.md#discover-and-acquire-books).
+**Find more** searches book, manga and comic catalogues, asks for what you choose, and puts it on the shelf with its series. `READWAN_ACQUIRE_ENABLED=true` turns on the four catalogues that need no key: Open Library, MangaUpdates, AniList, and the Grand Comics Database, plus conditional Apple Books cover artwork lookup when a catalogue record lacks a cover. Readwan comes with no source of files. A download needs an indexer or a source that you connect. See [how to connect them](server/crates/readwan-server/README.md#discover-and-acquire-books).
 
 **Ask** answers questions about a word, a passage or a panel.
 

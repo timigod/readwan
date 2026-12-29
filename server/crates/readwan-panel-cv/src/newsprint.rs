@@ -127,10 +127,10 @@ pub(super) fn detect(image: &LumaImage, direction: ReadingDirection) -> Option<A
         .map(|i| {
             let r = frames[i];
             let outer = Rect::new(
-                r.x0.saturating_sub(4),
-                r.y0.saturating_sub(4),
-                (r.x1 + 4).min(w),
-                (r.y1 + 12).min(h),
+                r.x0.saturating_sub(1),
+                r.y0.saturating_sub(1),
+                (r.x1 + 1).min(w),
+                (r.y1 + 1).min(h),
             );
             (outer, 0.9)
         })

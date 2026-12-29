@@ -349,7 +349,9 @@ fn numbered_book_entries_collapse_under_their_canonical_series_and_comics_beat_n
     op.first_year = Some(1997);
     let mut op1 = named(7, Book, "ONE PIECE 1");
     op1.provider = Provider::Hardcover;
-    let out = present(vec![op, op1], "One Piece", Some("en"), None, None, None);
+    let mut op_compact = named(10, Book, "One Piece Vol.1");
+    op_compact.provider = Provider::Hardcover;
+    let out = present(vec![op, op1, op_compact], "One Piece", Some("en"), None, None, None);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0][0][0].family, Manga);
 

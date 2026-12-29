@@ -282,9 +282,12 @@ fn large_pdf(path: &Path, len: u64, stem: &str) -> Check<BookDetails> {
     }
 
     if classic_xref {
-        if let Some(tr_pos) = find_last(&before_eof[..sx_pos], b"trailer")
-            && has_pdf_name(&before_eof[tr_pos..sx_pos], b"/Encrypt")
-        {
+        let tr_pos = find_last(&before_eof[..sx_pos], b"trailer").ok_or(Failure::Pdf)?;
+        let trailer = &before_eof[tr_pos..sx_pos];
+        if !trailer.windows(2).any(|w| w == b"<<") {
+            return Err(Failure::Pdf);
+        }
+        if has_pdf_name(trailer, b"/Encrypt") {
             return Err(Failure::EncryptedPdf);
         }
     } else if has_pdf_name(trimmed, b"/Encrypt") {
@@ -509,7 +512,7 @@ fn sanitize_xhtml(input: &str) -> Check<String> {
     let mut rest = input;
     while let Some(pos) = rest.find("<!") {
         let after = &rest[pos..];
-        if after.len() >= 9 && after[..9].eq_ignore_ascii_case("<!doctype") {
+        if after.len() >= 9 && after.as_bytes()[..9].eq_ignore_ascii_case(b"<!doctype") {
             out.push_str(&rest[..pos]);
             let end = after.find('>').ok_or(Failure::Package)?;
             if after[..end].contains('[') {
@@ -867,6 +870,13 @@ mod tests {
 
         let xxe = r#"<!DOCTYPE html [<!ENTITY lol "lol">]><html><body><p>&lol;</p></body></html>"#;
         assert_eq!(sanitize_xhtml(xxe), Err(Failure::Package));
+
+        let unicode_comment = "<!DOCTYPE html><!-- 日本語の章 --><html><body><p>Hello</p></body></html>";
+        let clean_unicode = sanitize_xhtml(unicode_comment).unwrap();
+        assert!(Document::parse(&clean_unicode).is_ok());
+
+        let ascii_comment = "<!DOCTYPE html><!-- chapter 1 --><html><body><p>Hello</p></body></html>";
+        assert!(Document::parse(&sanitize_xhtml(ascii_comment).unwrap()).is_ok());
     }
 
     #[test]
@@ -945,6 +955,18 @@ mod tests {
         let p = write_file("bad.pdf", bad_off);
         assert_eq!(
             large_pdf(&p, bad_off.len() as u64, "bad"),
+            Err(Failure::Pdf)
+        );
+
+        // 7. Classic xref without trailer dictionary -> Pdf.
+        let mut missing_trailer = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let xref_off = missing_trailer.len();
+        missing_trailer.extend_from_slice(
+            format!("xref\n0 1\n0000000000 65535 f \nstartxref\n{xref_off}\n%%EOF\n").as_bytes(),
+        );
+        let p = write_file("missing_trailer.pdf", &missing_trailer);
+        assert_eq!(
+            large_pdf(&p, missing_trailer.len() as u64, "missing"),
             Err(Failure::Pdf)
         );
     }

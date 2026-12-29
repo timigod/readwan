@@ -230,6 +230,7 @@ export async function settings(
   ui: UiSurfaceCapabilities,
   host?: Host,
   screen?: 'arrivals' | 'asking',
+  onRescan?: () => Promise<void>,
 ) {
   const account = state?.account,
     owner = account?.role === 'owner',
@@ -238,7 +239,7 @@ export async function settings(
   const canManage = friends && canPerformAdminAction(state.session.role, 'create-invite');
   const scroller = root.closest('.scroll');
   /** Every screen behind this one starts at its top, with the same way back above its name. */
-  const refresh = () => settings(root, state, ui, host);
+  const refresh = () => settings(root, state, ui, host, undefined, onRescan);
   const open = (title: string, body: string, from = 'Account', back: () => unknown = refresh) => {
     root.className = 'account inner';
     root.innerHTML = `${button('back', icon('back') + from, 'return')}<h1 class="display">${title}</h1>${body}`;
@@ -346,8 +347,17 @@ export async function settings(
     notice('Name saved.');
   });
   bind(root, 'scan', async () => {
-    await api('owner/import-now', {});
-    location.reload();
+    const report = await api<{ imported?: unknown[]; quarantined?: unknown[] }>('owner/import-now', {});
+    await onRescan?.();
+    const added = report.imported?.length ?? 0;
+    const failed = report.quarantined?.length ?? 0;
+    notice(
+      added
+        ? `Library checked. Added ${added} ${added === 1 ? 'book' : 'books'}.`
+        : failed
+          ? `Library checked. ${failed} ${failed === 1 ? 'file' : 'files'} could not be imported.`
+          : 'Library checked. Nothing new.',
+    );
   });
   bind(root, 'logout', async () => {
     await api('account/logout', {});

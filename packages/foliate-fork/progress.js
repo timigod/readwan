@@ -128,6 +128,7 @@ export class ScreenPages {
     #shape
     #room = 1500
     #index = 0
+    #page = 0
     constructor(sizes) {
         this.#sizes = sizes
     }
@@ -168,6 +169,7 @@ export class ScreenPages {
         const back = index < this.#index
         this.#real.set(index, pages)
         this.#index = index
+        this.#page = page
         const each = this.#each
         for (let i = 0; i < index; i++)
             if (!this.#real.has(i) && !this.#held.has(i)) this.#held.set(i, this.count(i, each))
@@ -182,6 +184,28 @@ export class ScreenPages {
             more -= was - now
         }
         const current = this.before(index) + page
+        return { current, total: Math.max(this.total, current + 1) }
+    }
+    snapshot() {
+        if (!this.#shape) return null
+        return {
+            shape: this.#shape,
+            room: this.#room,
+            index: this.#index,
+            real: [...this.#real.entries()],
+            held: [...this.#held.entries()],
+        }
+    }
+    restore(snap) {
+        if (!snap || typeof snap.shape !== 'string') return null
+        if (this.#shape && this.#shape !== snap.shape) return null
+        this.#shape = snap.shape
+        if (typeof snap.room === 'number' && snap.room > 0) this.#room = snap.room
+        for (const [k, v] of snap.real ?? [])
+            if (!this.#real.has(k) && typeof v === 'number' && v > 0) this.#real.set(k, v)
+        for (const [k, v] of snap.held ?? [])
+            if (!this.#held.has(k) && typeof v === 'number' && v > 0) this.#held.set(k, v)
+        const current = this.before(this.#index) + this.#page
         return { current, total: Math.max(this.total, current + 1) }
     }
     /** The chapter that has a page, counted from 1, and how far into it. */

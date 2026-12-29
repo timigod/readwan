@@ -86,7 +86,13 @@ export async function reader(
     nextUnowned?: { label: string; action?: string } | string;
     onRequestNext?: () => void | Promise<void>;
     onComplete?: (editionId: string) => void;
-    onPageCount?: (editionId: string, totalPages: number) => void;
+    onPageCount?: (
+      editionId: string,
+      totalPages: number,
+      page?: number,
+      position?: string,
+      screens?: unknown,
+    ) => void;
     onManage?: (b: Book) => void;
   },
 ) {
@@ -172,7 +178,7 @@ export async function reader(
  <header class="hud top"><div><button id="back" class="icon-button back-button" aria-label="Back to library">${icon('back')}<span>Library</span></button></div>
  <button class="title" aria-label="Contents"><strong>${label(b.title)}</strong><span>Contents</span></button>
  <div class="tools">${paged || strip ? '' : `<button class="icon-button" id="find" aria-label="Search in book">${icon('search')}</button>`}<button class="icon-button" id="mark" aria-label="Bookmark">${icon('bookmark')}</button><button class="icon-button aa" aria-label="Appearance">Aa</button></div></header>
- <footer class="hud bottom"><div class="views setting" hidden>Guided view<button id="guided" class="switch" role="switch" aria-label="Guided view" aria-checked="false"></button></div><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><button class="way" hidden></button><span></span></div></footer>
+ <footer class="hud bottom"><div class="views setting" hidden><span class="views-label">Guided view</span><button id="guided" class="switch" role="switch" aria-label="Guided view" aria-checked="false"></button></div><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><button class="way" hidden></button><span></span></div></footer>
  <div class="float"><div id="start"></div><div id="ahead" class="chip" hidden></div><div class="turns"></div></div><section class="sheet panel" role="dialog" hidden></section><div id="pop" class="sheet pop bar" hidden></div>`;
   const host = $('#stage'),
     panel = $('.panel'),
@@ -180,7 +186,8 @@ export async function reader(
     floating = $('.float .turns'),
     offer = $('#ahead');
   const views = $('.views'),
-    guide = $('#guided'),
+    viewsLabel = $('.views-label'),
+    guide = $<HTMLButtonElement>('#guided'),
     way = $<HTMLButtonElement>('.scrub-label .way'),
     end = $('#end');
   // Held, because a resize can still report a page while this screen is being taken away.
@@ -284,9 +291,14 @@ export async function reader(
   const spot = () => {
     const page = format === 'epub' ? pageLabels.get(here.canonical) : strip ? undefined : index + 1;
     const panel = comic?.panel;
+    const noPanels = paged && guided && !panelsOn(index);
     return [
       page ? `Page ${page} of ${count}` : percent(here),
-      panel == null ? chapterHere() : `Panel ${panel + 1} of ${panelsOn(index)}`,
+      panel != null
+        ? `Panel ${panel + 1} of ${panelsOn(index)}`
+        : noPanels
+          ? 'No panels on this page'
+          : chapterHere(),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -336,6 +348,13 @@ export async function reader(
       await put('ahead:' + id, to.fraction);
     });
   }
+  function syncGuide() {
+    if (!paged || views.hidden) return;
+    const hasPanels = panelsOn(index) > 0;
+    guide.disabled = !hasPanels;
+    guide.ariaChecked = String(guided && hasPanels);
+    viewsLabel.textContent = hasPanels ? 'Guided view' : 'Guided view · No panels on this page';
+  }
   function draw() {
     slider.dir = rtl ? 'rtl' : 'ltr';
     slider.value = String(Math.round(here.fraction * 1000));
@@ -345,6 +364,7 @@ export async function reader(
     const pageNumber = pageLabels.get(here.canonical);
     if (format === 'epub') $('.folio').textContent = pageNumber ? pageNumber + ' of ' + count : '';
     spotted.textContent = spot();
+    syncGuide();
     // A strip says how far along it is in place of a page, and once is enough.
     remaining.textContent = strip ? '' : (minutes ? minutes + ' min left · ' : '') + percent(here);
     const on = marks.some((mark) => mark.canonical === here.canonical);
@@ -692,6 +712,7 @@ export async function reader(
         if (disposed || locked) return;
         drawArt();
         spotted.textContent = spot();
+        syncGuide();
         // The first step past it answers the chip.
         if (ready && current !== lastPanel && !returning) floating.replaceChildren();
         lastPanel = current;
@@ -1090,7 +1111,8 @@ export async function reader(
   }
   /** Reading is where the ribbon would be, and not where a jump has led. */
   function reading() {
-    const at = returning ?? here;
+    const raw = returning ?? here;
+    const at = strip && !returning && known > raw.fraction ? { canonical: raw.canonical, fraction: known } : raw;
     const near =
       format === 'epub'
         ? [(pageLabels.get(at.canonical) ?? 0) - 1]
@@ -1664,9 +1686,8 @@ export async function reader(
             };
           }
           if (event.type === 'moved') {
-            if (event.totalPages && event.totalPages !== totalReported) {
+            if (event.totalPages) {
               totalReported = count = b.pageCount = event.totalPages;
-              extra?.onPageCount?.(id, count);
             }
             chapter = event.chapterTitle ?? '';
             minutes = event.minutesLeftInChapter ?? 0;
@@ -1674,6 +1695,7 @@ export async function reader(
               pageLabels.set(event.position, event.page);
               index = event.page - 1;
             }
+            if (count) extra?.onPageCount?.(id, count, event.page, event.position, book?.screens());
             if (event.turned && !landed.length) side?.close();
             move({ canonical: event.position, fraction: event.fraction }, event.reading, !!event.turned);
             drawMargins();

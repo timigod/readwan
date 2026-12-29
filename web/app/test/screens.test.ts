@@ -52,3 +52,15 @@ test('a part with nothing in it has no page', () => {
   assert.equal(pages.total, 2);
   assert.deepEqual(pages.find(2), { index: 3, fraction: 0 });
 });
+test('saved screen counts restore the same page number when reopening at the same shape', () => {
+  const first = new ScreenPages([1200, 1200, 1200, 9000, 9000]);
+  first.see({ index: 0, page: 0, pages: 1, shape, room: 1000 });
+  first.see({ index: 1, page: 0, pages: 2, shape, room: 1000 });
+  first.see({ index: 2, page: 0, pages: 2, shape, room: 1000 });
+  const beforeClose = first.see({ index: 3, page: 2, pages: 6, shape, room: 1000 });
+  const snap = first.snapshot();
+  const reopened = new ScreenPages([1200, 1200, 1200, 9000, 9000]);
+  assert.ok(reopened.restore(snap));
+  assert.deepEqual(reopened.see({ index: 3, page: 2, pages: 6, shape, room: 1000 }), beforeClose);
+  assert.equal(reopened.restore({ shape: 'other', real: [], held: [] }), null);
+});

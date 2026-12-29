@@ -175,10 +175,14 @@ pub(crate) struct Answer {
 }
 const MARKER: &str = "<margin>";
 fn parse_margin_meta(pending: &str) -> Value {
-    let Some(raw) = pending.strip_prefix(MARKER) else {
+    let Some(pos) = pending.find(MARKER) else {
         return Value::Null;
     };
+    let raw = &pending[pos + MARKER.len()..];
     let mut trimmed = raw.trim();
+    if let Some(before_fence) = trimmed.strip_suffix("```") {
+        trimmed = before_fence.trim();
+    }
     if let Some(before_close) = trimmed.strip_suffix("</margin>") {
         trimmed = before_close.trim();
     }
@@ -187,9 +191,8 @@ fn parse_margin_meta(pending: &str) -> Value {
             .strip_prefix("json")
             .or_else(|| stripped.strip_prefix("JSON"))
             .unwrap_or(stripped);
-        if let Some(inner) = stripped.strip_suffix("```") {
-            trimmed = inner.trim();
-        }
+        let stripped = stripped.strip_suffix("```").unwrap_or(stripped);
+        trimmed = stripped.trim();
     }
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
         return value;
@@ -203,6 +206,73 @@ fn parse_margin_meta(pending: &str) -> Value {
     Value::Null
 }
 
+fn fence_count(text: &str) -> usize {
+    text.lines()
+        .filter(|line| line.starts_with("```"))
+        .count()
+}
+
+/// If `before` ends with an opening markdown fence directly preceding `<margin>`
+/// (such as ```` ```json\n ````) and prose is not currently inside an open code block,
+/// return the byte offset where that outer fence begins.
+fn strip_outer_fence_prefix(prose: &str, before: &str) -> usize {
+    let trimmed_end = before.trim_end_matches([' ', '\t', '\r', '\n']);
+    let without_lang = trimmed_end
+        .strip_suffix("json")
+        .or_else(|| trimmed_end.strip_suffix("JSON"))
+        .unwrap_or(trimmed_end);
+    if let Some(before_ticks) = without_lang.strip_suffix("```")
+        && (before_ticks.is_empty() || before_ticks.ends_with(['\n', '\r']))
+        && (fence_count(prose) + fence_count(before_ticks)).is_multiple_of(2)
+    {
+        return before_ticks.len();
+    }
+    before.len()
+}
+
+/// Earliest byte index at the tail of `pending` that could still grow into
+/// ```` ```[json]\n<margin> ```` or `<margin>`.
+fn trailer_hold_start(prose: &str, pending: &str) -> usize {
+    let marker_suffix = (1..MARKER.len())
+        .rev()
+        .find(|n| pending.ends_with(&MARKER[..*n]))
+        .unwrap_or(0);
+    let mut hold = pending.len() - marker_suffix;
+
+    // Hold trailing partial backticks (` or ``) that could start an opening fence line.
+    for ticks in ["``", "`"] {
+        if let Some(prefix) = pending.strip_suffix(ticks)
+            && (prefix.is_empty() || prefix.ends_with(['\n', '\r']))
+            && (fence_count(prose) + fence_count(prefix)).is_multiple_of(2)
+        {
+            hold = hold.min(prefix.len());
+            break;
+        }
+    }
+
+    // Hold a complete opening fence (```[json][\r\n]) while it could precede `<margin>`.
+    if let Some(tick_pos) = pending.rfind("```")
+        && (tick_pos == 0 || pending[..tick_pos].ends_with(['\n', '\r']))
+        && (fence_count(prose) + fence_count(&pending[..tick_pos])).is_multiple_of(2)
+    {
+        let after = &pending[tick_pos + 3..];
+        let lower_after = after.to_ascii_lowercase();
+        let after_lang = if "json".starts_with(&lower_after) {
+            ""
+        } else if let Some(rest) = lower_after.strip_prefix("json") {
+            rest
+        } else {
+            &lower_after
+        };
+        let after_ws = after_lang.trim_start_matches([' ', '\t', '\r', '\n']);
+        if after_ws.is_empty() || MARKER.starts_with(after_ws) {
+            hold = hold.min(tick_pos);
+        }
+    }
+
+    hold
+}
+
 impl Answer {
     pub fn push(&mut self, chunk: &str) -> Result<Option<String>> {
         if self.pending.len() + self.prose.len() + chunk.len() > 256 * 1024 {
@@ -210,13 +280,10 @@ impl Answer {
         }
         self.pending
             .push_str(&chunk.replace(['\u{2013}', '\u{2014}'], ","));
-        let end = self.pending.find(MARKER).unwrap_or_else(|| {
-            let suffix = (1..MARKER.len())
-                .rev()
-                .find(|n| self.pending.ends_with(&MARKER[..*n]))
-                .unwrap_or(0);
-            self.pending.len() - suffix
-        });
+        let end = match self.pending.find(MARKER) {
+            Some(pos) => strip_outer_fence_prefix(&self.prose, &self.pending[..pos]),
+            None => trailer_hold_start(&self.prose, &self.pending),
+        };
         if end == 0 {
             return Ok(None);
         }
@@ -272,5 +339,43 @@ mod tests {
 
         assert!(parse_margin_meta("no marker").is_null());
         assert!(parse_margin_meta("<margin>not json").is_null());
+    }
+
+    #[test]
+    fn outer_fenced_margin_trailer_never_leaks_fence_into_stream_or_answer() {
+        let prompt = Prompt {
+            scope: SpoilerScope::ThroughHere,
+            system: String::new(),
+            text: String::new(),
+            image: None,
+            current_page: 10,
+        };
+        let stream = "Answer.\n\n```json\n<margin>{\"notSettledSoFar\":false,\"suggestions\":[\"Next?\"],\"citedPages\":[3,8]}\n```";
+        let mut ans = Answer::default();
+        let mut streamed = String::new();
+        for ch in stream.chars() {
+            let mut buf = [0u8; 4];
+            if let Some(delta) = ans.push(ch.encode_utf8(&mut buf)).unwrap() {
+                streamed.push_str(&delta);
+            }
+        }
+        let done = ans.finish(&prompt).unwrap();
+        assert_eq!(streamed.trim(), "Answer.");
+        assert_eq!(done["answer"], "Answer.");
+        assert_eq!(done["citedPages"], json!([3, 8]));
+        assert_eq!(done["suggestions"], json!(["Next?"]));
+
+        // Control: ordinary code fence in prose still streams normally.
+        let mut code = Answer::default();
+        let mut out = String::new();
+        for ch in "See:\n```rust\nlet x = 1;\n```\n<margin>{\"notSettledSoFar\":false,\"suggestions\":[],\"citedPages\":[]}".chars() {
+            let mut buf = [0u8; 4];
+            if let Some(delta) = code.push(ch.encode_utf8(&mut buf)).unwrap() {
+                out.push_str(&delta);
+            }
+        }
+        let done = code.finish(&prompt).unwrap();
+        assert!(out.contains("```rust\nlet x = 1;\n```"));
+        assert!(done["answer"].as_str().unwrap().contains("```rust"));
     }
 }

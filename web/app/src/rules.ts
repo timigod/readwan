@@ -439,17 +439,18 @@ const bare = (text: string) =>
 /** Whether there is a real cover to show for a work. */
 export const hasArt = ({ coverPresent, coverUrl }: Work) => !!coverUrl && coverPresent !== false;
 /**
- * The answers in the order the server put them, each work once. Two rows with one title, one maker and
- * one format are the same work; where nobody is named, the year has to agree too. What is here or coming
- * stays known, and a row without a cover takes the other's. Real covers stand before bare stubs.
+ * The answers in the order the server put them, each work once. Distinct server keys or publishers
+ * stay separate; otherwise two rows with one title, one maker (or year) and one format merge while
+ * preserving server rank and any known cover or ownership state.
  */
 export function tidied(works: Work[]) {
   const rows = new Map<string, Work>();
   for (const work of works) {
     const by = bare(work.creators[0] ?? '');
-    const key = [work.formatFamily, bare(work.title) || work.title, by ? 'by ' + by : work.firstYear].join(
-      '|',
-    );
+    const pub = bare(work.publisher ?? '');
+    const key = work.workKey
+      ? 'k|' + work.workKey
+      : [work.formatFamily, bare(work.title) || work.title, by ? 'by ' + by : work.firstYear, pub].join('|');
     const first = rows.get(key);
     if (!first) {
       rows.set(key, work);
@@ -463,8 +464,7 @@ export function tidied(works: Work[]) {
       onTheWay: first.onTheWay || work.onTheWay,
     });
   }
-  const list = [...rows.values()];
-  return [...list.filter(hasArt), ...list.filter((work) => !hasArt(work))];
+  return [...rows.values()];
 }
 const SOUGHT = { book: 'books', manga: 'manga', webtoon: 'webtoons', comic: 'comics' };
 /** What to say when nothing came back, about the format that was asked for and no other. */
@@ -733,6 +733,9 @@ export type Shelved = {
   pageCount?: number;
   /** How many pages the reader counted in a book of flowing text. */
   bookPages?: number;
+  /** The exact screen page number recorded by the reader at `bookPageAt`. */
+  bookPage?: number;
+  bookPageAt?: string;
   series?: string | null;
   seriesId?: string | null;
   seriesTitle?: string | null;
@@ -751,7 +754,13 @@ export function placeOf(b: Shelved) {
   const fraction = b.progress?.resumeLocator.fraction ?? 0;
   // What a server counts in a book of flowing text are its chapters.
   const flows = b.format === 'epub' ? b.bookPages : undefined;
-  if (flows) return `Page ${Math.min(flows, Math.floor(fraction * flows) + 1)} of ${flows}`;
+  if (flows) {
+    const exact =
+      b.bookPage && b.bookPageAt && b.bookPageAt === b.progress?.resumeLocator.canonical
+        ? b.bookPage
+        : Math.floor(fraction * flows) + 1;
+    return `Page ${Math.min(flows, Math.max(1, exact))} of ${flows}`;
+  }
   return b.pageCount && !['webtoon', 'epub'].includes(b.format)
     ? `Page ${pageIndex(b.progress?.resumeLocator, b.pageCount) + 1} of ${b.pageCount}`
     : `${Math.round(fraction * 100)}% read`;

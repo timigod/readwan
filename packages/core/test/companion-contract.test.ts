@@ -100,6 +100,15 @@ test('resolveTurnScope flips scope only when reader message requests a change', 
     scope: 'through_here',
     changed: false,
   });
+  for (const quoted of [
+    'Wait, spoilers allowed?',
+    "What does the button say, 'Allow spoilers'?",
+  ]) {
+    assert.deepEqual(resolveTurnScope('through_here', quoted), {
+      scope: 'through_here',
+      changed: false,
+    });
+  }
 });
 
 test('filterSafeHistory drops spoiler-bearing turns and turns past current horizon when safe', () => {

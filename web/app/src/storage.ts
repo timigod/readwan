@@ -55,6 +55,8 @@ export type Book = {
   hidden?: boolean;
   /** How many pages the reader counted in a book of flowing text, on this device. */
   bookPages?: number;
+  bookPage?: number;
+  bookPageAt?: string;
   /** Whether its file was read for a title and a cover. Not there on what was added before that. */
   described?: boolean;
   /** `memory` lasts until the page closes and is never written down as saved. */

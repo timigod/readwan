@@ -89,7 +89,13 @@ type ReaderExtra = {
   nextUnowned?: { label: string; action?: string };
   onRequestNext?: () => Promise<void>;
   onComplete?: (editionId: string) => void;
-  onPageCount?: (editionId: string, totalPages: number) => void;
+  onPageCount?: (
+    editionId: string,
+    totalPages: number,
+    page?: number,
+    position?: string,
+    screens?: unknown,
+  ) => void;
   onManage?: (b: Book) => void;
 };
 const read = reader as (...args: [...Parameters<typeof reader>, ReaderExtra?]) => ReturnType<typeof reader>;
@@ -139,11 +145,21 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   void startAsking(state, ui.showCompanion).catch(() => {});
   /** What this device knows about a book that the server does not. */
   const recall = async (b: Book) => {
-    const [saved, bookPages] = await Promise.all([
+    const [saved, storedPages] = await Promise.all([
       get<Partial<Book>>('saved:' + b.editionId),
-      get<number>('pages:' + b.editionId),
+      get<number | { total?: number; page?: number; at?: string }>('pages:' + b.editionId),
     ]);
-    return Object.assign(b, saved, bookPages && { bookPages });
+    const pageInfo =
+      typeof storedPages === 'number'
+        ? { bookPages: storedPages }
+        : storedPages && typeof storedPages === 'object'
+          ? {
+              ...(storedPages.total ? { bookPages: storedPages.total } : {}),
+              ...(storedPages.page ? { bookPage: storedPages.page } : {}),
+              ...(storedPages.at ? { bookPageAt: storedPages.at } : {}),
+            }
+          : undefined;
+    return Object.assign(b, saved, pageInfo);
   };
   await Promise.all(books.map(recall));
   if (locked) return;
@@ -1002,6 +1018,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
             const title = maybe('.hud .title strong');
             if (title) title.textContent = byId(b.editionId)?.title ?? b.title;
           }
+          notice('Saved.');
         }
         dialog.close();
       });
@@ -1218,7 +1235,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         .catch(() => {});
     const view = $('#view');
     if (tab === 'account') {
-      await settings(view, offline ? undefined : state, ui, host, screen).catch(() => {
+      await settings(view, offline ? undefined : state, ui, host, screen, bring).catch(() => {
         if (!locked && view.isConnected) notice('Could not load everything here.');
       });
       return;
@@ -1295,6 +1312,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (anchor) {
         e.preventDefault();
         void open(byId(anchor.dataset.book)!);
+      } else if (target.closest('.away a')) {
+        e.preventDefault();
+        notice('Needs a connection.');
       }
       if (control || all) {
         filter = control?.value ?? 'all';
@@ -1358,10 +1378,19 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
             updatedAt: Date.now(),
           };
       },
-      onPageCount(id, pages) {
+      onPageCount(id, pages, page, position, screens) {
         const counted = byId(id);
-        if (counted) counted.bookPages = pages;
-        void put('pages:' + id, pages).catch(() => {});
+        if (counted) {
+          counted.bookPages = pages;
+          if (page) counted.bookPage = page;
+          if (position) counted.bookPageAt = position;
+        }
+        void put('pages:' + id, {
+          total: pages,
+          ...(page ? { page } : {}),
+          ...(position ? { at: position } : {}),
+          ...(screens ? { screens } : {}),
+        }).catch(() => {});
       },
       onManage: (one) => manage(byId(one.editionId) ?? one),
     };

@@ -745,12 +745,12 @@ test('a catalogue that names itself, or gives one page twice, is thanked once', 
   // Without a page of its own, the ones it names are still told apart from each other.
   assert.deepEqual(creditsOf(work({ credits: [partner, other, partner] })), [partner, other]);
 });
-test('the order of the server stands, each work is there once and real covers lead', () => {
+test('the order of the server stands, each work is there once and distinct runs stay separate', () => {
   const at = (title: string, more: Partial<Work> = {}) =>
     work({ title, creators: ['Mio Arai'], firstYear: 2019, coverUrl: null, ...more });
   const art = { coverUrl: '/a.jpg' };
   const names = (works: Work[]) => tidied(works).map((w) => w.title);
-  // Nothing is moved between formats, and a stub gives way to anything with a cover.
+  // Server rank order is preserved even when an earlier exact match lacks artwork.
   assert.deepEqual(
     names([
       at('Bare'),
@@ -759,8 +759,39 @@ test('the order of the server stands, each work is there once and real covers le
       at('Gone', { ...art, coverPresent: false }),
       at('Fourth', { ...art, coverPresent: true, formatFamily: 'manga' }),
     ]),
-    ['Second', 'Third', 'Fourth', 'Bare', 'Gone'],
+    ['Bare', 'Second', 'Third', 'Gone', 'Fourth'],
   );
+  // Distinct server work keys and distinct same-year publishers stay separately selectable.
+  assert.equal(
+    tidied([
+      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, workKey: 'cw_1', publisher: 'DC' }),
+      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, workKey: 'cw_2', publisher: 'Image' }),
+    ]).length,
+    2,
+  );
+  assert.equal(
+    tidied([
+      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, publisher: 'DC' }),
+      at('Tide', { formatFamily: 'comic', creators: [], firstYear: 2024, publisher: 'Image' }),
+    ]).length,
+    2,
+  );
+  // Duplicate rows sharing the same server workKey merge and keep cover/ownership state.
+  const [mergedKey] = tidied([
+    at('Saga', { workKey: 'cw_9', coverUrl: null }),
+    at('Saga', { workKey: 'cw_9', ...art, coverPresent: true, alreadyOwned: true }),
+  ]);
+  assert.equal(mergedKey.coverUrl, '/a.jpg');
+  assert.equal(mergedKey.alreadyOwned, true);
+  // A server workKey never collides with a keyless fallback key, and empty/omitted publishers match.
+  assert.equal(
+    tidied([
+      at('Cat', { workKey: 'manga|cat|by mio arai|' }),
+      at('Cat', { publisher: '' }),
+    ]).length,
+    2,
+  );
+  assert.equal(tidied([at('Cat', { publisher: '' }), at('Cat')]).length, 1);
   // The same work twice is one row, in the better place, and keeps all that is known about it.
   const [one, ...rest] = tidied([
     at('Harbour Cat', { externalId: 'first' }),

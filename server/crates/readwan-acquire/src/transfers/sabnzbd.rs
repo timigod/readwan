@@ -151,6 +151,13 @@ impl Client {
             .map_err(|_| Error::Storage)??;
         let file = match files.as_slice() {
             [] => return Err(Error::Failed),
+            [one]
+                if wanted.is_some_and(|w| {
+                    crate::rules::pack::member_conflicts(w, &one.to_string_lossy())
+                }) =>
+            {
+                return Err(Error::AmbiguousPack);
+            }
             [one] => one,
             many => {
                 let wanted = wanted.ok_or(Error::Failed)?;

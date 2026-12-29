@@ -70,7 +70,7 @@ impl MetadataRouter {
         let query = SearchQuery {
             limit: query.limit.clamp(1, MAX_RESULTS),
             text: query.text.trim().into(),
-            ..*query
+            ..query.clone()
         };
         let mut search = Search {
             works: vec![],
@@ -136,7 +136,7 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        let asked = format!("v3|{asked}");
+        let asked = format!("v4|{}|{asked}", query.language.as_deref().unwrap_or("*"));
         let flight = {
             let mut shared = self.shared.lock().unwrap();
             shared.retain(|_, v| v.strong_count() > 0);
@@ -188,6 +188,7 @@ impl MetadataRouter {
             .iter()
             .find(|p| p.provider() == Provider::OpenLibrary)?;
         let q = SearchQuery {
+            language: None,
             family: FormatFamily::Book,
             text: format!("isbn:{number}"),
             year: None,
@@ -209,8 +210,12 @@ impl MetadataRouter {
     /// The full record, from the cache while it is fresh.
     pub async fn fetch(&self, provider: Provider, external_id: &str) -> Result<WorkDetails> {
         let kept = self.store.cached_ref(provider, external_id).await?;
-        if let Some((work, Some(editions))) = kept.as_ref().and_then(read) {
-            return Ok(WorkDetails { work, editions });
+        if let Some((work, Some(editions), partial)) = kept.as_ref().and_then(read) {
+            return Ok(WorkDetails {
+                work,
+                editions,
+                partial,
+            });
         }
         let source = self.providers.iter().find(|p| p.provider() == provider);
         let mut details = source
@@ -218,7 +223,7 @@ impl MetadataRouter {
             .fetch(external_id)
             .await?;
         if details.work.family == FormatFamily::Book
-            && let Some((brief, _)) = kept.as_ref().and_then(read)
+            && let Some((brief, _, _)) = kept.as_ref().and_then(read)
             && brief.external_id == details.work.external_id
         {
             details.work.include_isbns(&brief.evidence.isbns);
@@ -232,7 +237,11 @@ impl MetadataRouter {
     /// Put a provider's record in the catalogue, because someone wants it. Asking twice, or
     /// after the cache was emptied, gives the same work.
     pub async fn adopt(&self, provider: Provider, external_id: &str) -> Result<Work> {
-        let WorkDetails { work, editions } = self.fetch(provider, external_id).await?;
+        let WorkDetails {
+            work,
+            editions,
+            partial,
+        } = self.fetch(provider, external_id).await?;
         let editions: Vec<_> = editions
             .into_iter()
             .enumerate()
@@ -268,16 +277,16 @@ impl MetadataRouter {
         // A merged record comes back under the id it has now.
         Ok(self
             .store
-            .link_work(provider, &work.external_id, &new, &editions)
+            .link_listing(provider, &work.external_id, &new, &editions, partial)
             .await?)
     }
 }
 
 /// What is kept of a record: the work, and its editions once they were asked for.
-type Payload = (WorkRecord, Option<Vec<super::EditionRecord>>);
+type Payload = (WorkRecord, Option<Vec<super::EditionRecord>>, bool);
 
 fn read(kept: &ExternalRef) -> Option<Payload> {
-    let (mut work, editions): Payload = serde_json::from_str(&kept.payload_json).ok()?;
+    let (mut work, editions, partial): Payload = serde_json::from_str(&kept.payload_json).ok()?;
     // Refresh old comic records that predate binding and used counts as issue numbers.
     if work.family == FormatFamily::Comic && work.binding.is_none() {
         return None;
@@ -287,7 +296,7 @@ fn read(kept: &ExternalRef) -> Option<Payload> {
     if work.provider == Provider::Gcd && work.latest_unit.is_some() && work.unit_count.is_none() {
         work.unit_count = Some(editions.as_ref()?.len());
     }
-    Some((work, editions))
+    Some((work, editions, partial))
 }
 
 fn new_ref(work: &WorkRecord, details: Option<&WorkDetails>, ttl: Duration) -> Result<NewRef> {
@@ -296,7 +305,7 @@ fn new_ref(work: &WorkRecord, details: Option<&WorkDetails>, ttl: Duration) -> R
     let editions = details
         .map(|d| d.editions.as_slice())
         .or_else(|| (work.provider == Provider::AniList).then_some([].as_slice()));
-    let payload = serde_json::to_string(&(work, editions));
+    let payload = serde_json::to_string(&(work, editions, details.is_some_and(|d| d.partial)));
     Ok(NewRef {
         provider: work.provider,
         external_id: work.external_id.clone(),
@@ -312,7 +321,7 @@ impl Store {
     /// for a count-only series must not turn that one file into the entire catalogue.
     pub async fn catalogue_numbers(&self, work: &Work, unit: UnitKind) -> crate::Result<Vec<f64>> {
         let refs = self.refs_of(&work.id).await?;
-        if let Some((record, Some(editions))) = refs
+        if let Some((record, Some(editions), _)) = refs
             .iter()
             .find(|r| Some(r.provider) == work.details_provider && r.has_editions)
             .and_then(read)

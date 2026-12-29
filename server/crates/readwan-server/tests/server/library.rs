@@ -466,3 +466,64 @@ async fn epub_two_uses_the_ncx_print_pages_instead_of_the_spine_length() {
     app.add("sunrise.epub", &epub).await;
     assert_eq!(app.json("/api/library", &[]).await["items"][0]["pageCount"], 2);
 }
+
+#[tokio::test]
+async fn status_paging_and_long_search_do_not_lose_constraints_or_invent_volume_years() {
+    let app = Instance::local(&[]).await;
+    let first = app
+        .add(
+            "one.cbz",
+            &fixtures::comic(1, 10, Some("<ComicInfo><Series>Annual</Series><Title>Annual 2024</Title></ComicInfo>")),
+        )
+        .await;
+    app.add(
+        "two.cbz",
+        &fixtures::comic(1, 20, Some("<ComicInfo><Series>Annual</Series><Title>Annual 2025</Title></ComicInfo>")),
+    )
+    .await;
+    let page = app.json("/api/library?group=series&limit=1", &[]).await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["stacks"][0]["totalOwned"], 2);
+    assert!(page["items"][0]["unitLabel"].is_null());
+    assert!(page["items"][0]["nextEditionId"].is_null());
+    let path = format!("/api/editions/{first}/completion");
+    assert_eq!(app.send("POST", &path, &[], Some(json!({"completed":true}))).await.status, StatusCode::OK);
+    let unread = app.json("/api/library?status=unread&limit=1", &[]).await;
+    assert_eq!(unread["total"], 1);
+    assert_eq!(unread["items"][0]["title"], "Annual 2025");
+    assert_eq!(app.json(&format!("/api/library?q={}absent", "Annual+".repeat(16)), &[]).await["total"], 0);
+}
+
+#[tokio::test]
+async fn font_obfuscation_is_readable_across_all_epub_paths() {
+    use readwan_acquire::{
+        types::FormatFamily,
+        verifier::{inspect_book, local_epub},
+    };
+    let app = Instance::local(&[]).await;
+    for (i, (algorithm, target, allowed)) in [
+        ("http://www.idpf.org/2008/embedding", "font.otf", true),
+        ("http://ns.adobe.com/pdf/enc#RC", "font.otf", true),
+        ("http://www.idpf.org/2008/embedding", "story.xhtml", false),
+        ("unknown", "font.otf", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let descriptor = format!(
+            "<encryption><EncryptedData><EncryptionMethod Algorithm='{algorithm}'/><CipherData><CipherReference URI='{target}'/></CipherData></EncryptedData></encryption>"
+        );
+        let bytes=fixtures::zip(&[
+            ("mimetype",b"application/epub+zip"),
+            ("META-INF/container.xml",br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+            ("META-INF/encryption.xml",descriptor.as_bytes()),
+            ("book.opf",br#"<package><metadata><title>Waves</title></metadata><manifest><item id="s" href="story.xhtml" media-type="application/xhtml+xml"/><item id="f" href="font.otf" media-type="font/otf"/></manifest><spine><itemref idref="s"/></spine></package>"#),
+            ("font.otf",b"masked font"),("story.xhtml",b"<html><body><p>A lighthouse shines across the sea.</p></body></html>")
+        ]);
+        let path = app.put(&format!("publisher-{i}.epub"), &bytes);
+        assert_eq!(inspect_book(&path, FormatFamily::Book, None).is_ok(), *allowed);
+        assert_eq!(local_epub(&path).is_ok(), *allowed);
+        let result = app.server.import_incoming_once().await.unwrap();
+        assert_eq!(!result.imported.is_empty(), *allowed, "{result:?}");
+    }
+}

@@ -48,7 +48,18 @@ pub fn read(path: &Path, limits: &ArchiveLimits) -> Result<Epub, EpubError> {
     let opf_path = parse(&container)
         .and_then(|doc| named(doc.root(), "rootfile").next()?.attribute("full-path").map(str::to_owned))
         .ok_or(EpubError::Invalid("not an EPUB: the container does not name a package file"))?;
-    if text(&mut zip, "META-INF/encryption.xml").is_some_and(|xml| is_protected(&xml)) {
+    let descriptors: Vec<_> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| n.eq_ignore_ascii_case("META-INF/encryption.xml"))
+        .map(|n| n.into_owned())
+        .collect();
+    if descriptors.iter().any(|name| text(&mut zip, name).is_none_or(|xml| is_protected(&xml)))
+        || zip
+            .file_names()
+            .filter_map(Result::ok)
+            .any(|n| readwan_acquire::verifier::drm(&n) && !n.eq_ignore_ascii_case("META-INF/encryption.xml"))
+    {
         return Err(EpubError::Invalid("the book is copy-protected"));
     }
     let opf = text(&mut zip, &opf_path).ok_or(EpubError::Invalid("the EPUB package file is missing"))?;
@@ -192,17 +203,7 @@ fn navigation(zip: &mut Zip, items: &[Item], ncx: Option<&Item>) -> (HashMap<Str
     (titles, pages)
 }
 
-/// Fonts may be scrambled in an open book. Anything else encrypted needs a key we do not have.
-fn is_protected(xml: &str) -> bool {
-    const FONT_SCRAMBLING: [&str; 2] = ["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"];
-    parse(xml).is_none_or(|doc| {
-        named(doc.root(), "EncryptedData").any(|data| {
-            let method = data.children().find(|n| n.tag_name().name() == "EncryptionMethod");
-            !method.and_then(|m| m.attribute("Algorithm")).is_some_and(|a| FONT_SCRAMBLING.contains(&a))
-        })
-    })
-}
-
+use readwan_acquire::verifier::is_protected;
 /// Elements by local name, whatever prefix the book uses.
 fn named<'a, 'i: 'a>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> + Clone {
     node.descendants().filter(move |n| n.is_element() && n.tag_name().name() == name)
@@ -283,7 +284,9 @@ mod tests {
     #[test]
     fn scrambled_fonts_are_fine_and_locked_books_are_not() {
         let with = |algorithm: &str| {
-            format!("<encryption xmlns:e='x'><e:EncryptedData><e:EncryptionMethod Algorithm='{algorithm}'/></e:EncryptedData></encryption>")
+            format!(
+                "<encryption xmlns:e='x'><e:EncryptedData><e:EncryptionMethod Algorithm='{algorithm}'/><e:CipherData><e:CipherReference URI='Fonts/regular.otf'/></e:CipherData></e:EncryptedData></encryption>"
+            )
         };
         assert!(!is_protected(&with("http://www.idpf.org/2008/embedding")));
         assert!(is_protected(&with("http://www.w3.org/2001/04/xmlenc#aes128-cbc")));

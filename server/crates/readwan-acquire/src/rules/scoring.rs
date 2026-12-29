@@ -32,6 +32,8 @@ pub struct Wanted {
     pub creators: Vec<String>,
     /// When the series began, or the book first came out.
     pub first_year: Option<u16>,
+    /// Catalogue date of the requested issue, distinct from the launch year.
+    pub issue_year: Option<u16>,
     /// `3` for the third series of this name.
     pub series_volume: Option<u32>,
     /// Another work in the catalogue has this title, so a name alone proves nothing.
@@ -172,7 +174,16 @@ fn readable_format(
             .filter(|format| *format != FileFormat::Archive)
     };
     let best = named()
-        .filter(|format| format.is_readable())
+        .filter(|format| {
+            use crate::verifier::Format;
+            let container = match format {
+                FileFormat::Cbz | FileFormat::Cbr => Format::Cbz,
+                FileFormat::Epub => Format::Epub,
+                FileFormat::Pdf => Format::Pdf,
+                _ => return false,
+            };
+            container.check(family, None).is_ok()
+        })
         .max_by_key(|format| format_score(family, Some(*format)));
     if best.is_none() && named().next().is_some() {
         return Err(Rejection::Unreadable);
@@ -363,7 +374,8 @@ fn numbered_volume(wanted: &Wanted, release: &Release, numbers: Numbers) -> Vec<
 /// something other than the title says so.
 fn match_series(wanted: &Wanted, release: &Release) -> Result<bool, Rejection> {
     let is_comic = wanted.family == FormatFamily::Comic;
-    let mut proof = release.names_creator;
+    let mut proof = release.names_creator
+        || (is_comic && wanted.issue_year.is_some() && wanted.issue_year == release.release_year);
     if is_comic {
         // `Batman v3 001`: beside an issue number, the volume counts the series.
         let issue = release.issue.or(release.bare);
@@ -389,11 +401,13 @@ fn match_series(wanted: &Wanted, release: &Release) -> Result<bool, Rejection> {
             proof |= year == first;
         }
         if let Some(year) = release.release_year {
-            let latest = latest_year(wanted, first);
-            if year < earliest || latest.is_some_and(|latest| year > latest) {
+            let launch = is_comic
+                && wanted.unit.span.kind() == UnitKind::Issue
+                && wanted.unit.span.start() == 1.0;
+            if year < earliest || (launch && year > first.saturating_add(1) && !proof) {
                 return Err(Rejection::WrongYear);
             }
-            proof |= year == first || latest.is_some();
+            proof |= year == first || launch;
         }
     }
     if wanted.has_namesake
@@ -403,16 +417,6 @@ fn match_series(wanted: &Wanted, release: &Release) -> Result<bool, Rejection> {
         return Err(Rejection::Ambiguous);
     }
     Ok(proof)
-}
-
-/// The last year a comic issue can carry. Issue 1 comes out when the series begins, and later
-/// ones at six a year or faster. This is what keeps `Batman 001 (2016)` out of the 1940 series
-/// while issue 50 of the 2016 one may say 2018. `None` for everything else: books, manga and
-/// collections are printed again for decades.
-fn latest_year(wanted: &Wanted, first: u16) -> Option<u16> {
-    let issue = wanted.unit.span;
-    let is_issue = wanted.family == FormatFamily::Comic && issue.kind() == UnitKind::Issue;
-    is_issue.then(|| first + 1 + (issue.end() / 6.0) as u16)
 }
 
 /// Larger than any honest file of its kind.
@@ -506,6 +510,7 @@ mod tests {
             edition_title: None,
             creators: vec![],
             first_year: Some(first_year),
+            issue_year: None,
             series_volume: None,
             has_namesake: false,
             standalone: family == FormatFamily::Book,
@@ -561,6 +566,38 @@ mod tests {
     }
 
     #[test]
+    fn structured_names_do_not_hide_other_books_or_collections() {
+        for name in [
+            "Summary of 1965 Dune.epub",
+            "Dune (Messiah).epub",
+            "Dune (Part Two).epub",
+            "Dune (abridged).epub",
+        ] {
+            assert_eq!(score(&dune(), name), Err(WrongTitle), "{name}");
+        }
+        assert_eq!(score(&dune(), "Dune (unabridged).epub"), Ok(100));
+        assert_eq!(score(&berserk(2.), "Berserk v02.epub"), Err(Unreadable));
+        for tag in ["3-in-1 Edition", "2-in-1", "Deluxe Edition", "Omnibus"] {
+            assert_eq!(
+                score(&berserk(2.), &format!("Berserk ({tag}) Vol. 02.cbz")),
+                Err(WrongUnit)
+            );
+        }
+        let planetary = Wanted {
+            titles: vec!["Planetary".into()],
+            ..batman(1999, 27.)
+        };
+        assert_eq!(score(&planetary, "Planetary 027 (2009).cbz"), Ok(100));
+        let dated = Wanted {
+            issue_year: Some(2009),
+            has_namesake: true,
+            ..planetary
+        };
+        assert_eq!(score(&dated, "Planetary 027 (2009).cbz"), Ok(110));
+        assert_eq!(score(&dated, "Planetary 027 (2008).cbz"), Err(Ambiguous));
+    }
+
+    #[test]
     fn books_prefer_epub_then_text_pdf_then_scans() {
         let second = Wanted {
             titles: vec!["Dune Messiah".into()],
@@ -582,7 +619,7 @@ mod tests {
         assert_eq!(score(&bare, "Dune (OCR).pdf"), Ok(-20));
         assert_eq!(score(&bare, "Dune (retail).epub"), Ok(110));
         assert_eq!(score(&bare, "Dune"), Ok(10));
-        assert_eq!(score(&bare, "Dune.cbz"), Ok(-40));
+        assert_eq!(score(&bare, "Dune.cbz"), Err(Unreadable));
         assert_eq!(score(&bare, "Dune (pdf) (epub)"), Ok(100));
         assert_eq!(score(&dune(), "Frank Herbert - Dune.epub"), Ok(110));
         assert_eq!(score(&dune(), "Dune.epub"), Ok(100));
@@ -607,10 +644,7 @@ mod tests {
         assert_eq!(refused("Dune (1950).epub"), WrongYear);
         // What is in a plain archive is only known once it is here.
         assert_eq!(score(&dune(), "Dune (2010).zip"), Ok(10));
-        assert_eq!(
-            score(&batman(2016, 1.0), "Batman 001 (2016).cbr"),
-            Ok(105)
-        );
+        assert_eq!(score(&batman(2016, 1.0), "Batman 001 (2016).cbr"), Ok(105));
         assert_eq!(
             score(&batman(2016, 1.0), "Batman 001 (2016).cb7"),
             Err(Unreadable)
@@ -678,7 +712,7 @@ mod tests {
         assert_eq!(volume("Berserk v01 (scan).cbz"), Ok(95));
         assert_eq!(volume("Berserk v01 (webrip) (lq).cbz"), Ok(45));
         assert_eq!(volume("Berserk v01.pdf"), Ok(45));
-        assert_eq!(volume("Berserk v01.epub"), Ok(25));
+        assert_eq!(volume("Berserk v01.epub"), Err(Unreadable));
         assert_eq!(volume("Berserk v01"), Ok(75));
         assert_eq!(volume("Berserk (1989) v01.cbz"), Ok(125));
         assert_eq!(volume("Berserk (2003) v01.cbz"), Ok(115));
@@ -984,17 +1018,13 @@ mod tests {
         assert_eq!(score(&new, "Batman 001 (2015).cbz"), Err(WrongYear));
         assert_eq!(score(&new, "Batman 001 (2017).cbz"), Ok(110));
         assert_eq!(score(&new, "Batman 001 (2018).cbz"), Err(WrongYear));
-        // Issue 50 of a series from 2016 came out in 2018.
-        assert_eq!(score(&batman(2016, 50.0), "Batman 050 (2018).cbz"), Ok(110));
-        assert_eq!(score(&batman(2016, 50.0), "Batman 050 (2025).cbz"), Ok(110));
-        assert_eq!(
-            score(&batman(2016, 50.0), "Batman 050 (2026).cbz"),
-            Err(WrongYear)
-        );
-        assert_eq!(
-            score(&batman(1940, 50.0), "Batman 050 (2018).cbz"),
-            Err(WrongYear)
-        );
+        // A cover year alone cannot identify a later issue's run.
+        for year in [2018, 2025, 2026] {
+            assert_eq!(
+                score(&batman(2016, 50.), &format!("Batman 050 ({year}).cbz")),
+                Ok(100)
+            );
+        }
         // No year at all proves nothing. That is only a problem when there are two of them.
         assert_eq!(score(&new, "Batman 001.cbz"), Ok(100));
         let namesake = Wanted {
@@ -1178,7 +1208,11 @@ mod tests {
             "Berserk.v01.2003.Digital.danke-Empire",
             "Berserk v01 (2003) (Digital) (danke-Empire)",
         ] {
-            assert!(score(&berserk_v1, name).is_ok(), "{name} -> {:?}", score(&berserk_v1, name));
+            assert!(
+                score(&berserk_v1, name).is_ok(),
+                "{name} -> {:?}",
+                score(&berserk_v1, name)
+            );
         }
 
         let mut solo_v1 = wanted(
@@ -1195,7 +1229,11 @@ mod tests {
             "Solo Leveling Vol.01 (Digital)(AkaHummingBird)",
             "Solo Leveling v01-07 (2021-2023) (Digital) (LuCaZ)",
         ] {
-            assert!(score(&solo_v1, name).is_ok(), "{name} -> {:?}", score(&solo_v1, name));
+            assert!(
+                score(&solo_v1, name).is_ok(),
+                "{name} -> {:?}",
+                score(&solo_v1, name)
+            );
         }
     }
 }

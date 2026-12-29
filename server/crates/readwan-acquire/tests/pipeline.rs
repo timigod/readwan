@@ -597,7 +597,8 @@ async fn download_error_then_quarantine_then_success_using_real_ranker() {
             .join("download.error.txt")
             .exists()
     );
-    assert_eq!(store.held(&work.id).await.unwrap(), [intent.span]);
+    assert!(store.held(&work.id).await.unwrap().is_empty());
+    assert_eq!(store.on_the_way(&work.id).await.unwrap(), [intent.span]);
     assert!(!format!("{jobs:?}").contains("opaque"));
     assert!(matches!(worker.run(intent).await, Err(Error::Stale { .. })));
     assert_eq!(server.seen().len(), 4);
@@ -606,11 +607,7 @@ async fn download_error_then_quarantine_then_success_using_real_ranker() {
     assert_eq!(details.title, "Seabird");
     assert_eq!(edition.title.as_deref(), Some("Seabird"));
     assert!(image::load_from_memory(&details.cover_png.unwrap()).is_ok());
-    store
-        .disown(edition.owned_library_edition_id.as_deref().unwrap())
-        .await
-        .unwrap();
-    assert!(store.file_details(&edition.id).await.unwrap().is_none());
+    assert!(edition.owned_library_edition_id.is_none());
 }
 
 #[tokio::test]
@@ -940,7 +937,7 @@ async fn restart_after_publication_reconciles_both_destinations() {
             jobs[0].outcome,
             Some(if good { Imported } else { Quarantined })
         );
-        assert_eq!(store.held(&work.id).await.unwrap().len(), usize::from(good));
+        assert!(store.held(&work.id).await.unwrap().is_empty());
     }
 }
 
@@ -994,6 +991,22 @@ async fn one_requested_issue_imports_a_trade_then_prefetches_the_first_issue_bey
     assert_eq!(store.editions(&work.id).await.unwrap().len(), 1);
     store
         .follow(&work.id, Some("reader"), &FollowSettings::default())
+        .await
+        .unwrap();
+    // Complete the server half of the handoff before opening the book.
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("acquire.db")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE editions SET owned_library_edition_id='shelf' WHERE id=?")
+        .bind(&trade.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM pending_publications WHERE edition_id=?")
+        .bind(&trade.id)
+        .execute(&db)
         .await
         .unwrap();
     let result = on_reading_progress(&store, &work.id, &trade.id, 0.6)
@@ -1388,8 +1401,17 @@ async fn keep_a_verified_lower_grade_when_two_better_predictions_fail() {
     assert_eq!(done.state, Imported);
     assert_eq!(server.seen().len(), 4);
     let edition = store.editions(&work.id).await.unwrap().remove(0);
+    assert!(edition.owned_library_edition_id.is_none());
     assert_eq!(
-        fs::read(edition.owned_library_edition_id.unwrap()).unwrap(),
+        fs::read(
+            fs::read_dir(root.path().join("library"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+        )
+        .unwrap(),
         epub()
     );
 }
@@ -1493,7 +1515,7 @@ async fn caps_and_rate_limits_are_local_to_each_indexer() {
         assert_eq!(result.state, NeedsManual);
         assert_eq!(
             result.note.as_deref(),
-            Some("No matching copy was found yet.")
+            Some(readwan_acquire::rules::stages::CONFIGURATION)
         );
         assert_eq!(books.seen().last().unwrap().param("cat"), Some(expected));
         store
@@ -1510,4 +1532,80 @@ async fn caps_and_rate_limits_are_local_to_each_indexer() {
     );
     assert!(good.seen().iter().all(|r| r.param("cat").is_none()));
     assert_eq!(busy.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn staged_single_files_and_selected_pack_members_must_match_embedded_identity() {
+    for (series, writer, packed) in [("Another", "Ada", false), ("Harbour", "Other", true)] {
+        let root = tempdir().unwrap();
+        let store = common::store(root.path(), &ManualClock::new()).await;
+        let mut book = NewWork::new(Manga, "Harbour");
+        book.creators = vec!["Ada".into()];
+        let work = store.add_work(&book).await.unwrap();
+        let mut current = request(&store, &work.id, Span::one(UnitKind::Volume, 1.).unwrap()).await;
+        for state in [Searching, Queued, Downloading] {
+            current = store
+                .transition(&current.id, current.generation, &Move::to(state))
+                .await
+                .unwrap();
+        }
+        let job = &store.jobs_of(&current.id).await.unwrap()[0];
+        let stage = Stage::new(root.path(), &job.id).unwrap();
+        let info = format!(
+            "<ComicInfo><Series>{series}</Series><Writer>{writer}</Writer><Number>1</Number></ComicInfo>"
+        );
+        let bytes = zip(&[
+            ("page.png", &png(64, 96)),
+            ("ComicInfo.xml", info.as_bytes()),
+        ]);
+        let spool = root.path().join("spool");
+        let folder = spool.join("Harbour");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Harbour v01.cbz"), bytes).unwrap();
+        if packed {
+            fs::write(folder.join("Harbour v02.cbz"), comic()).unwrap();
+        }
+        let wanted = store.wanted(&work.id, current.span, None).await.unwrap();
+        let client =
+            Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
+        client
+            .collect_for(&folder, &spool, &stage, Some(&wanted))
+            .await
+            .unwrap();
+        let (worker, _) = Worker::start(store.clone(), root.path(), Sources::default())
+            .await
+            .unwrap();
+        let result = worker.run(current).await.unwrap();
+        assert_eq!(result.state, NeedsManual);
+        assert!(!stage.file().exists());
+        assert!(
+            root.path()
+                .join("incoming/quarantine")
+                .join(&job.id)
+                .join("download")
+                .exists()
+        );
+        assert!(store.held(&work.id).await.unwrap().is_empty());
+        assert!(store.editions(&work.id).await.unwrap().is_empty());
+    }
+}
+
+#[test]
+fn declared_short_comics_are_complete_unless_pages_are_missing() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("short.cbz");
+    let page = png(32, 48);
+    for n in [8, 48] {
+        let names: Vec<_> = (1..=n).map(|n| format!("{n}.png")).collect();
+        for expected in [n, n + 1] {
+            let xml = format!("<ComicInfo><PageCount>{expected}</PageCount></ComicInfo>");
+            let mut entries: Vec<_> = names
+                .iter()
+                .map(|s| (s.as_str(), page.as_slice()))
+                .collect();
+            entries.push(("ComicInfo.xml", xml.as_bytes()));
+            fs::write(&path, zip(&entries)).unwrap();
+            assert_eq!(inspect(&path, Comic, None).is_ok(), n == expected);
+        }
+    }
 }

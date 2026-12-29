@@ -32,6 +32,7 @@ struct FileSettings {
     anilist_url: Option<String>,
     itunes_url: Option<String>,
     itunes_enabled: Option<bool>,
+    local_catalogue: bool,
     hardcover: Option<Endpoint>,
     metron: Option<Endpoint>,
     comicvine: Option<Endpoint>,
@@ -135,18 +136,8 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
     if args.metron_user.is_some() && file.metron.is_none() {
         return Err("Metron needs a token.".into());
     }
-    let overrides = [
-        file.open_library_url.as_ref(),
-        file.gcd_url.as_ref(),
-        file.anilist_url.as_ref(),
-        file.mangaupdates_url.as_ref(),
-        file.hardcover.as_ref().and_then(|e| e.url.as_ref()),
-        file.metron.as_ref().and_then(|e| e.url.as_ref()),
-        file.comicvine.as_ref().and_then(|e| e.url.as_ref()),
-    ];
-    let local_catalogue = overrides.iter().flatten().any(|s| Url::parse(s).is_ok_and(|u| super::covers::loopback(&u)));
-    let custom_catalogue = overrides.iter().any(Option::is_some);
-    let books = if file.itunes_enabled.unwrap_or(true) && (!custom_catalogue || file.itunes_url.is_some()) {
+    let local_catalogue = file.local_catalogue;
+    let books = if file.itunes_enabled.unwrap_or(true) && (!local_catalogue || file.itunes_url.is_some()) {
         Some(super::covers::Books::new(address(
             file.itunes_url.as_deref().unwrap_or("https://itunes.apple.com/search"),
         )?)?)
@@ -179,7 +170,7 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
         Some(url) => OpenLibrary::at(at(address(&url)?))?,
         None => OpenLibrary::new(clock.clone())?,
     }));
-    if !custom_catalogue || file.anilist_url.is_some() {
+    if !local_catalogue || file.anilist_url.is_some() {
         providers.push(Box::new(AniList::at(at(address(
             file.anilist_url.as_deref().unwrap_or("https://graphql.anilist.co"),
         )?))?));
@@ -208,4 +199,27 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
         sources.cloud = Some(torbox::Client::new(e.address("https://api.torbox.app/v1/api")?, e.key(base)?)?);
     }
     Ok(Connections { providers, sources, books, local_catalogue })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Cli, Command};
+    use clap::Parser;
+    #[test]
+    fn overriding_one_endpoint_does_not_disable_other_catalogues_or_art() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("catalogue.toml");
+        fs::write(&file, "open_library_url='http://127.0.0.1:18921'").unwrap();
+        let Command::Serve(settings) =
+            Cli::parse_from(["readwan", "serve", "--acquire-config", file.to_str().unwrap()]).command
+        else {
+            panic!()
+        };
+        let connections = load(&settings.acquire, dir.path()).unwrap();
+        assert!(!connections.local_catalogue);
+        assert!(connections.books.is_some());
+        assert!(connections.providers.iter().any(|p| p.provider() == readwan_acquire::types::Provider::AniList));
+        assert!(!connections.sources.can_download());
+    }
 }

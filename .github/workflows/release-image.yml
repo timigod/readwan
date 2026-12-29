@@ -111,4 +111,8 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf 'ghcr.io/timigod/readwan@sha256:%s ' *)
       - name: Inspect published manifest
-        run: docker buildx imagetools inspect ghcr.io/timigod/readwan:latest
+        run: |
+          tag=$(jq -er '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          docker buildx imagetools inspect --raw "$tag" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture]
+            | contains(["amd64", "arm64"])'

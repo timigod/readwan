@@ -2,7 +2,7 @@
 # Spike 3: archive serving, database and Guided View benchmark.
 #
 # Builds a fixed synthetic corpus, scores the panel detector on 300 labelled pages, then runs the
-# server twice under load while it scans the library:
+# synthetic archive harness twice under load while it scans the library:
 #   two-cpus  held to CPUs 0 and 1 and 2 GiB for a fixed 40 seconds of measurement
 #   all-cpus  until all 1,000 files are imported, then re-imports them to look for duplicates
 # Latency comes from the two-cpus run, which is how the scorecard defines those limits. Memory and
@@ -28,6 +28,10 @@ cleanup() {
 trap cleanup EXIT
 
 node bench/rust/licences.mjs
+echo "Production router smoke test for progress during scan and session revocation"
+cargo test --locked -p readwan-server --test server sync::production_router_smoke -- --exact --nocapture 2>&1 | tee "$reports/router-smoke.txt"
+grep -q 'test result: ok. 1 passed' "$reports/router-smoke.txt"
+echo "Latency, memory and revocation metrics below measure the synthetic archive harness"
 cargo build --release --locked -p readwan-bench
 bench=${CARGO_TARGET_DIR:-target}/release/readwan-bench
 

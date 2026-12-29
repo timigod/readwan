@@ -385,6 +385,10 @@ pub(crate) async fn load(app: &App, key: &str) -> Option<Vec<u8>> {
     fetch(app, key, false).await
 }
 pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>> {
+    tokio::time::timeout(Duration::from_secs(10), lookup_cover(app, key, refresh)).await.ok().flatten()
+}
+async fn lookup_cover(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>> {
+    use futures_util::{StreamExt, stream};
     let service = app.acquire();
     let stripe = key.bytes().fold(0usize, |n, c| (n * 31 + c as usize) % LOCKS.len());
     let _lock = LOCKS[stripe].lock().await;
@@ -414,7 +418,7 @@ pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>
         }
     }
     let mut tried = std::collections::HashSet::new();
-    let mirror = service.books.as_ref().map(|b| &b.endpoint).filter(|u| loopback(u));
+    let mirror = service.books.as_ref().map(|b| &b.endpoint).filter(|u| service.local_catalogue && loopback(u));
     for round in 0..3 {
         if round == 2
             && let Some((books, row)) = &lookup
@@ -440,12 +444,19 @@ pub(crate) async fn fetch(app: &App, key: &str, refresh: bool) -> Option<Vec<u8>
                 urls.extend(allowed(&format!("https://covers.openlibrary.org/b/isbn/{number}-L.jpg")));
             }
         }
-        for url in urls.drain(..) {
-            if (service.local_catalogue && mirror.is_none()) || !tried.insert(url.clone()) {
-                continue;
-            }
-            let _slot = FETCH.acquire().await.ok()?;
-            if let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_secs(7), image(url, mirror)).await {
+        let attempts = urls
+            .drain(..)
+            .filter(|url| (!service.local_catalogue || mirror.is_some()) && tried.insert(url.clone()))
+            .take(10)
+            .collect::<Vec<_>>();
+        let mut attempts = stream::iter(attempts)
+            .map(|url| async move {
+                let _slot = FETCH.acquire().await.ok()?;
+                tokio::time::timeout(Duration::from_secs(4), image(url, mirror)).await.ok().flatten()
+            })
+            .buffered(3);
+        while let Some(result) = attempts.next().await {
+            if let Some(bytes) = result {
                 let temp = path.with_extension(uuid::Uuid::new_v4().to_string());
                 tokio::fs::create_dir_all(path.parent()?).await.ok()?;
                 tokio::fs::write(&temp, &bytes).await.ok()?;

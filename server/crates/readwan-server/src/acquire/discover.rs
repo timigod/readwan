@@ -129,7 +129,7 @@ fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> 
     let credits: Vec<_> = record.credits.iter().filter(|c| public_link(&c.url).is_some()).collect();
     json!({
         "provider": record.provider, "externalId": record.external_id, "workId": id,
-        "formatFamily": record.family, "title": record.title, "creators": record.creators,
+        "layoutUnknown": record.evidence.layout_unknown, "formatFamily": record.family, "title": record.title, "creators": record.creators,
         "firstYear": record.first_year, "coverUrl": record.cover_url.as_deref().and_then(public_link), "status": record.status,
         "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "unitCount": record.unit_count, "publisher": readwan_acquire::rules::discover::publisher(record),
         "alreadyOwned": owned, "onTheWay": active,
@@ -176,7 +176,10 @@ impl Local {
             &self.title,
             &Names { titles: vec![identity.title.to_owned()], creators: identity.creators.to_owned(), is_book: false },
         )?;
-        if family == Comic
+        if release.collection == Some(EditionKind::Omnibus) && binding != release.collection {
+            return None;
+        }
+        if (family == Comic || release.collection == Some(EditionKind::Omnibus))
             && let Some(binding) = binding
         {
             let kind = release.collection.unwrap_or(EditionKind::Issue);
@@ -358,7 +361,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let asked = families.clone();
     let searches = families.into_iter().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
-        let query = SearchQuery { family, text: title.to_owned(), year, limit: 25 };
+        let query = SearchQuery { family, language: lang.map(str::to_owned), text: title.to_owned(), year, limit: 25 };
         service
             .metadata
             .search_with_budget(&query, Duration::from_millis(if all { 6500 } else { 7500 }))
@@ -453,6 +456,8 @@ pub(super) async fn track(
 ) -> Result<(Value, WorkRecord)> {
     let service = app.acquire();
     let (work, details) = service.adopt(app, provider, id).await?;
+    let detail_partial = details.partial;
+    let observed = details.observed_latest();
     let record = details.work;
     let held = service.store.held(&work.id).await?;
     let active = service.store.on_the_way(&work.id).await?;
@@ -460,6 +465,8 @@ pub(super) async fn track(
     let key = service.remember(std::slice::from_ref(&record)).await?;
     super::canonical::enrich(&mut result, &key, std::slice::from_ref(&record), service.books.is_some());
     result["description"] = json!(record.description);
+    result["partial"] = json!(detail_partial || record.latest_unit.is_some_and(|n| n > 10000.));
+    result["observedLatestUnit"] = json!(observed);
     result["aliases"] = json!(record.aliases);
     result["seriesVolume"] = json!(record.series_volume);
     let mut editions = Vec::new();
@@ -483,7 +490,7 @@ pub(super) async fn track(
         })));
     }
     // Some catalogues give just a count. Supply numbered choices without inventing release details.
-    if details.editions.is_empty() {
+    if details.editions.is_empty() && !detail_partial {
         let count = record.latest_unit.unwrap_or(1.).clamp(0., 10_000.) as u32;
         for n in 1..=count {
             let span = Span::one(unit, n.into()).expect("positive unit");

@@ -60,12 +60,12 @@ pub async fn completion(State(app): State<App>, Person(person): Person, Path(id)
     live(&mut tx, &id).await?;
     let rev = mark(&mut tx, &person.account_id, &id, op).await?;
     let progress = sync::progress(&mut tx, &person.account_id, &id).await?;
+    if app.acquisition.is_some() && progress.is_some() {
+        sync::queue_follow(&mut tx, &readwan_auth::Principal::Person(person), &id).await?;
+    }
     tx.commit().await?;
-    if let Some(service) = &app.acquisition
-        && let Some(state) = &progress
-        && service.progress(&readwan_auth::Principal::Person(person), state).await.is_err()
-    {
-        tracing::warn!("Could not plan the next acquisition after saving progress.");
+    if let Some(service) = &app.acquisition {
+        service.drain_progress(&app).await;
     }
     Ok(Json(json!({"ok":true,"revision":rev,"progress":progress})))
 }
@@ -248,7 +248,7 @@ pub(crate) async fn recover(app: &App) -> Result<()> {
                 sqlx::query("UPDATE acquisition_jobs SET outcome='cancelled',finished_at=? WHERE finished_at IS NULL AND intent_id IN (SELECT id FROM acquisition_intents WHERE replaces=? AND state NOT IN ('imported','cancelled'))").bind(now()).bind(&id).execute(&mut *tx).await?;
                 sqlx::query("UPDATE acquisition_intents SET state='cancelled',generation=generation+1,updated_at=? WHERE replaces=? AND state NOT IN ('imported','cancelled')").bind(now()).bind(&id).execute(&mut *tx).await?;
                 sqlx::query("INSERT OR IGNORE INTO retired_imports SELECT id FROM acquisition_intents WHERE replaces=? AND state='imported'").bind(&id).execute(&mut *tx).await?;
-                sqlx::query("UPDATE editions SET owned_library_edition_id=NULL,quality_tier=NULL,quality_score=NULL WHERE EXISTS(SELECT 1 FROM acquisition_jobs j JOIN acquisition_intents i ON j.intent_id=i.id WHERE i.replaces=? AND instr(editions.owned_library_edition_id,j.id)>0)").bind(&id).execute(&mut *tx).await?;
+                sqlx::query("DELETE FROM pending_publications WHERE intent_id IN (SELECT id FROM acquisition_intents WHERE replaces=?)").bind(&id).execute(&mut *tx).await?;
                 // Removing a collection also removes its proven contents. Keep a follow
                 // from immediately requesting those units under a different track.
                 sqlx::query(

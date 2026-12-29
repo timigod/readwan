@@ -11,7 +11,7 @@ use crate::{
     error::{Error, Result},
     rules::{
         containment::{Span, satisfied},
-        transitions::{after_restart, allowed, is_active, is_in_flight},
+        transitions::{after_restart, allowed, is_in_flight},
     },
     types::{EditionKind, State, UnitKind},
 };
@@ -374,11 +374,16 @@ impl Store {
     /// Every request it touches gets a new generation, so nothing left over from before can
     /// still act on it.
     pub async fn recover_inflight_jobs(&self) -> Result<Recovery> {
+        self.recover_abandoned(None).await
+    }
+
+    pub async fn recover_abandoned(&self, target: Option<(&str, i64)>) -> Result<Recovery> {
         let now = self.now();
         let mut tx = self.begin().await?;
         let rows: Vec<IntentRow> = sqlx::query_as(
-            "SELECT * FROM acquisition_intents WHERE state NOT IN ('imported', 'cancelled')",
+            "SELECT * FROM acquisition_intents WHERE state IN ('searching','verifying') AND (?1 IS NULL OR (id=?1 AND generation=?2))",
         )
+        .bind(target.map(|t|t.0)).bind(target.map(|t|t.1))
         .fetch_all(&mut *tx)
         .await?;
         let mut recovery = Recovery::default();
@@ -507,15 +512,12 @@ fn held_spans(editions: &[Edition], binding: Option<EditionKind>) -> Vec<Span> {
 
 async fn active_intents(db: &mut SqliteConnection, work_id: &str) -> Result<Vec<Intent>> {
     let rows: Vec<IntentRow> = sqlx::query_as(
-        "SELECT * FROM acquisition_intents WHERE work_id = ? ORDER BY created_at, id",
+        "SELECT * FROM acquisition_intents WHERE work_id = ? AND (state NOT IN ('imported','cancelled') OR id IN (SELECT intent_id FROM pending_publications)) ORDER BY created_at, id",
     )
     .bind(work_id)
     .fetch_all(db)
     .await?;
-    rows.into_iter()
-        .filter(|row| is_active(row.state))
-        .map(Intent::try_from)
-        .collect()
+    rows.into_iter().map(Intent::try_from).collect()
 }
 
 async fn intent_by_id(db: &mut SqliteConnection, id: &str) -> Result<Intent> {

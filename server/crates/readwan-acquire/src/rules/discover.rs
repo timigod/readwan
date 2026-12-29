@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Evidence {
+    pub layout_unknown: bool,
     pub popularity: usize,
     pub subjects: Vec<String>,
     pub languages: Vec<String>,

@@ -429,7 +429,7 @@ async fn a_database_from_a_newer_version_is_refused() {
         opened,
         Some(Error::NewerSchema {
             found: 99,
-            known: 7
+            known: 8
         })
     ));
     let loose = sqlx::SqlitePool::connect_with(options.foreign_keys(false))
@@ -517,7 +517,7 @@ async fn v2_upgrade_keeps_cached_and_linked_references_and_accepts_gcd() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        7
+        8
     );
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_list('work_external_refs') WHERE origin='c' ORDER BY name",
@@ -637,7 +637,7 @@ async fn v3_upgrade_preserves_works_and_resolves_units_with_or_without_cache() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        7
+        8
     );
     let trade = store.work("a").await.unwrap().unwrap();
     assert_eq!(trade.default_unit, Some(Volume));
@@ -769,4 +769,63 @@ async fn numbered_collections_credit_only_their_own_binding() {
             .unwrap();
         assert_eq!(store.held(&work.id).await.unwrap(), [volume(1.)]);
     }
+}
+
+#[tokio::test]
+async fn upgrade_recovers_only_the_exact_job_handoff_and_keeps_its_details() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    for migration in [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/file_details.sql"),
+        include_str!("../src/gcd_provider.sql"),
+        include_str!("../src/default_unit.sql"),
+        include_str!("../src/binding.sql"),
+        include_str!("../src/engine.sql"),
+        include_str!("../src/anilist.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql("CREATE TABLE acquire_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+        INSERT INTO acquire_migrations VALUES (1,0),(2,0),(3,0),(4,0),(5,0),(6,0),(7,0);
+        INSERT INTO works(id,format_family,canonical_title,sort_title,status,default_direction,created_at,updated_at)
+          VALUES('work','book','Ocean','ocean','unknown','ltr',0,0);
+        INSERT INTO editions(id,work_id,edition_kind,unit_kind,number_start,number_end,owned_library_edition_id,created_at)
+          VALUES('pending','work','single_book','book',1,1,'/published/Ocean-1234.epub',0),
+                ('ready','work','single_book','book',1,1,'hash1234',0);
+        INSERT INTO file_details VALUES('pending','Ocean','A Writer',NULL);
+        INSERT INTO acquisition_intents(id,work_id,account_id,unit_kind,number_start,number_end,state,created_at,updated_at)
+          VALUES('one','work','reader','book',1,1,'imported',0,0),('two','work','reader','book',1,1,'imported',0,0);
+        INSERT INTO acquisition_jobs(id,intent_id,attempt,outcome,started_at,finished_at)
+          VALUES('123','one',1,'imported',0,1),('1234','two',1,'imported',0,1);")
+        .execute(&pool).await.unwrap();
+    let upgraded = readwan_acquire::Store::on_pool(pool.clone(), ManualClock::new())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT intent_id,job_id,edition_id FROM pending_publications")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![("two".into(), "1234".into(), "pending".into())]);
+    assert_eq!(
+        upgraded
+            .file_details("pending")
+            .await
+            .unwrap()
+            .unwrap()
+            .author
+            .as_deref(),
+        Some("A Writer")
+    );
+    let owned: Vec<String> = sqlx::query_scalar(
+        "SELECT owned_library_edition_id FROM editions WHERE owned_library_edition_id IS NOT NULL",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owned, ["hash1234"]);
 }

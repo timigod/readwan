@@ -13,7 +13,7 @@ use std::time::Duration;
 
 const SOURCE: Provider = Provider::AniList;
 const FIELDS: &str =
-    "id format countryOfOrigin startDate { year } status chapters volumes popularity
+    "id format countryOfOrigin tags { name } startDate { year } status chapters volumes popularity
  title { english romaji native } synonyms description(asHtml: false) coverImage { extraLarge large }
  siteUrl staff(perPage: 6) { edges { role node { name { full } } } }";
 
@@ -51,16 +51,23 @@ fn record(v: &Value) -> Option<WorkRecord> {
             creators.push(n.to_owned())
         }
     }
-    let family = if v["countryOfOrigin"] == "KR" {
-        FormatFamily::Webtoon
-    } else {
-        FormatFamily::Manga
-    };
     let count = |field: &str| v[field].as_u64().map(|n| n as usize);
     let (chapters, volumes) = (count("chapters"), count("volumes"));
-    // Ongoing manga on AniList omit volume counts until finished; volumes remain the primary unit.
+    let vertical = v["tags"].as_array().is_some_and(|tags| {
+        tags.iter()
+            .any(|t| t["name"] == "Webtoon" || t["name"] == "Long Strip")
+    });
+    // Origin is a display fallback only when counts do not distinguish the layouts.
+    let family = match (vertical, chapters, volumes) {
+        (true, _, _) => FormatFamily::Webtoon,
+        (_, None, Some(_)) => FormatFamily::Manga,
+        (_, Some(_), None) if v["countryOfOrigin"] != "JP" => FormatFamily::Webtoon,
+        _ if v["countryOfOrigin"] == "KR" => FormatFamily::Webtoon,
+        _ => FormatFamily::Manga,
+    };
+    // Use the reported unit when only one count is available.
     let (unit, n) = match (family, chapters, volumes) {
-        (FormatFamily::Webtoon, Some(_), _) => (UnitKind::Chapter, chapters),
+        (_, Some(_), None) | (FormatFamily::Webtoon, Some(_), _) => (UnitKind::Chapter, chapters),
         (FormatFamily::Webtoon, None, Some(_)) => (UnitKind::Volume, volumes),
         (FormatFamily::Webtoon, None, None) => (UnitKind::Chapter, None),
         _ => (UnitKind::Volume, volumes),
@@ -70,6 +77,13 @@ fn record(v: &Value) -> Option<WorkRecord> {
         .find_map(|size| web_url(v["coverImage"][size].as_str().map(String::from)));
     Some(WorkRecord {
         evidence: Evidence {
+            country: v["countryOfOrigin"].as_str().map(str::to_owned),
+            labels: v["format"]
+                .as_str()
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+            layout_unknown: !vertical,
             chapters,
             volumes,
             popularity: count("popularity").unwrap_or_default(),
@@ -141,18 +155,52 @@ impl MetadataProvider for AniList {
     }
     fn search<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
         Box::pin(async move {
-            let query = format!(
-                "query($search:String!,$limit:Int!) {{ Page(perPage: $limit) {{ media(search: $search, type: MANGA, sort: [SEARCH_MATCH, POPULARITY_DESC]) {{ {FIELDS} }} }} }}"
-            );
-            let data = self
-                .query(query, json!({"search":q.text,"limit":q.limit}))
-                .await?;
-            Ok(data["Page"]["media"]
-                .as_array()
-                .ok_or(MetadataError::Malformed(SOURCE))?
-                .iter()
-                .filter_map(record)
+            Ok(self
+                .page(q, Duration::from_secs(7))
+                .await?
+                .0
+                .into_iter()
+                .filter(|r| r.family == q.family)
+                .take(q.limit as usize)
                 .collect())
+        })
+    }
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(async move {
+            let deadline = tokio::time::Instant::now() + budget;
+            let mut rows = Vec::new();
+            let query = format!(
+                "query($search:String!,$limit:Int!,$page:Int!) {{ Page(page:$page,perPage:$limit) {{ pageInfo {{ hasNextPage }} media(search:$search,type:MANGA,format_not:NOVEL,sort:[SEARCH_MATCH,POPULARITY_DESC]) {{ {FIELDS} }} }} }}"
+            );
+            for page in 1..=super::MAX_PAGES {
+                let call = self.query(
+                    query.clone(),
+                    json!({"search":q.text,"limit":q.limit,"page":page}),
+                );
+                let answer = tokio::time::timeout_at(deadline, call)
+                    .await
+                    .unwrap_or(Err(MetadataError::Unreachable(SOURCE)));
+                let data = match answer {
+                    Ok(d) => d,
+                    Err(_) if page > 1 => break,
+                    Err(e) => return Err(e),
+                };
+                let Some(media) = data["Page"]["media"].as_array() else {
+                    if page > 1 {
+                        break;
+                    }
+                    return Err(MetadataError::Malformed(SOURCE));
+                };
+                rows.extend(media.iter().filter_map(record));
+                if data["Page"]["pageInfo"]["hasNextPage"] != true {
+                    return Ok((rows, false));
+                }
+            }
+            Ok((rows, true))
         })
     }
     fn fetch<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<WorkDetails>> {
@@ -167,6 +215,7 @@ impl MetadataProvider for AniList {
             Ok(WorkDetails {
                 work,
                 editions: vec![],
+                partial: false,
             })
         })
     }
@@ -175,6 +224,23 @@ impl MetadataProvider for AniList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_does_not_override_layout_or_available_units() {
+        let mut row = json!({"id":1,"format":"MANGA","countryOfOrigin":"KR","title":{"english":"Tide"},"volumes":8,"siteUrl":"https://anilist.co/manga/1"});
+        let print = record(&row).unwrap();
+        assert_eq!(print.family, FormatFamily::Manga);
+        assert!(print.evidence.layout_unknown);
+        row["countryOfOrigin"] = json!("CN");
+        row["chapters"] = json!(80);
+        row["volumes"] = Value::Null;
+        let serial = record(&row).unwrap();
+        assert_eq!(serial.family, FormatFamily::Webtoon);
+        assert_eq!(serial.latest_unit, Some(80.));
+        assert!(serial.evidence.layout_unknown);
+        row["tags"] = json!([{"name":"Long Strip"}]);
+        assert!(!record(&row).unwrap().evidence.layout_unknown);
+    }
 
     #[test]
     fn ongoing_manga_without_volume_count_still_uses_volumes() {

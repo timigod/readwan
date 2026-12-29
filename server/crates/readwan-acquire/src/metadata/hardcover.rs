@@ -34,7 +34,7 @@ const BOOK: &str = r#"query Book($id: Int!) {
     id slug title subtitle description release_year users_count
     image { url }
     contributions(where: {contributor_role: {slug: {_eq: "author"}}}) { author { name } }
-    editions(order_by: {users_count: desc}, limit: 50) {
+    editions(order_by: {users_count: desc}, limit: 51) {
       title isbn_13 isbn_10 release_date reading_format_id
       publisher { name }
       language { code2 }
@@ -250,6 +250,8 @@ impl Hardcover {
             .filter_map(|c| text(c.author?.name))
             .collect();
         let mut print = book.editions;
+        let partial = print.len() > 50;
+        print.truncate(50);
         print.retain(|edition| edition.reading_format_id != Some(AUDIO));
         work.include_isbns(
             print
@@ -269,7 +271,11 @@ impl Hardcover {
                 attribution_url: work.attribution_url.clone(),
             })
             .collect();
-        Ok(WorkDetails { work, editions })
+        Ok(WorkDetails {
+            work,
+            editions,
+            partial,
+        })
     }
 }
 

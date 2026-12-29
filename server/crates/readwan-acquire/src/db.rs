@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("binding.sql"),
     include_str!("engine.sql"),
     include_str!("anilist.sql"),
+    include_str!("publication.sql"),
 ];
 
 #[derive(Clone)]
@@ -401,6 +402,18 @@ impl Store {
         work: &NewWork,
         editions: &[NewEdition],
     ) -> Result<Work> {
+        self.link_listing(provider, external_id, work, editions, false)
+            .await
+    }
+
+    pub(crate) async fn link_listing(
+        &self,
+        provider: Provider,
+        external_id: &str,
+        work: &NewWork,
+        editions: &[NewEdition],
+        partial: bool,
+    ) -> Result<Work> {
         let now = self.now();
         let mut tx = self.begin().await?;
         let binding = work.binding.or_else(|| {
@@ -445,13 +458,14 @@ impl Store {
             Some(id) => {
                 sqlx::query(
                     "UPDATE works SET cover_url = ifnull(?, cover_url), description = ifnull(?, description),
-                       details_provider = ?, latest_unit = ifnull(?, latest_unit), default_unit = ifnull(?, default_unit),
+                       details_provider = ?, latest_unit = CASE WHEN format_family='comic' THEN ? ELSE ifnull(?,latest_unit) END, default_unit = ifnull(?, default_unit),
                        binding = ifnull(binding, ?), first_year = ifnull(first_year, ?), series_volume = ifnull(series_volume, ?),
                        status = CASE WHEN ? = 'unknown' THEN status ELSE ? END, updated_at = ? WHERE id = ?",
                 )
                 .bind(&work.cover_url)
                 .bind(&work.description)
                 .bind(provider)
+                .bind(work.latest_unit)
                 .bind(work.latest_unit)
                 .bind(work.unit_kind)
                 .bind(binding)
@@ -480,11 +494,33 @@ impl Store {
             return Err(Error::NotFound("provider record"));
         }
         if !editions.is_empty() {
-            // Nothing refers to an edition we do not have, so the list is simply written again.
+            // A truncated listing cannot withdraw editions beyond the observed range.
+            let observed: Vec<_> = editions
+                .iter()
+                .filter(|_| partial)
+                .map(|e| {
+                    (
+                        e.kind,
+                        e.holds.span.kind(),
+                        e.holds.span.start(),
+                        e.holds.span.end(),
+                        &e.isbn,
+                        &e.title,
+                    )
+                })
+                .collect();
             sqlx::query(
-                "DELETE FROM editions WHERE work_id = ? AND owned_library_edition_id IS NULL",
+                "DELETE FROM editions WHERE work_id = ? AND owned_library_edition_id IS NULL
+                 AND id NOT IN (SELECT edition_id FROM pending_publications)
+                 AND id NOT IN (SELECT edition_id FROM server_missing)
+                 AND (NOT ? OR EXISTS(SELECT 1 FROM json_each(?) j
+                    WHERE j.value->>0=edition_kind AND j.value->>1=unit_kind
+                      AND j.value->>2=number_start AND j.value->>3=number_end
+                      AND j.value->>4 IS isbn AND j.value->>5 IS title))",
             )
             .bind(&id)
+            .bind(partial)
+            .bind(serde_json::to_string(&observed)?)
             .execute(&mut *tx)
             .await?;
             for edition in editions {
@@ -891,6 +927,10 @@ impl Store {
             titles: [vec![work.canonical_title], work.aliases.0].concat(),
             creators: work.creators.0,
             first_year: work.first_year.and_then(|year| year.try_into().ok()),
+            issue_year: editions
+                .iter()
+                .filter(|e| span.kind() == UnitKind::Issue && e.holds.span == span)
+                .find_map(|e| e.release_date.as_deref()?.get(..4)?.parse().ok()),
             series_volume: work.series_volume.and_then(|volume| volume.try_into().ok()),
             has_namesake,
             standalone,

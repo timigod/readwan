@@ -44,6 +44,8 @@ pub(super) struct Acquisition {
     pub(crate) db: SqlitePool,
     metadata: MetadataRouter,
     books: Option<covers::Books>,
+    pub(crate) can_download: bool,
+    progress_lock: Mutex<()>,
     local_catalogue: bool,
     worker: Worker,
     published: PathBuf,
@@ -52,7 +54,7 @@ pub(super) struct Acquisition {
     auto_approve: bool,
     catalogue: Mutex<()>,
     cover_misses: Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
-    pub(crate) handoff: Mutex<()>,
+    pub(crate) handoff: Arc<Mutex<()>>,
     running: Mutex<()>,
 }
 
@@ -126,9 +128,12 @@ impl Acquisition {
             store.purge_provider_cache(provider).await?;
         }
         // Worker::start calls recover_inflight_jobs once, before any background polls.
+        let can_download = connections.sources.can_download();
         let (worker, _) = Worker::start(store.clone(), &root, connections.sources).await?;
         Ok(Some(Arc::new(Self {
             store,
+            can_download,
+            progress_lock: Mutex::new(()),
             auth,
             db,
             metadata,
@@ -141,7 +146,7 @@ impl Acquisition {
             wake: Notify::new(),
             catalogue: Mutex::new(()),
             cover_misses: Default::default(),
-            handoff: Mutex::new(()),
+            handoff: Arc::new(Mutex::new(())),
             running: Mutex::new(()),
         })))
     }

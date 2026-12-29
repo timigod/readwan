@@ -107,6 +107,8 @@ pub struct Capabilities {
     companion_enabled: bool,
     discover_enabled: bool,
     acquire_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acquire_message: Option<&'static str>,
     requests_enabled: bool,
     external_search_enabled: bool,
     send_to_kindle_enabled: bool,
@@ -229,7 +231,11 @@ impl Server {
         let acquisition = acquire::Acquisition::open(settings, auth.clone()).await?;
         let capabilities = Capabilities {
             discover_enabled: acquisition.is_some(),
-            acquire_enabled: acquisition.is_some(),
+            acquire_enabled: acquisition.as_ref().is_some_and(|a| a.can_download),
+            acquire_message: acquisition
+                .as_ref()
+                .filter(|a| !a.can_download)
+                .map(|_| readwan_acquire::rules::stages::CONFIGURATION),
             companion_enabled: companion.is_some(),
             instance_name: settings.instance_name.trim().to_owned(),
             auth_mode: settings.auth_mode(),

@@ -104,9 +104,7 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
             illustrated(b)
                 && !prose_fiction(b)
                 && !a.first_year.zip(b.first_year).is_some_and(|(x, y)| y < x)
-                && (same_author(a, b)
-                    || shares_lead(a, b)
-                    || exact_title && b.creators.is_empty())
+                && (same_author(a, b) || shares_lead(a, b) || exact_title && b.creators.is_empty())
         }
         (Manga | Webtoon, Manga | Webtoon) => {
             a.provider != b.provider
@@ -195,27 +193,28 @@ fn numbered_series_stem(title: &str) -> Option<String> {
             let qualifier = matches!(
                 inside.as_str(),
                 "comic" | "comics" | "manga" | "manhwa" | "webtoon" | "graphic novel"
-            ) || inside.contains("vol")
-                || inside.contains("book ")
-                || inside.contains("part ")
-                || inside.contains('#');
+            ) || ["vol", "volume", "book", "part", "issue"]
+                .iter()
+                .any(|prefix| {
+                    inside.strip_prefix(prefix).is_some_and(|tail| {
+                        tail.trim_start_matches([' ', '.']).parse::<u16>().is_ok()
+                    })
+                })
+                || inside.trim_start_matches('#').parse::<u16>().is_ok();
             if qualifier {
-                if inside.contains("vol")
-                    || inside.contains("book ")
-                    || inside.contains("part ")
-                    || inside.contains('#')
-                    || matches!(inside.as_str(), "comic" | "comics" | "manga" | "manhwa" | "webtoon")
-                {
-                    stripped = true;
-                }
-                s = s[..open].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+                stripped = true;
+                s = s[..open].trim_end_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
+                });
             }
         }
         // Strip trailing `#N` single-issue markers.
         if let Some((head, num)) = s.rsplit_once('#') {
             let num = num.trim();
             if !num.is_empty() && num.len() <= 4 && num.bytes().all(|b| b.is_ascii_digit()) {
-                s = head.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+                s = head.trim_end_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
+                });
                 stripped = true;
             }
         }
@@ -223,26 +222,26 @@ fn numbered_series_stem(title: &str) -> Option<String> {
         let lower = s.to_ascii_lowercase();
         let mut trimmed_vol = false;
         for marker in [
-            " volume ",
-            " vol. ",
-            " vol.",
-            " vol ",
-            " book ",
-            " part ",
-            " issue ",
-            " no. ",
-            " no.",
+            " volume ", " vol. ", " vol.", " vol ", " book ", " part ", " issue ", " no. ", " no.",
             " v",
         ] {
             if let Some(idx) = lower.rfind(marker) {
                 let tail = s[idx + marker.len()..].trim();
-                let digits = tail.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+                let digits = tail
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .unwrap_or("");
                 let rest = tail[digits.len()..].trim();
                 let clean_tail = !digits.is_empty()
                     && digits.len() <= 3
-                    && (rest.is_empty() || rest.starts_with(':') || rest.starts_with('-') || rest.starts_with('('));
+                    && (rest.is_empty()
+                        || rest.starts_with(':')
+                        || rest.starts_with('-')
+                        || rest.starts_with('('));
                 if clean_tail {
-                    s = s[..idx].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+                    s = s[..idx].trim_end_matches(|c: char| {
+                        c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
+                    });
                     stripped = true;
                     trimmed_vol = true;
                     break;
@@ -256,7 +255,9 @@ fn numbered_series_stem(title: &str) -> Option<String> {
                 && last.len() <= 3
                 && last.bytes().all(|b| b.is_ascii_digit())
             {
-                let head = head.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/'));
+                let head = head.trim_end_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
+                });
                 if !head.is_empty() {
                     s = head;
                     stripped = true;
@@ -322,7 +323,9 @@ pub fn present(
             c.push(track);
             continue;
         }
-        let numbered = (r.family == Book).then(|| numbered_series_stem(&r.title)).flatten();
+        let numbered = (r.family == Book)
+            .then(|| numbered_series_stem(&r.title))
+            .flatten();
         if r.family == Book
             && !derivative(r)
             && cards.iter().any(|c| {
@@ -336,6 +339,16 @@ pub fn present(
                 if let Some(stem) = &numbered
                     && a.family != Book
                     && card_has_title(a, stem)
+                    && !prose_fiction(r)
+                    && (same_author(a, r)
+                        || shares_lead(a, r)
+                        || r.evidence
+                            .links
+                            .contains(&(a.provider, a.external_id.clone()))
+                        || (a.creators.is_empty()
+                            && (r.title.contains('#')
+                                || r.title.to_ascii_lowercase().contains(" vol.")))
+                        || r.title.to_ascii_lowercase().ends_with("(comic)"))
                 {
                     return true;
                 }
@@ -348,8 +361,13 @@ pub fn present(
                             .first_year
                             .zip(a.first_year)
                             .is_some_and(|(by, cy)| by < cy);
-                        let classic_novel = (prose_fiction(r)
-                            && (!illustrated(r) || r.evidence.popularity >= 10))
+                        let classic_novel = (art(r)
+                            && !r.creators.is_empty()
+                            && r.evidence.popularity >= 10
+                            && a.creators.is_empty()
+                            && !art(a))
+                            || (prose_fiction(r)
+                                && (!illustrated(r) || r.evidence.popularity >= 10))
                             || (earlier && r.evidence.popularity >= 20 && !r.creators.is_empty());
                         let later_separate_book = a
                             .first_year
@@ -384,14 +402,6 @@ pub fn present(
         }
         cards.push(vec![track]);
     }
-    let adaptations: HashSet<_> = cards
-        .iter()
-        .filter(|c| strip(&c[0][0]) || c[0][0].family == Comic)
-        .flat_map(|c| {
-            let a = &c[0][0];
-            std::iter::once(key(&a.title)).chain(a.aliases.iter().map(|s| key(s)))
-        })
-        .collect();
     cards.sort_by_cached_key(|c| {
         let r = &c[0][0];
         let title = key(&r.title);
@@ -402,7 +412,9 @@ pub fn present(
             !exact,
             !exact && !title.starts_with(&q),
             year.is_some_and(|y| r.first_year != Some(y)),
-            r.family == Book && adaptations.contains(&title),
+            // A documented run and an established novel both outrank a loose printing.
+            r.family == Book
+                && (r.cover_url.is_none() || r.creators.is_empty() || r.evidence.popularity < 10),
             unit.is_some_and(|u| !rows().any(|row| row.unit_kind == Some(u))),
             lang.is_some_and(|l| !rows().any(|row| language(row, l))),
             !rows().any(art),

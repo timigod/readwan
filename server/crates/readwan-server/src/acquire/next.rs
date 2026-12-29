@@ -68,7 +68,7 @@ impl Acquisition {
                                 AND x.unit_kind=c.unit_kind AND c.number BETWEEN x.number_start AND x.number_end)))
                AND NOT EXISTS (
                    SELECT 1 FROM canonical_members m JOIN acquisition_intents i ON i.work_id=m.work_id
-                   WHERE m.work_key=c.work_key AND i.state NOT IN ('imported','cancelled')
+                   WHERE m.work_key=c.work_key AND (i.state NOT IN ('imported','cancelled') OR i.id IN (SELECT intent_id FROM pending_publications))
                      AND i.unit_kind=c.unit_kind AND c.number BETWEEN i.number_start AND i.number_end)
              ORDER BY c.position",
         )

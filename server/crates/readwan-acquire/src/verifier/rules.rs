@@ -32,7 +32,7 @@ impl Format {
     }
 }
 
-pub(super) fn drm(name: &str) -> bool {
+pub fn drm(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "meta-inf/rights.xml" | "meta-inf/encryption.xml" | "meta-inf/license.lcpl"

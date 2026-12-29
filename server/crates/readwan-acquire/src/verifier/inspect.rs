@@ -81,6 +81,7 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     if len > MAX_IN_MEMORY_PDF {
         return large_pdf(path, len, stem);
     }
+    let _permit = readwan_archive::import::heavy_import();
     let metadata = Document::load_metadata(path).map_err(|_| Failure::Pdf)?;
     if metadata.encrypted {
         return Err(Failure::EncryptedPdf);
@@ -151,20 +152,10 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
         return Err(Failure::Pdf);
     }
     let book = resolve(stem, metadata.title.as_deref(), metadata.author.as_deref());
-    // Extraction is optional. Discard the document even if a font cannot be decoded.
-    let title = &book.title;
-    let index = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let text = |n| {
-            doc.extract_text_with_limit(&[n], 1 << 20)
-                .unwrap_or_default()
-        };
-        super::title_page::select(title, &text(1), (2..=metadata.page_count).map(text))
-    }))
-    .unwrap_or_default();
-    let cover_png = std::panic::catch_unwind(|| cover::pdf(path, index))
-        .ok()
-        .flatten();
+    let cover_png = pdf_cover(path, doc, &book.title, metadata.page_count);
     Ok(BookDetails {
+        series: None,
+        number: None,
         language: None,
         quality: Quality {
             searchable: text_pages * 10 >= visible * 7,
@@ -175,6 +166,21 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
         author: book.author,
         cover_png,
     })
+}
+
+/// Reuse the parsed document. The caller holds the shared import permit.
+pub fn pdf_cover(path: &Path, doc: lopdf::Document, title: &str, count: u32) -> Option<Vec<u8>> {
+    let index = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let text = |n| {
+            doc.extract_text_with_limit(&[n], 1 << 20)
+                .unwrap_or_default()
+        };
+        super::title_page::select(title, &text(1), (2..=count).map(text))
+    }))
+    .unwrap_or_default();
+    std::panic::catch_unwind(|| cover::pdf(path, index))
+        .ok()
+        .flatten()
 }
 
 fn pdf_name_delimiter(byte: u8) -> bool {
@@ -296,6 +302,8 @@ fn large_pdf(path: &Path, len: u64, stem: &str) -> Check<BookDetails> {
 
     let book = resolve(stem, None, None);
     Ok(BookDetails {
+        series: None,
+        number: None,
         language: None,
         quality: Quality {
             searchable: false,
@@ -350,7 +358,13 @@ fn zip(path: &Path, stem: &str, strict: bool) -> Check<(Format, BookDetails)> {
     let mut package = false;
     for e in &index.entries {
         let name = e.name.to_ascii_lowercase();
-        if drm(&name) {
+        if name == "meta-inf/encryption.xml" {
+            if e.location.decoded_length > 8 << 20
+                || std::str::from_utf8(&read(e)?).map_or(true, super::is_protected)
+            {
+                return Err(Failure::Drm);
+            }
+        } else if drm(&name) {
             return Err(Failure::Drm);
         }
         let ext = name.rsplit('.').next().unwrap_or_default();
@@ -425,6 +439,7 @@ fn zip(path: &Path, stem: &str, strict: bool) -> Check<(Format, BookDetails)> {
     let mut colour = 0;
     let mut guided = 0;
     for (i, entry) in index.pages.iter().enumerate() {
+        let _permit = readwan_archive::import::heavy_import();
         let data = read(entry)?;
         let page = read_page_image(&data).ok_or(Failure::Image)?;
         let pixels = page.pixels.ok_or(Failure::Image)?;
@@ -440,18 +455,13 @@ fn zip(path: &Path, stem: &str, strict: bool) -> Check<(Format, BookDetails)> {
             cover_png = cover::image(&data);
         }
     }
+    let strip =
+        crate::rules::quality::is_strip(widths.iter().copied().zip(heights.iter().copied()));
     widths.sort_unstable();
     heights.sort_unstable();
     let pages = widths.len();
     let width = widths[(pages - 1) / 2];
     let height = heights[(pages - 1) / 2];
-    let strip = heights.iter().map(|h| *h as u64).sum::<u64>() >= 2 * u64::from(width)
-        && widths
-            .iter()
-            .filter(|w| w.abs_diff(width) <= width / 10)
-            .count()
-            * 5
-            >= pages * 4;
     let quality = Quality {
         width,
         height,
@@ -484,6 +494,8 @@ fn zip(path: &Path, stem: &str, strict: bool) -> Check<(Format, BookDetails)> {
     Ok((
         Format::Cbz,
         BookDetails {
+            series: info.series,
+            number: info.number,
             quality,
             language,
             title: book.title,
@@ -796,6 +808,8 @@ fn epub(
         }
     }
     Ok(BookDetails {
+        series: None,
+        number: None,
         language,
         quality: Quality {
             epub: true,

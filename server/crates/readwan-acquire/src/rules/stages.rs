@@ -3,6 +3,8 @@
 use crate::types::State;
 
 use super::scoring::{Candidate, Rejection, Wanted, judge};
+pub const IDENTITY: &str = "The file details do not match this request.";
+pub const CONFIGURATION: &str = "Configure a download source and delivery method to acquire books.";
 pub const PACK: &str = "Found a multi-book pack without a clear single volume.";
 pub const INCOMPLETE: &str = "The downloaded file could not be verified as a complete book.";
 const LANGUAGE: &str = "Found copies were in a different language.";
@@ -29,6 +31,8 @@ pub fn no_match(wanted: &Wanted, all: &[Candidate]) -> &'static str {
 pub fn reason(state: State, note: Option<&str>) -> Option<&'static str> {
     match state {
         State::NeedsManual => Some(match note {
+            Some(IDENTITY) => IDENTITY,
+            Some(CONFIGURATION) => CONFIGURATION,
             Some(PACK) => PACK,
             Some(INCOMPLETE) => INCOMPLETE,
             Some(LANGUAGE) => LANGUAGE,

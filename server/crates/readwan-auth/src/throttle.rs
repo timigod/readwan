@@ -29,10 +29,18 @@ impl Throttle {
     pub fn hit(&self, address: Option<IpAddr>, now: i64) -> Result<()> {
         let key = network(address.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        if windows.len() >= MAX_TRACKED {
+        if windows.len() >= MAX_TRACKED && !windows.contains_key(&key) {
             windows.retain(|_, (start, _)| now - *start < MINUTE);
             if windows.len() >= MAX_TRACKED {
-                windows.clear();
+                const BATCH: usize = 64;
+                let mut oldest: Vec<_> = windows
+                    .iter()
+                    .map(|(&ip, &(start, _))| (start, ip))
+                    .collect();
+                oldest.select_nth_unstable(BATCH);
+                for (_, ip) in &oldest[..BATCH] {
+                    windows.remove(ip);
+                }
             }
         }
         let (start, count) = windows.entry(key).or_insert((now, 0));
@@ -61,6 +69,19 @@ fn network(address: IpAddr) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capacity_preserves_recent_windows() {
+        let t = Throttle::new(1);
+        let ip = |i| Some(IpAddr::V4(Ipv4Addr::from(i as u32)));
+        for i in 0..MAX_TRACKED {
+            t.hit(ip(i), i as i64 / 1000).unwrap();
+        }
+        assert!(t.hit(ip(MAX_TRACKED - 1), 10).is_err());
+        t.hit(ip(MAX_TRACKED), 10).unwrap();
+        assert!(t.hit(ip(MAX_TRACKED - 1), 10).is_err());
+        assert_eq!(t.windows.lock().unwrap().len(), MAX_TRACKED - 63);
+    }
 
     #[test]
     fn counts_per_address_and_resets_after_a_minute() {

@@ -156,6 +156,7 @@ struct Run {
     language: Option<String>,
     normalized: String,
     promotion: bool,
+    partial: bool,
 }
 
 impl Series {
@@ -184,6 +185,7 @@ impl Series {
             .filter(|s| Entry::parse(unit, s, None).is_none())
             .cloned()
             .collect();
+        let partial = links.len() > descriptors.len();
         let aligned = descriptors.len() == links.len();
         let mut entries: Vec<_> = descriptors
             .iter()
@@ -230,7 +232,7 @@ impl Series {
             unit_kind: Some(unit),
             binding: Some(kind),
             unit_count: (!entries.is_empty()).then_some(entries.len()),
-            latest_unit: entries.last().map(|e| e.span.end()),
+            latest_unit: entries.last().filter(|_| !partial).map(|e| e.span.end()),
             publisher: publisher_id.and_then(publisher_name).map(str::to_owned),
             cover_url: None,
             description: self.notes.as_deref().and_then(plain_text),
@@ -245,6 +247,7 @@ impl Series {
             kind,
             entries,
             normalized,
+            partial,
             language: text(self.language).map(|s| s.to_ascii_lowercase()),
             promotion: [
                 "promotional",
@@ -322,6 +325,8 @@ impl Run {
             })
             .collect();
         WorkDetails {
+            // Unnumbered specials remain in the evidence even when there is no numeric span.
+            partial: self.partial,
             work: self.work,
             editions,
         }
@@ -383,30 +388,51 @@ impl Gcd {
         } else {
             self.get(&["series", "name", name, ""]).await?
         };
-        let mut series = match response {
-            SearchResponse::Page {
-                mut results,
-                next: Some(next),
-            } if next.contains("page=2")
-                && query.year.is_none()
-                && results.len() < query.limit as usize =>
-            {
-                // A next link is evidence of pagination only. Never follow a supplied host.
-                let mut request = self
-                    .api
-                    .get(&["series", "name", name, ""])?
-                    .query(&[("format", "json"), ("page", "2")]);
-                if let Some((user, password)) = &self.credentials {
-                    request = request.basic_auth(user.expose(), Some(password.expose()));
-                }
-                match tokio::time::timeout_at(deadline, self.api.json_once("gcd", request)).await {
-                    Ok(Ok(SearchResponse::Page { results: more, .. })) => results.extend(more),
-                    _ => partial = true,
-                }
-                results
-            }
-            SearchResponse::Page { results, .. } | SearchResponse::List(results) => results,
+        let (mut series, mut next) = match response {
+            SearchResponse::Page { results, next } => (results, next),
+            SearchResponse::List(results) => (results, None),
         };
+        let mut seen = std::collections::HashSet::new();
+        while let Some(link) = next.take() {
+            // Continuations supply query parameters only. Never forward credentials to another host.
+            let Some(url) = Url::parse("https://gcd.invalid/").unwrap().join(&link).ok() else {
+                partial = true;
+                break;
+            };
+            let params: Vec<_> = url.query_pairs().filter(|(k, _)| k != "format").collect();
+            if params.is_empty()
+                || seen.len() + 1 >= super::MAX_PAGES as usize
+                || !seen.insert(url.query().unwrap_or_default().to_owned())
+            {
+                partial = true;
+                break;
+            }
+            let mut request = if let Some(year) = query.year {
+                self.api
+                    .get(&["series", "name", name, "year", &year.to_string(), ""])?
+            } else {
+                self.api.get(&["series", "name", name, ""])?
+            }
+            .query(&[("format", "json")])
+            .query(&params);
+            if let Some((user, password)) = &self.credentials {
+                request = request.basic_auth(user.expose(), Some(password.expose()));
+            }
+            match tokio::time::timeout_at(deadline, self.api.json_once("gcd", request)).await {
+                Ok(Ok(SearchResponse::Page {
+                    results,
+                    next: more,
+                })) => {
+                    series.extend(results);
+                    next = more;
+                }
+                Ok(Ok(SearchResponse::List(results))) => series.extend(results),
+                _ => {
+                    partial = true;
+                    break;
+                }
+            }
+        }
         series.retain(|s| {
             query
                 .year
@@ -416,7 +442,10 @@ impl Gcd {
         let mut runs: Vec<_> = series.into_iter().filter_map(Series::parse).collect();
         runs.sort_by_cached_key(|r| {
             (
-                r.language.as_deref() != Some("en"),
+                query
+                    .language
+                    .as_deref()
+                    .is_some_and(|l| r.language.as_deref() != Some(l)),
                 r.promotion,
                 r.normalized != title,
                 !r.normalized.starts_with(&title),

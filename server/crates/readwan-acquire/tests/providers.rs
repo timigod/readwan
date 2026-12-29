@@ -35,6 +35,7 @@ fn make(provider: Provider, server: &Server) -> Box<dyn MetadataProvider> {
 
 fn query(family: FormatFamily, text: &str) -> SearchQuery {
     SearchQuery {
+        language: Some("en".into()),
         family,
         text: text.into(),
         year: None,
@@ -432,8 +433,10 @@ async fn metron_finds_comics_run_by_run() {
     assert_eq!(batman.work.unit_kind, Some(UnitKind::Issue));
     assert_eq!(
         (batman.work.latest_unit, batman.work.status),
-        (Some(163.0), WorkStatus::Completed)
+        (None, WorkStatus::Completed)
     );
+    assert!(batman.partial);
+    assert_eq!(batman.observed_latest(), Some(163.0));
     assert_eq!(
         batman.work.cover_url.as_deref(),
         Some("https://static.metron.cloud/1.jpg")
@@ -549,7 +552,7 @@ async fn comic_vine_finds_comics() {
         .unwrap();
     assert_eq!(
         (works[0].first_year, works[0].latest_unit),
-        (Some(2016), Some(2.0))
+        (Some(2016), None)
     );
     assert_eq!(works[0].aliases, ["The Batman", "Batman Rebirth"]);
     let details = provider.fetch("91273").await.unwrap();
@@ -580,7 +583,11 @@ async fn comic_vine_finds_comics() {
 async fn comic_totals_count_distinct_numbers_only_after_the_last_page() {
     for source in [Provider::ComicVine, Provider::Metron] {
         for complete in [true, false] {
-            let clock = ManualClock::new();
+            let Fixture {
+                _folder,
+                clock,
+                store,
+            } = fixture().await;
             let server = Server::start(&clock, move |seen, _| {
                 let numbers = ["7", "8", "8", "9"];
                 let total = if complete { 4 } else { 30 };
@@ -603,10 +610,22 @@ async fn comic_totals_count_distinct_numbers_only_after_the_last_page() {
                 Reply::ok(body)
             })
             .await;
-            let result = make(source, &server).fetch("1").await.unwrap();
+            let router = MetadataRouter::new(store.clone(), vec![make(source, &server)]);
+            let result = router.fetch(source, "1").await.unwrap();
+            let calls = server.seen().len();
+            let cached = router.fetch(source, "1").await.unwrap();
+            assert_eq!(cached.partial, !complete);
+            assert_eq!(cached.work.latest_unit, complete.then_some(9.));
+            assert_eq!(cached.observed_latest(), Some(9.));
+            assert_eq!(server.seen().len(), calls);
             assert_eq!(result.editions.len(), 3);
-            assert_eq!(result.work.latest_unit, Some(9.));
+            assert_eq!(result.work.latest_unit, complete.then_some(9.));
+            assert_eq!(result.partial, !complete);
+            assert_eq!(result.observed_latest(), Some(9.));
             assert_eq!(result.work.unit_count, complete.then_some(3));
+            let work = router.adopt(source, "1").await.unwrap();
+            router.adopt(source, "1").await.unwrap();
+            assert_eq!(store.editions(&work.id).await.unwrap().len(), 3);
         }
     }
 }
@@ -1257,7 +1276,7 @@ async fn a_record_becomes_a_work_once() {
     );
     assert_eq!(
         (work.details_provider, work.latest_unit),
-        (Some(Provider::Metron), Some(163.0))
+        (Some(Provider::Metron), None)
     );
     assert_eq!(store.editions(&work.id).await.unwrap().len(), 2);
     assert_eq!(
@@ -1634,4 +1653,60 @@ async fn a_failed_second_page_keeps_the_run_and_does_not_cache_a_partial_answer(
     assert_eq!(second.works.len(), 2);
     assert!(second.failed.is_empty());
     assert_eq!(server.seen().len(), 4);
+}
+
+#[tokio::test]
+async fn continuation_and_language_precede_the_result_limit_and_cache() {
+    let Fixture {
+        _folder,
+        clock,
+        store,
+    } = fixture().await;
+    let server=Server::start(&clock,|r,_|match r.param("cursor"){
+        None=>Reply::ok(json!({"next":"?cursor=second","results":(1..=25).map(|id|json!({"id":id,"name":format!("Wave {id}"),"language":"en"})).collect::<Vec<_>>()})),
+        Some("second")=>Reply::ok(json!({"next":"?cursor=last","results":[]})),
+        Some("last")=>Reply::ok(json!({"results":[{"id":99,"name":"Wave","language":"fr"}]})),
+        _=>unreachable!()
+    }).await;
+    let router = MetadataRouter::new(store, vec![make(Provider::Gcd, &server)]);
+    let mut q = query(FormatFamily::Comic, "Wave");
+    assert_ne!(router.search(&q).await.unwrap().works[0].external_id, "99");
+    q.language = Some("fr".into());
+    for _ in 0..2 {
+        let found = router.search(&q).await.unwrap();
+        assert!(found.failed.is_empty());
+        assert_eq!(found.works[0].external_id, "99");
+    }
+    assert_eq!(server.seen().len(), 6);
+}
+
+#[tokio::test]
+async fn mixed_catalogue_pages_are_filtered_after_pagination() {
+    for source in [Provider::AniList, Provider::MangaUpdates] {
+        let Fixture {
+            _folder,
+            clock,
+            store,
+        } = fixture().await;
+        let server=Server::start(&clock,move |r,i| {
+            let first=i==0;
+            if source==Provider::AniList {
+                assert_eq!(r.json()["variables"]["page"],i+1);
+                Reply::ok(json!({"data":{"Page":{"pageInfo":{"hasNextPage":first},"media":[{
+                    "id":i+1,"title":{"english":"Wave"},"siteUrl":"https://anilist.co/manga/1",
+                    "format":if first {"NOVEL"}else{"MANGA"},"countryOfOrigin":"JP"
+                }]}}}))
+            } else {
+                if !first {assert_eq!(r.json()["page"],2);}
+                Reply::ok(json!({"total_hits":2,"results":[{"record":{"series_id":i+1,"title":"Wave","type":if first {"Webtoon"}else{"Manga"}}}]}))
+            }
+        }).await;
+        let router = MetadataRouter::new(store.clone(), vec![make(source, &server)]);
+        let found = router
+            .search(&query(FormatFamily::Manga, "Wave"))
+            .await
+            .unwrap();
+        assert_eq!(found.works[0].external_id, "2");
+        assert!(found.failed.is_empty());
+    }
 }

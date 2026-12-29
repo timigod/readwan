@@ -44,7 +44,7 @@ async fn shelf_management_is_private_and_series_delete_is_revision_checked() {
     assert_eq!(stack["unreadCount"], 2);
     let sid = stack["seriesId"].as_str().unwrap();
     let sheet = app.json(&format!("/api/library/series/{sid}"), &owner.who()).await;
-    assert_eq!(sheet["items"][0]["nextEditionId"], two);
+    assert!(sheet["items"][0]["nextEditionId"].is_null(), "An ordinal alone does not identify the unit kind.");
     assert_eq!(sheet["items"][0]["language"], "fr");
     assert_eq!(sheet["items"][0]["defaultDirection"], "rtl");
     let hide = format!("/api/editions/{one}/hide");

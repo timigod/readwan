@@ -9,13 +9,13 @@ use std::{
 use md5::Md5;
 use readwan_acquire::{
     types::FormatFamily,
-    verifier::{self, BookDetails, inspect_book},
+    verifier::{self, BookDetails},
 };
 use readwan_archive::{
     ArchiveError, ArchiveLimits, ImportOptions, PageReader, Store, book_info,
     comic_info::{self, ComicInfo},
     import::ImportError,
-    import_file, index_zip,
+    index_zip,
     zip_index::{FileStamp, IndexedEntry},
 };
 use readwan_core::ReadingDirection;
@@ -143,7 +143,30 @@ pub struct Library {
     covers: PathBuf,
 }
 
+type HandoffGuard = Option<tokio::sync::OwnedMutexGuard<()>>;
+
+pub(crate) struct Publication {
+    pub lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub db: sqlx::SqlitePool,
+    pub intent_id: String,
+}
+
+impl Publication {
+    // Take the fence only after hashing, inspection and archive analysis have finished.
+    fn begin(self, runtime: &tokio::runtime::Handle) -> Result<tokio::sync::OwnedMutexGuard<()>, AddError> {
+        runtime.block_on(async {
+            let guard=self.lock.lock_owned().await;
+            if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pending_publications WHERE intent_id=? AND intent_id NOT IN (SELECT intent_id FROM retired_imports))")
+                .bind(self.intent_id).fetch_one(&self.db).await? {
+                return Err(AddError::Unusable("This publication has been retired.".into()));
+            }
+            Ok(guard)
+        })
+    }
+}
 pub(crate) struct VerifiedBook {
+    pub publication: Publication,
+    pub layout_unknown: bool,
     pub replaces: Option<String>,
     pub track: Track,
     pub details: BookDetails,
@@ -183,7 +206,7 @@ impl Library {
     /// Add one file. `relative` is its path inside the library or incoming folder; the folders in
     /// it help tell a webtoon from a comic.
     pub async fn add(&self, path: &Path, relative: &Path, place: Place) -> Result<Outcome, AddError> {
-        self.add_with_details(path, relative, place, None).await
+        self.add_with_details(path, relative, place, None).await.map(|(outcome, _)| outcome)
     }
 
     pub(crate) async fn add_with_details(
@@ -192,7 +215,7 @@ impl Library {
         relative: &Path,
         place: Place,
         verified: Option<VerifiedBook>,
-    ) -> Result<Outcome, AddError> {
+    ) -> Result<(Outcome, HandoffGuard), AddError> {
         let (library, path, relative) = (self.clone(), path.to_owned(), relative.to_owned());
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || library.add_blocking(&runtime, &path, &relative, &place, verified))
@@ -211,58 +234,77 @@ impl Library {
         relative: &Path,
         place: &Place,
         verified: Option<VerifiedBook>,
-    ) -> Result<Outcome, AddError> {
+    ) -> Result<(Outcome, HandoffGuard), AddError> {
         let kind = Kind::of(relative).ok_or_else(|| {
             AddError::Unusable("this kind of file is not supported. Use CBZ, ZIP, EPUB or PDF".to_owned())
         })?;
+        if let Some(book) = &verified {
+            let container = match kind {
+                Kind::Archive { .. } => verifier::Format::Cbz,
+                Kind::Epub => verifier::Format::Epub,
+                Kind::Pdf => verifier::Format::Pdf,
+            };
+            container.check(book.family, None).map_err(|e| AddError::Unusable(e.to_string()))?;
+        }
         let mut file = File::open(path)?;
         let stamp = FileStamp::of(&file)?;
-        if matches!(place, Place::Here)
+        if verified.is_none()
+            && matches!(place, Place::Here)
             && let Some(edition) = runtime.block_on(self.known_file(path, stamp))?
         {
-            return Ok(Outcome::Unchanged(edition));
+            return Ok((Outcome::Unchanged(edition), None));
         }
         let content_hash = sha256(&mut file)?;
         let id = content_hash[..32].to_owned();
 
-        let swap = verified.as_ref().and_then(|v| v.replaces.as_deref());
         let known = runtime.block_on(self.display_version(&id))?;
         if known == Some(1) {
             if matches!(place, Place::Into(_)) && runtime.block_on(self.has_live_file(&id))? {
                 fs::remove_file(path)?;
-                return Ok(Outcome::AlreadyKnown(id));
+                return Ok((Outcome::AlreadyKnown(id), None));
             }
             let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
+            let mut guard = None;
+            let verified = if let Some(v) = verified {
+                guard = Some(v.publication.begin(runtime)?);
+                Some((v.track, v.replaces, v.series))
+            } else {
+                None
+            };
             runtime.block_on(async {
                 let mut write = self.db.begin().await?;
                 link(&mut write, &path, &id, stamp).await?;
-                if let Some(old) = swap
-                    && old != id
-                    && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM server_files WHERE edition_id=?)")
-                        .bind(old)
-                        .fetch_one(&mut *write)
-                        .await?
-                {
-                    crate::manage::retire(&mut write, old, &uuid::Uuid::now_v7().to_string(), Some(&id)).await?;
+                if let Some((track,replaces,series))=verified {
+                    reconcile(&mut write,&id,track,replaces.as_deref()).await?;
+                    if let Some(series)=series {
+                        sqlx::query("UPDATE server_editions SET series=?,search_text=search_text||char(10)||?,manifest_revision=manifest_revision+1 WHERE id=? AND series IS NOT ?")
+                            .bind(&series).bind(series.to_lowercase()).bind(&id).bind(&series).execute(&mut *write).await?;
+                    }
                 }
-                write.commit().await
+                write.commit().await?;
+                Ok::<_,AddError>(())
             })?;
-            return Ok(Outcome::AlreadyKnown(id));
+            return Ok((Outcome::AlreadyKnown(id), guard));
         }
 
         let partial_md5 = partial_md5(&mut file)?;
         let facts = match kind {
             Kind::Archive { format, sure } => {
                 let (format, sure) = match verified.as_ref().map(|book| book.family) {
+                    Some(FormatFamily::Manga | FormatFamily::Webtoon)
+                        if verified.as_ref().is_some_and(|b| b.layout_unknown) =>
+                    {
+                        (Format::Manga, false)
+                    }
                     Some(FormatFamily::Comic) => (Format::Comic, true),
                     Some(FormatFamily::Webtoon) => (Format::Webtoon, true),
                     Some(FormatFamily::Manga) => (Format::Manga, true),
                     _ => (format, sure),
                 };
-                self.picture_facts(runtime, path, &content_hash, format, sure)
+                self.picture_facts(runtime, path, stamp, &content_hash, format, sure)
             }
             Kind::Epub => book_facts(path),
-            Kind::Pdf => pdf_facts(path, &mut file, stamp.len),
+            Kind::Pdf => pdf_facts(path, &mut file, stamp.len, verified.is_none()),
         };
         let mut facts = match facts {
             Err(AddError::Unusable(reason)) if kind != Kind::Pdf => {
@@ -272,23 +314,18 @@ impl Library {
         }?;
         // Ordinary imports can include books a strict download verifier would decline.
         // Keep their existing reading support and use whatever metadata is available.
+        let mut publication = None;
         let mut track = None;
         let details = verified
             .map(|book| {
+                publication = Some(book.publication);
                 track = Some((book.track, book.replaces));
                 if facts.series.is_none() {
                     facts.series = book.series.as_deref().and_then(clean);
                 }
                 book.details
             })
-            .or_else(|| {
-                let format = match kind {
-                    Kind::Archive { .. } => return None, // Already indexed by the archive reader.
-                    Kind::Pdf => verifier::Format::Pdf,
-                    Kind::Epub => return verifier::local_epub(path).ok(),
-                };
-                inspect_book(path, FormatFamily::Book, Some(format)).ok().map(|(_, book)| book)
-            });
+            .or_else(|| (kind == Kind::Epub).then(|| verifier::local_epub(path).ok()).flatten());
         if let Some(book) = details {
             facts.title = Some(book.title);
             facts.creator = book.author;
@@ -310,8 +347,9 @@ impl Library {
         }
         let title = clean(&book.title).unwrap_or_else(|| title_from(relative));
         let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
+        let guard = publication.map(|p| p.begin(runtime)).transpose()?;
         runtime.block_on(self.insert(&id, &content_hash, &partial_md5, &title, facts, &path, stamp, track))?;
-        Ok(if known.is_some() { Outcome::AlreadyKnown(id) } else { Outcome::Added(id) })
+        Ok((if known.is_some() { Outcome::AlreadyKnown(id) } else { Outcome::Added(id) }, guard))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -367,18 +405,7 @@ impl Library {
         .await?;
         link(&mut write, path, id, stamp).await?;
         if let Some((t, old)) = track {
-            sqlx::query("INSERT OR REPLACE INTO server_tracks VALUES(?,?,?,?,?,?)")
-                .bind(id)
-                .bind(t.series_id)
-                .bind(t.ordinal)
-                .bind(t.kind)
-                .bind(t.tier)
-                .bind(t.key)
-                .execute(&mut *write)
-                .await?;
-            if let Some(old) = old {
-                crate::manage::retire(&mut write, &old, &uuid::Uuid::now_v7().to_string(), Some(id)).await?;
-            }
+            reconcile(&mut write, id, t, old.as_deref()).await?;
         }
         write.commit().await?;
         Ok(())
@@ -461,11 +488,15 @@ impl Library {
         &self,
         runtime: &tokio::runtime::Handle,
         path: &Path,
+        stamp: FileStamp,
         content_hash: &str,
         guess: Format,
         sure: bool,
     ) -> Result<Facts, AddError> {
         let index = index_zip(path, &ArchiveLimits::default())?;
+        if index.stamp != stamp {
+            return Err(ArchiveError::FileChanged.into());
+        }
         let xml = match &index.comic_info {
             Some(entry) => read_start(path, index.stamp, entry, 1 << 20)?,
             None => Vec::new(),
@@ -475,10 +506,12 @@ impl Library {
         let (format, direction) = classify(guess, sure, &info, is_strip(path, index.stamp, &index.pages));
 
         let options = ImportOptions { default_direction: direction, ..Default::default() };
-        import_file(runtime, &self.archive, path, &options).map_err(|error| match error {
-            ImportError::Archive(error) => error.into(),
-            ImportError::Store(error) => AddError::Later(error.to_string()),
-        })?;
+        readwan_archive::import::import_indexed(runtime, &self.archive, path, &options, content_hash, &index).map_err(
+            |error| match error {
+                ImportError::Archive(error) => error.into(),
+                ImportError::Store(error) => AddError::Later(error.to_string()),
+            },
+        )?;
         // The page index is found by content, so a file swapped in the meantime finds nothing.
         let archive: Option<(i64, i64)> = runtime.block_on(
             sqlx::query_as("SELECT id, page_count FROM editions WHERE content_hash = ? AND ready = 1")
@@ -489,6 +522,7 @@ impl Library {
         let (book, cover) =
             runtime.block_on(self.archive.book_info(archive.0)).map_err(|error| AddError::Later(error.to_string()))?;
         let page = index.pages.get(cover as usize).ok_or(ArchiveError::FileChanged)?;
+        let _memory = readwan_archive::import::heavy_import();
         let front = read_start(path, index.stamp, page, ArchiveLimits::default().max_entry_bytes)?;
         Ok(Facts {
             format,
@@ -535,7 +569,7 @@ fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
 }
 
 /// Preserve range serving for older documents even if metadata cannot be read.
-fn pdf_facts(path: &Path, file: &mut File, len: u64) -> Result<Facts, AddError> {
+fn pdf_facts(path: &Path, file: &mut File, len: u64, render: bool) -> Result<Facts, AddError> {
     let mut window = |from: u64, size: u64| -> io::Result<Vec<u8>> {
         file.seek(SeekFrom::Start(from))?;
         let mut bytes = Vec::new();
@@ -562,6 +596,7 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64) -> Result<Facts, AddError> 
         page_count: None,
         archive: None,
     };
+    let _memory = readwan_archive::import::heavy_import();
     if len <= 512 << 20
         && let Ok(doc) = lopdf::Document::load(path)
     {
@@ -575,6 +610,12 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64) -> Result<Facts, AddError> 
             facts.title = text(info, b"Title");
             facts.creator = text(info, b"Author");
             facts.series = text(info, b"Series");
+        }
+        if render
+            && !doc.is_encrypted()
+            && let Some(count) = facts.page_count
+        {
+            facts.cover = verifier::pdf_cover(path, doc, facts.title.as_deref().unwrap_or_default(), count as u32);
         }
     }
     Ok(facts)
@@ -628,17 +669,13 @@ fn classify(guess: Format, sure: bool, info: &ComicInfo, strip: bool) -> (Format
 
 /// Whether most of the first pages are much taller than any printed page.
 fn is_strip(path: &Path, stamp: FileStamp, pages: &[IndexedEntry]) -> bool {
-    let shapes: Vec<bool> = pages
-        .iter()
-        .take(8)
-        .filter_map(|page| {
-            let head = read_start(path, stamp, page, 256 << 10).ok()?;
-            let reader = image::ImageReader::new(io::Cursor::new(head)).with_guessed_format().ok()?;
-            let (width, height) = reader.into_dimensions().ok()?;
-            Some(height as u64 * 2 > width as u64 * 5)
-        })
-        .collect();
-    shapes.iter().filter(|&&tall| tall).count() * 2 > shapes.len()
+    let shapes = pages.iter().take(8).filter_map(|page| {
+        let head = read_start(path, stamp, page, 256 << 10).ok()?;
+        let reader = image::ImageReader::new(io::Cursor::new(head)).with_guessed_format().ok()?;
+        let (width, height) = reader.into_dimensions().ok()?;
+        Some((width, height))
+    });
+    readwan_acquire::rules::quality::is_strip(shapes)
 }
 
 fn read_start(path: &Path, stamp: FileStamp, entry: &IndexedEntry, limit: u64) -> Result<Vec<u8>, ArchiveError> {
@@ -738,6 +775,38 @@ pub fn open_unchanged(path: &Path, stamp: FileStamp) -> Result<File, ArchiveErro
     Ok(file)
 }
 
+async fn reconcile(db: &mut sqlx::SqliteConnection, id: &str, t: Track, old: Option<&str>) -> Result<(), AddError> {
+    let changed = sqlx::query(
+        "INSERT INTO server_tracks VALUES(?,?,?,?,?,?)
+        ON CONFLICT(edition_id) DO UPDATE SET quality_tier=coalesce(excluded.quality_tier,quality_tier),
+        work_key=coalesce(excluded.work_key,work_key),series_id=coalesce(excluded.series_id,series_id)
+        WHERE ordinal IS excluded.ordinal AND unit_kind IS excluded.unit_kind
+        AND (series_id IS NULL OR series_id IS excluded.series_id)
+        AND (work_key IS NULL OR excluded.work_key IS NULL OR work_key=excluded.work_key)",
+    )
+    .bind(id)
+    .bind(t.series_id)
+    .bind(t.ordinal)
+    .bind(t.kind)
+    .bind(t.tier)
+    .bind(t.key)
+    .execute(&mut *db)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(AddError::Unusable("This file already belongs to another series or unit.".into()));
+    }
+    if let Some(old) = old
+        && old != id
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM server_files WHERE edition_id=?)")
+            .bind(old)
+            .fetch_one(&mut *db)
+            .await?
+    {
+        crate::manage::retire(db, old, &uuid::Uuid::now_v7().to_string(), Some(id)).await?;
+    }
+    Ok(())
+}
+
 async fn link(db: &mut sqlx::SqliteConnection, path: &Path, edition: &str, stamp: FileStamp) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO server_files (path, edition_id, len, mtime_ns) VALUES (?, ?, ?, ?)
@@ -774,6 +843,12 @@ fn settle(
 
 /// Move a file to `folder/relative` without ever replacing another one. A taken name gets a number.
 pub fn move_into(from: &Path, folder: &Path, relative: &Path) -> io::Result<PathBuf> {
+    place_file(from, folder, relative, true)
+}
+
+/// A pending publication already has a durable destination. Never silently
+/// choose another path if an unrelated file races the placement.
+pub(crate) fn place_file(from: &Path, folder: &Path, relative: &Path, allow_rename: bool) -> io::Result<PathBuf> {
     // Names SQLite can store and every later read can open again.
     let relative = PathBuf::from(relative.to_string_lossy().into_owned());
     let wanted = folder.join(&relative);
@@ -785,7 +860,7 @@ pub fn move_into(from: &Path, folder: &Path, relative: &Path) -> io::Result<Path
     let mut number = 1;
     // An empty file of our own holds the name, so the rename below can only replace that.
     while let Err(error) = OpenOptions::new().write(true).create_new(true).open(&target) {
-        if error.kind() != io::ErrorKind::AlreadyExists {
+        if !allow_rename || error.kind() != io::ErrorKind::AlreadyExists {
             return Err(error);
         }
         number += 1;
@@ -829,6 +904,29 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn repeated_receipts_cannot_reassign_the_same_bytes_to_a_different_unit() {
+        use sqlx::Connection;
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE server_tracks(edition_id TEXT PRIMARY KEY,series_id TEXT,ordinal REAL,unit_kind TEXT,quality_tier TEXT,work_key TEXT)").execute(&mut db).await.unwrap();
+        let track = |ordinal| Track {
+            series_id: Some("series".into()),
+            key: Some("work".into()),
+            ordinal,
+            kind: "issue".into(),
+            tier: Some("A".into()),
+        };
+        for _ in 0..2 {
+            reconcile(&mut db, "same", track(1.), None).await.unwrap();
+        }
+        // Even inspecting the predecessor would fail here. A conflict must be decided first.
+        assert!(matches!(reconcile(&mut db, "same", track(2.), Some("old")).await, Err(AddError::Unusable(_))));
+        assert_eq!(
+            sqlx::query_scalar::<_, f64>("SELECT ordinal FROM server_tracks").fetch_one(&mut db).await.unwrap(),
+            1.
+        );
+    }
 
     #[test]
     fn paths_say_what_a_file_is() {

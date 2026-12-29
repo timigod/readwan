@@ -30,6 +30,13 @@ pub struct Sources {
     pub cloud: Option<torbox::Client>,
 }
 
+impl Sources {
+    pub fn can_download(&self) -> bool {
+        !self.providers.is_empty()
+            || (!self.indexers.is_empty() && (self.sab.is_some() || self.cloud.is_some()))
+    }
+}
+
 pub(super) enum Route<'a> {
     Provider(&'a Provider, Descriptor),
     Nzb(url::Url),
@@ -351,6 +358,9 @@ impl Sources {
                     .collect();
                 let file = match files.as_slice() {
                     [] => return Err(Error::Failed),
+                    [one] if crate::rules::pack::member_conflicts(wanted, &one.name) => {
+                        return Err(Error::AmbiguousPack);
+                    }
                     [one] => *one,
                     many => {
                         let names: Vec<_> = many.iter().map(|f| f.name.as_str()).collect();
@@ -380,6 +390,7 @@ mod tests {
             edition_title: subtitle.map(str::to_owned),
             creators: vec![],
             first_year: Some(2025),
+            issue_year: None,
             series_volume: None,
             has_namesake: false,
             standalone: false,

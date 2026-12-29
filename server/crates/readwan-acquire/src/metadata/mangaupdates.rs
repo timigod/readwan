@@ -27,6 +27,7 @@ pub struct MangaUpdates(Api);
 
 #[derive(Deserialize)]
 struct SearchAnswer {
+    total_hits: Option<usize>,
     results: Vec<Hit>,
 }
 
@@ -80,11 +81,11 @@ struct Series {
     publishers: Option<Vec<Publisher>>,
 }
 
-/// Manhwa and manhua are read as strips. Novels and art books are listed too, and are neither.
+/// The listing category is a fallback until serialization or release evidence arrives.
 fn family(kind: &str) -> Option<FormatFamily> {
     match kind {
         "Manga" | "OEL" | "Doujinshi" => Some(FormatFamily::Manga),
-        "Manhwa" | "Manhua" => Some(FormatFamily::Webtoon),
+        "Webtoon" | "Manhwa" | "Manhua" => Some(FormatFamily::Webtoon),
         _ => None,
     }
 }
@@ -97,17 +98,21 @@ fn read_status(status: &str) -> (Option<f64>, WorkStatus) {
         .windows(2)
         .find(|pair| pair[1].starts_with("volume"))
         .and_then(|pair| pair[0].parse().ok());
-    let state = [
-        ("ongoing", WorkStatus::Ongoing),
-        ("hiatus", WorkStatus::Hiatus),
-        ("complete", WorkStatus::Completed),
-        ("discontinued", WorkStatus::Completed),
-        ("cancelled", WorkStatus::Completed),
-    ];
-    let state = state
-        .iter()
-        .find(|(word, _)| first.contains(word))
-        .map_or(WorkStatus::Unknown, |(_, state)| *state);
+    let mut states =
+        first
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter_map(|token| match token {
+                "ongoing" => Some(WorkStatus::Ongoing),
+                "hiatus" => Some(WorkStatus::Hiatus),
+                "complete" | "completed" | "discontinued" | "cancelled" => {
+                    Some(WorkStatus::Completed)
+                }
+                _ => None,
+            });
+    let mut state = states.next().unwrap_or(WorkStatus::Unknown);
+    if states.any(|s| s != state) {
+        state = WorkStatus::Unknown
+    }
     (volumes, state)
 }
 
@@ -138,6 +143,12 @@ impl Series {
             .find(|p| p[1].starts_with("chapter"))
             .and_then(|p| p[0].replace(',', "").parse::<f64>().ok())
             .or(self.latest_chapter.filter(|n| *n > 0.));
+        let family = match (self.kind.as_deref(), volumes, chapters) {
+            (Some("Webtoon"), _, _) => FormatFamily::Webtoon,
+            (_, Some(_), None) => FormatFamily::Manga,
+            (Some("Manhwa" | "Manhua"), _, Some(_)) => FormatFamily::Webtoon,
+            _ => family,
+        };
         let chapter = (family == FormatFamily::Webtoon
             && (chapters.is_some() || volumes.is_none()))
             || (volumes.is_none() && chapters.is_some());
@@ -165,6 +176,8 @@ impl Series {
         let publishers = self.publishers.into_iter().flatten();
         Some(WorkRecord {
             evidence: crate::rules::discover::Evidence {
+                labels: self.kind.clone().into_iter().collect(),
+                layout_unknown: self.kind.as_deref() != Some("Webtoon"),
                 doujinshi: self.kind.as_deref() == Some("Doujinshi"),
                 volumes: volumes.map(|n| n as usize),
                 chapters: chapters.map(|n| n as usize),
@@ -216,21 +229,44 @@ impl MangaUpdates {
         Api::new(PROVIDER, connection, HeaderMap::new(), &limits, &[]).map(Self)
     }
 
-    async fn find(&self, query: &SearchQuery) -> Result<Vec<WorkRecord>> {
-        // Novels and other formats are left out afterwards, so ask for some more.
-        let page = query.limit.saturating_mul(2).clamp(SMALLEST_PAGE, 50);
-        let request = self
-            .0
-            .post(&["series", "search"])?
-            .json(&json!({ "search": query.text, "perpage": page }));
-        let answer: SearchAnswer = self.0.json("series", request).await?;
-        let records = answer
-            .results
-            .into_iter()
-            .filter_map(|hit| hit.record.record());
-        let mut rows: Vec<_> = records.collect();
+    async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
+        let size = q.limit.saturating_mul(2).clamp(SMALLEST_PAGE, 50);
+        let mut seen = 0;
+        let mut rows = Vec::new();
+        let deadline = tokio::time::Instant::now() + budget;
+        let mut partial = true;
+        for page in 1..=super::MAX_PAGES {
+            let mut payload = json!({"search":q.text,"perpage":size});
+            if page > 1 {
+                payload["page"] = json!(page);
+            }
+            let request = self.0.post(&["series", "search"])?.json(&payload);
+            let result =
+                tokio::time::timeout_at(deadline, self.0.json::<SearchAnswer>("series", request))
+                    .await
+                    .unwrap_or(Err(MetadataError::Unreachable(PROVIDER)));
+            let answer = match result {
+                Ok(v) => v,
+                Err(_) if page > 1 => break,
+                Err(e) => return Err(e),
+            };
+            let n = answer.results.len();
+            seen += n;
+            rows.extend(
+                answer
+                    .results
+                    .into_iter()
+                    .filter_map(|hit| hit.record.record()),
+            );
+            partial = answer
+                .total_hits
+                .map_or(n >= size as usize, |count| count > seen);
+            if !partial || n == 0 {
+                break;
+            }
+        }
         rows.sort_by_key(|r| r.evidence.doujinshi);
-        Ok(rows)
+        Ok((rows, partial))
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {
@@ -243,13 +279,21 @@ impl MangaUpdates {
         Ok(WorkDetails {
             work,
             editions: vec![],
+            partial: false,
         })
     }
 }
 
 impl MetadataProvider for MangaUpdates {
     fn observations<'a>(&'a self, q: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
-        Box::pin(self.find(q))
+        Box::pin(async move { Ok(self.find(q, Duration::from_secs(7)).await?.0) })
+    }
+    fn page<'a>(
+        &'a self,
+        q: &'a SearchQuery,
+        budget: Duration,
+    ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
+        Box::pin(self.find(q, budget))
     }
     fn provider(&self) -> Provider {
         PROVIDER
@@ -262,8 +306,9 @@ impl MetadataProvider for MangaUpdates {
     fn search<'a>(&'a self, query: &'a SearchQuery) -> BoxFuture<'a, Result<Vec<WorkRecord>>> {
         Box::pin(async move {
             Ok(self
-                .find(query)
+                .find(query, Duration::from_secs(7))
                 .await?
+                .0
                 .into_iter()
                 .filter(|r| r.family == query.family)
                 .take(query.limit as usize)
@@ -298,6 +343,11 @@ mod tests {
             read_status("179 Chapters (Complete)"),
             (None, WorkStatus::Completed)
         );
+        assert_eq!(
+            read_status("12 Volumes (Incomplete)"),
+            (Some(12.), WorkStatus::Unknown)
+        );
+        assert_eq!(read_status("Complete / Ongoing").1, WorkStatus::Unknown);
         assert_eq!(read_status(""), (None, WorkStatus::Unknown));
     }
 

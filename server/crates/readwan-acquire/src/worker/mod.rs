@@ -109,7 +109,10 @@ impl Worker {
         let mut history = self.store.jobs_of(&intent.id).await?;
         let mut rejected: HashSet<_> = history
             .iter()
-            .filter(|j| matches!(j.outcome, Some(Quarantined | FailedRetryable)))
+            .filter(|j| {
+                matches!(j.outcome, Some(Quarantined | FailedRetryable))
+                    || j.note.as_deref() == Some(crate::rules::stages::IDENTITY)
+            })
             .filter_map(|j| serde_json::from_str::<Attempt>(j.transfer_ref.as_deref()?).ok())
             .map(|a| a.key)
             .collect();
@@ -301,7 +304,9 @@ impl Worker {
             intent = self.step(&intent, Move::to(Downloading)).await?;
             return self.resume(intent, &stage, Some(&attempt), &wanted).await;
         }
-        let reason = if inspected > 0 {
+        let reason = if !self.sources.can_download() && inspected == 0 {
+            crate::rules::stages::CONFIGURATION
+        } else if inspected > 0 {
             crate::rules::stages::INCOMPLETE
         } else {
             crate::rules::stages::no_match(&wanted, &all)
@@ -415,7 +420,33 @@ impl Worker {
         .map_err(|_| Error::Storage)??;
         let mut tier = None;
         let mut score = 0;
-        if let Ok((_, details)) = &checked.verdict {
+        if let Ok((format, details)) = &checked.verdict {
+            if details.conflicts(
+                *format,
+                wanted,
+                attempt
+                    .and_then(|a| a.coverage.as_ref())
+                    .unwrap_or(&wanted.unit),
+            ) {
+                let mut tx = self.store.begin().await?;
+                let result = self
+                    .store
+                    .transition_in(
+                        &mut tx,
+                        &intent.id,
+                        intent.generation,
+                        &Move::to(NeedsManual).because(crate::rules::stages::IDENTITY),
+                    )
+                    .await?;
+                if let Some(attempt) = attempt {
+                    sqlx::query("UPDATE candidate_snapshots SET snapshot=json_set(snapshot,'$.blocked',json('true'),'$.eligible',json('false')) WHERE intent_id=? AND candidate_id=?")
+                        .bind(&intent.id).bind(&attempt.key).execute(&mut *tx).await?;
+                }
+                checked.verdict = Err(crate::verifier::Failure::Mismatch);
+                stage.commit(title, &checked)?;
+                tx.commit().await?;
+                return Ok(result);
+            }
             let claim = attempt.map(|a| a.prediction).unwrap_or_default();
             let measured = details.quality.measured(claim, details.cover_png.is_some());
             let kind = attempt
@@ -429,9 +460,6 @@ impl Worker {
                 .as_deref()
                 .zip(details.language.as_deref())
                 .is_some_and(|(want, found)| found != want);
-            let short = family == crate::types::FormatFamily::Comic
-                && measured.pages > 0
-                && measured.pages < if kind == UnitKind::Volume { 60 } else { 12 };
             let same = if let Some(old) = &intent.replaces {
                 let path = checked.path.clone();
                 let digest = tokio::task::spawn_blocking(move || -> Result<String> {
@@ -467,7 +495,7 @@ impl Worker {
                     .filter(|j| j.outcome == Some(Quarantined))
                     .count()
                     < 2;
-            if wrong_language || short || same {
+            if wrong_language || same {
                 checked.verdict = Err(crate::verifier::Failure::Mismatch);
             } else if retry
                 || self
@@ -529,6 +557,7 @@ impl Worker {
                     span: intent.span,
                     contents: vec![],
                 });
+            let reserved:Vec<String>=sqlx::query_scalar("SELECT id FROM editions WHERE work_id=? AND id IN (SELECT edition_id FROM pending_publications UNION SELECT edition_id FROM server_missing)").bind(&intent.work_id).fetch_all(&mut *tx).await?;
             let existing = db::editions_of(&mut tx, &intent.work_id)
                 .await?
                 .into_iter()
@@ -540,10 +569,10 @@ impl Worker {
                             .zip(details.language.as_ref().or(intent.language.as_ref()))
                             .is_none_or(|(a, b)| a == b)
                         && e.owned_library_edition_id.is_none()
+                        && !reserved.contains(&e.id)
                 });
             let edition_id = if let Some(edition) = existing {
-                sqlx::query("UPDATE editions SET owned_library_edition_id=?, title=COALESCE(title, ?) WHERE id=?")
-                    .bind(library_id.as_ref())
+                sqlx::query("UPDATE editions SET title=COALESCE(title, ?) WHERE id=?")
                     .bind(&details.title)
                     .bind(&edition.id)
                     .execute(&mut *tx)
@@ -556,9 +585,7 @@ impl Worker {
                     UnitKind::Issue => EditionKind::Issue,
                     UnitKind::Chapter => EditionKind::Chapter,
                 });
-                let mut edition = NewEdition::new(kind, holds.span)
-                    .holding(holds.contents)
-                    .owned_as(library_id);
+                let mut edition = NewEdition::new(kind, holds.span).holding(holds.contents);
                 edition.title = Some(details.title.clone());
                 db::insert_edition(&mut tx, &intent.work_id, &edition, self.store.now()).await?
             };
@@ -570,6 +597,8 @@ impl Worker {
                 .bind(&edition_id)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query("INSERT INTO pending_publications(intent_id,job_id,edition_id,path) VALUES(?,?,?,?)")
+                .bind(&intent.id).bind(stage.job_id()).bind(&edition_id).bind(library_id.as_ref()).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO file_details (edition_id, title, author, cover_png) VALUES (?, ?, ?, ?)")
                 .bind(edition_id)
                 .bind(details.title)

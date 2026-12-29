@@ -88,6 +88,7 @@ pub struct Connection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
+    pub language: Option<String>,
     pub family: FormatFamily,
     pub text: String,
     /// The year a series began, to tell namesakes apart.
@@ -166,6 +167,14 @@ pub struct EditionRecord {
 pub struct WorkDetails {
     pub work: WorkRecord,
     pub editions: Vec<EditionRecord>,
+    #[serde(default)]
+    pub partial: bool,
+}
+
+impl WorkDetails {
+    pub fn observed_latest(&self) -> Option<f64> {
+        self.editions.iter().map(|e| e.span.end()).reduce(f64::max)
+    }
 }
 
 /// A series can start at zero, skip numbers and have several covers for one issue.

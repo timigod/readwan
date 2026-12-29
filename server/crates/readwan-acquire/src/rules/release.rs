@@ -42,7 +42,7 @@ impl FileFormat {
             "mobi" => Self::Mobi,
             "azw" | "azw3" | "kfx" => Self::Azw3,
             "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" | "m4b" | "mp3" | "flac"
-            | "audiobook" | "unabridged" => Self::Other,
+            | "audiobook" => Self::Other,
             _ => return None,
         })
     }
@@ -168,6 +168,7 @@ struct Token {
     hash: bool,
     /// Which pair of brackets it is in. 0 is outside all of them.
     group: usize,
+    uploader_brackets: bool,
     at: usize,
 }
 
@@ -207,6 +208,7 @@ fn tokens(name: &str) -> Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new();
     let mut text = String::new();
     let (mut dash, mut space, mut hash) = (false, false, false);
+    let mut uploader_brackets = false;
     let (mut group, mut groups) = (0, 0);
     for i in 0..=chars.len() {
         let c = chars.get(i).copied().unwrap_or(' ');
@@ -228,6 +230,7 @@ fn tokens(name: &str) -> Vec<Token> {
                 gap,
                 hash,
                 group,
+                uploader_brackets,
                 at: tokens.len(),
             });
             (dash, space, hash) = (false, false, false);
@@ -236,6 +239,7 @@ fn tokens(name: &str) -> Vec<Token> {
             '(' | '[' | '{' => {
                 groups += 1;
                 group = groups;
+                uploader_brackets = matches!(c, '[' | '{');
                 space = true;
             }
             ')' | ']' | '}' => {
@@ -248,6 +252,7 @@ fn tokens(name: &str) -> Vec<Token> {
                 gap: Gap::Space,
                 hash: false,
                 group,
+                uploader_brackets,
                 at: tokens.len(),
             }),
             c if is_dash(c) => dash = true,
@@ -459,9 +464,9 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "tpb" | "collection" | "collected" => Tag::Collection(EditionKind::Tpb),
         "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),
         "tankobon" | "tankoubon" => Tag::Collection(EditionKind::Tankobon),
-        "ebook" | "ebooks" | "edition" | "anniversary" | "illustrated" | "revised" | "updated"
-        | "repack" | "proper" | "fixed" | "complete" | "drmfree" | "dedrm" | "comic" | "comics"
-        | "manga" | "manhwa" | "novel" | "hybrid" => Tag::Noise,
+        "unabridged" | "ebook" | "ebooks" | "edition" | "anniversary" | "illustrated"
+        | "revised" | "updated" | "repack" | "proper" | "fixed" | "complete" | "drmfree"
+        | "dedrm" | "comic" | "comics" | "manga" | "manhwa" | "novel" | "hybrid" => Tag::Noise,
         _ if isbn || version => Tag::Noise,
         _ => return None,
     })
@@ -580,8 +585,18 @@ impl Reading {
         Some(())
     }
 
-    /// Read one pair of brackets. Words that nothing explains are passed over.
-    fn group(&mut self, tokens: &[Token]) {
+    /// Read structured bracket fields and retain unexplained words.
+    fn group(&mut self, tokens: &[Token]) -> bool {
+        let mut explained = true;
+        if let [n, middle, one, rest @ ..] = tokens
+            && n.text.parse::<u16>().is_ok_and(|v| v >= 2)
+            && middle.text == "in"
+            && one.text == "1"
+            && (rest.is_empty() || matches!(rest,[t] if t.text=="edition"))
+        {
+            self.release.collection = Some(EditionKind::Omnibus);
+            return true;
+        }
         // "it" and "de" are languages only when a bracket holds nothing else.
         let region = |word: &str| matches!(word, "us" | "gb" | "br");
         if tokens
@@ -591,7 +606,7 @@ impl Reading {
             self.release
                 .languages
                 .extend(tokens.iter().filter_map(|token| language(&token.text)));
-            return;
+            return true;
         }
         let numbered = self.has_number();
         let mut dated = false;
@@ -619,9 +634,11 @@ impl Reading {
                 self.add_tag(tag);
                 i += taken;
             } else {
+                explained = false;
                 i += 1;
             }
         }
+        explained
     }
 
     fn finish(mut self, title: &[Token]) -> Release {
@@ -688,6 +705,11 @@ impl Name {
         reading.outside(&self.outside[after..])?;
         for group in &self.groups {
             reading.group(group);
+        }
+        // A concrete container takes priority over optional format tags. Keep explicit refusals.
+        if self.extensions.first().is_some_and(|f| f.is_readable()) {
+            reading.release.formats.retain(|f| !f.is_readable());
+            reading.release.formats.insert(0, self.extensions[0]);
         }
         Some(reading.finish(&self.outside[start..end]))
     }
@@ -811,10 +833,35 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     );
 
     let first = skip_creators(tokens, 0, &creators);
+    if names.is_book
+        && name.groups.iter().any(|g| {
+            !(g[0].uploader_brackets
+                && named_in(tokens)
+                && (g[0].at == 0 || tokens.last().is_some_and(|t| g[0].at > t.at)))
+                && skip_creators(g, 0, &creators) != g.len()
+                && !Reading::default().group(g)
+        })
+    {
+        return None;
+    }
     let mut starts = vec![first, 0];
     if names.is_book {
-        let after_number =
-            (first + 1..tokens.len()).filter(|at| number(&tokens[at - 1].text).is_some());
+        let after_number = if first > 0 {
+            (first + 1..tokens.len())
+                .filter(|&at| {
+                    let prefix = &tokens[first..at - 1];
+                    let series = key_of(prefix);
+                    tokens[at].gap == Gap::Dash
+                        && tokens[at - 1].text.len() <= 3
+                        && number(&tokens[at - 1].text).is_some()
+                        && (prefix.is_empty()
+                            || (tokens[first].gap == Gap::Dash
+                                && titles.iter().any(|title| title.starts_with(&series))))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         starts.splice(0..0, after_number);
     } else {
         for publisher in PUBLISHERS {

@@ -68,6 +68,12 @@ pub enum ImportError {
     Store(#[from] StoreError),
 }
 
+/// Serialize memory-intensive import work across server and acquisition workers.
+pub fn heavy_import() -> std::sync::MutexGuard<'static, ()> {
+    static MEMORY: Mutex<()> = Mutex::new(());
+    MEMORY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Import one file. Blocks on disk, CPU and the database, so call it from a scan thread and not
 /// from an async task.
 pub fn import_file(
@@ -85,7 +91,40 @@ pub fn import_file(
     if let Some(edition) = runtime.block_on(store.link_file(path, stamp, &content_hash))? {
         return Ok(ImportOutcome::AlreadyKnown { edition });
     }
-    let edition = analyse(path, content_hash, options)?;
+    let index = index_zip(path, &options.limits)?;
+    if index.stamp != stamp {
+        return Err(ArchiveError::FileChanged.into());
+    }
+    save_indexed(runtime, store, path, options, &content_hash, &index)
+}
+
+/// Reuse the hash and central directory from a scan of this same stamped file.
+pub fn import_indexed(
+    runtime: &Handle,
+    store: &Store,
+    path: &Path,
+    options: &ImportOptions,
+    content_hash: &str,
+    index: &crate::ZipIndex,
+) -> Result<ImportOutcome, ImportError> {
+    if FileStamp::of(&File::open(path).map_err(ArchiveError::from)?).map_err(ArchiveError::from)? != index.stamp {
+        return Err(ArchiveError::FileChanged.into());
+    }
+    if let Some(edition) = runtime.block_on(store.link_file(path, index.stamp, content_hash))? {
+        return Ok(ImportOutcome::AlreadyKnown { edition });
+    }
+    save_indexed(runtime, store, path, options, content_hash, index)
+}
+fn save_indexed(
+    runtime: &Handle,
+    store: &Store,
+    path: &Path,
+    options: &ImportOptions,
+    content_hash: &str,
+    index: &crate::ZipIndex,
+) -> Result<ImportOutcome, ImportError> {
+    let stamp = index.stamp;
+    let edition = analyse_indexed(path, content_hash.to_owned(), options, index)?;
     if FileStamp::of(&File::open(path).map_err(ArchiveError::from)?).map_err(ArchiveError::from)? != stamp {
         return Err(ArchiveError::FileChanged.into());
     }
@@ -113,6 +152,14 @@ fn hash_file(file: &mut File) -> Result<String, ArchiveError> {
 
 fn analyse(path: &Path, content_hash: String, options: &ImportOptions) -> Result<AnalysedEdition, ArchiveError> {
     let index = index_zip(path, &options.limits)?;
+    analyse_indexed(path, content_hash, options, &index)
+}
+fn analyse_indexed(
+    path: &Path,
+    content_hash: String,
+    options: &ImportOptions,
+    index: &crate::ZipIndex,
+) -> Result<AnalysedEdition, ArchiveError> {
     let info = match &index.comic_info {
         Some(entry) if entry.location.decoded_length <= 1 << 20 => {
             comic_info::parse(&read_entry(path, index.stamp, entry)?).unwrap_or_default()
@@ -132,8 +179,13 @@ fn analyse(path: &Path, content_hash: String, options: &ImportOptions) -> Result
     let mut shapes = Vec::with_capacity(index.pages.len());
     let mut pages = Vec::with_capacity(index.pages.len());
     for (i, entry) in index.pages.iter().enumerate() {
+        let mut permit = (entry.location.decoded_length > 4 << 20).then(heavy_import);
         let bytes = read_entry(path, index.stamp, entry)?;
+        if permit.is_none() && is_large(&bytes) {
+            permit = Some(heavy_import());
+        }
         let page = analyse_page(i as u32, entry, bytes, &info, direction, &frames)?;
+        drop(permit);
         shapes.push(page.1);
         pages.push(page.0);
     }
@@ -163,11 +215,6 @@ fn analyse_page(
     direction: ReadingDirection,
     frames: &acbf::Frames,
 ) -> Result<(AnalysedPage, PageShape), ArchiveError> {
-    // One very large page at a time, so parallel scans cannot multiply its memory.
-    static LARGE_PAGE: Mutex<()> = Mutex::new(());
-    let _one_at_a_time = (entry.location.decoded_length > 4 << 20 || is_large(&bytes))
-        .then(|| LARGE_PAGE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-
     let image = read_page_image(&bytes).ok_or_else(|| ArchiveError::UnreadableImage { name: entry.name.clone() })?;
     drop(bytes);
     let mut shape = PageShape { width: image.width, height: image.height, edges: None };

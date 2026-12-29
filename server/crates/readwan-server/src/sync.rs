@@ -344,6 +344,19 @@ pub async fn save_progress(
     Ok(true)
 }
 
+pub(crate) async fn queue_follow(db: &mut SqliteConnection, principal: &Principal, edition: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO server_follow_progress(account_id,edition_id,revision,person)
+        SELECT account_id,edition_id,sync_revision,? FROM server_progress WHERE account_id=? AND edition_id=?",
+    )
+    .bind(matches!(principal, Principal::Person(_)))
+    .bind(principal.account_id())
+    .bind(edition)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 async fn save_annotation(
     db: &mut SqliteConnection,
     account: &str,
@@ -520,7 +533,7 @@ pub async fn apply_ops(State(app): State<App>, principal: Principal, body: Bytes
     let account = principal.account_id();
     let mut formats: HashMap<String, Option<Format>> = HashMap::new();
     let mut results = Vec::with_capacity(batch.ops.len());
-    let mut changed_progress = BTreeSet::new();
+    let mut changed_progress = false;
     let (mut positions, mut notes) = (BTreeSet::new(), BTreeSet::new());
 
     let mut db = app.library.db.begin().await?;
@@ -556,7 +569,10 @@ pub async fn apply_ops(State(app): State<App>, principal: Principal, body: Bytes
                         change.event_id.clone_from(&op.op_id);
                     }
                     if !seen && save_progress(&mut db, account, &op.edition_id, change).await? {
-                        changed_progress.insert(op.edition_id.clone());
+                        if app.acquisition.is_some() {
+                            queue_follow(&mut db, &principal, &op.edition_id).await?;
+                        }
+                        changed_progress = true;
                     }
                     positions.insert(op.edition_id);
                 }
@@ -602,12 +618,8 @@ pub async fn apply_ops(State(app): State<App>, principal: Principal, body: Bytes
         .fetch_optional(&mut *db)
         .await?;
     db.commit().await?;
-    if let Some(service) = &app.acquisition {
-        for position in progress_now.iter().filter(|p| changed_progress.contains(&p.edition_id)) {
-            if service.progress(&principal, position).await.is_err() {
-                tracing::warn!("Reading progress was saved but requests could not be updated.");
-            }
-        }
+    if changed_progress && let Some(service) = &app.acquisition {
+        service.drain_progress(&app).await;
     }
     Ok(Json(json!({
         "revision": revision.unwrap_or(0),

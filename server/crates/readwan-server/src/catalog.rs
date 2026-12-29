@@ -11,6 +11,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
+use readwan_acquire::types::UnitKind;
 use readwan_archive::{CompressionMethod, PageLocation, PageReader, zip_index::FileStamp};
 use readwan_auth::{Principal, Scope};
 use readwan_core::{DetectedPanel, NormRect, PageGeometryManifest};
@@ -81,6 +82,8 @@ pub enum Sort {
 pub struct Search {
     #[serde(default)]
     pub q: String,
+    #[serde(skip)]
+    pub series_ids: Option<Vec<String>>,
     pub group: Option<String>,
     pub status: Option<String>,
     pub include_hidden: Option<String>,
@@ -105,7 +108,21 @@ pub async fn search(app: &App, principal: &Principal, search: &Search) -> Result
         return Err(ApiError::FORBIDDEN);
     }
     // Every word must appear, in any order.
-    let words: Vec<String> = search.q.split_whitespace().take(16).map(str::to_lowercase).collect();
+    if search.q.len() > 4096 {
+        return Err(ApiError::bad("Search text must be at most 4096 bytes."));
+    }
+    let status = search.status.as_deref().unwrap_or("all");
+    if !matches!(status, "all" | "hidden" | "reading" | "finished" | "unread") {
+        return Err(ApiError::bad("Unknown reading status."));
+    }
+    let visibility = match (status, search.include_hidden.as_deref()) {
+        ("hidden", _) => 1,
+        (_, Some("1" | "true")) => 2,
+        _ => 0,
+    };
+    let allowed_progress = formats_json(principal, Scope::Progress);
+    let series = search.series_ids.as_ref().map(|ids| json!(ids).to_string());
+    let words: Vec<String> = search.q.split_whitespace().map(str::to_lowercase).collect();
     macro_rules! matching {
         ($columns:literal, $rest:expr) => {
             concat!(
@@ -113,7 +130,15 @@ pub async fn search(app: &App, principal: &Principal, search: &Search) -> Result
                 $columns,
                 " FROM server_editions e
                  LEFT JOIN server_progress p ON p.edition_id = e.id AND p.account_id = ?1
+                    AND e.format IN (SELECT value FROM json_each(?5))
+                 LEFT JOIN server_hidden h ON h.edition_id=e.id AND h.account_id=?1
+                 LEFT JOIN server_tracks t ON t.edition_id=e.id
                  WHERE e.format IN (SELECT value FROM json_each(?2)) AND (?3 IS NULL OR e.format = ?3)
+                   AND (?6=2 OR (h.edition_id IS NOT NULL)=?6)
+                   AND CASE ?7 WHEN 'reading' THEN p.completed=0 AND p.furthest_fraction>0
+                         WHEN 'finished' THEN p.completed=1
+                         WHEN 'unread' THEN coalesce(p.completed,0)=0 AND coalesce(p.furthest_fraction,0)=0 ELSE 1 END
+                   AND (?8 IS NULL OR (e.series IS NOT NULL AND coalesce(t.series_id,e.work_id) IN (SELECT value FROM json_each(?8))))
                    AND NOT EXISTS (SELECT 1 FROM json_each(?4) WHERE instr(e.search_text, value) = 0)
                    AND EXISTS (SELECT 1 FROM server_files f WHERE f.edition_id = e.id AND f.missing = 0)",
                 $rest
@@ -122,7 +147,7 @@ pub async fn search(app: &App, principal: &Principal, search: &Search) -> Result
     }
     macro_rules! page {
         ($order:literal) => {
-            matching!("e.*", concat!(" ORDER BY ", $order, "e.sort_key, e.id LIMIT ?5 OFFSET ?6"))
+            matching!("e.*", concat!(" ORDER BY ", $order, "e.sort_key, e.id LIMIT ?9 OFFSET ?10"))
         };
     }
     let list = match search.sort {
@@ -138,6 +163,10 @@ pub async fn search(app: &App, principal: &Principal, search: &Search) -> Result
         .bind(&formats)
         .bind(search.format)
         .bind(&words)
+        .bind(&allowed_progress)
+        .bind(visibility)
+        .bind(status)
+        .bind(&series)
         .fetch_one(&mut *db)
         .await?;
     let editions = sqlx::query_as(list)
@@ -145,6 +174,10 @@ pub async fn search(app: &App, principal: &Principal, search: &Search) -> Result
         .bind(&formats)
         .bind(search.format)
         .bind(&words)
+        .bind(&allowed_progress)
+        .bind(visibility)
+        .bind(status)
+        .bind(&series)
         .bind(search.limit.map_or(-1, i64::from))
         .bind(search.offset)
         .fetch_all(&mut *db)
@@ -168,11 +201,31 @@ pub async fn edition(app: &App, principal: &Principal, scope: Scope, id: &str) -
     Ok(edition)
 }
 
+pub(crate) fn marked_unit(title: &str) -> Option<(UnitKind, f64)> {
+    let mut parts = title.split_whitespace().rev();
+    let last = parts.next()?;
+    let (kind, number) = if let Some(n) = last.strip_prefix('#') {
+        (UnitKind::Issue, n)
+    } else {
+        let kind = match parts.next()?.trim_end_matches('.').to_ascii_lowercase().as_str() {
+            "vol" | "volume" => UnitKind::Volume,
+            "issue" => UnitKind::Issue,
+            "chapter" | "ch" => UnitKind::Chapter,
+            _ => return None,
+        };
+        (kind, last)
+    };
+    let n = number.parse::<f64>().ok()?;
+    (n.is_finite() && n >= 0.).then_some((kind, n))
+}
+
 pub(crate) fn unit_label(kind: &str, number: f64) -> String {
     let prefix = match kind {
         "issue" => "Issue",
         "chapter" => "Chapter",
-        _ => "Vol.",
+        "volume" => "Vol.",
+        "book" => "Book",
+        _ => return number.to_string(),
     };
     format!("{prefix} {number}")
 }
@@ -187,10 +240,33 @@ fn series_order(a: &Value, b: &Value) -> std::cmp::Ordering {
 }
 
 pub async fn list(State(app): State<App>, principal: Principal, Query(query): Query<Search>) -> Result<Json<Value>> {
-    let mut full = query.clone();
-    full.offset = 0;
-    full.limit = None;
-    let Found { editions, .. } = search(&app, &principal, &full).await?;
+    let Found { mut editions, total } = search(&app, &principal, &query).await?;
+    let page_ids: Vec<_> = editions.iter().map(|e| e.id.clone()).collect();
+    let page = json!(page_ids).to_string();
+    let grouped = query.group.as_deref() == Some("series");
+    if grouped
+        && !editions.is_empty()
+        && (query.limit.is_some()
+            || query.offset != 0
+            || matches!(query.status.as_deref(), Some("reading" | "finished" | "unread")))
+    {
+        let series_ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT coalesce(t.series_id,e.work_id) FROM server_editions e LEFT JOIN server_tracks t ON t.edition_id=e.id WHERE e.series IS NOT NULL AND e.id IN (SELECT value FROM json_each(?))")
+           .bind(&page).fetch_all(&app.library.db.read).await?;
+        if !series_ids.is_empty() {
+            let siblings = Search {
+                series_ids: Some(series_ids),
+                limit: None,
+                offset: 0,
+                status: query.status.clone().filter(|s| s == "hidden"),
+                ..query.clone()
+            };
+            let page_set: std::collections::HashSet<_> = page_ids.iter().collect();
+            editions.extend(
+                search(&app, &principal, &siblings).await?.editions.into_iter().filter(|e| !page_set.contains(&e.id)),
+            );
+        }
+    }
+    let ids = json!(editions.iter().map(|e| &e.id).collect::<Vec<_>>()).to_string();
     #[derive(sqlx::FromRow)]
     struct Track {
         edition_id: String,
@@ -200,22 +276,31 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
         quality_tier: Option<String>,
         work_key: Option<String>,
     }
-    let tracks: Vec<Track> = sqlx::query_as("SELECT * FROM server_tracks").fetch_all(&app.library.db.read).await?;
+    let tracks: Vec<Track> =
+        sqlx::query_as("SELECT * FROM server_tracks WHERE edition_id IN (SELECT value FROM json_each(?))")
+            .bind(&ids)
+            .fetch_all(&app.library.db.read)
+            .await?;
     let tracks: HashMap<_, _> = tracks.iter().map(|t| (t.edition_id.as_str(), t)).collect();
-    let hidden: Vec<String> = sqlx::query_scalar("SELECT h.edition_id FROM server_hidden h JOIN server_editions e ON e.id=h.edition_id WHERE h.account_id=?
+    let hidden_count:i64=sqlx::query_scalar("SELECT count(*) FROM server_hidden h JOIN server_editions e ON e.id=h.edition_id WHERE h.account_id=?
         AND e.format IN (SELECT value FROM json_each(?)) AND EXISTS(SELECT 1 FROM server_files f WHERE f.edition_id=e.id AND missing=0)")
-        .bind(principal.account_id())
-        .bind(formats_json(&principal,Scope::Browse))
-        .fetch_all(&app.library.db.read)
-        .await?;
-    let status = query.status.as_deref().unwrap_or("all");
-    if !matches!(status, "all" | "unread" | "reading" | "finished" | "hidden") {
-        return Err(ApiError::bad("Unknown reading status."));
-    }
-    let progress: Vec<Progress> = sqlx::query_as("SELECT * FROM server_progress WHERE account_id = ?")
-        .bind(principal.account_id())
-        .fetch_all(&app.library.db.read)
-        .await?;
+        .bind(principal.account_id()).bind(formats_json(&principal,Scope::Browse)).fetch_one(&app.library.db.read).await?;
+    let hidden: std::collections::HashSet<String> = sqlx::query_scalar(
+        "SELECT edition_id FROM server_hidden WHERE account_id=? AND edition_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(principal.account_id())
+    .bind(&ids)
+    .fetch_all(&app.library.db.read)
+    .await?
+    .into_iter()
+    .collect();
+    let progress: Vec<Progress> = sqlx::query_as(
+        "SELECT * FROM server_progress WHERE account_id = ? AND edition_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(principal.account_id())
+    .bind(&ids)
+    .fetch_all(&app.library.db.read)
+    .await?;
     let progress: HashMap<&str, &Progress> = progress.iter().map(|p| (p.edition_id.as_str(), p)).collect();
     let mut items: Vec<Value> = editions
         .iter()
@@ -223,12 +308,12 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             let may_see = principal.may(Scope::Progress, e.format.name());
             let t = tracks.get(e.id.as_str());
             let series = e.series.as_ref().map(|_| t.and_then(|t| t.series_id.as_ref()).unwrap_or(&e.work_id));
-            let ordinal = series.and_then(|_| t.and_then(|t| t.ordinal).or_else(|| {
-                e.title.split_whitespace().next_back()?.trim_start_matches('#').parse::<f64>().ok()
-            }));
-            let label = ordinal.map(|n| unit_label(t.and_then(|t| t.unit_kind.as_deref()).unwrap_or("volume"), n));
+            let marked=series.and_then(|_|marked_unit(&e.title));
+            let ordinal=series.and_then(|_|t.and_then(|t|t.ordinal)).or_else(||marked.map(|(_,n)|n));
+            let kind=t.and_then(|t|t.unit_kind.as_deref()).or_else(||marked.map(|(k,_)|k.as_str()));
+            let label=ordinal.zip(kind).map(|(n,k)|unit_label(k,n));
             json!({
-                "seriesId":series,"seriesTitle":e.series,"seriesOrdinal":ordinal,"unitLabel":label,"unitKind":t.and_then(|t|t.unit_kind.as_ref()),
+                "seriesId":series,"seriesTitle":e.series,"seriesOrdinal":ordinal,"unitLabel":label,"unitKind":kind,
                 "qualityTier":t.and_then(|t|t.quality_tier.as_ref()),"workKey":t.and_then(|t|t.work_key.as_ref()),
                 "nextEditionId":null,"nextTitle":null,"manifestRevision":e.manifest_revision,"coverRevision":e.manifest_revision,"hidden":hidden.contains(&e.id),
                 "editionId": e.id,
@@ -255,21 +340,30 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             })
         })
         .collect();
-    let include_hidden = matches!(query.include_hidden.as_deref(), Some("1" | "true"));
-    items.retain(|r| if status == "hidden" { r["hidden"] == true } else { include_hidden || r["hidden"] != true });
-    let matches_status = |r: &Value| {
-        let done = r["progress"]["completed"] == true;
-        let started = r["progress"]["furthestLocator"]["fraction"].as_f64().unwrap_or_default() > 0.;
-        match status {
-            "reading" => started && !done,
-            "finished" => done,
-            "unread" => !started && !done,
-            _ => true,
+    if !grouped {
+        let next:Vec<(String,String,String)>=sqlx::query_as("SELECT source.edition_id,e.id,e.title FROM server_tracks source
+          JOIN server_tracks target ON target.series_id=source.series_id AND target.unit_kind=source.unit_kind
+            AND target.ordinal>source.ordinal AND target.ordinal<=source.ordinal+1
+          JOIN server_editions e ON e.id=target.edition_id
+          LEFT JOIN server_hidden h ON h.account_id=? AND h.edition_id=e.id
+          WHERE source.edition_id IN (SELECT value FROM json_each(?)) AND source.unit_kind IN ('volume','issue','chapter','book')
+            AND e.format IN (SELECT value FROM json_each(?)) AND (? OR (h.edition_id IS NOT NULL)=?)
+            AND EXISTS(SELECT 1 FROM server_files f WHERE f.edition_id=e.id AND missing=0)
+          ORDER BY target.ordinal DESC,e.id DESC")
+          .bind(principal.account_id()).bind(&page).bind(formats_json(&principal,Scope::Browse))
+          .bind(query.status.as_deref()!=Some("hidden") && matches!(query.include_hidden.as_deref(),Some("1"|"true")))
+          .bind(query.status.as_deref()==Some("hidden")).fetch_all(&app.library.db.read).await?;
+        let next: HashMap<_, _> = next.into_iter().map(|(source, id, title)| (source, (id, title))).collect();
+        for item in &mut items {
+            if let Some((id, title)) = item["editionId"].as_str().and_then(|id| next.get(id)) {
+                item["nextEditionId"] = json!(id);
+                item["nextTitle"] = json!(title);
+            }
         }
-    };
+    }
     let mut groups: Vec<Vec<usize>> = vec![];
     let mut indices = HashMap::new();
-    for (i, r) in items.iter().enumerate() {
+    for (i, r) in items.iter().enumerate().filter(|_| grouped) {
         if let Some(key) = r["seriesId"].as_str() {
             let ix = *indices.entry(key.to_owned()).or_insert_with(|| {
                 groups.push(vec![]);
@@ -284,6 +378,7 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
         for pair in group.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             if let Some((n, m)) = items[a]["seriesOrdinal"].as_f64().zip(items[b]["seriesOrdinal"].as_f64())
+                && matches!(items[a]["unitKind"].as_str(), Some("volume" | "chapter" | "issue" | "book"))
                 && items[a]["unitKind"] == items[b]["unitKind"]
                 && m > n
                 && m <= n + 1.
@@ -291,9 +386,6 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
                 items[a]["nextEditionId"] = items[b]["editionId"].clone();
                 items[a]["nextTitle"] = items[b]["title"].clone();
             }
-        }
-        if !group.iter().any(|&i| matches_status(&items[i])) {
-            continue;
         }
         let first = &items[group[0]];
         let last = group
@@ -308,17 +400,11 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             "activeEditionId":active["editionId"],"nextEditionId":active["nextEditionId"],"updatedAt":active["progress"].get("updatedAt").unwrap_or(&active["addedAt"]),
             "addedAt":group.iter().filter_map(|&i|items[i]["addedAt"].as_i64()).max(),"editionIds":group.iter().map(|&i|&items[i]["editionId"]).collect::<Vec<_>>() }));
     }
-    items.retain(matches_status);
-    let total = items.len();
-    let mut items = items
-        .into_iter()
-        .skip(query.offset as usize)
-        .take(query.limit.unwrap_or(u32::MAX) as usize)
-        .collect::<Vec<_>>();
+    items.truncate(page_ids.len());
     if let (Principal::Person(_), Some(service)) = (&principal, &app.acquisition) {
         service.next_unowned(&mut items).await?;
     }
-    let mut result = json!({"total":total,"offset":query.offset,"items":items,"hiddenCount":hidden.len()});
+    let mut result = json!({"total":total,"offset":query.offset,"items":items,"hiddenCount":hidden_count});
     if query.group.as_deref() == Some("series") {
         result["stacks"] = json!(stacks);
     }
@@ -328,7 +414,7 @@ pub async fn series(State(app): State<App>, principal: Principal, Path(id): Path
     let Json(data) = list(
         State(app.clone()),
         principal.clone(),
-        Query(Search { group: Some("series".into()), ..Default::default() }),
+        Query(Search { series_ids: Some(vec![id.clone()]), group: Some("series".into()), ..Default::default() }),
     )
     .await?;
     let mut stack =

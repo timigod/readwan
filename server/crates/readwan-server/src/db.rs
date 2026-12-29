@@ -95,7 +95,13 @@ CREATE TABLE IF NOT EXISTS server_koreader (
 
 CREATE TABLE IF NOT EXISTS server_hidden(account_id TEXT NOT NULL,edition_id TEXT NOT NULL REFERENCES server_editions(id),PRIMARY KEY(account_id,edition_id)) STRICT;
 CREATE TABLE IF NOT EXISTS server_operations(operation_id TEXT NOT NULL,edition_id TEXT NOT NULL,paths TEXT NOT NULL,replacement TEXT,PRIMARY KEY(operation_id,edition_id)) STRICT;
+CREATE TABLE IF NOT EXISTS server_follow_progress(
+    account_id TEXT NOT NULL,edition_id TEXT NOT NULL,revision INTEGER NOT NULL,
+    person INTEGER NOT NULL,retry_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(account_id,edition_id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS server_tracks(edition_id TEXT PRIMARY KEY REFERENCES server_editions(id),series_id TEXT,ordinal REAL,unit_kind TEXT,quality_tier TEXT,work_key TEXT) STRICT;
+CREATE INDEX IF NOT EXISTS server_tracks_next ON server_tracks(series_id,unit_kind,ordinal);
 CREATE TABLE IF NOT EXISTS server_requests (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,

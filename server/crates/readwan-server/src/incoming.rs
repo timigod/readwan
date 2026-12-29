@@ -165,10 +165,7 @@ impl App {
     /// Add books that were put straight into the library folder, and hide ones taken out of it.
     pub async fn scan_library(&self) -> io::Result<Vec<Imported>> {
         let _scan = self.importing.lock().await;
-        let _handoff = match &self.acquisition {
-            Some(service) => Some(service.handoff.lock().await),
-            None => None,
-        };
+        let mut files = files_in(self.library_dir.clone()).await?;
         // A crash can leave retired files in place or a verified handoff awaiting indexing.
         let mut reserved: Vec<String> =
             sqlx::query_scalar("SELECT j.value FROM server_operations o,json_each(o.paths) j")
@@ -176,12 +173,10 @@ impl App {
                 .await
                 .map_err(io::Error::other)?;
         if let Some(service) = &self.acquisition {
-            let pending: Vec<String> = sqlx::query_scalar(
-                "SELECT owned_library_edition_id FROM editions WHERE instr(owned_library_edition_id,'/')>0",
-            )
-            .fetch_all(&service.db)
-            .await
-            .map_err(io::Error::other)?;
+            let pending: Vec<String> = sqlx::query_scalar("SELECT path FROM pending_publications")
+                .fetch_all(&service.db)
+                .await
+                .map_err(io::Error::other)?;
             reserved.extend(
                 pending
                     .iter()
@@ -189,7 +184,6 @@ impl App {
                     .map(|f| self.library_dir.join(f).to_string_lossy().into_owned()),
             );
         }
-        let mut files = files_in(self.library_dir.clone()).await?;
         files.retain(|p| !reserved.iter().any(|s| Path::new(s) == p));
 
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
@@ -227,6 +221,7 @@ impl App {
         self.tell_about_books(added.iter().map(|book| book.edition_id.clone()).collect());
         self.library.mark_missing(&self.library_dir).await.map_err(io::Error::other)?;
         if let Some(service) = &self.acquisition {
+            let _handoff = service.handoff.lock().await;
             service.sync_missing(self).await.map_err(io::Error::other)?;
         }
         Ok(added)

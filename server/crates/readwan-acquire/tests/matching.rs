@@ -42,6 +42,7 @@ fn wanted(family: FormatFamily, title: &str, creator: &str, year: u16, unit: Spa
         edition_title: None,
         creators: vec![creator.into()],
         first_year: Some(year),
+        issue_year: None,
         series_volume: None,
         has_namesake: false,
         standalone: family == FormatFamily::Book,
@@ -286,7 +287,7 @@ fn webtoons() -> Vec<Case> {
             (format!("{title} Ep. 12 [RAW].cbz"), Some(WrongLanguage)),
             (format!("{title} Ep. 12.zip.exe"), Some(Executable)),
             (format!("{title} Side Story Ep. 12.cbz"), Some(WrongTitle)),
-            (format!("{title} (Novel) (epub)"), Some(WrongUnit)),
+            (format!("{title} (Novel) (epub)"), Some(Unreadable)),
         ] {
             cases.push(case(&episode, name, truth));
         }

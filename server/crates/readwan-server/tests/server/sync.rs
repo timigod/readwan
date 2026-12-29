@@ -315,3 +315,26 @@ fn normal(value: &Value) -> Value {
         other => other.clone(),
     }
 }
+
+#[tokio::test]
+async fn production_router_smoke() {
+    let app = Instance::friends(&[]).await;
+    let id = app.add("first.cbz", &fixtures::comic(2, 10, None)).await;
+    let owner = app.owner().await;
+    let reader = app.friend(&owner, "Test Reader").await;
+    for i in 1..=8 {
+        std::fs::write(app.library().join(format!("scan-{i}.cbz")), fixtures::comic(3, 10 + i, None)).unwrap();
+    }
+    let who = reader.who();
+    let write = async {
+        let start = std::time::Instant::now();
+        let result = push(&app, &who, json!([progress("scan", &id, 1, "passive", 0.5)])).await;
+        assert_eq!(statuses(&result), ["applied"]);
+        println!("Production router progress write during scan (one sample) {:?}", start.elapsed());
+    };
+    let (scan, ()) = tokio::join!(biased;app.server.app.scan_library(),write);
+    scan.unwrap();
+    assert_eq!(app.json("/api/library?status=reading", &who).await["items"][0]["editionId"], id);
+    app.server.auth.revoke_account(&app.identity(&owner).await, &reader.id).await.unwrap();
+    assert_eq!(app.send("POST", "/api/sync/ops", &who, Some(json!({"ops":[]}))).await.status, StatusCode::UNAUTHORIZED);
+}

@@ -36,7 +36,7 @@ const PARTS = {
   companion: { run: [node('bench/companion/simulate.mjs')], metrics: [] },
   // Technical words on the screens friends see.
   words: { run: [node('bench/friend-copy.mjs')], report: 'friend-copy.json', metrics: ['ux.friendSurfaceBannedJargon'] },
-  // The server under load, and the panel finder on 300 labelled pages.
+  // Synthetic archive harness under load, plus separate production router contract checks.
   rust: {
     run: [['bash', ['bench/rust/run-spike3.sh']]],
     report: 'spike3/scorecard-report.json',
@@ -104,7 +104,7 @@ const command = ['npm run bench:ci --', '--parts', parts.join(','), ...browser].
 const scorecard = JSON.parse(fs.readFileSync(path.join(root, 'bench/baselines/scorecard.json'), 'utf8'));
 const out = path.join(reports, `ci-${parts.join('-')}${args.browser ? '-' + args.browser : ''}.json`);
 fs.mkdirSync(reports, { recursive: true });
-fs.writeFileSync(out, JSON.stringify({ ...whereAndWhen(command), parts, metrics: mergeReports(scorecard, measured) }, null, 2) + '\n');
+fs.writeFileSync(out, JSON.stringify({ ...whereAndWhen(command), parts, ...(parts.includes("rust") ? { rustScope: "Synthetic archive harness latency, memory and revocation. Production router smoke tested separately." } : {}), metrics: mergeReports(scorecard, measured) }, null, 2) + '\n');
 console.log(`\nReport: ${path.relative(root, out)}`);
 
 const required = [...new Set(parts.flatMap((name) => PARTS[name].metrics))];

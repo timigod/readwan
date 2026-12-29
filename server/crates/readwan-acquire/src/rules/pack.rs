@@ -10,6 +10,37 @@ pub fn supported(name: &str) -> bool {
     })
 }
 
+/// A lone member can have a generic transport name. An explicit unit or a
+/// qualified variant of the requested title is stronger evidence and must agree.
+pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
+    use super::{
+        release::parse_release,
+        title::{key, words},
+    };
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let parsed = parse_release(name);
+    let identified = parsed.issue.is_some()
+        || parsed.volume.is_some()
+        || parsed.chapter.is_some()
+        || parsed.bare.is_some()
+        || parsed.collection.is_some()
+        || wanted.titles.iter().any(|title| {
+            let expected = key(title);
+            !expected.is_empty() && key(name).contains(&expected)
+        })
+        || words(&parsed.title).len() > 1;
+    identified
+        && judge(
+            wanted,
+            &Candidate {
+                id: String::new(),
+                name: name.to_owned(),
+                bytes: None,
+            },
+        )
+        .is_err()
+}
+
 pub fn select_pack_member(wanted: &Wanted, entries: &[&str]) -> Option<usize> {
     let mut hits = entries.iter().enumerate().filter_map(|(i, path)| {
         let name = path.rsplit(['/', '\\']).next()?;
@@ -45,6 +76,7 @@ mod tests {
             edition_title: None,
             creators: vec![],
             first_year: None,
+            issue_year: None,
             series_volume: None,
             has_namesake: false,
             standalone: false,
@@ -55,6 +87,14 @@ mod tests {
             collections: vec![],
             language: Some("en".into()),
         }
+    }
+
+    #[test]
+    fn a_sole_member_cannot_contradict_the_request() {
+        let w = wanted();
+        assert!(!member_conflicts(&w, "book.cbz"));
+        assert!(member_conflicts(&w, "Tide v02.cbz"));
+        assert!(!member_conflicts(&w, "Tide v01.cbz"));
     }
 
     #[test]

@@ -182,7 +182,9 @@ pub async fn write(State(app): State<App>, principal: Principal, body: Bytes) ->
         locator: Locator { fraction: update.percentage, canonical },
         completed: update.percentage >= 1.0,
     };
-    sync::save_progress(&mut db, account, &document.id, &op).await?;
+    if sync::save_progress(&mut db, account, &document.id, &op).await? && app.acquisition.is_some() {
+        sync::queue_follow(&mut db, &principal, &document.id).await?;
+    }
     sqlx::query(
         "INSERT OR REPLACE INTO server_koreader (account_id, edition_id, event_id, device, device_id)
          SELECT account_id, edition_id, resume_event_id, ?, ? FROM server_progress
@@ -196,6 +198,9 @@ pub async fn write(State(app): State<App>, principal: Principal, body: Bytes) ->
     .execute(&mut *db)
     .await?;
     db.commit().await?;
+    if let Some(service) = &app.acquisition {
+        service.drain_progress(&app).await;
+    }
     Ok(Json(json!({ "document": update.document, "timestamp": now() / 1000 })))
 }
 

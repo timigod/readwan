@@ -22,6 +22,15 @@ pub struct Quality {
     pub pages: usize,
     pub navigation: bool,
 }
+pub fn is_strip(shapes: impl IntoIterator<Item = (u32, u32)>) -> bool {
+    let mut tall = 0;
+    let mut total = 0;
+    for (w, h) in shapes.into_iter().take(8) {
+        total += 1;
+        tall += usize::from(w > 0 && u64::from(h) * 2 > u64::from(w) * 5);
+    }
+    tall * 2 > total
+}
 impl Quality {
     pub fn predicted(r: &Release) -> Self {
         let has = |h| r.hints.contains(&h);
@@ -77,6 +86,11 @@ impl Quality {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shape_not_total_height() {
+        assert!(!is_strip([(1200, 1800); 2]));
+        assert!(is_strip([(800, 3000); 2]));
+    }
     #[test]
     fn retail_requires_navigation_and_actual_cover() {
         let claim = Quality {

@@ -132,6 +132,8 @@ impl Acquisition {
         let rows: Vec<RequestRow> = sqlx::query_as(
             "SELECT i.id, i.account_id, i.work_id, w.canonical_title, w.format_family,
                     i.unit_kind, i.number_start, i.number_end, i.state, i.note, i.created_at, i.updated_at, s.shelf_id,i.language,
+                    EXISTS(SELECT 1 FROM server_imports a JOIN server_missing m USING(shelf_id) WHERE a.intent_id=i.id) offline,
+                    (SELECT reason FROM pending_publications WHERE intent_id=i.id AND retry_at IS NULL) conflict,
                     (SELECT work_key FROM canonical_members WHERE work_id=i.work_id LIMIT 1) work_key,
                     (SELECT quality_tier FROM editions WHERE owned_library_edition_id=s.shelf_id LIMIT 1) quality_tier,
                     p.sample,p.sampled_at,p.advanced_at
@@ -169,6 +171,8 @@ struct RequestRow {
     created_at: i64,
     updated_at: i64,
     shelf_id: Option<String>,
+    offline: bool,
+    conflict: Option<String>,
     language: Option<String>,
     work_key: Option<String>,
     quality_tier: Option<String>,
@@ -182,14 +186,32 @@ impl RequestRow {
         // Imported in the acquisition store precedes the library commit.
         let stage =
             if self.state == Stage::Imported && self.shelf_id.is_none() { Stage::Verifying } else { self.state };
+        let ready = self.state == Stage::Imported && self.shelf_id.is_some();
+        let code = if self.offline {
+            "offline"
+        } else if self.conflict.is_some() {
+            "needs_attention"
+        } else if self.state == Stage::Requested {
+            "queued"
+        } else {
+            readwan_acquire::rules::stages::phase(self.state, ready)
+        };
+        let display = if self.offline {
+            "Offline"
+        } else if self.conflict.is_some() {
+            "Needs attention"
+        } else {
+            label(stage)
+        };
         let mut row = json!({
             "id": self.id, "workId": self.work_id, "title": self.canonical_title,
             "formatFamily": self.format_family,
             "span": Span::new(self.unit_kind, self.number_start, self.number_end),
-            "stage": label(stage), "editionId": self.shelf_id, "createdAt": self.created_at, "updatedAt": self.updated_at,
+            "stage": display, "stageCode":code, "unitLabel":crate::catalog::unit_label(self.unit_kind.as_str(),self.number_start),
+            "unitKind": self.unit_kind, "unitStart": self.number_start, "unitEnd": self.number_end,
+            "editionId": self.shelf_id, "createdAt": self.created_at, "updatedAt": self.updated_at,
             "canCancel": allowed(self.state, Stage::Cancelled),
         });
-        let ready = self.state == Stage::Imported && self.shelf_id.is_some();
         let mut phase = readwan_acquire::rules::stages::phase(self.state, ready);
         let sample: Value = if self.state == Stage::Downloading {
             self.sample.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -205,11 +227,14 @@ impl RequestRow {
                 || now - self.sampled_at.unwrap_or(self.updated_at) > 6000
                 || now - self.advanced_at.unwrap_or(self.updated_at) > 60000);
         row["reason"] = json!(readwan_acquire::rules::stages::reason(stage, self.note.as_deref()));
-        row["phase"] = json!(phase);
+        if self.conflict.is_some() {
+            row["reason"] = json!(self.conflict);
+        }
+        row["phase"] = json!(if self.offline || self.conflict.is_some() { code } else { phase });
         row["language"] = json!(self.language);
         row["workKey"] = json!(self.work_key);
         row["coverUrl"] = json!(self.work_key.map(|k| format!("/api/discover/cover/{k}")));
-        row["qualityTier"] = json!(self.quality_tier);
+        row["qualityTier"] = json!(quality_tier(self.quality_tier.as_deref()));
         row["stalled"] = json!(stalled);
         for key in ["bytesDone", "bytesTotal", "rateBps", "etaSeconds", "percent"] {
             row[key] = sample[key].clone();
@@ -225,7 +250,7 @@ impl RequestRow {
         }
         if admin {
             let pending = self.state == Stage::Requested;
-            let failed = retryable(self.state);
+            let failed = retryable(self.state) || self.conflict.is_some();
             row["accountId"] = json!(self.account_id);
             row["canApprove"] = json!(pending);
             row["canDecline"] = json!(pending);
@@ -233,6 +258,16 @@ impl RequestRow {
             row["failed"] = json!(failed);
         }
         row
+    }
+}
+
+pub(super) fn quality_tier(value: Option<&str>) -> Option<&'static str> {
+    match value? {
+        "S" | "M4" | "B4" | "C4" | "W3" => Some("S"),
+        "A" | "M3" | "B3" | "C3" | "W2" => Some("A"),
+        "B" | "M2" | "B2" | "C2" => Some("B"),
+        "C" | "M1" | "B1" | "C1" | "W1" => Some("C"),
+        _ => None,
     }
 }
 
@@ -345,6 +380,17 @@ pub(super) async fn retry(
     }
     let service = app.acquire();
     let intent = service.store.intent(&id).await?;
+    if intent.state == Stage::Imported
+        && sqlx::query("UPDATE pending_publications SET retry_at=0,reason=NULL WHERE intent_id=? AND retry_at IS NULL")
+            .bind(&id)
+            .execute(&service.db)
+            .await?
+            .rows_affected()
+            == 1
+    {
+        service.store.notify_phase_change();
+        return Ok(StatusCode::ACCEPTED);
+    }
     if !retryable(intent.state) {
         return Err(conflict());
     }
@@ -541,10 +587,9 @@ async fn replacement(
                     .fetch_optional(&app.library.db.read)
                     .await?
                     .unwrap_or_default();
-            let unit = unit.unwrap_or_else(|| family.default_unit());
-            let n = ordinal
-                .or_else(|| shelf.title.split_whitespace().next_back()?.trim_start_matches('#').parse().ok())
-                .ok_or_else(conflict)?;
+            let marked = crate::catalog::marked_unit(&shelf.title);
+            let unit = unit.or_else(|| marked.map(|(k, _)| k)).unwrap_or_else(|| family.default_unit());
+            let n = ordinal.or_else(|| marked.map(|(_, n)| n)).ok_or_else(conflict)?;
             (
                 shelf.series.ok_or_else(conflict)?,
                 Span::one(unit, n).ok_or_else(conflict)?,

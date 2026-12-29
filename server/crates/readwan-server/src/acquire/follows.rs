@@ -14,7 +14,7 @@ use readwan_acquire::{
     types::{FollowPolicy, FormatFamily},
     worker::on_account_progress,
 };
-use readwan_auth::{Identity, Person, Principal, Role};
+use readwan_auth::{Identity, Person, Role};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -273,27 +273,71 @@ impl Acquisition {
         Ok(())
     }
 
-    pub(crate) async fn progress(&self, principal: &Principal, progress: &Progress) -> Result<()> {
+    pub(crate) async fn drain_progress(&self, app: &App) {
+        let Ok(_guard) = self.progress_lock.try_lock() else { return };
+        if self.deliver_progress(app).await.is_err() {
+            tracing::warn!("Saved reading progress will be retried.");
+        }
+    }
+
+    async fn deliver_progress(&self, app: &App) -> Result<()> {
+        let pending:Vec<(String,String,i64,bool)>=sqlx::query_as("SELECT account_id,edition_id,revision,person FROM server_follow_progress WHERE retry_at<=? ORDER BY retry_at,revision LIMIT 32")
+            .bind(crate::db::now()).fetch_all(&app.library.db.read).await?;
+        for (account, edition, revision, person) in pending {
+            let position =
+                crate::sync::progress(&mut *app.library.db.read.acquire().await?, &account, &edition).await?;
+            let mut retry = false;
+            if let Some(p) = position
+                && p.sync_revision == revision
+                && let Some(role) = self.auth.active_role(&account).await.map_err(|_| ApiError::FORBIDDEN)?
+            {
+                retry = self.progress(&account, person.then_some(role), &p).await.is_err();
+            }
+            let mut tx = app.library.db.begin().await?;
+            if retry {
+                tracing::warn!("Could not update a follow. The saved revision will be retried.");
+                sqlx::query(
+                    "UPDATE server_follow_progress SET retry_at=? WHERE account_id=? AND edition_id=? AND revision=?",
+                )
+                .bind(crate::db::now() + 5000)
+                .bind(&account)
+                .bind(&edition)
+                .bind(revision)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query("DELETE FROM server_follow_progress WHERE account_id=? AND edition_id=? AND revision=?")
+                    .bind(&account)
+                    .bind(&edition)
+                    .bind(revision)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
+    async fn progress(&self, account: &str, person: Option<Role>, progress: &Progress) -> Result<()> {
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT work_id, id FROM editions WHERE owned_library_edition_id=?")
                 .bind(&progress.edition_id)
                 .fetch_all(&self.db)
                 .await?;
         let fraction = if progress.state.completed { 1. } else { progress.state.furthest_locator.fraction };
-        let account = principal.account_id();
         for (work_id, id) in rows {
             // The engine auto-approves its own plans. Zero room lets it record reading
             // without granting that authority to app passwords or untrusted friends.
-            let cap = match principal {
-                Principal::Person(p) if manager(p.role) || self.auto_approve => self.cap(p.role),
+            let cap = match person {
+                Some(role) if manager(role) || self.auto_approve => self.cap(role),
                 _ => Some(0),
             };
             let created = on_account_progress(&self.store, account, &work_id, &id, fraction, cap).await?;
             if !created.is_empty() {
                 self.wake.notify_one();
             }
-            if let Principal::Person(person) = principal
-                && !manager(person.role)
+            if let Some(role) = person
+                && !manager(role)
                 && !self.auto_approve
                 && let Some(follow) = self
                     .store
@@ -313,7 +357,7 @@ impl Acquisition {
                     .max_by(|a, b| a.end().total_cmp(&b.end()))
                     .unwrap_or(e.holds.span);
                 let at = ReadPoint { kind: current.kind(), number: current.end(), fraction };
-                self.plan_for(person.role, &work, &follow, Some(at)).await?;
+                self.plan_for(role, &work, &follow, Some(at)).await?;
             }
         }
         Ok(())

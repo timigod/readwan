@@ -217,7 +217,7 @@ impl Acquisition {
              SELECT k AS work_key,m.record,m.work_id,
              EXISTS(SELECT 1 FROM editions e JOIN works w ON w.id=e.work_id WHERE e.work_id=m.work_id
                 AND e.owned_library_edition_id IS NOT NULL AND (w.binding IS NULL OR w.binding='issue' OR e.edition_kind IN ('volume',w.binding))) AS owned,
-             EXISTS(SELECT 1 FROM acquisition_intents i WHERE i.work_id=m.work_id AND state NOT IN ('imported','cancelled')) AS active,
+             EXISTS(SELECT 1 FROM acquisition_intents i WHERE i.work_id=m.work_id AND (state NOT IN ('imported','cancelled') OR i.id IN (SELECT intent_id FROM pending_publications))) AS active,
              EXISTS(SELECT 1 FROM canonical_conflicts WHERE work_key=track) AS conflict
              FROM tracks JOIN canonical_members m ON m.work_key=track ORDER BY k,track!=k,m.provider,m.external_id")
             .bind(serde_json::to_string(&keys)?).fetch_all(&self.db).await?;
@@ -298,7 +298,10 @@ impl Acquisition {
                 if enriched.cover_url.is_none() {
                     enriched.cover_url.clone_from(&prior.cover_url);
                 }
-                if enriched.unit_count.is_none() && enriched.latest_unit.is_none() {
+                if enriched.family != FormatFamily::Comic
+                    && enriched.unit_count.is_none()
+                    && enriched.latest_unit.is_none()
+                {
                     enriched.unit_kind = prior.unit_kind.or(r.unit_kind);
                     enriched.unit_count = prior.unit_count;
                     enriched.latest_unit = prior.latest_unit;
@@ -439,13 +442,7 @@ pub(super) async fn details(
         }
         let stored = service.store.editions(&id).await?;
         collected.extend(
-            stored
-                .iter()
-                .filter(|e| {
-                    e.owned_library_edition_id.as_ref().is_some_and(|s| !s.contains('/'))
-                        && !e.holds.contents.is_empty()
-                })
-                .cloned(),
+            stored.iter().filter(|e| e.owned_library_edition_id.is_some() && !e.holds.contents.is_empty()).cloned(),
         );
         if record.evidence == Default::default() {
             record.evidence.clone_from(&r.evidence);
@@ -464,6 +461,9 @@ pub(super) async fn details(
             if record.unit_kind != Some(kind)
                 && let Some(count) = count
             {
+                if count > 10000 {
+                    track["partial"] = json!(true);
+                }
                 for n in 1..=count.min(10000) {
                     editions.push(json!({"kind":kind,"span":{"kind":kind,"start":n,"end":n}}))
                 }
@@ -476,10 +476,9 @@ pub(super) async fn details(
                 UnitKind::Book => record.title.clone(),
                 _ => crate::catalog::unit_label(kind.as_str(), n),
             };
-            let owner = stored.iter().find(|e| {
-                e.owned_library_edition_id.as_ref().is_some_and(|s| !s.contains('/'))
-                    && e.holds.spans().any(|span| span.has(kind, n))
-            });
+            let owner = stored
+                .iter()
+                .find(|e| e.owned_library_edition_id.is_some() && e.holds.spans().any(|span| span.has(kind, n)));
             let req = requests.iter().find(|q| {
                 q["workId"] == id
                     && q["span"]["kind"] == kind.as_str()
@@ -507,7 +506,14 @@ pub(super) async fn details(
             {
                 unit["containedIn"] = json!({"editionId":e.owned_library_edition_id,"label":format!("{} {} to {}",e.holds.span.kind().as_str(),e.holds.span.start(),e.holds.span.end())});
             }
+            unit["unitLabel"] = unit["label"].clone();
+            unit["unitStart"] = json!(n);
+            unit["unitEnd"] = unit["span"]["end"].clone();
+            unit["stageCode"] = json!(owner.map(|_| "ready"));
+            unit["qualityTier"] = json!(super::requests::quality_tier(owner.and_then(|e| e.quality_tier.as_deref())));
             if let Some(req) = req {
+                unit["stageCode"] = req["stageCode"].clone();
+                unit["qualityTier"] = req["qualityTier"].clone();
                 unit["activeRequestId"] = req["id"].clone();
                 unit["stage"] = req["stage"].clone();
                 unit["percent"] = req["percent"].clone();
@@ -571,7 +577,7 @@ pub(super) async fn details(
         return Err(unavailable.unwrap_or(ApiError::NOT_FOUND));
     }
     let mut result = summaries.remove(0);
-    if unavailable.is_some() {
+    if unavailable.is_some() || summaries.iter().any(|t| t["partial"] == true) {
         result["partial"] = json!(true);
     }
     for summary in summaries {

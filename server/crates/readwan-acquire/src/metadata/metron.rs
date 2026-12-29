@@ -135,7 +135,7 @@ impl Row {
             unit_kind,
             binding: Some(kind),
             unit_count: self.issue_count.map(|n| n as usize),
-            latest_unit: self.issue_count.map(f64::from),
+            latest_unit: None,
             publisher: self.publisher.and_then(|publisher| text(publisher.name)),
             cover_url: None,
             description: None,
@@ -235,7 +235,6 @@ impl Metron {
             .iter()
             .map(|edition| edition.span.end())
             .reduce(f64::max);
-        let counted = series.issue_count.map(f64::from);
         let page = format!("{SITE}/series/{}/", series.id);
         let work = WorkRecord {
             evidence: crate::rules::discover::Evidence {
@@ -265,7 +264,7 @@ impl Metron {
             unit_kind,
             binding: Some(kind),
             unit_count: count,
-            latest_unit: highest.or(counted),
+            latest_unit: highest.filter(|_| complete),
             publisher,
             cover_url,
             description: text(series.desc),
@@ -283,7 +282,11 @@ impl Metron {
                 })
                 .collect(),
         };
-        Ok(WorkDetails { work, editions })
+        Ok(WorkDetails {
+            work,
+            editions,
+            partial: !complete,
+        })
     }
 }
 

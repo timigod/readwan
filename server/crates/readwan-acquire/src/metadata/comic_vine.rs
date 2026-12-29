@@ -111,7 +111,7 @@ impl Volume {
             unit_kind: Some(UnitKind::Issue),
             binding: Some(EditionKind::Issue),
             unit_count: self.count_of_issues.map(|n| n as usize),
-            latest_unit: self.count_of_issues.map(f64::from),
+            latest_unit: None,
             publisher: self.publisher.and_then(|publisher| text(publisher.name)),
             cover_url: web_url(self.image.and_then(|image| image.super_url)),
             description: self.description.as_deref().and_then(plain_text),
@@ -225,12 +225,16 @@ impl ComicVine {
             .collect();
         complete &= rows == editions.len();
         work.unit_count = super::numbered_editions(&mut editions, complete, work.unit_count);
-        work.latest_unit = editions
-            .iter()
-            .map(|edition| edition.span.end())
-            .reduce(f64::max)
-            .or(work.latest_unit);
-        Ok(WorkDetails { work, editions })
+        work.latest_unit = if complete {
+            editions.last().map(|e| e.span.end())
+        } else {
+            None
+        };
+        Ok(WorkDetails {
+            work,
+            editions,
+            partial: !complete,
+        })
     }
 }
 

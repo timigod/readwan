@@ -211,3 +211,50 @@ async fn koreader_page_numbers_become_pages() {
     let back = app.json(&format!("/koreader/syncs/progress/{}", koreader_hash(&bytes)), &reader.who()).await;
     assert_eq!(back["progress"], "3");
 }
+
+#[tokio::test]
+async fn pending_progress_survives_delivery_failure_and_preserves_app_authority() {
+    use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+    let app = Instance::friends(&["--acquire-enabled"]).await;
+    let owner = app.owner().await;
+    let bytes = fixtures::comic(2, 55, None);
+    let id = app.add("test.cbz", &bytes).await;
+    let db = SqlitePool::connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/library.db")))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_ack BEFORE DELETE ON server_follow_progress BEGIN SELECT RAISE(FAIL,'interrupted'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let body = json!({"ops":[{"opId":"at-1","editionId":id,"type":"progress","op":{"epoch":1,"kind":"passive","locator":{"fraction":0.3,"canonical":"p:0"}}}]});
+    assert_eq!(app.send("POST", "/api/sync/ops", &owner.who(), Some(body)).await.status, StatusCode::OK);
+    let pending = async || {
+        sqlx::query_as::<_,(i64,bool,i64)>("SELECT revision,person,sync_revision FROM server_follow_progress JOIN server_progress USING(account_id,edition_id)").fetch_one(&db).await.unwrap()
+    };
+    let (first, person, saved) = pending().await;
+    assert!(person);
+    assert_eq!(first, saved);
+    let reader = app.grant(&owner, Protocol::Koreader, &[Scope::Progress], &["manga"]).await;
+    let body = json!({"document":koreader_hash(&bytes),"progress":2,"percentage":0.8,"device":"K","device_id":"k"});
+    assert_eq!(app.send("PUT", "/koreader/syncs/progress", &reader.who(), Some(body)).await.status, StatusCode::OK);
+    let (next, person, saved) = pending().await;
+    assert!(!person);
+    assert!(next > first);
+    assert_eq!(next, saved);
+    sqlx::query("DROP TRIGGER fail_ack").execute(&db).await.unwrap();
+    let tasks = app.server.start_background();
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM server_follow_progress").fetch_one(&db).await.unwrap()
+            > 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for task in tasks {
+        task.abort();
+    }
+}

@@ -179,12 +179,14 @@ export function Stage<S extends object>({
       // keep the wide design, scaled, rather than the phone-width one
       const wide = !!fit.parentElement?.closest('[data-ss-wide]')
       const next: Layout = compact && !wide && w < compact.below ? 'compact' : 'wide'
+      layoutRef.current = next
       setLayout(next)
       // fill (or a host wrapper marked data-ss-fill) lets the stage grow past its design size, within reason
       const grow = fillProp || !!fit.parentElement?.closest('[data-ss-fill]')
       setGrows(grow)
       const dw = next === 'compact' ? compact!.width : width
       const s = Math.min(grow ? 2 : 1, w / dw)
+      scaleRef.current = s
       setScale(s)
       // A design narrower than its box (a compact layout, or a stage that has
       // stopped at its design size) sits in the middle of it, not at its left
@@ -329,7 +331,7 @@ export function Stage<S extends object>({
   // Rest the cursor at its start point, unless a script is running: then the
   // cursor is mid-story, and a resize must not send it back to rest
   useLayoutEffect(() => {
-    if (cursor && !loopAt.current) place(resolve(restAt()))
+    if (cursor && !loopAt.current && layout === layoutRef.current) place(resolve(restAt()))
   }, [scale, layout]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Back to the start. `glide` (a hover stage settling as the pointer leaves)

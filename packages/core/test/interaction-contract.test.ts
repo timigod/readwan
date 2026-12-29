@@ -197,3 +197,11 @@ test('Long-press frames a panel or region in visual formats and PDF, never in EP
   assert.equal(resolveGesture({ ...mangaCtx, format: 'pdf' }, { kind: 'long_press', zone: 'center' }), 'open_region_ask');
   assert.equal(resolveGesture({ ...mangaCtx, format: 'epub' }, { kind: 'long_press', zone: 'center' }), 'noop');
 });
+
+test('logical paging and endpoints are independent of reading direction', () => {
+  for (const [key, action] of [['Home','first_page'],['End','last_page'],['PageUp','turn_prev'],['Shift+Space','turn_prev'],['PageDown','turn_next']] as const) {
+    assert.equal(resolveGesture(baseCtx(), {kind:'key',key}),action);
+    if (key !== 'Home' && key !== 'End')
+      assert.equal(resolveGesture(baseCtx({mode:'scroll'}),{kind:'key',key}),'native_scroll');
+  }
+});

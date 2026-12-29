@@ -38,16 +38,18 @@ test('the compact pack, header, notice and every independently readable range ar
     assert(text.endsWith('\n'));
     assert.doesNotMatch(text, /[\u2013\u2014]/);
     for (const row of text.slice(0, -1).split('\n')) {
-      const [word, part, ...definitions] = row.split('\t');
+      const [word, ...fields] = row.split('\t');
+      const parts = fields.filter((_,i)=>i%2 === 0);
+      const definitions = fields.filter((_,i)=>i%2 === 1);
       assert(word > previous);
       previous = word;
       count++;
       if (!word.includes(' ')) single++;
       senses += definitions.length;
-      assert(['adverb', 'adjective', 'noun', 'verb'].includes(part));
-      assert(definitions.length > 0 && definitions.length <= 3 && definitions.every(Boolean));
+      for (const part of parts) assert(['adverb', 'adjective', 'noun', 'verb'].includes(part));
+      assert(definitions.length > 0 && definitions.length <= 3 * new Set(parts).size && definitions.every(Boolean));
       const entry = words.get(word)!;
-      assert.equal(entry.partOfSpeech, part, word);
+      assert.equal(entry.partOfSpeech, [...new Set(parts)].join(', '), word);
       assert.deepEqual(
         entry.senses.map((sense) => sense.definition),
         definitions,
@@ -114,3 +116,10 @@ test(
     assert(!readFileSync(resolve(built, 'sw.js'), 'utf8').includes('/assets/dictionaries/'));
   },
 );
+
+test('all word classes and irregular verb roots are available in the shipped data', () => {
+  const light = words.get('light')!;
+  assert.deepEqual(new Set(light.senses.map(s => s.partOfSpeech)), new Set(['noun','verb','adjective','adverb']));
+  for (const form of ['wept','bought','slept','told','began','fought','taught'])
+    assert(lookup(form,words).found, form);
+});

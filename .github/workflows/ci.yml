@@ -72,6 +72,21 @@ jobs:
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - run: node scripts/verify.mjs ${{ matrix.browser }}
 
+  verify-try-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix web/app
+      - run: npm ci --prefix web/landing
+      - run: npm run build --prefix web/app
+      - run: npx playwright install --with-deps chromium webkit
+        working-directory: web/landing
+      - run: npm run try-pack --prefix web/landing
+      - run: npm run verify:try-pack --prefix web/landing
+
   rust-workspace:
     name: Server
     runs-on: ubuntu-latest

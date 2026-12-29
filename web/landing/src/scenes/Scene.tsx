@@ -75,10 +75,19 @@ export function Scene<S extends object>({ name, wide, phone, below = 860, from, 
   useEffect(() => {
     const narrow = () => setSmall((frame.current?.clientWidth ?? below) < below);
     narrow();
-    setLive(true);
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      setLive(true);
+      observer.disconnect();
+    }, { rootMargin: '320px' });
+    if (name === 'hero') setLive(true);
+    else observer.observe(frame.current!);
     addEventListener('resize', narrow);
-    return () => removeEventListener('resize', narrow);
-  }, [below]);
+    return () => {
+      observer.disconnect();
+      removeEventListener('resize', narrow);
+    };
+  }, [below, name]);
 
   // Things laid over running words are placed by measuring them, and words move when their font
   // arrives. A scene marks such words with data-words. When they change size the scene is drawn

@@ -1,0 +1,830 @@
+import { TurnMotion } from '../foliate-fork/turn-motion.ts';
+import {
+  AnnotationMode,
+  getDocument,
+  GlobalWorkerOptions,
+  PDFDataRangeTransport,
+  PDFWorker,
+  RenderingCancelledException,
+  TextLayer,
+  type PDFDocumentLoadingTask,
+  type PDFDocumentProxy,
+  type PDFPageProxy,
+  type RenderTask,
+} from 'pdfjs-dist';
+import { findInkBox, planTiles, type Box, type Tile } from './pdf-geometry.ts';
+import { MAX_ZOOM, MIN_ZOOM, DOUBLE_TAP_MS, DOUBLE_TAP_RADIUS_PX } from '../core/reader-input.ts';
+interface Display {
+  pageWidth?: (width: number, height: number, shape: number) => number;
+  onCanvas?: (element: HTMLElement, canvas: HTMLCanvasElement) => void;
+}
+
+const FULL_PAGE: Box = { x: 0, y: 0, w: 1, h: 1 };
+const GAP = 12;
+const PREVIEW_SIZE = 512;
+/** Pages kept ready on each side of the visible ones. */
+const OVERSCAN_PAGES = 1;
+const SETTLE_MS = 120;
+const MAX_CONCURRENT = 2;
+export const MAX_TILE_BYTES = 64 * 1024 * 1024;
+
+export interface PdfSource {
+  size: number;
+  read(start: number, end: number): Promise<ArrayBuffer | null>;
+}
+
+export interface PdfViewerStats {
+  canvases: number;
+  canvasBytes: number;
+  peakCanvasBytes: number;
+  runningTasks: number;
+  loadedPages: number;
+  textLayers: number;
+  cancelledTasks: number;
+}
+
+interface PlacedTile {
+  tile: Tile;
+  scale: number;
+  canvas: HTMLCanvasElement;
+  usedAt: number;
+}
+
+interface PageSlot {
+  number: number;
+  /** Size in PDF points, before cropping. */
+  width: number;
+  height: number;
+  crop: Box;
+  top: number;
+  element: HTMLElement;
+  sheet: HTMLElement;
+  proxy: PDFPageProxy | null;
+  loading: Promise<PDFPageProxy | null> | null;
+  preview: HTMLCanvasElement | null;
+  tiles: Map<string, PlacedTile>;
+  text: { layer: TextLayer; element: HTMLElement } | null;
+  /** Keys of work that is queued or running, so it is not requested twice. */
+  pending: Set<string>;
+}
+
+const ASSET_FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
+/** PDF.js makes one of these for each document and asks it for every file. */
+const assetsFrom = (read: (path: string) => Promise<Uint8Array>) =>
+  class {
+    fetch({ kind, filename }: { kind: keyof typeof ASSET_FOLDERS; filename: string }): Promise<Uint8Array> {
+      return read(ASSET_FOLDERS[kind] + filename);
+    }
+  };
+
+class ReaderTransport extends PDFDataRangeTransport {
+  #source: PdfSource;
+  #onError: (error: Error) => void;
+  #closed = false;
+  constructor(source: PdfSource, onError: (error: Error) => void) {
+    super(source.size, null);
+    this.#source = source;
+    this.#onError = onError;
+  }
+  override requestDataRange(begin: number, end: number): void {
+    this.#source.read(begin, end).then((bytes) => {
+      // whoever asked is gone once the document is closing
+      if (this.#closed) return;
+      if (bytes) this.onDataRange(begin, new Uint8Array(bytes));
+      else this.#onError(new Error('The document could not be read'));
+    }, this.#onError);
+  }
+  close(): void {
+    this.#closed = true;
+  }
+}
+
+/**
+ * Shows a PDF as a scrolling column. Only pages near the viewport hold anything:
+ * a small preview, the sharp tiles that are on screen, and a selectable text layer.
+ */
+export class PdfViewer {
+  #scroller: HTMLElement;
+  #options: Display;
+  #near = new Set<PageSlot>();
+  #crop?: Box;
+  #column = document.createElement('div');
+  #assets: string;
+  #readAsset: ((path: string) => Promise<Uint8Array>) | undefined;
+  #port: Worker | null = null;
+  #worker: PDFWorker | null = null;
+  #onMove: (page: number, offset: number, fraction: number) => void;
+  #task: PDFDocumentLoadingTask | null = null;
+  #transport: ReaderTransport | null = null;
+  #document: PDFDocumentProxy | null = null;
+  #pages: PageSlot[] = [];
+  #zoom = 1;
+  #events = new AbortController();
+  #turnMotion = new TurnMotion();
+  #tapTimer = 0;
+  #cropping = false;
+  #isLaidOut = false;
+  #settleTimer = 0;
+  #destroyed = false;
+  #canvases = new Set<HTMLCanvasElement>();
+  #canvasBytes = 0;
+  #peakCanvasBytes = 0;
+  #queue: Array<{ key: string; page: PageSlot; scale: number; run: () => Promise<void> }> = [];
+  #running = 0;
+  #tasks = new Map<RenderTask, { page: PageSlot; scale: number }>();
+  #cancelled = 0;
+  #size = '';
+  // it always reports once at the start, when there is nothing to lay out again
+  #resizeObserver = new ResizeObserver(() => {
+    if (this.#sizeOfScroller !== this.#size) this.#layout();
+  });
+  #onScroll = () => {
+    this.#update();
+    this.#reportPosition();
+  };
+
+  constructor(
+    options: {
+      scroller: HTMLElement;
+      /** The address of the PDF.js worker, or one that is already running. The viewer ends it. */
+      worker: string | Worker;
+      /** Same-origin folder with PDF.js fonts, character maps and decoders. */
+      assetsUrl: string;
+      /** Reads a file of that folder, where the PDF.js worker should not ask the network for it. */
+      readAsset?: (path: string) => Promise<Uint8Array>;
+      onZoom?: (zoom: number) => void;
+      onTap?: (event: MouseEvent) => void;
+      onMove?: (page: number, offset: number, fraction: number) => void;
+    } & Display,
+  ) {
+    this.#options = options;
+    if (typeof options.worker === 'string') GlobalWorkerOptions.workerSrc = options.worker;
+    else {
+      this.#port = options.worker;
+      this.#worker = PDFWorker.create({ port: this.#port });
+    }
+    this.#readAsset = options.readAsset;
+    this.#scroller = options.scroller;
+    this.#assets = options.assetsUrl;
+    this.#onMove = options.onMove ?? (() => {});
+    this.#column.className = 'pdf-pages';
+    this.#scroller.append(this.#column);
+    this.#scroller.addEventListener('scroll', this.#onScroll, { passive: true });
+    this.#gestures(options.onZoom, options.onTap);
+  }
+
+  #gestures(onZoom?: (zoom: number) => void, onTap?: (event: MouseEvent) => void) {
+    const el = this.#scroller;
+    const { signal } = this.#events;
+    el.style.touchAction = 'pan-x pan-y';
+    for (const type of ['pointerdown', 'wheel'])
+      el.addEventListener(type, this.#turnMotion.cancel, { signal, passive: true });
+    let pinch: { span: number; x: number; y: number; zoom: number } | undefined;
+    let tap: MouseEvent | undefined;
+    const cancelTap = () => {
+      clearTimeout(this.#tapTimer);
+      tap = undefined;
+    };
+    const focus = (clientX: number, clientY: number) => {
+      const rect = el.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    };
+    const zoomAt = (next: number, x: number, y: number) => {
+      const ratio = next / this.#zoom;
+      // Gaps between pages keep their size. Hold the page under the fingers.
+      const page = this.#pages[this.#at(el.scrollTop + y)];
+      if (!page) return;
+      const offset = (el.scrollTop + y - page.top) * ratio;
+      const left = (el.scrollLeft + x - this.#column.offsetLeft) * ratio - x;
+      this.setZoom(next);
+      el.scrollLeft = left + this.#column.offsetLeft;
+      el.scrollTop = page.top + offset - y;
+      onZoom?.(this.#zoom);
+    };
+    const measure = (a: Touch, b: Touch) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    el.addEventListener(
+      'touchstart',
+      (event) => {
+        const [a, b] = event.touches;
+        if (!a || !b || pinch) return;
+        event.preventDefault();
+        cancelTap();
+        const { x, y } = focus((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+        pinch = { x, y, span: Math.max(1, measure(a, b)), zoom: this.#zoom };
+        this.#column.style.transformOrigin = el.scrollLeft + x + 'px ' + (el.scrollTop + y) + 'px';
+      },
+      { passive: false, signal },
+    );
+    el.addEventListener(
+      'touchmove',
+      (event) => {
+        const [a, b] = event.touches;
+        if (!a || !b || !pinch) return;
+        event.preventDefault();
+        pinch.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, (this.#zoom * measure(a, b)) / pinch.span));
+        // Scale the resident tiles during the gesture. Lay out the document only once on release.
+        this.#column.style.transform = 'scale(' + pinch.zoom / this.#zoom + ')';
+      },
+      { passive: false, signal },
+    );
+    const release = (event: TouchEvent) => {
+      if (!pinch || event.touches.length >= 2) return;
+      this.#column.style.transform = '';
+      if (event.type === 'touchend') zoomAt(pinch.zoom, pinch.x, pinch.y);
+      pinch = undefined;
+    };
+    el.addEventListener('touchend', release, { signal });
+    el.addEventListener('touchcancel', release, { signal });
+    el.addEventListener(
+      'click',
+      (event) => {
+        if (event.defaultPrevented || pinch || getSelection()?.type === 'Range') return cancelTap();
+        const twice =
+          tap && Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) <= DOUBLE_TAP_RADIUS_PX;
+        cancelTap();
+        if (twice) {
+          const { x, y } = focus(event.clientX, event.clientY);
+          zoomAt(this.#zoom > 1 ? 1 : 2, x, y);
+        } else {
+          tap = event;
+          this.#tapTimer = window.setTimeout(() => {
+            tap = undefined;
+            onTap?.(event);
+          }, DOUBLE_TAP_MS);
+        }
+      },
+      { signal },
+    );
+  }
+
+  async outline() {
+    const doc = this.#document!;
+    const result: { label: string; href: string; depth: number }[] = [];
+    const visit = async (items: Awaited<ReturnType<PDFDocumentProxy['getOutline']>>, depth: number) => {
+      for (const item of items ?? []) {
+        try {
+          const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
+          if (dest?.length) {
+            const index = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
+            if (Number.isInteger(index) && index >= 0 && index < doc.numPages)
+              result.push({ label: item.title, href: String(index), depth });
+          }
+        } catch {
+          // Keep the rest of the outline when one destination is missing.
+        }
+        if (item.items?.length) await visit(item.items, depth + 1);
+      }
+    };
+    await visit(await doc.getOutline(), 0);
+    return result;
+  }
+
+  #match: { number: number; start: number; end: number } | undefined;
+  #matchTimer = 0;
+
+  showMatch(number: number, start: number, end: number) {
+    this.#clearMatch();
+    this.#match = { number, start, end };
+    this.#paintMatch(this.#pages[number - 1]!);
+  }
+
+  #clearMatch() {
+    clearTimeout(this.#matchTimer);
+    this.#match = undefined;
+    CSS.highlights?.delete('readwan-match');
+  }
+
+  #paintMatch(page: PageSlot) {
+    const match = this.#match;
+    if (match?.number !== page.number || !page.text || !CSS.highlights) return;
+    const range = document.createRange();
+    const walker = document.createTreeWalker(
+      page.text.element,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+    );
+    let at = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeName === 'BR') at++;
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const end = at + node.nodeValue!.length;
+      if (at <= match.start && match.start < end) range.setStart(node, match.start - at);
+      if (at < match.end && match.end <= end) {
+        range.setEnd(node, match.end - at);
+        if (range.collapsed) return;
+        CSS.highlights.set('readwan-match', new Highlight(range));
+        this.#matchTimer = window.setTimeout(() => this.#clearMatch(), 2500);
+        return;
+      }
+      at = end;
+    }
+  }
+
+  async pageText(number: number) {
+    const page = await this.#document!.getPage(number);
+    const content = await page.getTextContent();
+    return content.items.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : '')).join('');
+  }
+
+  async open(source: PdfSource): Promise<{ pages: number; title: string | null }> {
+    const failed = Promise.withResolvers<never>();
+    failed.promise.catch(() => {});
+    this.#transport = new ReaderTransport(source, failed.reject);
+    this.#task = getDocument({
+      range: this.#transport,
+      rangeChunkSize: 1 << 18,
+      disableAutoFetch: true,
+      disableStream: true,
+      cMapUrl: `${this.#assets}cmaps/`,
+      standardFontDataUrl: `${this.#assets}standard_fonts/`,
+      iccUrl: `${this.#assets}iccs/`,
+      wasmUrl: `${this.#assets}wasm/`,
+      ...(this.#worker && { worker: this.#worker }),
+      ...(this.#readAsset && { useWorkerFetch: false, BinaryDataFactory: assetsFrom(this.#readAsset) }),
+      disableWorkerRendering: true,
+      enableXfa: false,
+      // a scan this large would take several hundred MB on its own
+      maxImageSize: 64 * 1024 * 1024,
+      verbosity: 0,
+    });
+    this.#document = await Promise.race([this.#task.promise, failed.promise]);
+    const first = await this.#document.getPage(1);
+    const { width, height } = first.getViewport({ scale: 1 });
+    for (let number = 1; number <= this.#document.numPages; number++)
+      this.#pages.push(this.#createPage(number, width, height));
+    this.#pages[0]!.proxy = first;
+    if (this.#destroyed) throw new Error('The document was closed');
+    this.#layout();
+    this.#update();
+    const { info } = await this.#document.getMetadata();
+    this.#resizeObserver.observe(this.#scroller);
+    this.#reportPosition();
+    const title = (info as { Title?: unknown }).Title;
+    return { pages: this.#pages.length, title: typeof title === 'string' && title ? title : null };
+  }
+
+  #createPage(number: number, width: number, height: number): PageSlot {
+    const element = document.createElement('section');
+    element.className = 'pdf-page';
+    element.setAttribute('aria-label', `Page ${number}`);
+    const sheet = document.createElement('div');
+    sheet.className = 'pdf-sheet';
+    element.append(sheet);
+    this.#column.append(element);
+    return {
+      number,
+      width,
+      height,
+      element,
+      sheet,
+      crop: FULL_PAGE,
+      top: 0,
+      proxy: null,
+      loading: null,
+      preview: null,
+      tiles: new Map(),
+      text: null,
+      pending: new Set(),
+    };
+  }
+
+  // --- Layout ---------------------------------------------------------------
+
+  /** CSS pixels per PDF point. Zoom 1 fits the widest visible area. */
+  #scaleOf(page: PageSlot): number {
+    const { clientWidth, clientHeight } = this.#scroller;
+    const wide = page.width * page.crop.w;
+    return (
+      ((this.#options.pageWidth?.(clientWidth, clientHeight, wide / (page.height * page.crop.h)) ??
+        clientWidth) /
+        wide) *
+      this.#zoom
+    );
+  }
+
+  get #devicePixelRatio(): number {
+    return Math.min(devicePixelRatio || 1, 3);
+  }
+
+  get #sizeOfScroller(): string {
+    return `${this.#scroller.clientWidth}x${this.#scroller.clientHeight}`;
+  }
+
+  #layout(): void {
+    if (this.#destroyed || this.#pages.length === 0) return;
+    this.#size = this.#sizeOfScroller;
+    // before the first layout every page sits at 0, so there is no place to keep yet
+    const anchor = this.#isLaidOut ? this.getPosition() : { page: 1, offset: 0 };
+    this.#isLaidOut = true;
+    let top = 0;
+    let widest = 0;
+    for (const page of this.#pages) {
+      const scale = this.#scaleOf(page);
+      const { crop } = page;
+      const width = page.width * crop.w * scale;
+      const height = page.height * crop.h * scale;
+      page.top = top;
+      Object.assign(page.element.style, {
+        top: `${top}px`,
+        left: '50%',
+        translate: '-50%',
+        width: `${width}px`,
+        height: `${height}px`,
+      });
+      Object.assign(page.sheet.style, {
+        left: `${-crop.x * page.width * scale}px`,
+        top: `${-crop.y * page.height * scale}px`,
+        width: `${page.width * scale}px`,
+        height: `${page.height * scale}px`,
+      });
+      // the text layer sizes itself from these, so zooming never rebuilds it
+      page.sheet.style.setProperty('--total-scale-factor', String(scale));
+      page.sheet.style.setProperty('--scale-round-x', '1px');
+      page.sheet.style.setProperty('--scale-round-y', '1px');
+      top += height + GAP;
+      widest = Math.max(widest, width);
+    }
+    Object.assign(this.#column.style, { height: `${top}px`, width: `${widest}px` });
+    this.goTo(anchor.page, anchor.offset);
+    this.#settle();
+  }
+
+  /** Until zooming stops, the preview and old tiles are stretched by CSS. */
+  #settle(): void {
+    for (const [task, { page, scale }] of this.#tasks) {
+      if (scale !== 0 && scale !== this.#scaleOf(page)) this.#cancel(task);
+    }
+    this.#queue = this.#queue.filter((job) => {
+      const keep = job.scale === 0 || job.scale === this.#scaleOf(job.page);
+      if (!keep) job.page.pending.delete(job.key);
+      return keep;
+    });
+    clearTimeout(this.#settleTimer);
+    this.#settleTimer = window.setTimeout(() => this.#update(), SETTLE_MS);
+  }
+
+  setZoom(zoom: number): void {
+    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+    if (next === this.#zoom) return;
+    // keep the middle of the screen where it is
+    const { scrollLeft, clientWidth } = this.#scroller;
+    const middle = (scrollLeft + clientWidth / 2 - this.#column.offsetLeft) / this.#zoom;
+    this.#zoom = next;
+    this.#layout();
+    this.#scroller.scrollLeft = middle * next - clientWidth / 2 + this.#column.offsetLeft;
+  }
+
+  async setCropping(enabled: boolean): Promise<void> {
+    if (enabled === this.#cropping) return;
+    this.#cropping = enabled;
+    const preview = this.visiblePages()[0]?.preview;
+    if (enabled && preview) this.#crop ??= this.#measureCrop(preview);
+    for (const page of this.#pages) page.crop = enabled && this.#crop ? this.#crop : FULL_PAGE;
+    this.#layout();
+  }
+
+  #measureCrop(preview: HTMLCanvasElement): Box {
+    const context = preview.getContext('2d')!;
+    return findInkBox(context.getImageData(0, 0, preview.width, preview.height));
+  }
+
+  getPosition(): { page: number; offset: number } {
+    const { scrollTop } = this.#scroller;
+    const page = this.#pages[this.#at(scrollTop + 1)]!;
+    // not `offsetHeight`: rounding it would move the page a little on every layout
+    const height = parseFloat(page.element.style.height) || 1;
+    return { page: page.number, offset: Math.min(1, Math.max(0, (scrollTop - page.top) / height)) };
+  }
+
+  goTo(number: number, offset = 0): void {
+    this.#turnMotion.cancel();
+    const page = this.#pages[Math.min(this.#pages.length, Math.max(1, number)) - 1];
+    if (page) this.#scroller.scrollTop = page.top + offset * parseFloat(page.element.style.height);
+  }
+
+  goToFraction(fraction: number): void {
+    this.#turnMotion.cancel();
+    this.#scroller.scrollTop = fraction * (this.#column.offsetHeight - this.#scroller.clientHeight);
+  }
+
+  scrollByScreen(direction: 1 | -1): void {
+    const el = this.#scroller;
+    const end = Math.min(
+      el.scrollHeight - el.clientHeight,
+      Math.max(0, el.scrollTop + direction * el.clientHeight * 0.9),
+    );
+    void this.#turnMotion.run(el.scrollTop, end, (y) => (el.scrollTop = y));
+  }
+
+  #reportPosition(): void {
+    if (this.#pages.length === 0) return;
+    const { page, offset } = this.getPosition();
+    const { scrollTop, clientHeight } = this.#scroller;
+    const scrollHeight = this.#column.offsetHeight;
+    this.#onMove(
+      page,
+      offset,
+      scrollHeight > clientHeight ? Math.min(1, scrollTop / (scrollHeight - clientHeight)) : 1,
+    );
+  }
+
+  // --- Deciding what to render ----------------------------------------------
+
+  #at(y: number) {
+    let lo = 0,
+      hi = this.#pages.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.#pages[mid]!.top <= y) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  visiblePages() {
+    const { scrollTop, clientHeight } = this.#scroller;
+    return this.#pages.slice(this.#at(scrollTop), this.#at(scrollTop + clientHeight) + 1);
+  }
+
+  #update(): void {
+    if (this.#destroyed || !this.#pages.length) return;
+    const { scrollTop, clientHeight } = this.#scroller;
+    const first = this.#at(scrollTop),
+      last = this.#at(scrollTop + clientHeight);
+    const near = new Set(this.#pages.slice(Math.max(0, first - OVERSCAN_PAGES), last + 1 + OVERSCAN_PAGES));
+    for (const page of this.#near) if (!near.has(page)) this.#release(page);
+    this.#near = near;
+    for (const page of near) this.#fill(page, page.number > first && page.number <= last + 1);
+    this.#evictTiles();
+    this.#pump();
+  }
+
+  #fill(page: PageSlot, isVisible: boolean): void {
+    if (!page.preview) this.#enqueue('preview', page, 0, () => this.#renderPreview(page));
+    if (!isVisible) return;
+    if (!page.text) this.#enqueue('text', page, 0, () => this.#renderText(page));
+    const scale = this.#scaleOf(page);
+    for (const tile of this.#visibleTiles(page, scale)) {
+      const placed = page.tiles.get(tile.key);
+      if (placed?.scale === scale) placed.usedAt = performance.now();
+      else this.#enqueue(`${tile.key}@${scale}`, page, scale, () => this.#renderTile(page, tile, scale));
+    }
+  }
+
+  #visibleTiles(page: PageSlot, scale: number): Tile[] {
+    const ratio = this.#devicePixelRatio * scale;
+    const sheet = page.sheet.getBoundingClientRect();
+    const view = this.#scroller.getBoundingClientRect();
+    const dpr = this.#devicePixelRatio;
+    return planTiles(
+      { w: Math.floor(page.width * ratio), h: Math.floor(page.height * ratio) },
+      {
+        x: (view.left - sheet.left) * dpr,
+        y: (view.top - sheet.top) * dpr,
+        w: view.width * dpr,
+        h: view.height * dpr,
+      },
+    );
+  }
+
+  #enqueue(key: string, page: PageSlot, scale: number, run: () => Promise<void>): void {
+    if (page.pending.has(key)) return;
+    page.pending.add(key);
+    this.#queue.push({ key, page, scale, run });
+  }
+
+  #pump(): void {
+    while (this.#running < MAX_CONCURRENT && this.#queue.length > 0 && !this.#destroyed) {
+      const job = this.#queue.shift()!;
+      this.#running += 1;
+      job
+        .run()
+        .catch((error: unknown) => {
+          if (!(error instanceof RenderingCancelledException) && !this.#destroyed)
+            console.warn('Page part failed', error);
+        })
+        .finally(() => {
+          job.page.pending.delete(job.key);
+          this.#running -= 1;
+          this.#pump();
+        });
+    }
+  }
+
+  // --- Rendering ------------------------------------------------------------
+
+  async #load(page: PageSlot): Promise<PDFPageProxy | null> {
+    if (page.proxy) return page.proxy;
+    page.loading ??= this.#document!.getPage(page.number).then((proxy) => {
+      page.loading = null;
+      if (this.#destroyed) return null;
+      if (!this.#near.has(page)) {
+        proxy.cleanup();
+        return null;
+      }
+      const { width, height } = proxy.getViewport({ scale: 1 });
+      if (width !== page.width || height !== page.height) {
+        page.width = width;
+        page.height = height;
+        this.#layout();
+      }
+      return (page.proxy = proxy);
+    });
+    return page.loading;
+  }
+
+  #createCanvas(width: number, height: number): HTMLCanvasElement {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(width));
+    canvas.height = Math.max(1, Math.floor(height));
+    this.#canvases.add(canvas);
+    this.#canvasBytes += canvas.width * canvas.height * 4;
+    this.#peakCanvasBytes = Math.max(this.#peakCanvasBytes, this.#canvasBytes);
+    return canvas;
+  }
+
+  #releaseCanvas(canvas: HTMLCanvasElement): void {
+    if (!this.#canvases.delete(canvas)) return;
+    this.#canvasBytes -= canvas.width * canvas.height * 4;
+    // Safari keeps the backing store until the canvas is resized or collected
+    canvas.width = 0;
+    canvas.height = 0;
+    canvas.remove();
+  }
+
+  /** The canvas is released if rendering is cancelled or fails. */
+  async #paint(
+    page: PageSlot,
+    proxy: PDFPageProxy,
+    scale: number,
+    key: number,
+    area: Box,
+  ): Promise<HTMLCanvasElement> {
+    const canvas = this.#createCanvas(area.w, area.h);
+    const task = proxy.render({
+      canvas,
+      viewport: proxy.getViewport({ scale }),
+      transform: [1, 0, 0, 1, -area.x, -area.y],
+      annotationMode: AnnotationMode.ENABLE,
+    });
+    this.#tasks.set(task, { page, scale: key });
+    try {
+      await task.promise;
+      return canvas;
+    } catch (error) {
+      this.#releaseCanvas(canvas);
+      throw error;
+    } finally {
+      this.#tasks.delete(task);
+    }
+  }
+
+  #cancel(task: RenderTask): void {
+    this.#cancelled += 1;
+    task.cancel();
+  }
+
+  async #renderPreview(page: PageSlot): Promise<void> {
+    const proxy = await this.#load(page);
+    if (!proxy || page.preview) return;
+    const scale = PREVIEW_SIZE / Math.max(page.width, page.height);
+    const canvas = await this.#paint(page, proxy, scale, 0, {
+      x: 0,
+      y: 0,
+      w: page.width * scale,
+      h: page.height * scale,
+    });
+    if (this.#destroyed || page.proxy !== proxy) return this.#releaseCanvas(canvas);
+    canvas.className = 'preview';
+    page.preview = canvas;
+    page.sheet.prepend(canvas);
+    this.#options.onCanvas?.(page.element, canvas);
+    if (this.#cropping && !this.#crop && this.visiblePages().includes(page)) {
+      this.#crop = this.#measureCrop(canvas);
+      for (const slot of this.#pages) slot.crop = this.#crop;
+      this.#layout();
+    }
+  }
+
+  async #renderTile(page: PageSlot, tile: Tile, scale: number): Promise<void> {
+    const proxy = await this.#load(page);
+    if (!proxy || scale !== this.#scaleOf(page)) return;
+    const pixels = scale * this.#devicePixelRatio;
+    const canvas = await this.#paint(page, proxy, pixels, scale, tile);
+    if (this.#destroyed || page.proxy !== proxy || scale !== this.#scaleOf(page))
+      return this.#releaseCanvas(canvas);
+    const percent = (value: number, whole: number) => `${(value / (whole * pixels)) * 100}%`;
+    // relative to the sheet, so an old tile stretches correctly during a zoom
+    Object.assign(canvas.style, {
+      left: percent(tile.x, page.width),
+      top: percent(tile.y, page.height),
+      width: percent(tile.w, page.width),
+      height: percent(tile.h, page.height),
+    });
+    page.sheet.insertBefore(canvas, page.text?.element ?? null);
+    const previous = page.tiles.get(tile.key);
+    if (previous) this.#releaseCanvas(previous.canvas);
+    page.tiles.set(tile.key, { tile, scale, canvas, usedAt: performance.now() });
+    const wanted = this.#visibleTiles(page, scale);
+    if (wanted.every(({ key }) => page.tiles.get(key)?.scale === scale)) {
+      // the sharp page is complete: tiles from the previous zoom are now covered
+      for (const [key, placed] of page.tiles) if (placed.scale !== scale) this.#removeTile(page, key);
+    }
+  }
+
+  async #renderText(page: PageSlot): Promise<void> {
+    const proxy = await this.#load(page);
+    if (!proxy || page.text) return;
+    const element = document.createElement('div');
+    element.className = 'textLayer';
+    const layer = new TextLayer({
+      textContentSource: proxy.streamTextContent({ includeMarkedContent: true }),
+      container: element,
+      viewport: proxy.getViewport({ scale: this.#scaleOf(page) }),
+    } as ConstructorParameters<typeof TextLayer>[0]);
+    Object.assign(element.style, { width: '100%', height: '100%' });
+    page.text = { layer, element };
+    page.sheet.append(element);
+    await layer.render().catch((error: unknown) => {
+      if (page.text?.layer === layer) throw error;
+    });
+    this.#paintMatch(page);
+  }
+
+  // --- Letting go -----------------------------------------------------------
+
+  #removeTile(page: PageSlot, key: string): void {
+    const placed = page.tiles.get(key);
+    if (!placed) return;
+    page.tiles.delete(key);
+    this.#releaseCanvas(placed.canvas);
+  }
+
+  /** Oldest first. A tile that is on screen was just touched, so it goes last. */
+  #evictTiles(): void {
+    if (this.#canvasBytes <= MAX_TILE_BYTES) return;
+    const all = [...this.#near].flatMap((page) =>
+      [...page.tiles.values()].map((placed) => ({ page, placed })),
+    );
+    all.sort((a, b) => a.placed.usedAt - b.placed.usedAt);
+    for (const { page, placed } of all) {
+      if (this.#canvasBytes <= MAX_TILE_BYTES) return;
+      this.#removeTile(page, placed.tile.key);
+    }
+  }
+
+  #release(page: PageSlot): void {
+    this.#queue = this.#queue.filter((job) => {
+      if (job.page === page) page.pending.delete(job.key);
+      return job.page !== page;
+    });
+    for (const [task, owner] of this.#tasks) if (owner.page === page) this.#cancel(task);
+    page.text?.layer.cancel();
+    page.text?.element.remove();
+    page.text = null;
+    for (const key of [...page.tiles.keys()]) this.#removeTile(page, key);
+    if (page.preview) this.#releaseCanvas(page.preview);
+    page.preview = null;
+    page.proxy?.cleanup();
+    page.proxy = null;
+  }
+
+  get stats(): PdfViewerStats {
+    return {
+      canvases: this.#canvases.size,
+      canvasBytes: this.#canvasBytes,
+      peakCanvasBytes: this.#peakCanvasBytes,
+      runningTasks: this.#tasks.size,
+      loadedPages: this.#pages.filter((page) => page.proxy).length,
+      textLayers: this.#pages.filter((page) => page.text).length,
+      cancelledTasks: this.#cancelled,
+    };
+  }
+
+  /** True once every visible tile is sharp. */
+  get isSettled(): boolean {
+    return this.#running === 0 && this.#queue.length === 0;
+  }
+
+  async destroy(): Promise<void> {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
+    this.#clearMatch();
+    this.#events.abort();
+    this.#turnMotion.cancel();
+    clearTimeout(this.#tapTimer);
+    this.#transport?.close();
+    clearTimeout(this.#settleTimer);
+    this.#resizeObserver.disconnect();
+    this.#scroller.removeEventListener('scroll', this.#onScroll);
+    const running = [...this.#tasks.keys()].map((task) => task.promise.catch(() => {}));
+    for (const page of this.#pages) this.#release(page);
+    await Promise.all(running);
+    await this.#task?.destroy();
+    this.#worker?.destroy();
+    this.#port?.terminate();
+    // tasks that were cancelled mid-paint have released their canvas by now
+    this.#column.remove();
+    this.#document = null;
+    TextLayer.cleanup();
+  }
+}

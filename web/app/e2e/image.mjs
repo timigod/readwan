@@ -30,7 +30,8 @@ const context = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], {
   .filter((file) => file && existsSync(join(root, file)) && sent(file));
 const stage = read('Dockerfile').match(/^FROM \S+ AS web$(.*?)^FROM /ms)[1];
 const copies = [...stage.matchAll(/^COPY (\S+) (\S+)$/gm)];
-assert(copies.length, 'The web stage copies nothing');
+for (const engine of ['reader-visual','reader-literary'])
+  assert(copies.some(([,from,to]) => from === 'packages/'+engine && to === from), 'Missing ' + engine);
 
 const folder = mkdtempSync(join(tmpdir(), 'rw-image-'));
 try {

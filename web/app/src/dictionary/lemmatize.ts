@@ -8,74 +8,13 @@ export function normalizeWord(query: string): string {
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
 }
 
-const irregular = new Map(
-  Object.entries({
-    am: 'be',
-    is: 'be',
-    are: 'be',
-    was: 'be',
-    were: 'be',
-    been: 'be',
-    has: 'have',
-    had: 'have',
-    did: 'do',
-    done: 'do',
-    went: 'go',
-    gone: 'go',
-    ran: 'run',
-    saw: 'see',
-    seen: 'see',
-    said: 'say',
-    came: 'come',
-    made: 'make',
-    took: 'take',
-    taken: 'take',
-    thought: 'think',
-    knew: 'know',
-    known: 'know',
-    wrote: 'write',
-    written: 'write',
-    spoke: 'speak',
-    spoken: 'speak',
-    gave: 'give',
-    given: 'give',
-    brought: 'bring',
-    found: 'find',
-    caught: 'catch',
-    felt: 'feel',
-    stood: 'stand',
-    held: 'hold',
-    lay: 'lie',
-    lain: 'lie',
-    led: 'lead',
-    children: 'child',
-    men: 'man',
-    women: 'woman',
-    mice: 'mouse',
-    feet: 'foot',
-    teeth: 'tooth',
-    geese: 'goose',
-    people: 'person',
-    oxen: 'ox',
-    leaves: 'leaf',
-    knives: 'knife',
-    lives: 'life',
-    better: 'good',
-    best: 'good',
-    worse: 'bad',
-    worst: 'bad',
-    farther: 'far',
-    farthest: 'far',
-    dying: 'die',
-    lying: 'lie',
-    tying: 'tie',
-  }),
-);
+import exceptions from './exceptions.json' with { type: 'json' };
+const irregular = new Map(Object.entries(exceptions));
 
 function roots(word: string): string[] {
   const values = [word];
   const base = irregular.get(word);
-  if (base) return [word, base];
+  if (base) return [word, ...base];
   const y = word.match(/i(es|ed|er|est)$/u);
   if (y) values.push(word.slice(0, y.index) + 'y');
   if (/(ches|shes|sses|xes|zes|oes)$/u.test(word)) values.push(word.slice(0, -2));

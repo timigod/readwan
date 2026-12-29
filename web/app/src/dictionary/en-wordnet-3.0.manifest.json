@@ -4,12 +4,12 @@
   "file": "en-wordnet-3.0.tsv.gz",
   "headwords": 106405,
   "singleWords": 83118,
-  "senses": 137500,
-  "bytes": 3225568,
-  "sha256": "92ee486df8f5334158c75e651c1c23a8f566232ef289b318ced73bab977b4363",
-  "unpackedBytes": 9893906,
-  "unpackedSha256": "ac590766eeca39889c09bbb01c24d19ed30ed0e9351360a2786b7f963dc6e83a",
+  "senses": 150404,
+  "bytes": 3428616,
+  "sha256": "2c4614ce318ef2b79145b349b6ede431b74308626846e48ba6bb798f47ec295f",
+  "unpackedBytes": 10744962,
+  "unpackedSha256": "eabb7da252f64502cafbfe46feae05f3d7cb5bc65b04c58ba8575da5a2dea660",
   "noticeBytes": 1625,
-  "headerBytes": 11237,
-  "headerSha256": "ea2f23821509df187cc1f07b6a456704ca187fd3823291b8abf33dfcbe0f13c4"
+  "headerBytes": 11981,
+  "headerSha256": "ba4a07d71a33e117cb5e19becba7cb1e09c6823fddf5e5640ec0f21d332421ab"
 }

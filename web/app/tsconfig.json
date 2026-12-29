@@ -17,5 +17,5 @@
       "pdfjs-dist": ["./node_modules/pdfjs-dist/types/src/pdf.d.ts"]
     }
   },
-  "include": ["src", "test", "vite.config.ts", "../spikes/literary/src/dom.d.ts"]
+  "include": ["src", "test", "vite.config.ts", "../../packages/reader-literary/dom.d.ts"]
 }

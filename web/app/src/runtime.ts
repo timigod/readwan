@@ -4,7 +4,7 @@
 import controllerUrl from './controller.ts?worker&url';
 import controllerPage from '../controller.html?raw';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import { dataURL } from '../../spikes/visual/src/worker/data-url.ts';
+import { dataURL } from '../../../packages/reader-visual/worker/data-url.ts';
 import { packed } from './archive';
 import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 

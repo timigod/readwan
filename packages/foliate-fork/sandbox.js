@@ -9,6 +9,7 @@
 let tokens
 
 const probe = async () => {
+      if (/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent)) return 'allow-same-origin allow-scripts'
     const iframe = document.createElement('iframe')
     iframe.setAttribute('sandbox', 'allow-same-origin')
     iframe.style.display = 'none'

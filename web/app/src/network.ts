@@ -62,7 +62,7 @@ let asking: Promise<Account | undefined> | undefined;
  */
 function askAccount() {
   return (asking ??= (async () => {
-    const r = await fetch('/api/account', { cache: 'no-store' });
+    const r = await fetch('/api/account', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
     const account: Account | undefined = r.ok ? await r.json() : undefined;
     await settleAccount(r.status, account);
     return account;
@@ -76,14 +76,20 @@ export async function check(serverStatus: number) {
 }
 export async function request(path: string, init?: RequestInit) {
   if (locked) throw Error();
-  const r = await fetch('/api/' + path, { ...init, cache: 'no-store' });
+  const r = await fetch('/api/' + path, {
+    ...init,
+    cache: 'no-store',
+    signal: init?.signal ?? AbortSignal.timeout(120000),
+  });
   await (path === 'account' ? settle(r.status) : check(r.status));
-  if ([400, 409, 502, 503].includes(r.status)) {
-    // A proxy whose server is down answers with a page of its own.
-    const { error } = await r.json().catch(() => ({}));
-    if (error) throw new Refused(error, r.status);
+  if (!r.ok) {
+    const body = await r.json().catch(() => null);
+    const message = body?.message ?? body?.error?.message ?? body?.error;
+    throw new Refused(
+      typeof message === 'string' ? message : 'The server could not complete that request.',
+      r.status,
+    );
   }
-  if (!r.ok) throw Error();
   return r;
 }
 export async function api<T = void>(

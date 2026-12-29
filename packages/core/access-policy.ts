@@ -1,14 +1,5 @@
 export type MemberRole = 'owner' | 'delegated-admin' | 'member';
 
-export type AdminAction =
-  | 'create-invite'
-  | 'revoke-member'
-  | 'update-device-limit'
-  | 'promote-delegated-admin'
-  | 'demote-delegated-admin'
-  | 'edit-server-settings'
-  | 'manage-own-devices';
-
 export type ProtocolScope = 'opds' | 'kobo' | 'koreader';
 
 export interface LocalSessionSnapshot {
@@ -139,38 +130,6 @@ export function evaluateDevicePairingState(
     return 'device-limit-reached';
   }
   return 'ready';
-}
-
-export function canPerformAdminAction(
-  actorRole: MemberRole,
-  action: AdminAction,
-  targetRole?: MemberRole,
-): boolean {
-  if (action === 'manage-own-devices') {
-    return true;
-  }
-  if (actorRole === 'member') {
-    return false;
-  }
-  if (actorRole === 'owner') {
-    if (action === 'revoke-member' && targetRole === 'owner') {
-      return false;
-    }
-    return true;
-  }
-  // Delegated admins can invite friends and manage regular members,
-  // never touch the owner, other delegated admins, admin roles, or server settings.
-  switch (action) {
-    case 'create-invite':
-      return true;
-    case 'revoke-member':
-    case 'update-device-limit':
-      return targetRole === 'member';
-    case 'promote-delegated-admin':
-    case 'demote-delegated-admin':
-    case 'edit-server-settings':
-      return false;
-  }
 }
 
 export function isProtocolGrantActive(

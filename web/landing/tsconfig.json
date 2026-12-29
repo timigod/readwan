@@ -11,6 +11,5 @@
     "noEmit": true,
     "types": ["vite/client"]
   },
-  "include": ["src"],
-  "exclude": ["src/stageshow"]
+  "include": ["src"]
 }

@@ -1,5 +1,4 @@
 import type { UiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
-import { canPerformAdminAction } from '../../../packages/core/access-policy.ts';
 import { put, usualFormat, type Snapshot, type Account } from './storage';
 import { Unavailable, api, lock, locked } from './network';
 import { alertState, memberRole } from './rules';
@@ -236,7 +235,7 @@ export async function settings(
     owner = account?.role === 'owner',
     canManageRequests = owner || account?.role === 'admin',
     friends = state && ui.showFriendsAdmin;
-  const canManage = friends && canPerformAdminAction(state.session.role, 'create-invite');
+  const canManage = friends && canManageRequests;
   const scroller = root.closest('.scroll');
   /** Every screen behind this one starts at its top, with the same way back above its name. */
   const refresh = () => settings(root, state, ui, host, undefined, onRescan);

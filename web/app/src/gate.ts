@@ -21,8 +21,10 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   if (!r.ok && r.status !== 409) throw Error();
   return r.json();
 }
-export async function capabilities(): Promise<Auth | null> {
-  const r = await fetch('/api/auth/capabilities', { cache: 'no-store' });
+import { Refused } from './network';
+export async function capabilities(signal = AbortSignal.timeout(15000)): Promise<Auth | null> {
+  const r = await fetch('/api/auth/capabilities', { cache: 'no-store', signal });
+  if ([401, 403].includes(r.status)) throw new Refused('Sign in to open your library.', r.status);
   // The answer of a proxy whose server is down says nothing about this library.
   if (r.status >= 500) throw Error();
   if (r.status === 404 || !r.headers.get('content-type')?.includes('application/json')) return null;

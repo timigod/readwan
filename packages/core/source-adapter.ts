@@ -18,6 +18,7 @@ export interface PageManifest {
   width: number;
   height: number;
   isGreyscale: boolean;
+  /** A complete spread, including portrait scans flagged by the publisher. */
   isSpread: boolean;
   /** Optional split-spread partner hint computed at ingest before crop. */
   pairedWithNext?: boolean;

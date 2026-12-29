@@ -36,7 +36,7 @@
 .finder {
   position: sticky;
   top: 0;
-  z-index: 3;
+  z-index: var(--layer-controls);
   margin: 0 calc(var(--gutter) * -1);
   padding: 8px var(--gutter);
   background: var(--page);
@@ -327,7 +327,7 @@ dialog.sheet.work {
 .work > header {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: var(--layer-overlay);
   margin: 0 -10px var(--s3) 0;
   padding: var(--s4) 0 var(--s2);
   background: var(--sheet);

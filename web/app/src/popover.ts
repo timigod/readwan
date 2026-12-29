@@ -110,7 +110,7 @@ export function popover<W extends Words>(
     const miss = words?.size ? NOT_FOUND : words ? 'Looking up…' : UNAVAILABLE;
     const question = !found.found && isName(word) ? found.suggestedQuestion : MEANT;
     const lines = found.found
-      ? `<div class="headword"><h2>${esc(found.headword)}</h2><i>${esc(found.partOfSpeech)}</i></div><ol class="senses ${found.senses.length === 1 ? 'one' : ''}">${found.senses.map(({ definition }) => `<li>${esc(definition)}</li>`).join('')}</ol>`
+      ? `<div class="headword"><h2>${esc(found.headword)}</h2><i>${esc(found.partOfSpeech)}</i></div><ol class="senses ${found.senses.length === 1 ? 'one' : ''}">${found.senses.map(({ definition,partOfSpeech }) => `<li>${partOfSpeech && partOfSpeech !== found.partOfSpeech ? esc(partOfSpeech)+' · ' : ''}${esc(definition)}</li>`).join('')}</ol>`
       : `<div class="headword"><h2>${esc(word)}</h2></div><div class="senses"><p>${miss}</p>${ask() && !asking ? '<p class="quiet">You can ask again when you are back online.</p>' : ''}</div>`;
     return (
       lines +

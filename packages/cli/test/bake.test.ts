@@ -190,3 +190,16 @@ test('a stored ZIP exposes the exact byte range and real image dimensions', asyn
   assert.deepEqual([page.width, page.height], [500, 765]);
   assert.deepEqual(archive.subarray(page.dataOffset, page.dataOffset + page.compressedLength), image);
 });
+
+test('stored and deflated pages need real image headers with nonzero dimensions', async t => {
+  const { input, output } = setup(t);
+  const empty = Buffer.from(png);
+  empty.writeUInt32BE(0, 16);
+  for (const deflated of [false, true]) {
+    for (const bytes of [Buffer.from('not an image'), png.subarray(0, 12), empty]) {
+      writeFileSync(join(input, 'broken.cbz'), zip([['001.jpg', bytes]], deflated));
+      await assert.rejects(bake(input, output), /Invalid image header/);
+      assert.equal(existsSync(output), false);
+    }
+  }
+});

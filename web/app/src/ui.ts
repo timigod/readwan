@@ -188,6 +188,64 @@ export function bind(root: HTMLElement, key: string, fn: () => unknown) {
 /** A native list of choices, drawn like the rest of the page. */
 export const chooser = (options: string[][], value: string, name: string, id = '') =>
   `<span class="choose"><select ${id && `id="${id}"`} aria-label="${name}">${options.map(([key, text]) => `<option value="${key}" ${key === value ? 'selected' : ''}>${text}</option>`).join('')}</select>${icon('down')}</span>`;
+// Each visible sheet owns one browser entry. A native close event arrives asynchronously,
+// so finish any pending traversal before opening a book or pushing a replacement sheet.
+const layers = new Set<() => void>();
+let travelling: Promise<void> | undefined;
+let arrived: (() => void) | undefined;
+
+function alignSheets(): Promise<void> {
+  if (travelling) return travelling;
+  const depth = history.state?.sheetDepth ?? 0;
+  if (depth > layers.size) {
+    travelling = new Promise((resolve) => {
+      arrived = resolve;
+    });
+    history.go(layers.size - depth);
+    return travelling;
+  }
+  for (let i = depth + 1; i <= layers.size; i++) history.pushState({ ...history.state, sheetDepth: i }, '');
+  return Promise.resolve();
+}
+
+if (typeof window !== 'undefined')
+  window.addEventListener(
+    'popstate',
+    (event) => {
+      if (arrived) {
+        event.stopImmediatePropagation();
+        const done = arrived;
+        arrived = travelling = undefined;
+        void alignSheets().then(done);
+        return;
+      }
+      if (!layers.size) return;
+      event.stopImmediatePropagation();
+      while (layers.size > (history.state?.sheetDepth ?? 0)) {
+        const dismiss = [...layers].at(-1)!;
+        layers.delete(dismiss);
+        dismiss();
+      }
+    },
+    { capture: true },
+  );
+
+export function sheetHistory(dismiss: () => void) {
+  layers.add(dismiss);
+  void alignSheets();
+  return () => {
+    if (layers.delete(dismiss)) void alignSheets();
+  };
+}
+
+export function closeSheets() {
+  for (const dismiss of [...layers].reverse()) {
+    layers.delete(dismiss);
+    dismiss();
+  }
+  return alignSheets();
+}
+
 export function sheetDialog(title: string, html: string, closed = () => {}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'sheet';
@@ -198,7 +256,9 @@ export function sheetDialog(title: string, html: string, closed = () => {}) {
   dialog.onclick = (e) => {
     if (e.target === dialog) dialog.close();
   };
+  const release = sheetHistory(() => dialog.close());
   dialog.onclose = () => {
+    release();
     const said = dialog.querySelector('.notice');
     dialog.remove();
     if (said) document.body.append(said);

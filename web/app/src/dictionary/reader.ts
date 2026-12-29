@@ -21,9 +21,9 @@ function upgrade(card: HTMLElement, pack: Lexicon) {
   heading.append(part);
   const list = document.createElement('ol');
   list.className = result.senses.length === 1 ? 'senses one' : 'senses';
-  for (const { definition } of result.senses) {
+  for (const { definition, partOfSpeech } of result.senses) {
     const item = document.createElement('li');
-    item.textContent = definition;
+    item.textContent = partOfSpeech && partOfSpeech !== result.partOfSpeech ? partOfSpeech + ' · ' + definition : definition;
     list.append(item);
   }
   miss.replaceWith(list);

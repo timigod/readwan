@@ -31,7 +31,7 @@ const arrival = (x: Partial<Arrival> = {}): Arrival => ({
   title: 'Night Ferry',
   formatFamily: 'manga',
   span: { kind: 'volume', start: 3, end: 3 },
-  stage: 'Downloading',
+  stage: 'Downloading', stageCode:'downloading',
   canCancel: false,
   updatedAt: 1,
   ...x,
@@ -108,7 +108,7 @@ test('a card says who, when and how long, and knows what to leave out where ther
       .join(' · ');
   assert.equal(said(), 'Henry David Thoreau · 1854 · Book');
   assert.equal(short(), 'Henry David Thoreau · Book');
-  const comic = { formatFamily: 'comic' as const, firstYear: 2024, creators: [], publisher: 'DC · Bound' };
+  const comic = { formatFamily: 'comic' as const, firstYear: 2024, creators: [], publisher: 'DC' };
   // A catalogue that knows the latest number of a comic does not know how many there are.
   assert.equal(said({ ...comic, latestUnit: 9 }), 'DC · 2024 · Comic');
   assert.equal(short(comic), '2024 · Comic');
@@ -163,12 +163,9 @@ test('a part is here, coming or missing', () => {
   assert.equal(rules.stretches(run).opening, 1);
 });
 test('what holds a part is named the way parts are', () => {
-  assert.equal(rules.holderName('volume 1 to 3'), rules.unitName({ kind: 'volume', start: 1, end: 3 }));
-  assert.equal(rules.holderName('Volume 2 to 2'), 'Vol. 2');
-  assert.equal(rules.holderName('issue 10 to 12'), rules.unitName({ kind: 'issue', start: 10, end: 12 }));
-  assert.equal(rules.holderName('Vol. 1'), 'Vol. 1');
-  assert.equal(rules.holderName('see volume 1 to 3'), 'see volume 1 to 3');
-  assert.equal(rules.holderName('volume 1 to 3 again'), 'volume 1 to 3 again');
+  const holder = {label:'volume 1 to 3',editionId:'x',unitKind:'issue' as const, unitStart:0,unitEnd:3};
+  assert.equal(rules.holderName(holder),'Issues #0 to 3');
+  for (const missing of ['unitKind','unitStart','unitEnd']) assert.equal(rules.holderName({...holder,[missing]:undefined}),holder.label);
 });
 test('the usual way a series is cut up comes first, with how many there are', () => {
   const groups = [[unit('volume', 1), unit('volume', 2)], [unit('issue', 1)], [unit('chapter', 1)]];
@@ -233,8 +230,8 @@ test('only what was measured is a number', () => {
   for (const [phase, name] of Object.entries(words)) assert.equal(moving({ phase })?.words, name);
   for (const phase of ['requested', 'ready', 'needs_attention', 'cancelled'])
     assert.equal(moving({ phase }), undefined);
-  assert.equal(moving({ stage: 'Checking file' })?.words, 'Checking file');
-  assert.equal(moving({ stage: 'Ready to read' }), undefined);
+  assert.equal(moving({ stage: 'Translated', stageCode: 'verifying' })?.words, 'Checking file');
+  assert.equal(moving({ stage: 'Ready to read',stageCode:undefined }), undefined);
 });
 test('the time that is left is said the way people say it', () => {
   const left = (etaSeconds: number) =>
@@ -481,6 +478,13 @@ test('the shelf shows what someone asked to see of it', () => {
 });
 test('the quality of a copy is a word', () => {
   assert.deepEqual(['W1', 'M2', 'C3', 'B4'].map(rules.tierWords), ['Readable', 'Good', 'Very good', 'Best']);
-  assert.equal(rules.tierWords('4'), 'Best');
-  for (const none of [undefined, null, '', 'B', 'B9', 'B0']) assert.equal(rules.tierWords(none), '');
+  for (const [i, codes] of ['C B1 M1 C1 W1','B B2 M2 C2','A B3 M3 C3 W2','S B4 M4 C4 W3'].entries())
+    for (const code of codes.split(' ')) assert.equal(rules.tierWords(code),['Readable','Good','Very good','Best'][i]);
+  assert.equal(rules.tierWords('4'), '');
+  for (const none of [undefined, null, '', 'Z', 'B9', 'B0']) assert.equal(rules.tierWords(none), '');
+});
+
+test('search keys fold accents and repeated punctuation', () => {
+  assert.equal(rules.bare('  Wélcome!!!   Sea '), 'welcome sea');
+  assert.equal(rules.tierWords(null), '');
 });

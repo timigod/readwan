@@ -8,8 +8,8 @@ import {
   type PDFDocumentProxy,
 } from 'pdfjs-dist';
 import type { PdfPiece } from './companion/slice.ts';
-import type { PdfSource } from '../../spikes/literary/pdf-viewer.ts';
-export { PdfViewer } from '../../spikes/literary/pdf-viewer.ts';
+import type { PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
+export { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
 
 const FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
 

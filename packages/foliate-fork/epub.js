@@ -556,11 +556,11 @@ const getIdentifier = opf => getElementText(
     ?? opf.getElementsByTagNameNS(NS.DC, 'identifier')[0])
 
 // https://www.w3.org/publishing/epub32/epub-ocf.html#sec-resource-obfuscation
-const deobfuscate = async (key, length, blob) => {
-    const array = new Uint8Array(await blob.slice(0, length).arrayBuffer())
+const deobfuscate = async ({readBytes, makeBlob}, key, length, blob) => {
+    const array = new Uint8Array(await readBytes(blob))
     length = Math.min(length, array.length)
     for (var i = 0; i < length; i++) array[i] = array[i] ^ key[i % key.length]
-    return new Blob([array, blob.slice(length)], { type: blob.type })
+    return makeBlob(array.buffer, blob.type)
 }
 
 const WebCryptoSHA1 = async str => {
@@ -569,12 +569,12 @@ const WebCryptoSHA1 = async str => {
     return new Uint8Array(buffer)
 }
 
-const deobfuscators = (sha1 = WebCryptoSHA1) => ({
+const deobfuscators = (io, sha1 = WebCryptoSHA1) => ({
     'http://www.idpf.org/2008/embedding': {
         key: opf => sha1(getIdentifier(opf)
             // eslint-disable-next-line no-control-regex
             .replaceAll(/[\u0020\u0009\u000d\u000a]/g, '')),
-        decode: (key, blob) => deobfuscate(key, 1040, blob),
+        decode: (key, blob) => deobfuscate(io, key, 1040, blob),
     },
     'http://ns.adobe.com/pdf/enc#RC': {
         key: opf => {
@@ -582,7 +582,7 @@ const deobfuscators = (sha1 = WebCryptoSHA1) => ({
             return Uint8Array.from({ length: 16 }, (_, i) =>
                 parseInt(uuid.slice(i * 2, i * 2 + 2), 16))
         },
-        decode: (key, blob) => deobfuscate(key, 1024, blob),
+        decode: (key, blob) => deobfuscate(io, key, 1024, blob),
     },
 })
 
@@ -707,7 +707,8 @@ class Loader {
     #children = new Map()
     #refCount = new Map()
     eventTarget = new EventTarget()
-    constructor({ loadText, loadBlob, resources }) {
+    constructor({ loadText, loadBlob, resources, io }) {
+        this.io = io
         this.loadText = loadText
         this.loadBlob = loadBlob
         this.manifest = resources.manifest
@@ -720,7 +721,7 @@ class Loader {
         this.eventTarget.dispatchEvent(event)
         const newData = await event.detail.data
         const newType = await event.detail.type
-        const url = URL.createObjectURL(new Blob([newData], { type: newType }))
+        const url = await this.io.makeURL(newData, newType)
         this.#cache.set(href, url)
         this.#refCount.set(href, 1)
         if (parent) {
@@ -734,7 +735,11 @@ class Loader {
     // be loading at once. Shared resources are only cached once created, so
     // overlapping loads would create a stylesheet twice and revoke one too early.
     loadSection(item) {
-        const result = this.#queue.then(() => this.loadItem(item))
+        const result = this.#queue.then(async () => {
+          if (await this.io.addressesChanged())
+            for (const made of [this.#cache, this.#refCount, this.#children]) made.clear();
+          return this.loadItem(item);
+        })
         this.#queue = result.catch(() => {})
         return result
     }
@@ -935,11 +940,19 @@ export class EPUB {
     parser = new DOMParser()
     #loader
     #encryption
-    constructor({ loadText, loadBlob, getSize, sha1 }) {
+    constructor({ loadText, loadBlob, getSize, sha1, io }) {
+        this.io = {
+            makeURL: (data, type) => URL.createObjectURL(new Blob([data], { type })),
+            makeBlob: (bytes, type) => new Blob([bytes], { type }),
+            readBytes: blob => blob.arrayBuffer(),
+            addressesChanged: () => false,
+            resolveChapter: url => ({ url, show: frame => { frame.src = url } }),
+            ...io,
+        }
         this.loadText = loadText
         this.loadBlob = loadBlob
         this.getSize = getSize
-        this.#encryption = new Encryption(deobfuscators(sha1))
+        this.#encryption = new Encryption(deobfuscators(this.io, sha1))
     }
     async #loadXML(uri) {
         const str = await this.loadText(uri)
@@ -972,6 +985,7 @@ ${doc.querySelector('parsererror').innerText}`)
             resolveHref: url => resolveURL(url, opfPath),
         })
         this.#loader = new Loader({
+            io: this.io,
             loadText: this.loadText,
             loadBlob: uri => Promise.resolve(this.loadBlob(uri))
                 .then(this.#encryption.getDecoder(uri)),

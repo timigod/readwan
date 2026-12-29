@@ -44,12 +44,22 @@ self.addEventListener('fetch', (event) => {
   }
 });
 self.addEventListener('push', (event) => {
-  const { title, body, tag } = event.data.json();
-  event.waitUntil(self.registration.showNotification(title, { body, tag, icon: '/assets/icon-192.png' }));
+  const { title, body, tag, url } = event.data.json();
+  event.waitUntil(self.registration.showNotification(title, {
+    body, tag, icon: '/assets/icon-192.png', data: { url: typeof url === 'string' && url.startsWith('/') ? url : '/#library' },
+  }));
 });
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  event.waitUntil(self.clients.openWindow('/'));
+  event.waitUntil((async () => {
+    const url = new URL(event.notification.data?.url || '/#library', location.origin);
+    const target = url.origin === location.origin ? url.href : '/#library';
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const current = windows.find(client => client.frameType === 'top-level');
+    if (!current) return self.clients.openWindow(target);
+    const opened = await current.navigate(target);
+    return (opened ?? current).focus();
+  })());
 });
 const chapters = new Map();
 self.addEventListener('message', (event) => {
@@ -74,8 +84,7 @@ self.addEventListener('fetch', (event) => {
       headers: {
         'Content-Type': blob.type === 'text/html' ? 'text/html; charset=utf-8' : 'application/xhtml+xml',
         'Cache-Control': 'no-store',
-        'Content-Security-Policy':
-          "default-src 'none'; script-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; font-src blob: data:; style-src 'unsafe-inline' blob:; frame-ancestors 'self'",
+        'Content-Security-Policy': PUBLICATION_CSP,
       },
     }),
   );

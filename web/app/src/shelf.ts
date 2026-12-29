@@ -39,6 +39,7 @@ import {
   searchField,
   searching,
   sheetDialog,
+  closeSheets,
   UNSAVED,
 } from './ui';
 import { statedIn } from './archive';
@@ -170,7 +171,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     account: state ? 'Account' : 'Settings',
   };
   type Tab = keyof typeof tabNames;
-  const initial = state && location.hash.slice(1);
+  const initial = location.hash.slice(1);
   let tab: Tab = initial && Object.hasOwn(tabNames, initial) ? (initial as Tab) : 'reading',
     filter = 'all',
     query = '',
@@ -1030,6 +1031,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     language?: string | null;
     bytes?: number | null;
     tier: string;
+    qualityTier?: string;
   };
   /** The other copies that were found of one book, best first. */
   function releases(asked: Arrival, b?: Book) {
@@ -1049,7 +1051,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
               .map((one, i) => {
                 const { state, why } = releaseState(one);
                 const about = [
-                  tierWords(one.tier) && `${tierWords(one.tier)} (${label(one.tier)})`,
+                  tierWords(one.qualityTier ?? one.tier) && `${tierWords(one.qualityTier ?? one.tier)} (${label(one.tier)})`,
                   one.bytes && megabytes(one.bytes),
                   label(one.language),
                 ].filter(Boolean);
@@ -1202,6 +1204,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     tab = next;
     if (locked || token !== generation) return;
     if (tab === 'find' && !searches()) tab = 'library';
+    history.replaceState(history.state,'','#'+tab);
     const library = tab === 'library',
       looking = tab === 'find';
     // Read before anything is drawn, so the page is whole the first time it is seen.
@@ -1337,6 +1340,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   let returned: (() => void) | undefined;
   async function back() {
     if (!reading()) return show();
+    await closeSheets();
     const shown = new Promise<void>((resolve) => (returned = resolve));
     history.back();
     await shown;
@@ -1353,7 +1357,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const b = byId(asked.editionId) ?? asked;
     const scroll = maybe('.shell > .scroll');
     if (scroll) spot = { tab, top: scroll.scrollTop };
-    unsheet();
+    await closeSheets();
     const entry = { readwanView: 'reader', editionId: b.editionId };
     if (reading()) history.replaceState(entry, '');
     else history.pushState(entry, '');
@@ -1417,8 +1421,6 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       notice(e instanceof Unavailable ? GONE : 'This file could not be opened.');
     }
   }
-  const unsheet = () =>
-    document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((el) => el.close());
   /** A window without a service worker has only this visit to get ready for reading offline. */
   function ready() {
     const saved = books.filter((b) => b.storage);
@@ -1517,6 +1519,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   ready();
   describe();
   // Reloading a page with a book open starts on the shelf, so step off the book's entry.
-  if (reading()) history.back();
+  if (reading() || history.state?.sheetDepth)
+    history.go(-Number(reading()) - (history.state?.sheetDepth ?? 0));
   if (state && !demo && !offline && !locked) maybePromptInstall(ui.showPushNotifications);
 }

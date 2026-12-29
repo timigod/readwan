@@ -86,11 +86,13 @@ export function landed(here: (r: Arrival) => boolean) {
 }
 /** Tells every list of requests what changed: that something moved on, or only how far it is. */
 function take(next: Arrival[]) {
+  for (const r of next) if (r.unitKind && r.unitStart != null && r.unitEnd != null)
+    r.span = {kind:r.unitKind,start:r.unitStart,end:r.unitEnd};
   const before = arrivals;
   if (JSON.stringify(next) === JSON.stringify(before)) return;
   arrivals = next;
   for (const r of next)
-    if (r.stage !== 'Ready to read') awaited.add(r.id);
+    if ((r.stageCode ?? r.phase) !== 'ready') awaited.add(r.id);
     else if (awaited.delete(r.id)) ready.push(r);
   window.dispatchEvent(new Event(onlyMoved(before, next) ? 'transfer' : 'arrivals'));
 }
@@ -240,9 +242,9 @@ export function mend(root: HTMLElement) {
 }
 /** A cover that comes in later finds its line by this. */
 const of = (book?: Book) => (book ? ` data-edition="${esc(book.editionId)}"` : '');
-const TONES: Record<string, string> = { 'Ready to read': 'ready', 'Needs attention': 'stuck' };
+const TONES: Record<string, string> = { ready: 'ready', needs_attention: 'stuck' };
 const stage = (r: Arrival) =>
-  `<b class="tag"${TONES[r.stage] ? ` data-tone="${TONES[r.stage]}"` : ''}>${esc(r.stage)}</b>`;
+  `<b class="tag"${TONES[r.stageCode ?? r.phase ?? ''] ? ` data-tone="${TONES[r.stageCode ?? r.phase ?? '']}"` : ''}>${esc(r.stage)}</b>`;
 
 /** Whether a request is this person's own. */
 export const mine = (host: Host) => (r: Arrival) => !r.accountId || r.accountId === host.account.account_id;

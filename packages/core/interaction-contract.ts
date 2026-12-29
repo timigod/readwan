@@ -17,7 +17,7 @@ export type GestureInput =
   | { kind: 'double_tap'; zone: TapZone }
   | { kind: 'swipe'; axis: 'horizontal' | 'vertical'; delta: number; startedInInertEdgeGutter?: boolean }
   | { kind: 'pinch' }
-  | { kind: 'key'; key: 'Space' | 'ArrowLeft' | 'ArrowRight' | 'Escape' };
+  | { kind: 'key'; key: 'Space' | 'Shift+Space' | 'PageUp' | 'PageDown' | 'Home' | 'End' | 'ArrowLeft' | 'ArrowRight' | 'Escape' };
 
 export interface InteractionContext {
   format: ReadingFormat;
@@ -32,6 +32,8 @@ export interface InteractionContext {
 }
 
 export type InteractionAction =
+  | 'first_page'
+  | 'last_page'
   | 'turn_next'
   | 'turn_prev'
   | 'panel_next'
@@ -127,9 +129,12 @@ export function resolveGesture(ctx: InteractionContext, gesture: GestureInput): 
     if (gesture.key === 'Escape') {
       return ctx.isZoomed ? 'zoom_reset' : 'toggle_chrome';
     }
-    if (gesture.key === 'Space') {
+    if (gesture.key === 'Home') return 'first_page';
+    if (gesture.key === 'End') return 'last_page';
+    if (gesture.key === 'Space' || gesture.key === 'PageDown')
       return ctx.mode === 'scroll' ? 'native_scroll' : forwardOrBack(ctx, true);
-    }
+    if (gesture.key === 'Shift+Space' || gesture.key === 'PageUp')
+      return ctx.mode === 'scroll' ? 'native_scroll' : forwardOrBack(ctx, false);
     if (ctx.mode === 'scroll') {
       return 'noop';
     }

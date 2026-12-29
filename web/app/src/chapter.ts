@@ -1,4 +1,4 @@
-import { dataURL } from '../../spikes/visual/src/worker/data-url.ts';
+import { dataURL } from '../../../packages/reader-visual/worker/data-url.ts';
 import { PUBLICATION_CSP } from '../../../packages/foliate-fork/sanitize.js';
 import { blobsWork, bytesOf } from './bytes.ts';
 

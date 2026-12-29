@@ -1,7 +1,7 @@
 // Press and hold: a frame around one panel, or one part of a page, with corners to adjust it.
 import { resolveGesture, type InteractionContext } from '../../../packages/core/interaction-contract.ts';
 import type { NormRect } from '../../../packages/core/source-adapter.ts';
-import { inEdgeGutter, TAP_SLOP_PX, tapZone } from '../../spikes/visual/src/rules/gestures.ts';
+import { inEdgeGutter, TAP_SLOP_PX, tapZone } from '../../../packages/reader-visual/rules/gestures.ts';
 import { moveCorner, panelAt, regionAround, sameBox, type Corner } from './rules';
 import { $ } from './ui';
 

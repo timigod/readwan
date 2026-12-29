@@ -1,5 +1,5 @@
-import { around } from './rules';
-import type { TocEntry } from '../../spikes/literary/src/bridge.ts';
+import { around } from '../../../packages/reader-literary/excerpt.ts';
+import type { TocEntry } from '../../../packages/reader-literary/bridge.ts';
 
 export type SearchHit = {
   label: string;
@@ -7,30 +7,45 @@ export type SearchHit = {
   match: string;
   after: string;
   target: string | number;
+  start: number;
+  end: number;
 };
-type Source = {
-  length: number;
-  read(index: number): Promise<{
-    label: string;
-    text: string;
-    target(offset: number): string | number;
-    /** The page a match is on, where the label does not already say so. */
-    page?(offset: number): number;
-  }>;
+type Chapter = {
+  label: string;
+  text: string;
+  target(start: number, end: number): string | number;
 };
+
+// One cache per open book. Share in-flight reads and retry a failed chapter next time.
+function source(length: number, read: (index: number) => Promise<Chapter>) {
+  const chapters = new Map<number, Promise<Chapter & ReturnType<typeof normalize>>>();
+  function chapterText(index: number) {
+    let pending = chapters.get(index);
+    if (!pending) {
+      pending = read(index)
+        .then((chapter) => ({ ...chapter, ...normalize(chapter.text) }))
+        .catch((error) => {
+          chapters.delete(index);
+          throw error;
+        });
+      chapters.set(index, pending);
+    }
+    return pending;
+  }
+  return { length, chapterText };
+}
+type Source = ReturnType<typeof source>;
 
 export function pdfSource(
   length: number,
   pageText: (page: number) => Promise<string>,
   chapterOf?: (index: number) => string | undefined,
 ): Source {
-  return {
-    length,
-    async read(index) {
-      const label = ['Page ' + (index + 1), chapterOf?.(index)].filter(Boolean).join(' · ');
-      return { label, text: await pageText(index + 1), target: () => index };
-    },
-  };
+  return source(length, async (index) => ({
+    label: ['Page ' + (index + 1), chapterOf?.(index)].filter(Boolean).join(' · '),
+    text: await pageText(index + 1),
+    target: () => index,
+  }));
 }
 
 export function epubSource(
@@ -46,42 +61,40 @@ export function epubSource(
     const index = view.resolveNavigation(item.href)?.index;
     if (index !== undefined && !labels.has(index)) labels.set(index, item.label);
   }
-  return {
-    length: sections.length,
-    async read(index) {
-      const doc = await sections[index]!.createDocument();
-      const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, 4 | 8);
-      const positions: { node: Node; start: number }[] = [];
-      let text = '',
-        block: Element | null | undefined;
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        if (node.parentElement?.closest('script, style, rt, rp, [hidden], [aria-hidden="true"]')) continue;
-        const parent = node.parentElement?.closest(
-          'p, div, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, section',
-        );
-        if (parent !== block) text += '\n';
-        block = parent;
-        positions.push({ node, start: text.length });
-        text += node.nodeValue;
-      }
-      return {
-        label:
-          labels.get(index) ||
-          doc.querySelector('h1,h2,title')?.textContent?.trim() ||
-          'Section ' + (index + 1),
-        text,
-        target(offset) {
-          const pos = positions.findLast((p) => p.start <= offset);
-          if (!pos) return view.getCFI(index);
-          const range = doc.createRange();
-          range.setStart(pos.node, offset - pos.start);
-          range.collapse(true);
-          return view.getCFI(index, range);
-        },
-      };
-    },
-  };
+  return source(sections.length, async (index) => {
+    const doc = await sections[index]!.createDocument();
+    const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, 4 | 8);
+    const positions: { node: Node; start: number }[] = [];
+    let text = '',
+      block: Element | null | undefined;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.parentElement?.closest('script, style, rt, rp, [hidden], [aria-hidden="true"]')) continue;
+      const parent = node.parentElement?.closest(
+        'p, div, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, section',
+      );
+      if (parent !== block) text += '\n';
+      block = parent;
+      positions.push({ node, start: text.length });
+      text += node.nodeValue;
+    }
+    return {
+      label:
+        labels.get(index) ||
+        doc.querySelector('h1,h2,title')?.textContent?.trim() ||
+        'Section ' + (index + 1),
+      text,
+      target(offset, end) {
+        const pos = positions.findLast((p) => p.start <= offset);
+        if (!pos) return view.getCFI(index);
+        const range = doc.createRange();
+        range.setStart(pos.node, offset - pos.start);
+        const last = positions.findLast((p) => p.start < end)!;
+        range.setEnd(last.node, Math.min(end - last.start, last.node.nodeValue!.length));
+        return view.getCFI(index, range);
+      },
+    };
+  });
 }
 
 // Keep the offsets of the original glyphs. Whitespace, soft hyphens, composed
@@ -113,9 +126,9 @@ export async function searchBook(
   for (let i = 0; needle && i < source.length; i++) {
     signal.throwIfAborted();
     try {
-      const page = await source.read(i);
+      const page = await source.chapterText(i);
       signal.throwIfAborted();
-      const { value, offsets } = normalize(page.text);
+      const { value, offsets } = page;
       if (value.trim()) searchable = true;
       let from = 0;
       while (from < value.length) {
@@ -125,9 +138,11 @@ export async function searchBook(
         const start = offsets[at]!,
           end = offsets[from]!;
         show({
-          label: (page.page ? `Page ${page.page(start)} · ` : '') + page.label,
+          label: page.label,
+          start,
+          end,
           ...around(page.text, start, end),
-          target: page.target(start),
+          target: page.target(start, end),
         });
         if (++hits === 200) return { hits, searchable, skipped };
       }

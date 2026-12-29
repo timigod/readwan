@@ -228,21 +228,21 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 @media (max-width: 699px) { .shelf .cap .kind { display: none; } }
 :is(.shelf, .coming) .cap .icon { display: inline-block; width: 14px; height: 14px; margin-left: 4px; vertical-align: -2px; }
 /* At the end of the last line, under the title, so the title keeps its whole width. */
-.manage { grid-area: 2 / 1; place-self: end; width: 28px; height: 28px; margin: 0 -5px -4px 0; color: var(--ink-2); }
+.manage { grid-area: 2 / 1; place-self: end; width: 44px; height: 44px; margin: 0 -10px -10px 0; color: var(--ink-2); }
 .manage .icon { width: 18px; height: 18px; }
 .manage:hover { color: var(--ink); }
 .shelf .again { grid-area: 3 / 1; justify-self: start; }
 /* A series is a small pile of volumes. The two behind the front one show the edges of their pages. */
 .stack .pile { isolation: isolate; }
 .stack .pile::before, .stack .pile::after { content: ""; position: absolute; border-radius: var(--radius-cover); transition: transform var(--settle) var(--ease); background: repeating-linear-gradient(0deg, var(--rule) 0 1px, transparent 1px 2px) top / 100% 6px no-repeat, repeating-linear-gradient(90deg, var(--rule) 0 1px, transparent 1px 2px) right / 6px 100% no-repeat, var(--sheet); box-shadow: 0 0 0 1px var(--rule-strong), 0 2px 5px -1px rgb(0 0 0 / 0.22); }
-.stack .pile::before { z-index: -1; inset: -3px -3px 3px 3px; }
-.stack .pile::after { z-index: -2; inset: -6px -6px 6px 6px; }
+.stack .pile::before { z-index: var(--layer-behind); inset: -3px -3px 3px 3px; }
+.stack .pile::after { z-index: var(--layer-rear); inset: -6px -6px 6px 6px; }
 /* Pressed, the pile closes up. */
 .stack .pile:active::before { transform: translate(-2px, 2px); }
 .stack .pile:active::after { transform: translate(-4px, 4px); }
-.count { position: absolute; top: 6px; right: 6px; z-index: 1; display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; color: var(--page); background: var(--ink); box-shadow: 0 0 0 1.5px var(--page); font-size: var(--text-xs); font-weight: 700; line-height: 1; }
+.count { position: absolute; top: 6px; right: 6px; z-index: var(--layer-content); display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; color: var(--page); background: var(--ink); box-shadow: 0 0 0 1.5px var(--page); font-size: var(--text-xs); font-weight: 700; line-height: 1; }
 /* How far someone is in the volume in front. */
-.under { position: absolute; z-index: 1; inset: auto 0 0; height: 4px; background: rgb(0 0 0 / 0.55); border-radius: 0 0 var(--radius-cover) var(--radius-cover); overflow: hidden; }
+.under { position: absolute; z-index: var(--layer-content); inset: auto 0 0; height: 4px; background: rgb(0 0 0 / 0.55); border-radius: 0 0 var(--radius-cover) var(--radius-cover); overflow: hidden; }
 .under::after { content: ""; position: absolute; inset: 0 auto 0 0; width: calc(var(--at) * 100%); background: var(--ribbon); }
 
 /* A cover that is replaced lies over the new one and fades from it. */

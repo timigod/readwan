@@ -17,6 +17,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statS
 import { join, resolve } from 'node:path';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import sharp from 'sharp';
+import { writeServiceWorker } from '../../app/service-worker.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const cache = join(root, '.try-pack');
@@ -214,19 +215,7 @@ function assemble(demo) {
     join(out, '_headers'),
     '/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: SAMEORIGIN\n/sw.js\n  Cache-Control: no-cache\n',
   );
-  const source = readFileSync(join(app, '../sw.js'), 'utf8');
-  const paths = readdirSync(join(out, 'assets'), { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(out.length))
-    .filter((path) => !path.startsWith('/assets/dictionaries/') && !path.startsWith('/assets/dict/'))
-    .sort();
-  paths.push('/manifest.webmanifest');
-  const hash = createHash('sha256').update(source);
-  for (const path of paths) hash.update(path).update(readFileSync(join(out, path)));
-  writeFileSync(
-    join(out, 'sw.js'),
-    source.replace('PRECACHE_LIST', JSON.stringify(paths)).replace('CACHE_HASH', hash.digest('hex').slice(0, 16)),
-  );
+  writeServiceWorker(out);
 }
 
 const started = performance.now();

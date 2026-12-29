@@ -1,5 +1,5 @@
-import { OfflineStore, databaseName } from '../../spikes/literary/src/offline/store.ts';
-import { deleteDatabase, openDatabase, done, result } from '../../spikes/literary/src/offline/idb.ts';
+import { OfflineStore, databaseName } from '../../../packages/reader-literary/offline/store.ts';
+import { deleteDatabase, openDatabase, done, result } from '../../../packages/reader-literary/offline/idb.ts';
 import FilesWorker from './files.worker.ts?worker&inline';
 import type { Reading } from './files.worker.ts';
 import { backed } from './bytes.ts';

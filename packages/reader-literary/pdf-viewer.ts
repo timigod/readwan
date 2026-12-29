@@ -33,6 +33,12 @@ export interface PdfSource {
   read(start: number, end: number): Promise<ArrayBuffer | null>;
 }
 
+export async function pdfPageText(document: PDFDocumentProxy, number: number) {
+  const page = await document.getPage(number);
+  const content = await page.getTextContent();
+  return content.items.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : '')).join('');
+}
+
 export interface PdfViewerStats {
   canvases: number;
   canvasBytes: number;
@@ -319,10 +325,8 @@ export class PdfViewer {
     }
   }
 
-  async pageText(number: number) {
-    const page = await this.#document!.getPage(number);
-    const content = await page.getTextContent();
-    return content.items.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : '')).join('');
+  pageText(number: number) {
+    return pdfPageText(this.#document!, number);
   }
 
   async open(source: PdfSource): Promise<{ pages: number; title: string | null }> {
@@ -355,10 +359,10 @@ export class PdfViewer {
     if (this.#destroyed) throw new Error('The document was closed');
     this.#layout();
     this.#update();
-    const { info } = await this.#document.getMetadata();
+    const { info, metadata } = await this.#document.getMetadata();
     this.#resizeObserver.observe(this.#scroller);
     this.#reportPosition();
-    const title = (info as { Title?: unknown }).Title;
+    const title = (info as { Title?: unknown }).Title || metadata?.get('dc:title');
     return { pages: this.#pages.length, title: typeof title === 'string' && title ? title : null };
   }
 

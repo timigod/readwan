@@ -8,7 +8,8 @@ import {
   type PDFDocumentProxy,
 } from 'pdfjs-dist';
 import type { PdfPiece } from './companion/slice.ts';
-import type { PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
+import { PDF_FRONT_PAGES, pdfDistributionNotice, pdfNoticePages } from './positions';
+import { pdfPageText, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 export { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
 
 const FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
@@ -56,7 +57,21 @@ async function draw(file: PDFDocumentProxy, number: number, scaleFor: (size: Pag
   return canvas;
 }
 
-/** The title, writer and first page of a PDF, read from only the parts of it that hold them. */
+/** Text extraction can fail independently of painting. Keep page numbers even for missing text. */
+export async function pdfFrontMatter(
+  title: unknown,
+  count: number,
+  pageText: (page: number) => Promise<string>,
+  notices: ReadonlySet<string> = new Set(),
+) {
+  const read = (number: number) => pageText(number).catch(() => '');
+  if (!pdfDistributionNotice(await read(1))) return;
+  const later = [];
+  for (let number = 2; number <= Math.min(count, PDF_FRONT_PAGES); number++) later.push(await read(number));
+  return pdfNoticePages(title, later, notices);
+}
+
+/** The title, writer and cover of a PDF, read from only the parts of it that hold them. */
 export async function pdfDetails(
   source: PdfSource,
   port: Worker,
@@ -70,12 +85,14 @@ export async function pdfDetails(
     const file = await task.promise;
     const { info, metadata } = await file.getMetadata();
     const { Title, Author } = info as { Title?: string; Author?: string };
+    const title = Title || metadata?.get('dc:title') || undefined;
+    const front = await pdfFrontMatter(title, file.numPages, (number) => pdfPageText(file, number));
     return {
-      title: Title || metadata?.get('dc:title') || undefined,
+      title,
       creator: Author || [metadata?.get('dc:creator') ?? []].flat().join(', '),
       pageCount: file.numPages,
       // The title is still worth having without it.
-      page: await draw(file, 1, (size) => width / size.width).catch(() => undefined),
+      page: await draw(file, front?.cover ?? 1, (size) => width / size.width).catch(() => undefined),
     };
   })();
   try {

@@ -1656,7 +1656,7 @@ export async function reader(
       await pictures();
     } else if (plan.engine === 'bounded-pdf-tiles') {
       const file = await documentFile();
-      const [{ PdfViewer }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
+      const [{ PdfViewer, pdfFrontMatter }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
       // The service worker answers for these when there is no connection. Not every window has one,
       // and a disconnected WebKit does not ask it.
       const apart = holdsPdfAssets() && (!navigator.onLine || !navigator.serviceWorker?.controller);
@@ -1701,7 +1701,8 @@ export async function reader(
           else pdfAction({ kind: 'tap', zone, inInertEdgeGutter });
         },
       });
-      count = b.pageCount = (await pdf.open({ size: file.size, read: (a, z) => bytesOf(file, a, z) })).pages;
+      const opened = await pdf.open({ size: file.size, read: (a, z) => bytesOf(file, a, z) });
+      count = b.pageCount = opened.pages;
       pdf.setZoom(zoom);
       await pdf.setCropping(crop);
       putEnd($('#pdf'));
@@ -1712,7 +1713,14 @@ export async function reader(
       }
       toc = await pdf.outline().catch(() => []);
       outlined = toc.length > 0;
-      if (!resume) pdf.goTo(pdfOpeningPage(toc, count, b.openingPage));
+      if (!resume) {
+        const text = pdf.pageText.bind(pdf);
+        const opening = await pdfOpeningPage(toc, count, b.openingPage, async (page, notices) => {
+          const front = await pdfFrontMatter(opened.title, count, text, notices);
+          return front?.opening ?? page;
+        });
+        pdf.goTo(opening);
+      }
     } else {
       book = await epub(
         host,

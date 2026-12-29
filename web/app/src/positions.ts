@@ -9,6 +9,7 @@ import type { SyncResponse } from '../../../packages/reader-literary/offline/pro
 import type { PageManifest } from '../../../packages/core/source-adapter.ts';
 import type { VisualPage } from '../../../packages/reader-visual/manifest.ts';
 import { WHOLE_PAGE } from '../../../packages/reader-visual/rules/views.ts';
+import { bookDetails } from './publication.ts';
 
 export function pageIndex(locator: ProgressLocator | undefined, count: number) {
   const match = locator?.canonical.match(/^p:(\d+)$/);
@@ -17,11 +18,59 @@ export function pageIndex(locator: ProgressLocator | undefined, count: number) {
     Math.min(count - 1, match ? Number(match[1]) : Math.floor((locator?.fraction ?? 0) * count)),
   );
 }
+/** Match verifier/title_page.rs even when PDF text runs lose their spaces. */
+export function pdfDistributionNotice(text: string) {
+  const header = text.toLowerCase().replace(/\s/g, '');
+  return (
+    header.startsWith('theprojectgutenbergebook') ||
+    header.startsWith('thisebookisfortheuseofanyoneanywhere') ||
+    header.startsWith('projectgutenberglicense') ||
+    header.includes('***startoftheprojectgutenberg')
+  );
+}
+
+export const PDF_FRONT_PAGES = 6;
+
+function titleKey(text: string) {
+  const words =
+    text
+      .toLowerCase()
+      .normalize('NFD')
+      .replaceAll('&', ' and ')
+      .match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (words.length > 1 && ['a', 'an', 'the'].includes(words[0]!)) words.shift();
+  return words.join('');
+}
+
+/** The embedded book title, without a catalogue prefix, edition or subtitle. */
+export function pdfTitleKey(title: unknown) {
+  return titleKey(bookDetails({ title: '' }, title, undefined).title.split(/[,:]/)[0]);
+}
+
+/** Only after a distribution notice. Prefer a full title to the last matching half-title.
+ * Without a match, keep the original cover but read from the first non-notice page. */
+export function pdfNoticePages(title: unknown, later: readonly string[], notices: ReadonlySet<string>) {
+  const name = pdfTitleKey(title);
+  let cover = 1;
+  let reading: number | undefined;
+  for (const [i, text] of later.slice(0, PDF_FRONT_PAGES - 1).entries()) {
+    if (!text.trim() || pdfDistributionNotice(text) || notices.has(String(i + 1))) continue;
+    reading ??= i + 2;
+    const [heading, ...subtitle] = text.split(':');
+    if (name && titleKey(heading) === name) {
+      cover = i + 2;
+      if (subtitle.some((part) => part.trim())) break;
+    }
+  }
+  return { cover, opening: cover === 1 ? reading : cover };
+}
+
 /** PDF outlines use zero-based destinations. A heading and its notice can share one page. */
 export function pdfOpeningPage(
   outline: readonly { label: string; href: string }[],
   count: number,
   openingPage = 0,
+  fallback?: (page: number, notices: ReadonlySet<string>) => Promise<number>,
 ) {
   if (Number.isInteger(openingPage) && openingPage >= 1 && openingPage <= count) return openingPage;
   const notices = new Set<string>();
@@ -41,7 +90,7 @@ export function pdfOpeningPage(
   // Some editions bookmark only their notices. Keep the first unmarked page.
   let page = 1;
   while (page < count && notices.has(String(page - 1))) page++;
-  return page;
+  return fallback ? fallback(page, notices) : page;
 }
 
 export function visualPage(page: PageManifest, file: string, second = false): VisualPage {

@@ -9,6 +9,9 @@ import {
   ownKeys,
   paperWidth,
   pdfOpeningPage,
+  pdfDistributionNotice,
+  pdfNoticePages,
+  pdfTitleKey,
   printed,
   reasonOf,
   releaseState,
@@ -103,6 +106,72 @@ test('PDF openings skip notice destinations, including a shared front matter hea
   assert.equal(pdfOpeningPage([], 9, 9), 9);
   for (const invalid of [0, -1, 2.5, 10]) assert.equal(pdfOpeningPage([title], 9, invalid), 5);
 });
+test('PDF notice signatures survive text run boundaries but mentions in prose do not count', () => {
+  for (const text of [
+    '  The Project\nGutenberGeBook of Sea',
+    'THIS eBook is for the use of anyone\tanywhere in the world',
+    'Project Gutenberg License',
+    'Credits\n*** START OF THE PROJECT GUTENBERG EBOOK SEA ***',
+  ])
+    assert.equal(pdfDistributionNotice(text), true, text);
+  for (const text of [
+    '',
+    '   ',
+    'Chapter One',
+    'About the Project Gutenberg License',
+    'On the Project Gutenberg eBook',
+    'Review: This eBook is for the use of anyone anywhere',
+    'START OF THE PROJECT GUTENBERG',
+  ])
+    assert.equal(pdfDistributionNotice(text), false, text);
+});
+
+test('PDF covers and fresh openings prefer the typeset title within the first six pages', () => {
+  const check = (title: unknown, pages: string[], cover: number, opening = cover, notices: string[] = []) =>
+    assert.deepEqual(pdfNoticePages(title, pages, new Set(notices)), { cover, opening });
+  check(
+    'The Project Gutenberg eBook #33283: Calculus Made Easy, 2nd Edition',
+    ['Note', 'CALCULUS MADE EASY', 'Imprint', 'CALCULUS MADE EASY:\nIntroduction', 'Calculus Made Easy'],
+    5,
+  );
+  check('Sea: Poems', ['Note', 'Sea', 'SEA:  ', 'Imprint', 'Sea', 'SEA: Poems'], 6);
+  check('Sea', ['SEA: Poems', 'Sea: More'], 2);
+  check('Sea', ['Chapter 1', 'Chapter 2'], 1, 2);
+  check('Sea', ['SEA:  ', 'Sea: Poems'], 3);
+  check('The Café & Sea 2', ['Cafe and sea', 'CAFE AND SEA 2'], 3);
+  check('A Sea', ['An SEA'], 2);
+  check('An', ['An', ': Notes'], 2);
+  check('A', ['A'], 2);
+  check('Sea', ['S e a: Poems'], 2);
+  check('Sea', ['Sea', 'SEA:  ', 'Sea'], 4);
+  check('Sea', ['Note', 'Sea: Title', 'Sea'], 3);
+  check('Sea', ['Note', 'Sea: Poems'], 3, 3, ['1']);
+  check('The', ['Other', 'The'], 3);
+  check('Sea', ['The Sea'], 2);
+  check('Sea', ['Sea of stories', 'Sea: Notes'], 1, 2, ['2']);
+  check('River', ['  ', 'Project Gutenberg License', 'Sea', 'Chapter 1'], 1, 4);
+  check('Sea', ['Note', 'Sea', 'Imprint', 'Sea: Poems'], 3, 3, ['4']);
+  check(undefined, [': Unnamed', 'Chapter 1'], 1, 2);
+  assert.equal(pdfTitleKey(undefined), '');
+  assert.equal(pdfTitleKey('The Project Gutenberg eBook #123: Sea, second edition'), 'sea');
+  check('Unknown', ['Unknown: Poems', 'Sea'], 1, 2);
+  for (const pages of [[], ['   ', 'Project Gutenberg License']])
+    assert.deepEqual(pdfNoticePages('Sea', pages, new Set()), { cover: 1, opening: undefined });
+});
+
+test('PDF text is consulted only when there is no opening override or usable bookmark', async () => {
+  const notice = { label: 'Boilerplate', href: '0' };
+  const inspect = async (page: number, notices: ReadonlySet<string>) => {
+    assert.equal(page, 2);
+    assert.deepEqual([...notices], ['0']);
+    return 5;
+  };
+  assert.equal(await pdfOpeningPage([notice], 9, undefined, inspect), 5);
+  assert.equal(await pdfOpeningPage([], 9, undefined, async (page) => page + 2), 3);
+  assert.equal(await pdfOpeningPage([], 9, 1, inspect), 1);
+  assert.equal(await pdfOpeningPage([notice, { label: 'Preface', href: '7' }], 9, 0, inspect), 8);
+});
+
 test('panel order, confidence and spread halves survive the server adapter', () => {
   const a = { x: 0, y: 0, w: 0.5, h: 1 },
     b = { ...a, x: 0.5 };

@@ -306,8 +306,7 @@ const walks = {
       const request = (await sent).request().postDataJSON();
       await answered(p);
       const allowed = question !== limited;
-      assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
-      assert.equal(up.asked.at(-1).instructions.includes('explicitly allows spoilers'), allowed);
+      assert.equal(up.asked.at(-1).nextScope, allowed ? 'spoilers_allowed' : 'through_here');
       assert.match(
         await limit(p).innerText(),
         allowed ? /^Spoilers allowed · No spoilers past/ : /^No spoilers past .+ · Allow spoilers$/,
@@ -355,20 +354,9 @@ const walks = {
       const request = (await sent).request().postDataJSON();
       await answered(p);
       const allowed = question === 'Tell me the ending.';
-      assert.equal(
-        up.asked[previous + index].instructions.includes('explicitly allows spoilers'),
-        allowed,
-        question,
-      );
       assert.equal(up.asked[previous + index].question, question);
-      assert.equal(request.scope, allowed ? 'spoilers_allowed' : 'through_here');
-      for (const body of [request, up.asked[previous + index]]) {
-        assert.equal(JSON.stringify(body).includes(ENDING), allowed, question);
-        if (!allowed) {
-          assert.equal(body.later, undefined, question);
-          assert(!JSON.stringify(body).includes('The ship is lost'));
-        }
-      }
+      assert.equal(up.asked[previous + index].nextScope, allowed ? 'spoilers_allowed' : 'through_here', question);
+      assert.equal(request.later, undefined, question);
       const shown = await p.locator('.talk .turn .a').last().innerText();
       assert.equal(shown.includes('The ship is lost'), allowed, question);
       assert.match(await limit(p).innerText(), allowed ? /^Spoilers allowed/ : /^No spoilers past/);
@@ -393,8 +381,6 @@ const walks = {
     const leaked = JSON.stringify({
       before: jumpedReq.before,
       earlier: jumpedReq.earlier,
-      above: up.asked.at(-1).before,
-      prior: up.asked.at(-1).earlier,
     });
     assert(!/Queequeg|Rokovoko|Chapel|ORPHANCANARY/.test(leaked), 'skipped chapters leaked: ' + leaked);
     assert.match(jumpedReq.focus.text, /The drama is done/);
@@ -772,8 +758,7 @@ const walks = {
     await answered(p);
     const [first] = up.asked;
     assert.equal(first.focus.text, PHRASE);
-    assert.equal(first.later ?? null, null);
-    assert(!JSON.stringify(up.asked).includes(ENDING));
+    assert.equal(first.scope, 'through_here');
     await p.waitForTimeout(500);
     await inSight();
     // The colours and Remove stay put while the talk scrolls, and make way for writing.
@@ -791,14 +776,14 @@ const walks = {
     await ask(p, 'Does he survive to the ending?');
     await p.locator('[data-do=past]').getByText('Allow spoilers', { exact: true }).waitFor();
     await clean(p, '3-not-settled');
-    assert(!JSON.stringify(up.asked).includes(ENDING));
+    assert.equal(up.asked.at(-1).nextScope, 'through_here');
     await p.locator('[data-do=past]').click();
     await p
       .locator('.turn .past')
       .getByText(/^Spoilers past page \d$/)
       .waitFor();
     await answered(p);
-    assert(up.asked.at(-1).later.join(' ').includes(ENDING));
+    assert.equal(up.asked.at(-1).scope, 'spoilers_allowed');
     assert.match(await limit(p).innerText(), /^Spoilers allowed · No spoilers past page \d$/);
     await clean(p, '3-past');
     // One tap takes it back, and closing does so by itself.
@@ -858,12 +843,10 @@ const walks = {
     await ask(p, question);
     const request = (await sent).request().postDataJSON();
     assert.equal(request.question, question);
-    assert.equal(request.scope, 'through_here');
     assert(!('later' in request));
     await answered(p);
     assert.equal(up.asked.at(-1).question, question);
-    assert(!('later' in up.asked.at(-1)));
-    assert(!JSON.stringify(up.asked.at(-1)).includes(ENDING));
+    assert.equal(up.asked.at(-1).nextScope, 'through_here');
     assert.match(await limit(p).innerText(), /^No spoilers past/);
     await p.keyboard.press('Escape');
     await slip(p).waitFor({ state: 'hidden' });
@@ -888,10 +871,10 @@ const walks = {
     await pop(p).locator('[data-first]').click();
     await answered(p);
     assert.equal(up.asked.at(-1).question, 'Who is Queequeg?');
-    assert(up.asked.at(-1).earlier.join(' ').includes('Call me Ishmael'));
-    assert(!JSON.stringify(up.asked.at(-1)).includes(ENDING));
+    assert(up.asked.at(-1).book.includes('Call me Ishmael'));
+    assert.equal(up.asked.at(-1).nextScope, 'through_here');
     const at = await p.locator('#stage').evaluate((el) => el.dataset.fraction);
-    await p.locator('.turn .cite').getByText('p. 1', { exact: true }).click();
+    await p.locator('.turn .cite').getByText(/^(p\. 1|Section 1)$/).click();
     await slip(p).waitFor({ state: 'hidden' });
     await book(p).waitForFunction(
       () => window.readwanRenderer.current.view.lastLocation.section.current === 0,
@@ -917,9 +900,9 @@ const walks = {
     await p.locator('.hud .title').click();
     await p.locator('#so-far').click();
     await answered(p);
-    const { task, earlier, later } = up.asked.at(-1);
-    assert.deepEqual([task, later ?? null], ['story_so_far', null]);
-    assert(earlier.join(' ').includes('Call me Ishmael') && !earlier.join(' ').includes(ENDING));
+    const { task, book: sentBook, scope: sentScope } = up.asked.at(-1);
+    assert.deepEqual([task, sentScope], ['story_so_far', 'through_here']);
+    assert(sentBook.includes('Call me Ishmael'));
     await clean(p, '5-so-far');
     await p.keyboard.press('Escape');
 

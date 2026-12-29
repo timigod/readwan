@@ -373,7 +373,8 @@ export class View extends HTMLElement {
         else {
             const parts = CFI.parse(cfi)
             const index = CFI.fake.toIndex((parts.parent ?? parts).shift())
-            const anchor = doc => CFI.toRange(doc, parts)
+            const hasLocal = parts.parent ? parts.parent.length > 0 : parts.length > 0
+            const anchor = hasLocal ? doc => CFI.toRange(doc, parts) : () => 0
             return { index, anchor }
         }
     }

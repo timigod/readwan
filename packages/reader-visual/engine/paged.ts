@@ -46,6 +46,7 @@ export interface PagedOptions extends PageSource {
   shifted?: boolean;
   onBackCorner?: () => boolean;
   onDrag?: () => void;
+  onGuidedChange?: (guided: boolean) => void;
   onPanelTurn?: (forward: boolean) => void;
   onProgress(page: number, count: number, forward?: boolean): void;
   onToggleChrome(): void;
@@ -460,9 +461,10 @@ export class PagedReader {
 
   #context(): InteractionContext {
     const confident = this.#panels(this.#view) !== null;
+    const activeGuided = this.#options.guided && this.#panel !== null;
     return {
       format: this.#manifest.format,
-      mode: this.#options.guided ? 'guided' : (this.#views[this.#view]?.length ?? 1) > 1 ? 'spread' : 'paged',
+      mode: activeGuided ? 'guided' : (this.#views[this.#view]?.length ?? 1) > 1 ? 'spread' : 'paged',
       direction: this.#manifest.direction,
       deviceClass: this.#options.device,
       isZoomed: this.#isZoomed,
@@ -516,6 +518,14 @@ export class PagedReader {
         this.#release(g, e);
         return;
       case 'pinch_end':
+        if (this.#options.guided && this.#panel === null && !this.#isZoomed) {
+          this.guide(false);
+          this.#options.onGuidedChange?.(false);
+        }
+        this.#settle(this.#slide);
+        this.#request();
+        this.#wake();
+        return;
       case 'cancelled':
         this.#settle(this.#slide);
         this.#request();
@@ -627,6 +637,11 @@ export class PagedReader {
         return;
       }
       case 'zoom_reset':
+        if (this.#options.guided && this.#panel !== null) {
+          this.guide(false);
+          this.#options.onGuidedChange?.(false);
+          return;
+        }
         this.#panel = null;
         this.#aim(FITTED, false);
         this.#request();

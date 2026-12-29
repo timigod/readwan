@@ -688,7 +688,8 @@ class Resources {
         }
         const idref = $itemref?.getAttribute('idref')
         const index = this.spine.findIndex(item => item.idref === idref)
-        const anchor = doc => CFI.toRange(doc, parts)
+        const hasLocal = parts.parent ? parts.parent.length > 0 : parts.length > 0
+        const anchor = hasLocal ? doc => CFI.toRange(doc, parts) : () => 0
         return { index, anchor }
     }
 }

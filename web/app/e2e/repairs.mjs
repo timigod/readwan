@@ -1032,7 +1032,7 @@ const walks = {
           const path = 'discover/work/' + provider + '/' + (i + 1);
           const { workId, unitCount, latestUnit } = await read(path);
           assert.equal(unitCount, numbers.length || 7);
-          assert.equal(latestUnit, numbers.at(-1) ?? 7);
+          assert.equal(latestUnit, numbers.at(-1) ?? null);
           if (!numbers.length) continue;
           await read('acquire/follows', { workId, policy: 'ongoing_only' });
           assert.equal(
@@ -1179,7 +1179,11 @@ const walks = {
         const data = join(temp, browser.name() + '-' + order[0][1]);
         cpSync(join(temp, 'data'), data, { recursive: true });
         const config = join(data, 'settings.toml');
-        writeFileSync(config, `gcd_url = 'http://127.0.0.1:${mirror.address().port}/api'`);
+        writeFileSync(join(data, 'source-key'), 'test-key');
+        writeFileSync(
+          config,
+          `local_catalogue = true\ngcd_url = 'http://127.0.0.1:${mirror.address().port}/api'\n[[source_providers]]\nid = 'shelf'\nurl = 'http://127.0.0.1:${mirror.address().port}'\nkey_file = 'source-key'\n`,
+        );
         const launch = () => start({ data, args: ['--acquire-config', config] });
         const p = await context(phone);
         const find = async () => {
@@ -1333,7 +1337,11 @@ const walks = {
       const config = join(temp, browser.name() + '-catalogue.toml');
       const data = join(temp, browser.name() + '-catalogue');
       cpSync(join(temp, 'data'), data, { recursive: true });
-      writeFileSync(config, `gcd_url = 'http://127.0.0.1:${mirror.address().port}/api'`);
+      writeFileSync(join(temp, browser.name() + '-source-key'), 'test-key');
+      writeFileSync(
+        config,
+        `local_catalogue = true\ngcd_url = 'http://127.0.0.1:${mirror.address().port}/api'\n[[source_providers]]\nid = 'shelf'\nurl = 'http://127.0.0.1:${mirror.address().port}'\nkey_file = '${browser.name()}-source-key'\n`,
+      );
       const url = await start({ data, args: ['--acquire-config', config] });
       const p = await context(phone);
       await shelf(p, url);

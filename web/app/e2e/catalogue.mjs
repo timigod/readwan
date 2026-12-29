@@ -296,6 +296,7 @@ export async function catalogue(folder) {
   writeFileSync(
     world.settings,
     JSON.stringify({
+      local_catalogue: true,
       open_library_url: base,
       mangaupdates_url: base,
       gcd_url: base,

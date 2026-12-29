@@ -697,6 +697,12 @@ export async function reader(
           shifted,
           onToggleChrome: toggle,
           onDrag: () => controls(false),
+          onGuidedChange: (on) => {
+            guided = on;
+            host.dataset.guided = String(guided);
+            guide.ariaChecked = String(guided && panelsOn(index) > 0);
+            if (comic) draw();
+          },
           onPastEnd: pastEnd,
           onBackCorner: () => {
             if (document.body.classList.contains('controls')) return false;

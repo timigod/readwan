@@ -881,6 +881,26 @@ const checks = {
         panel: el.dataset.panel,
       }));
       assert.deepEqual(after, before, `${size}: guided toggle did not return to the same panel`);
+      if (size === 'phone') {
+        // Double-tapping out of Guided View shows the full page and lets swipes turn pages cleanly.
+        const box = await p.locator('#stage').boundingBox();
+        const cx = box.x + box.width / 2;
+        const cy = box.y + box.height / 2;
+        await p.mouse.click(cx, cy);
+        await p.waitForTimeout(60);
+        await p.mouse.click(cx, cy);
+        await p.locator('#stage[data-guided=false][data-panel=null]').waitFor();
+        await p.waitForTimeout(260);
+        await p.mouse.move(box.x + box.width * 0.8, cy);
+        await p.mouse.down();
+        await p.mouse.move(box.x + box.width * 0.2, cy, { steps: 6 });
+        await p.mouse.up();
+        await p.locator('#stage[data-page="1"][data-guided=false]').waitFor();
+        await controls(p);
+        assert.equal(await p.locator('#guided').getAttribute('aria-checked'), 'false');
+        await p.locator('#guided').click();
+        await p.locator('#stage[data-guided=true][data-page="1"]').waitFor();
+      }
     }
   },
 

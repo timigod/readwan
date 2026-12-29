@@ -284,8 +284,10 @@ async function run(browser, viewport, url, friends) {
     await p.waitForTimeout(320);
     assert.equal(await ctrl.locator('dialog[open] img').count(), 0);
     await ctrl.evaluate(async () => {
-      const doc = window.readwanRenderer.current.view.renderer.getContents()[0].doc;
+      const { view } = window.readwanRenderer.current;
+      const [{ index, doc }] = view.renderer.getContents();
       const img = doc.querySelector('img');
+      await view.renderer.goTo({ index, anchor: () => img });
       const r = img.getBoundingClientRect();
       const opts = {
         bubbles: true,

@@ -14,30 +14,64 @@ const REPEATED = 12;
 // changes how long a flush takes, not what the storage code does.
 const profileRoot = fs.existsSync('/dev/shm') ? '/dev/shm' : undefined;
 
-/** One browser process working through a list of seeds. */
+/** One browser process working through a list of seeds, recycled periodically so WebKit profiles stay small. */
 async function runProcess(name, servers, jobs) {
-  const browser = await openBrowser(name, {}, profileRoot);
-  try {
-    const page = await browser.context.newPage();
+  const results = [];
+  const limit = name === 'webkit' ? 50 : Infinity;
+  let browser;
+  let page;
+  let handled = 0;
+  const open = async () => {
+    browser = await openBrowser(name, {}, profileRoot);
+    page = await browser.context.newPage();
     await page.goto(`${servers.appOrigin}/fault.html`);
     await page.locator('body[data-ready=true]').waitFor({ state: 'attached', timeout: 20_000 });
-    const results = [];
+    handled = 0;
+  };
+  const close = async () => {
+    if (!browser) return;
+    const current = browser;
+    browser = undefined;
+    page = undefined;
+    await current.close();
+  };
+  let crashes = 0;
+  try {
+    await open();
     for (const { seeds, sabotage = null } of jobs) {
       // in slices, so a stuck story is reported instead of hanging the run
       for (let i = 0; i < seeds.length; i += 5) {
+        if (handled >= limit) {
+          await close();
+          await open();
+        }
         const slice = seeds.slice(i, i + 5);
-        let timer;
-        const timeout = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`${name}: seeds ${slice[0]}-${slice.at(-1)} did not finish`)), 90_000);
-        });
-        const run = page.evaluate(([s, how]) => globalThis.runSeeds(s, how), [slice, sabotage]);
-        results.push(...(await Promise.race([run, timeout])).map((result) => ({ ...result, sabotage })));
-        clearTimeout(timer);
+        for (let attempt = 0; ; attempt++) {
+          let timer;
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`${name}: seeds ${slice[0]}-${slice.at(-1)} did not finish`)), 90_000);
+          });
+          try {
+            const run = page.evaluate(([s, how]) => globalThis.runSeeds(s, how), [slice, sabotage]);
+            results.push(...(await Promise.race([run, timeout])).map((result) => ({ ...result, sabotage })));
+            clearTimeout(timer);
+            handled += slice.length;
+            break;
+          } catch (error) {
+            clearTimeout(timer);
+            const closed = name === 'webkit' && /Target page, context or browser has been closed/.test(String(error?.message ?? error));
+            if (!closed || attempt >= 2 || crashes >= 5) throw error;
+            crashes += 1;
+            console.warn(`     ${name}: WebProcess crashed on seeds ${slice[0]}-${slice.at(-1)} (recovery ${crashes}/5), reopening fresh browser`);
+            await close().catch(() => {});
+            await open();
+          }
+        }
       }
     }
     return results;
   } finally {
-    await browser.close();
+    await close().catch(() => {});
   }
 }
 
@@ -45,7 +79,8 @@ export async function runFaults(name, { seeds, processes }) {
   const servers = await startServers();
   const started = performance.now();
   try {
-    const lists = Array.from({ length: Math.min(processes, seeds.length) }, () => []);
+    const workers = name === 'webkit' ? Math.min(processes, 2) : processes;
+    const lists = Array.from({ length: Math.min(workers, seeds.length) }, () => []);
     seeds.forEach((seed, i) => lists[i % lists.length].push(seed));
     // the same seed must tell the same story, or a failure could not be replayed
     lists[0].push(...seeds.slice(0, REPEATED));

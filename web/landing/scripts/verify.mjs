@@ -334,6 +334,10 @@ try {
     assert.equal(reply.status, 200, file);
     assert.match(reply.headers.get('content-type'), type);
   }
+  const robots = await fetch(site.url + '/robots.txt');
+  assert.equal(robots.status, 200);
+  assert.match(robots.headers.get('content-type'), /^text\/plain/);
+  assert.equal(await robots.text(), 'User-agent: *\nAllow: /\n');
   assert.match(await (await fetch(site.url + '/install.md')).text(), /^# Install Readwan\n/);
   const [only, size] = process.argv.slice(2); // `node scripts/verify.mjs webkit phone` runs one engine at one size
   const views = VIEWS.filter(([name]) => !size || name === size);

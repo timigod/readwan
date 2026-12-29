@@ -14,6 +14,7 @@
     "build:dictionary": "node web/app/build-wordnet.mjs",
     "test:cli": "node --import tsx --test packages/cli/test/*.test.ts",
     "test:app": "node --import tsx --test web/app/test/*.test.ts web/app/src/app.test.ts",
+    "test:reader-reality": "npm run test:reader-reality --prefix web/app",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && npm run typecheck --prefix web/app",
     "bench:gate": "node --import tsx bench/gate.mjs",
     "bench:ci": "node --import tsx bench/ci.mjs",

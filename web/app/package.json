@@ -7,6 +7,7 @@
     "build": "npm run typecheck && vite build && node build-assets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test:reader-reality": "node e2e/reader-reality.mjs",
     "e2e": "node e2e/all.mjs",
     "check:attribution": "cd ../.. && npm run check:attribution"
   },

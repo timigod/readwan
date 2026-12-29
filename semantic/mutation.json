@@ -1,6 +1,11 @@
 {
   "schemaVersion": 1,
   "modules": {
+    "ask-prose": {
+      "source": "web/app/src/ask-prose.ts",
+      "tests": ["web/app/test/ask-prose.test.ts"],
+      "runner": "node"
+    },
     "reader-input": {
       "source": "packages/core/reader-input.ts",
       "tests": ["packages/core/test/reader-input.test.ts"],

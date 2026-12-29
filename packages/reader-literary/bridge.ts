@@ -46,6 +46,7 @@ export type RendererCommand =
   | OpenEpub
   | OpenPdf
   | { type: 'chrome'; visible: boolean }
+  | { type: 'margin-tap'; x: number; y: number }
   | { type: 'turn'; direction: 1 | -1 }
   | { type: 'go-to'; target: Target }
   | { type: 'set-theme'; theme: ThemeSettings }

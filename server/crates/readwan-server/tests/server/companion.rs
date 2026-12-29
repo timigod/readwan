@@ -1090,3 +1090,29 @@ async fn fresh_slips_encode_and_dispatch_only_permitted_evidence_and_citations()
         }
     }
 }
+
+#[tokio::test]
+async fn advertised_none_overrides_the_default_effort_on_the_wire() {
+    let catalog = json!({"data":[
+        {"id":"harbour","modalities":{"input":["text","image"]},"reasoning_efforts":["none","low","high"],"default_reasoning_effort":"high"},
+        {"id":"plain","modalities":{"input":["text","image"]}}
+    ]});
+    let (url, log) = catalog_service(Arc::new(Mutex::new(catalog))).await;
+    let app = Instance::friends(&["--ask-url", &url, "--ask-model", "harbour"]).await;
+    let owner = app.owner().await;
+    let who = owner.who();
+    app.json(STATUS, &who).await;
+    for (model, level) in [("harbour", "low"), ("harbour", "none"), ("plain", "")] {
+        let selection = json!({"audience":"personal","modelId":model,"thinkingDepth":level});
+        assert_eq!(app.send("PUT", MODEL, &who, Some(selection)).await.status, 200);
+        assert_eq!(app.send("POST", ASK, &who, Some(ask())).await.status, 200);
+        let calls = log.lock().unwrap();
+        let sent = calls.last().unwrap();
+        assert_eq!(sent["model"], model);
+        if level.is_empty() {
+            assert!(sent.get("reasoning").is_none());
+        } else {
+            assert_eq!(sent["reasoning"], json!({"effort":level}));
+        }
+    }
+}

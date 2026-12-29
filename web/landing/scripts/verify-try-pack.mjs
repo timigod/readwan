@@ -22,6 +22,10 @@ async function read(engine, type, [view, width, height]) {
   const browser = await type.launch();
   const where = `${engine} ${view}`;
   try {
+    const robots = await fetch(site.url + '/robots.txt');
+    assert.equal(robots.status, 200);
+    assert.match(robots.headers.get('content-type'), /^text\/plain/);
+    assert.equal(await robots.text(), 'User-agent: *\nAllow: /\n');
     const context = await browser.newContext({ viewport: { width, height }, hasTouch: view === 'phone' });
     const page = await context.newPage();
     page.setDefaultTimeout(45_000);

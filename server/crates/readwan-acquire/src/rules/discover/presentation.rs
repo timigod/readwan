@@ -363,9 +363,9 @@ pub fn present(
                             .is_some_and(|(by, cy)| by < cy);
                         let classic_novel = (art(r)
                             && !r.creators.is_empty()
-                            && r.evidence.popularity >= 10
                             && a.creators.is_empty()
-                            && !art(a))
+                            && !art(a)
+                            && (a.unit_count.unwrap_or(0) <= 1 || r.evidence.popularity >= 10))
                             || (prose_fiction(r)
                                 && (!illustrated(r) || r.evidence.popularity >= 10))
                             || (earlier && r.evidence.popularity >= 20 && !r.creators.is_empty());
@@ -408,21 +408,42 @@ pub fn present(
         let exact = title == q || r.aliases.iter().any(|s| key(s) == q);
         let rows = || c.iter().flatten();
         (
+            !rows().any(art),
             derivative(r),
             !exact,
             !exact && !title.starts_with(&q),
             year.is_some_and(|y| r.first_year != Some(y)),
             // A documented run and an established novel both outrank a loose printing.
-            r.family == Book
-                && (r.cover_url.is_none() || r.creators.is_empty() || r.evidence.popularity < 10),
+            r.family == Book && (r.cover_url.is_none() || r.creators.is_empty()),
             unit.is_some_and(|u| !rows().any(|row| row.unit_kind == Some(u))),
             lang.is_some_and(|l| !rows().any(|row| language(row, l))),
-            !rows().any(art),
             !rows().any(|row| !row.creators.is_empty()),
             Reverse(rows().map(depth).max()),
             family.is_some_and(|f| r.family != f),
             title,
         )
+    });
+    // Keep identity and edition grouping intact. Collapse only empty display cards,
+    // after ranking, so the best matching run represents the stub.
+    let mut covered = HashSet::new();
+    let mut stubs = HashSet::new();
+    cards.retain(|card| {
+        let lead = &card[0][0];
+        let title = key(&lead.title);
+        let mut rows = card.iter().flatten();
+        if rows.clone().any(art) {
+            if rows.any(|row| !row.creators.is_empty()) {
+                covered.insert(title);
+            }
+            return true;
+        }
+        if rows.clone().any(|row| !row.creators.is_empty()) {
+            return true;
+        }
+        // A dated run with its own sequence of issues is a separate choice.
+        !covered.contains(&title)
+            && (rows.any(|r| r.first_year.is_some() && r.unit_count.is_some_and(|n| n > 1))
+                || stubs.insert((title, lead.family)))
     });
     cards
 }

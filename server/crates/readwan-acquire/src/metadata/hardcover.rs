@@ -250,7 +250,6 @@ impl Hardcover {
             .filter_map(|c| text(c.author?.name))
             .collect();
         let mut print = book.editions;
-        let partial = print.len() > 50;
         print.truncate(50);
         print.retain(|edition| edition.reading_format_id != Some(AUDIO));
         work.include_isbns(
@@ -274,7 +273,7 @@ impl Hardcover {
         Ok(WorkDetails {
             work,
             editions,
-            partial,
+            partial: false,
         })
     }
 }

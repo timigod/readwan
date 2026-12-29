@@ -2293,3 +2293,42 @@ async fn worker_recovers_an_abandoned_search_without_reopening_the_server() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn repeated_editions_share_a_source_and_fresh_search_bypasses_the_cache() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mirror = Router::new()
+        .route(
+            "/search.json",
+            get(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Json(json!({"docs": [
+                        {"key":"/works/OL1W","title":"Island","author_name":["Ada"],"cover_i":1},
+                        {"key":"/works/OL2W","title":"Island","author_name":["Ada"],"cover_i":2}
+                    ]}))
+                }
+            }),
+        )
+        .route("/works/{work}", get(|| async { Json(json!({"type":{"key":"/type/work"}})) }))
+        .route("/works/{id}/editions.json", get(|| async { Json(json!({"size":500,"entries":[]})) }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"open_library_url":base}));
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let url = "/api/discover?q=Island&format=book";
+    let result = app.json(url, &[]).await;
+    assert_eq!(result["works"].as_array().unwrap().len(), 1);
+    let card = &result["works"][0];
+    assert_eq!(card["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(card["sources"][0]["url"], card["attributionUrl"]);
+    app.json(url, &[]).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    app.json(&format!("{url}&fresh=1"), &[]).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let key = card["workKey"].as_str().unwrap();
+    let detail = app.json(&format!("/api/discover/work/{key}"), &[]).await;
+    assert_eq!(detail["sources"], card["sources"]);
+    assert_eq!(detail["partial"], false);
+}

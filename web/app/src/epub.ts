@@ -3,6 +3,8 @@ import { ReaderFrame } from '../../../packages/reader-literary/reader-frame.ts';
 import type { RendererEvent, ThemeSettings } from '../../../packages/reader-literary/bridge.ts';
 import { serveArchive } from '../../../packages/reader-literary/archive-port.ts';
 import type { DualAnchor } from '../../../packages/foliate-fork/dual-anchor.ts';
+import { TAP_MAX_MS, TAP_SLOP_PX } from '../../../packages/core/reader-input.ts';
+import { EDGE_GUTTER_PX } from '../../../packages/core/interaction-contract.ts';
 import type { ProgressLocator } from '../../../packages/core/sync-contract.ts';
 import { get, store, type Book } from './storage';
 import { epubSource } from './reader-search';
@@ -191,7 +193,26 @@ export async function epub(
       clearMatch = () => {};
     };
   }
+  // Chromium can deliver an edge touch to the outer document even though
+  // the book frame occupies that point. Forward only those missed taps.
+  const events = new AbortController();
+  const { signal } = events;
+  let edge: PointerEvent | undefined;
+  document.addEventListener('pointerdown', (e) => {
+    edge = e.isPrimary && e.pointerType === 'touch' && e.target === document.documentElement &&
+      Math.min(e.clientX, innerWidth - e.clientX) <= EDGE_GUTTER_PX &&
+      document.elementFromPoint(e.clientX, e.clientY) === frame.element ? e : undefined;
+  }, { signal });
+  document.addEventListener('pointerup', (e) => {
+    const start = edge;
+    edge = undefined;
+    if (!start || start.pointerId !== e.pointerId || e.timeStamp - start.timeStamp > TAP_MAX_MS ||
+      Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) > TAP_SLOP_PX) return;
+    const box = frame.element.getBoundingClientRect();
+    frame.send({ type: 'margin-tap', x: e.clientX - box.left, y: e.clientY - box.top });
+  }, { signal });
   const close = async () => {
+    events.abort();
     clearMatch();
     const closed = frame.waitFor((e): e is Extract<RendererEvent, { type: 'closed' }> => e.type === 'closed');
     frame.send({ type: 'close' });

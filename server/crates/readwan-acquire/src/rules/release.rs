@@ -168,7 +168,6 @@ struct Token {
     hash: bool,
     /// Which pair of brackets it is in. 0 is outside all of them.
     group: usize,
-    uploader_brackets: bool,
     at: usize,
 }
 
@@ -208,7 +207,6 @@ fn tokens(name: &str) -> Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new();
     let mut text = String::new();
     let (mut dash, mut space, mut hash) = (false, false, false);
-    let mut uploader_brackets = false;
     let (mut group, mut groups) = (0, 0);
     for i in 0..=chars.len() {
         let c = chars.get(i).copied().unwrap_or(' ');
@@ -230,7 +228,6 @@ fn tokens(name: &str) -> Vec<Token> {
                 gap,
                 hash,
                 group,
-                uploader_brackets,
                 at: tokens.len(),
             });
             (dash, space, hash) = (false, false, false);
@@ -239,7 +236,6 @@ fn tokens(name: &str) -> Vec<Token> {
             '(' | '[' | '{' => {
                 groups += 1;
                 group = groups;
-                uploader_brackets = matches!(c, '[' | '{');
                 space = true;
             }
             ')' | ']' | '}' => {
@@ -252,7 +248,6 @@ fn tokens(name: &str) -> Vec<Token> {
                 gap: Gap::Space,
                 hash: false,
                 group,
-                uploader_brackets,
                 at: tokens.len(),
             }),
             c if is_dash(c) => dash = true,
@@ -417,6 +412,7 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         ("no" | "without", "panels") => Tag::Noise,
         // Outside brackets it is a word like any other: "Broken Panels 001".
         ("panels", _) if tokens[i].group != 0 => return Some((Tag::Hint(Hint::Panels), 1)),
+        ("box", "set") => Tag::Collection(EditionKind::Omnibus),
         ("trade", "paperback") => Tag::Collection(EditionKind::Tpb),
         ("drm", "free") | ("no", "drm") | ("a", "novel") => Tag::Noise,
         _ => return one_word_tag(word).map(|tag| (tag, 1)),
@@ -834,13 +830,10 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
 
     let first = skip_creators(tokens, 0, &creators);
     if names.is_book
-        && name.groups.iter().any(|g| {
-            !(g[0].uploader_brackets
-                && named_in(tokens)
-                && (g[0].at == 0 || tokens.last().is_some_and(|t| g[0].at > t.at)))
-                && skip_creators(g, 0, &creators) != g.len()
-                && !Reading::default().group(g)
-        })
+        && name
+            .groups
+            .iter()
+            .any(|g| skip_creators(g, 0, &creators) != g.len() && !Reading::default().group(g))
     {
         return None;
     }

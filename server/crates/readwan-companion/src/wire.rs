@@ -139,7 +139,9 @@ impl<'a> Turn<'a> {
         if self.probe && kind != Kind::DeviceOpenai {
             body["max_output_tokens"] = json!(if kind == Kind::Local { 5 } else { 256 });
         }
-        if self.model.supports_thinking_depth && !self.thinking_off() {
+        let advertised = self.model.thinking_levels.iter().any(|level| level.eq_ignore_ascii_case(self.level));
+        let sentinel = self.level.eq_ignore_ascii_case("off") || self.level.eq_ignore_ascii_case("disabled");
+        if self.model.supports_thinking_depth && !self.level.is_empty() && (advertised || !sentinel) {
             body["reasoning"] = json!({"effort": self.level});
         }
         Ok(req.json(&body))

@@ -500,11 +500,15 @@ export class PagedReader {
         this.#act(g, eventNow(e), e);
         return;
       case 'pinch': {
+        if (this.#options.guided) {
+          this.#options.guided = false;
+          this.#panel = null;
+          this.#options.onGuidedChange?.(false);
+        }
         const sx = g.x - this.#vw / 2;
         const sy = g.y - this.#vh / 2;
         const from = this.#pose();
         const moved = { ...from, x: from.x - g.dx / from.z, y: from.y - g.dy / from.z };
-        this.#panel = null;
         this.#hold(
           clampPose(zoomAbout(moved, from.z * g.factor, sx, sy), this.#content(), this.#vw, this.#vh),
           e,
@@ -518,10 +522,6 @@ export class PagedReader {
         this.#release(g, e);
         return;
       case 'pinch_end':
-        if (this.#options.guided && this.#panel === null && !this.#isZoomed) {
-          this.guide(false);
-          this.#options.onGuidedChange?.(false);
-        }
         this.#settle(this.#slide);
         this.#request();
         this.#wake();
@@ -637,7 +637,7 @@ export class PagedReader {
         return;
       }
       case 'zoom_reset':
-        if (this.#options.guided && this.#panel !== null) {
+        if (this.#options.guided) {
           this.guide(false);
           this.#options.onGuidedChange?.(false);
           return;

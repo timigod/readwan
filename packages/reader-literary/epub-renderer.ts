@@ -86,6 +86,8 @@ export function startRenderer(options: Presenter = {}) {
       case 'chrome':
         chromeVisible = command.visible;
         return;
+      case 'margin-tap':
+        return marginTap(command.x, command.y);
       case 'turn':
         return turn(command.direction);
       case 'go-to':
@@ -393,7 +395,7 @@ export function startRenderer(options: Presenter = {}) {
     return {
       kind: 'tap',
       zone: x < innerWidth / 3 ? 'left' : x > (innerWidth * 2) / 3 ? 'right' : 'center',
-      inInertEdgeGutter: x <= EDGE_GUTTER_PX || x >= innerWidth - EDGE_GUTTER_PX,
+      inInertEdgeGutter: innerWidth >= 600 && (x <= EDGE_GUTTER_PX || x >= innerWidth - EDGE_GUTTER_PX),
       hitLink,
     };
   }
@@ -444,9 +446,7 @@ export function startRenderer(options: Presenter = {}) {
       cancelMouseTurn();
       const point = pointerPoint(event);
       down =
-        event.isPrimary &&
-        event.button === 0 &&
-        (popoverOpen || (point.x > EDGE_GUTTER_PX && point.x < innerWidth - EDGE_GUTTER_PX))
+        event.isPrimary && event.button === 0
           ? { ...point, t: event.timeStamp, selecting: doc.getSelection()?.type === 'Range' }
           : null;
     });
@@ -580,19 +580,18 @@ export function startRenderer(options: Presenter = {}) {
   });
   // The outer strip of the margin belongs to the viewer, outside the chapter document.
   onTap(document, (event) => {
-    if (!current || popoverOpen || event.target !== current.view) return;
-    const tap = tapAt(event.clientX);
-    if (
-      !tap.inInertEdgeGutter &&
-      !chromeVisible &&
-      backCorner(event.clientX, event.clientY) &&
-      current.view.renderer.atStart
-    )
-      return send({ type: 'toggle-chrome' });
+    if (event.target === current?.view) marginTap(event.clientX, event.clientY);
+  });
+  function marginTap(x: number, y: number) {
+    if (!current || document.querySelector('dialog[open]')) return;
+    if (popoverOpen) return send({ type: 'dismiss' });
     const { view } = current;
+    const tap = tapAt(x);
+    if (!tap.inInertEdgeGutter && !chromeVisible && backCorner(x, y) && view.renderer.atStart)
+      return send({ type: 'toggle-chrome' });
     const doc = findContents(view.renderer.getContents(), view.lastLocation?.section.current)?.doc;
     if (doc) perform(doc, tap);
-  });
+  }
   document.addEventListener('pointerup', (event) => {
     if (popoverOpen && event.isPrimary && event.button === 0) send({ type: 'dismiss' });
   });

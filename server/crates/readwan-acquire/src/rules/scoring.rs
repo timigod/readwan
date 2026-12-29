@@ -252,6 +252,9 @@ fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection
     let held = match wanted.family {
         // A single book has no number. One that does is another part of a series, or all of it.
         Book => {
+            if release.collection.is_some() {
+                return Err(Rejection::WrongUnit);
+            }
             let numbered = release
                 .volume
                 .or(release.chapter)
@@ -563,6 +566,53 @@ mod tests {
 
     fn score(wanted: &Wanted, name: &str) -> Result<i32, Rejection> {
         judge(wanted, &candidate(name, None)).map(|(_, score)| score)
+    }
+
+    #[test]
+    fn book_brackets_must_explain_every_word_even_with_a_creator() {
+        for tag in [
+            "Abridged",
+            "Messiah",
+            "EPUB Messiah",
+            "Unknown",
+            "Summary",
+            "Frank Herbert Messiah",
+        ] {
+            for name in [
+                format!("Frank Herbert - Dune [{tag}].epub"),
+                format!("[{tag}] Frank Herbert - Dune.epub"),
+                format!("Frank Herbert - Dune ({tag}).epub"),
+                format!("Frank Herbert - Dune {{{tag}}}.epub"),
+            ] {
+                assert!(score(&dune(), &name).is_err(), "{name}");
+            }
+        }
+        for name in [
+            "Dune.epub",
+            "Frank Herbert - Dune [EPUB].epub",
+            "Dune (Unabridged).epub",
+            "Dune [Frank Herbert].epub",
+        ] {
+            assert!(score(&dune(), name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn standalone_books_refuse_collections_without_numbers() {
+        for tag in [
+            "(3-in-1)",
+            "[Omnibus]",
+            "Omnibus",
+            "(Box Set)",
+            "Collection",
+        ] {
+            assert_eq!(
+                score(&dune(), &format!("Dune {tag}.epub")),
+                Err(WrongUnit),
+                "{tag}"
+            );
+        }
+        assert!(score(&dune(), "Dune.epub").is_ok());
     }
 
     #[test]

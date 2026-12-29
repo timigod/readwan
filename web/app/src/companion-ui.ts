@@ -9,6 +9,7 @@ import {
   type SpoilerScope,
 } from '../../../packages/core/companion-contract.ts';
 import type { ReadingDirection } from '../../../packages/core/interaction-contract.ts';
+import { askProse } from './ask-prose';
 import { streamCompanionAsk } from './companion/api.ts';
 import { createCompanionSlip } from './companion/request.ts';
 import { newId } from './companion/sync-client.ts';
@@ -138,7 +139,7 @@ function markdown(text: string) {
       .replace(/\*([^*]+)\*/g, '<em>$1</em>');
   const blocks: string[] = [];
   let list = false;
-  for (const raw of text.split('\n')) {
+  for (const raw of askProse(text).split('\n')) {
     const line = raw.trim();
     const item = /^[-*]\s+(.+)$/.exec(line);
     if (!!item !== list) blocks.push(item ? '<ul>' : '</ul>');
@@ -300,6 +301,16 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       (offers.length
         ? `<div class="suggests">${offers.map((offer) => `<button type="button" class="suggest" data-ask="${open.offers.indexOf(offer)}">${esc(offer.label)}${icon('forward')}</button>`).join('')}</div>`
         : '');
+    // Two different offsets can resolve to the same displayed page. Keep the
+    // original reference indices and the first working link for each label.
+    const uniqueLabels = (answer: Element) => {
+      const seen = new Set<string>();
+      for (const link of answer.querySelectorAll<HTMLButtonElement>('.cite')) {
+        link.hidden = seen.has(link.textContent);
+        seen.add(link.textContent);
+      }
+    };
+    talk.querySelectorAll('.a').forEach(uniqueLabels);
     for (const button of talk.querySelectorAll<HTMLButtonElement>('[data-ref]')) {
       const citation = turns.find((t) => t.turnId === button.dataset.ref)?.citations?.[
         Number(button.dataset.index)
@@ -312,6 +323,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
           if (reference.page) button.textContent = 'p. ' + reference.page;
           button.dataset.cfi = reference.cfi;
           button.disabled = false;
+          uniqueLabels(button.closest('.a')!);
         })
         .catch(() => {});
     }
@@ -523,7 +535,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     keep(open, {
       question: live.question,
       taskId: live.taskId,
-      answer: (event?.answer ?? live.text).trim(),
+      answer: askProse(event?.answer ?? live.text),
       citedPages: event?.citedPages ?? [],
       citations: event?.citations,
       partial: event?.partial ?? !event,
@@ -827,8 +839,19 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     },
     connect: () => pages.connect(),
   };
+  // A long press can put the slip under the still-held finger. Its lift
+  // belongs to the page. A new press or a keyboard activation is deliberate.
+  let openingLift = -Infinity;
+  host.addEventListener('pointerup', (e) => {
+    if (now && e.pointerType === 'touch') openingLift = performance.now();
+  }, { capture: true, signal });
+  slip.addEventListener('pointerdown', () => { openingLift = -Infinity; }, true);
   slip.addEventListener('click', (e) => {
     const el = (e.target as Element).closest<HTMLButtonElement>('button');
+    if (el && e.detail && performance.now() - openingLift < 450) {
+      e.preventDefault();
+      return;
+    }
     if (!el || el.type === 'submit') return;
     e.preventDefault();
     if ('ask' in el.dataset) {

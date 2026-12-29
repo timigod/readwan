@@ -81,8 +81,8 @@ fn print_evidence_is_separate_from_prose_and_other_runs() {
     prose.evidence.popularity = 100;
     let out = cards(vec![a.clone(), print.clone(), b.clone(), prose.clone()]);
     assert_eq!(out.len(), 2);
-    assert_eq!(out[0].len(), 3);
-    assert_eq!(out[1][0][0], prose);
+    assert_eq!(out[0][0][0], prose);
+    assert_eq!(out[1].len(), 3);
     prose.evidence.subjects.push("Comics".into());
     assert_eq!(cards(vec![a.clone(), prose.clone()])[0].len(), 2);
     print.first_year = Some(1999);
@@ -282,7 +282,7 @@ fn namesakes_and_explicit_reader_preferences() {
     stub.creators.clear();
     let mut another = stub.clone();
     another.external_id = "7".into();
-    assert_eq!(cards(vec![stub.clone(), another]).len(), 2);
+    assert_eq!(cards(vec![stub.clone(), another]).len(), 1);
     let mut other = b.clone();
     other.title = "Other".into();
     assert_eq!(cards(vec![other.clone(), stub.clone()]).len(), 2);
@@ -311,7 +311,7 @@ fn reordering_book_credits_keeps_the_lead_but_a_shared_editor_is_not_enough() {
 }
 
 #[test]
-fn numbered_book_entries_collapse_under_their_canonical_series_and_comics_beat_novelizations() {
+fn numbered_books_collapse_under_series_and_covered_prose_leads_bare_comics() {
     let mut batman = named(1, Comic, "Absolute Batman");
     batman.first_year = Some(2024);
     batman.creators.clear();
@@ -378,7 +378,7 @@ fn numbered_book_entries_collapse_under_their_canonical_series_and_comics_beat_n
         None,
         None,
     );
-    assert_eq!(out[0][0][0].family, Comic);
+    assert_eq!(out[0][0][0].family, Book);
 }
 
 #[test]
@@ -589,4 +589,69 @@ fn a_stem_cannot_override_different_creators() {
         book.creators = vec!["Other".into()];
         assert_eq!(cards(vec![book, named(2, Manga, base)]).len(), 2);
     }
+}
+
+#[test]
+fn a_credited_cover_beats_bare_namesakes_at_any_edition_count() {
+    for title in ["Dune", "Moby-Dick", "Dracula", "Frankenstein"] {
+        for count in [0, 1, 9, 10, 100] {
+            let mut novel = named(1, Book, title);
+            novel.evidence.popularity = count;
+            novel.cover_url = Some("cover".into());
+            let mut rows = vec![novel];
+            for i in 2..10 {
+                let mut stub = named(i, Comic, title);
+                stub.creators.clear();
+                stub.first_year = Some(2000 + i as i64);
+                rows.push(stub);
+            }
+            for _ in 0..2 {
+                let out = present(rows.clone(), title, None, None, None, None);
+                assert_eq!(out[0][0][0].family, Book, "{title} {count}");
+                assert_eq!(out.len(), 1);
+                rows.reverse();
+            }
+        }
+    }
+}
+
+#[test]
+fn covered_matches_lead_and_repeated_empty_cards_collapse() {
+    let title = "Absolute Batman";
+    let mut rows = vec![];
+    for (i, suffix) in ["", ": Year One", " 2025 Annual", "", ""]
+        .iter()
+        .enumerate()
+    {
+        let mut work = named(i as u64, Comic, &format!("{title}{suffix}"));
+        if i >= 3 || i == 1 {
+            work.creators.clear();
+        }
+        if i == 2 || i == 0 {
+            work.cover_url = Some("art".into());
+        }
+        rows.push(work);
+    }
+    let mut repeats = Vec::new();
+    for n in 0..8 {
+        let mut stub = named(n, Comic, "Frankenstein");
+        stub.creators.clear();
+        stub.first_year = Some(2000 + n as i64);
+        repeats.push(stub);
+    }
+    assert_eq!(
+        present(repeats, "Frankenstein", None, None, None, None).len(),
+        1
+    );
+    let out = present(rows, title, None, None, None, None);
+    assert_eq!(
+        out.iter()
+            .map(|c| c[0][0].title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            title,
+            "Absolute Batman 2025 Annual",
+            "Absolute Batman: Year One"
+        ]
+    );
 }

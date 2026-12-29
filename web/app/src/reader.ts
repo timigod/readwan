@@ -701,7 +701,10 @@ export async function reader(
             guided = on;
             host.dataset.guided = String(guided);
             guide.ariaChecked = String(guided && panelsOn(index) > 0);
-            if (comic) draw();
+            if (comic) {
+              panelChanged();
+              draw();
+            }
           },
           onPastEnd: pastEnd,
           onBackCorner: () => {

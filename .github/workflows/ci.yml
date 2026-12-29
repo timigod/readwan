@@ -29,8 +29,10 @@ jobs:
       # verify:task includes the app's tests, which skip what is not installed or built.
       - run: npm ci --prefix web/app
       - run: npm run build --prefix web/app
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       # test:companion replays the reading companion in a real browser.
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
         working-directory: web/app
       - run: npm run typecheck
       - run: npm run check:attribution

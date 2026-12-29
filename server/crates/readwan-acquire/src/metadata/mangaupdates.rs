@@ -73,6 +73,7 @@ struct Series {
     #[serde(rename = "type")]
     kind: Option<String>,
     year: Option<String>,
+    genres: Option<Vec<serde_json::Value>>,
     // From here on only a full record has them.
     status: Option<String>,
     latest_chapter: Option<f64>,
@@ -231,6 +232,12 @@ impl MangaUpdates {
 
     async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
         let size = q.limit.saturating_mul(2).clamp(SMALLEST_PAGE, 50);
+        let explicit = |genre: &str| {
+            genre.eq_ignore_ascii_case("Adult") || genre.eq_ignore_ascii_case("Hentai")
+        };
+        let include_explicit = crate::rules::title::words(&q.text)
+            .iter()
+            .any(|word| explicit(word));
         let mut seen = 0;
         let mut rows = Vec::new();
         let deadline = tokio::time::Instant::now() + budget;
@@ -256,6 +263,14 @@ impl MangaUpdates {
                 answer
                     .results
                     .into_iter()
+                    .filter(|hit| {
+                        include_explicit
+                            || !hit.record.genres.iter().flatten().any(|g| {
+                                g.as_str()
+                                    .or_else(|| g["genre"].as_str())
+                                    .is_some_and(explicit)
+                            })
+                    })
                     .filter_map(|hit| hit.record.record()),
             );
             partial = answer

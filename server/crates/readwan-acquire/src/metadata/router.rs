@@ -67,6 +67,15 @@ impl MetadataRouter {
         query: &SearchQuery,
         budget: Duration,
     ) -> Result<Search> {
+        self.search_page(query, budget, false).await
+    }
+
+    pub async fn search_page(
+        &self,
+        query: &SearchQuery,
+        budget: Duration,
+        fresh: bool,
+    ) -> Result<Search> {
         let query = SearchQuery {
             limit: query.limit.clamp(1, MAX_RESULTS),
             text: query.text.trim().into(),
@@ -85,19 +94,18 @@ impl MetadataRouter {
                 let query = &query;
                 async move {
                     let name = p.provider();
-                    let result =
-                        tokio::time::timeout(budget, self.search_one(p.as_ref(), query, budget))
-                            .await
-                            .unwrap_or(Err(MetadataError::Unreachable(name)));
+                    let result = tokio::time::timeout(
+                        budget,
+                        self.search_one(p.as_ref(), query, budget, fresh),
+                    )
+                    .await
+                    .unwrap_or(Err(MetadataError::Unreachable(name)));
                     (name, result)
                 }
             });
         for (name, result) in futures_util::future::join_all(lookups).await {
             match result {
-                Ok((rows, partial)) => {
-                    if partial {
-                        search.failed.push((name, MetadataError::Unreachable(name)));
-                    }
+                Ok((rows, _)) => {
                     answered = true;
                     search.works.extend(
                         rows.into_iter()
@@ -120,6 +128,7 @@ impl MetadataRouter {
         provider: &dyn MetadataProvider,
         query: &SearchQuery,
         budget: Duration,
+        fresh: bool,
     ) -> Result<(Vec<WorkRecord>, bool)> {
         let name = provider.provider();
         let words = words(&query.text).join(" ");
@@ -136,11 +145,13 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        let asked = format!("v4|{}|{asked}", query.language.as_deref().unwrap_or("*"));
+        let asked = format!("v5|{}|{asked}", query.language.as_deref().unwrap_or("*"));
         let flight = {
             let mut shared = self.shared.lock().unwrap();
             shared.retain(|_, v| v.strong_count() > 0);
-            let slot = shared.entry((name, asked.clone())).or_default();
+            let slot = shared
+                .entry((name, format!("{fresh}|{asked}")))
+                .or_default();
             slot.upgrade().unwrap_or_else(|| {
                 let cell = Arc::new(Flight::new());
                 *slot = Arc::downgrade(&cell);
@@ -149,7 +160,11 @@ impl MetadataRouter {
         };
         flight
             .get_or_init(|| async {
-                let kept = self.store.cached_search(name, &asked).await?;
+                let kept = if fresh {
+                    None
+                } else {
+                    self.store.cached_search(name, &asked).await?
+                };
                 // Records an older version wrote may be unreadable now. Then the provider is asked again.
                 if let Some(works) =
                     kept.and_then(|refs| refs.iter().map(|r| Some(read(r)?.0)).collect())
@@ -194,7 +209,7 @@ impl MetadataRouter {
             year: None,
             limit: 3,
         };
-        self.search_one(provider.as_ref(), &q, Duration::from_secs(3))
+        self.search_one(provider.as_ref(), &q, Duration::from_secs(3), false)
             .await
             .ok()?
             .0
@@ -210,7 +225,9 @@ impl MetadataRouter {
     /// The full record, from the cache while it is fresh.
     pub async fn fetch(&self, provider: Provider, external_id: &str) -> Result<WorkDetails> {
         let kept = self.store.cached_ref(provider, external_id).await?;
-        if let Some((work, Some(editions), partial)) = kept.as_ref().and_then(read) {
+        if let Some((work, Some(editions), partial)) = kept.as_ref().and_then(read)
+            && !(partial && work.family == FormatFamily::Book)
+        {
             return Ok(WorkDetails {
                 work,
                 editions,

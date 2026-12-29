@@ -32,6 +32,11 @@ pub(super) fn source(r: &WorkRecord) -> Value {
     }
     v
 }
+pub(super) fn sources<'a>(records: impl Iterator<Item = &'a WorkRecord>) -> Value {
+    let mut seen = std::collections::HashSet::new();
+    Value::Array(records.filter(|r| seen.insert(r.provider)).map(source).collect())
+}
+
 pub(super) fn enrich(card: &mut Value, key: &str, rows: &[WorkRecord], books: bool) {
     let mut counts = json!({});
     let mut art = books && super::covers::subject(rows).is_some();
@@ -413,7 +418,7 @@ pub(super) async fn details(
     .await?;
     let mut rows = service.display_members(&key).await?;
     let family = rows[0].family;
-    let sources: Vec<_> = rows.iter().map(source).collect();
+    let sources = sources(rows.iter());
     rows.retain(|r| family == FormatFamily::Book || r.family != FormatFamily::Book);
     let mut tracks = Vec::new();
     let mut collected = Vec::new();
@@ -606,7 +611,7 @@ pub(super) async fn details(
     result["defaultUnit"] = sections.first().map_or_else(|| result["unitKind"].clone(), |v| json!(v));
     result["sections"] = json!(sections);
     result["editions"] = Value::Array(units);
-    result["sources"] = json!(sources);
+    result["sources"] = sources;
     result["follow"] = follow;
     Ok(Json(result))
 }

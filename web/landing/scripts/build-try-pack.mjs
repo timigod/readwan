@@ -284,6 +284,7 @@ if (total > manifest.maxBytes) throw new Error(`The pack is ${mb(total)}. The li
 const whole = existsSync(join(app, 'index.html'));
 if (whole) assemble(demo);
 else cpSync(demo, join(out, 'assets/demo'), { recursive: true });
+cpSync(join(root, 'public/robots.txt'), join(out, 'robots.txt'));
 if (has('--pin'))
   writeFileSync(
     manifestFile,

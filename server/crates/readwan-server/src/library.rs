@@ -600,6 +600,9 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64, render: bool) -> Result<Fac
     if len <= 512 << 20
         && let Ok(doc) = lopdf::Document::load(path)
     {
+        if doc.is_encrypted() {
+            return Err(AddError::Unusable("password-protected PDF".to_owned()));
+        }
         let text = |dict: &lopdf::Dictionary, key: &[u8]| {
             let value = dict.get_deref(key, &doc).ok()?;
             clean(&lopdf::decode_text_string(value).ok()?)
@@ -611,10 +614,7 @@ fn pdf_facts(path: &Path, file: &mut File, len: u64, render: bool) -> Result<Fac
             facts.creator = text(info, b"Author");
             facts.series = text(info, b"Series");
         }
-        if render
-            && !doc.is_encrypted()
-            && let Some(count) = facts.page_count
-        {
+        if render && let Some(count) = facts.page_count {
             facts.cover = verifier::pdf_cover(path, doc, facts.title.as_deref().unwrap_or_default(), count as u32);
         }
     }

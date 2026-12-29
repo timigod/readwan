@@ -241,6 +241,22 @@ const checks = {
     await check(p);
   },
 
+  async 'catalogues without downloads explain the missing action and credit each source once'({ visit }) {
+    const sources = Array.from({ length: 16 }, (_, i) => ({ name: 'Open Library', url: 'https://openlibrary.org/works/' + i }));
+    const title = work('whale', 'Moby-Dick', 'book', { creators: ['Herman Melville'], sources, partial: true });
+    const p = await visit('phone', library({ works: [title], caps: { acquireEnabled: false } }));
+    await tab(p, 'Find');
+    await p.locator('.finder input').fill('moby');
+    await p.locator('#found .plate').waitFor();
+    assert.match(await p.locator('#found .plate').textContent(), /Moby-Dick.*Herman Melville/);
+    await p.locator('#found h3 button').click();
+    await p.locator('dialog').getByText('Connect a download source on the server to get books from Find.').waitFor();
+    const links = p.locator('dialog footer .credits a');
+    assert.deepEqual(await links.allTextContents(), ['Open Library']);
+    assert.equal(await links.first().getAttribute('href'), sources[0].url);
+    assert.equal(await p.locator('dialog .partial, dialog [data-key=ask]').count(), 0);
+  },
+
   async 'catalogues that are silent are named calmly'({ visit }) {
     const world = library();
     let partial = true;
@@ -255,7 +271,7 @@ const checks = {
     await tab(p, 'Find');
     await p.locator('.finder input').fill('sea');
     const said = p.locator('.partial');
-    await said.getByText('Some catalogues did not answer.', { exact: true }).waitFor();
+    await said.getByText('Comics catalogues did not answer.', { exact: true }).waitFor();
     await check(p);
     await p.locator('.filters button[value=comic]').click();
     await p.getByText('Could not look up comics', { exact: true }).waitFor();
@@ -266,6 +282,7 @@ const checks = {
     partial = false;
     await said.getByRole('button', { name: 'Try again' }).click();
     await said.waitFor({ state: 'hidden' });
+    assert.equal(world.calls.filter(({ call }) => call === 'GET discover').at(-1).query.fresh, '1');
   },
 
   async 'hidden books come back after a reload'({ visit }) {

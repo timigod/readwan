@@ -101,7 +101,7 @@ fn open_library(seen: &Seen) -> Reply {
             "key": "/works/OL893414W", "title": "Dune", "type": { "key": "/type/work" },
             "description": { "type": "/type/text", "value": "Set on the desert planet Arrakis." }
         })),
-        "/base/works/OL893414W/editions.json" => Reply::ok(json!({ "size": 2, "entries": [
+        "/base/works/OL893414W/editions.json" => Reply::ok(json!({ "size": 500, "entries": [
             {
                 "key": "/books/OL7525895M", "title": "Dune", "isbn_10": ["0441172717"], "isbn_13": ["9780441172719"],
                 "publishers": ["Ace"], "publish_date": "September 1, 1990", "languages": [{ "key": "/languages/eng" }]
@@ -156,6 +156,10 @@ async fn open_library_finds_books() {
 
     // A merged work is followed to the one it became.
     let details = provider.fetch("OL1W").await.unwrap();
+    assert!(
+        !details.partial,
+        "a capped edition list loaded successfully"
+    );
     assert_eq!(details.work.external_id, "OL893414W");
     assert_eq!(
         details.work.attribution_url,
@@ -1647,7 +1651,7 @@ async fn a_failed_second_page_keeps_the_run_and_does_not_cache_a_partial_answer(
     let q = query(FormatFamily::Comic, "Wave");
     let first = router.search(&q).await.unwrap();
     assert_eq!(first.works.len(), 1);
-    assert_eq!(first.failed.len(), 1);
+    assert!(first.failed.is_empty(), "this catalogue did answer");
     assert_eq!(clock.elapsed(), 0);
     let second = router.search(&q).await.unwrap();
     assert_eq!(second.works.len(), 2);
@@ -1691,6 +1695,7 @@ async fn mixed_catalogue_pages_are_filtered_after_pagination() {
         let server=Server::start(&clock,move |r,i| {
             let first=i==0;
             if source==Provider::AniList {
+                assert!(r.json()["query"].as_str().unwrap().contains("isAdult: false"));
                 assert_eq!(r.json()["variables"]["page"],i+1);
                 Reply::ok(json!({"data":{"Page":{"pageInfo":{"hasNextPage":first},"media":[{
                     "id":i+1,"title":{"english":"Wave"},"siteUrl":"https://anilist.co/manga/1",
@@ -1708,5 +1713,30 @@ async fn mixed_catalogue_pages_are_filtered_after_pagination() {
             .unwrap();
         assert_eq!(found.works[0].external_id, "2");
         assert!(found.failed.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn explicit_genres_require_an_explicit_search_and_a_cap_is_not_an_outage() {
+    let Fixture {
+        _folder,
+        clock,
+        store,
+    } = fixture().await;
+    let server = Server::start(&clock, |_, _| Reply::ok(json!({"total_hits":999, "results":[
+        {"record":{"series_id":1,"title":"Whale","type":"Manga","genres":[{"genre":"Adult"}]}},
+        {"record":{"series_id":2,"title":"Whale","type":"Manga","genres":["Hentai"]}},
+        {"record":{"series_id":3,"title":"Whale","type":"Manga","genres":[{"genre":"Adventure"}]}}
+    ]}))).await;
+    let router = MetadataRouter::new(store, vec![make(Provider::MangaUpdates, &server)]);
+    for (title, total) in [("Whale", 1), ("Whale Adult", 3), ("Whale Hentai", 3)] {
+        let result = router
+            .search(&query(FormatFamily::Manga, title))
+            .await
+            .unwrap();
+        assert!(result.failed.is_empty());
+        let ids: std::collections::HashSet<_> =
+            result.works.iter().map(|r| &r.external_id).collect();
+        assert_eq!(ids.len(), total);
     }
 }

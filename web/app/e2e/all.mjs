@@ -6,6 +6,7 @@ import { build, env } from './harness.mjs';
 build();
 const parts = [
   ...['chromium', 'webkit'].flatMap((browser) => [
+    ['reader-reality.mjs', browser],
     ['repairs.mjs', browser],
     ['real-world-feel.mjs', browser],
     ['finish.mjs', browser],

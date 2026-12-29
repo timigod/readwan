@@ -31,6 +31,7 @@ pub(super) struct Search {
     q: String,
     format: Option<String>,
     lang: Option<String>,
+    fresh: Option<u8>,
 }
 
 // Keep qualifiers out of the catalogue query and out of the cache key. Different
@@ -126,7 +127,9 @@ pub(super) fn public_link(value: &str) -> Option<&str> {
 }
 
 fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> Value {
-    let credits: Vec<_> = record.credits.iter().filter(|c| public_link(&c.url).is_some()).collect();
+    let mut names = std::collections::HashSet::new();
+    let credits: Vec<_> = record.credits.iter()
+        .filter(|c| public_link(&c.url).is_some() && names.insert(c.name.trim().to_lowercase())).collect();
     json!({
         "provider": record.provider, "externalId": record.external_id, "workId": id,
         "layoutUnknown": record.evidence.layout_unknown, "formatFamily": record.family, "title": record.title, "creators": record.creators,
@@ -359,12 +362,13 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let requested = if all { series.family } else { families.first().copied() };
     let mut failed_families = vec![];
     let asked = families.clone();
+    let fresh = input.fresh == Some(1);
     let searches = families.into_iter().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
         let query = SearchQuery { family, language: lang.map(str::to_owned), text: title.to_owned(), year, limit: 25 };
         service
             .metadata
-            .search_with_budget(&query, Duration::from_millis(if all { 6500 } else { 7500 }))
+            .search_page(&query, Duration::from_millis(if all { 6500 } else { 7500 }), fresh)
             .await
             .map_err(ApiError::from)
     });
@@ -431,7 +435,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             group.iter().find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
         card["firstYear"] = json!(run.first_year);
         super::canonical::enrich(&mut card, &key, &group, service.books.is_some());
-        card["sources"] = json!(group.iter().map(super::canonical::source).collect::<Vec<_>>());
+        card["sources"] = super::canonical::sources(std::iter::once(record).chain(&group));
         works.push(card);
     }
     Ok(Json(
@@ -465,7 +469,7 @@ pub(super) async fn track(
     let key = service.remember(std::slice::from_ref(&record)).await?;
     super::canonical::enrich(&mut result, &key, std::slice::from_ref(&record), service.books.is_some());
     result["description"] = json!(record.description);
-    result["partial"] = json!(detail_partial || record.latest_unit.is_some_and(|n| n > 10000.));
+    result["partial"] = json!(detail_partial || (record.family != FormatFamily::Book && record.latest_unit.is_some_and(|n| n > 10000.)));
     result["observedLatestUnit"] = json!(observed);
     result["aliases"] = json!(record.aliases);
     result["seriesVolume"] = json!(record.series_volume);

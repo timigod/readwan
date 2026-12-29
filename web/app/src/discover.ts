@@ -16,6 +16,7 @@ import {
 import { Refused, api } from './network';
 import {
   FAMILIES,
+  bare,
   brings,
   cardLine,
   cataloguesOf,
@@ -92,7 +93,12 @@ const tag = (words: string) =>
   words ? `<b class="tag"${words === COMING ? ' data-tone="coming"' : ''}>${words}</b>` : '';
 /** The catalogues ask to be named wherever their records are shown. Once is enough. */
 const credits = (sources: Source[], before: string) => {
-  const names = sources.map(({ name, url, license }) => {
+  const unique = new Map<string, Source>();
+  for (const source of sources) {
+    const key = bare(source.name);
+    if (!unique.has(key) || (!unique.get(key)?.url && source.url)) unique.set(key, source);
+  }
+  const names = [...unique.values()].map(({ name, url, license }) => {
     const text = label(name) + (license ? ` (${label(license)})` : '');
     return url
       ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`
@@ -103,11 +109,9 @@ const credits = (sources: Source[], before: string) => {
 /** Covers that did not arrive, or were only a dot. They are not asked for again in this visit. */
 const broken = new Set<string>();
 const byOf = (work: Work) => work.creators[0] ?? work.publisher?.split(' · ')[0];
-const MARKS: Record<Family, string> = { book: 'books', manga: 'page', webtoon: 'phone', comic: 'panels' };
-/** Where a catalogue has no cover: a quiet plate. The title stands beside it already. */
 const plate = (work: Work) => {
   const by = byOf(work);
-  return `<span class="cover plain"><span class="plate">${icon(MARKS[work.formatFamily])}${by ? `<small>${label(by)}</small>` : ''}</span></span>`;
+  return `<span class="cover plain" aria-hidden="true"><span class="plate" data-format="${esc(work.formatFamily)}"><strong>${label(work.title)}</strong>${by ? `<small>${label(by)}</small>` : ''}</span></span>`;
 };
 /** What stands on this shelf, set by whoever opens these screens. */
 let shelf: Host['books'] = () => [];
@@ -240,7 +244,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     box.ariaBusy = 'false';
     box.classList.remove('stale');
     box.innerHTML = `<section class="empty" role="status"><h2 class="heading">${title}</h2><p>${esc(words)}</p>${again ? button('again', 'Try again', 'button line') : ''}</section>`;
-    bind(box, 'again', () => search(held!.query));
+    bind(box, 'again', () => search(held!.query, filter || undefined, true));
   }
   /** Nothing came back, because nobody answered. It is said about the format that was asked for. */
   const failed = (words = 'The catalogues did not answer. Try again in a moment.') =>
@@ -296,13 +300,17 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     const total = `${list.length} found`;
     if ($('[role=status]', box).textContent !== total) $('[role=status]', box).textContent = total;
     const missed = $('.partial', box);
-    if (missed.hidden === gaps) {
-      missed.hidden = !gaps;
-      missed.innerHTML = gaps
-        ? `<span>Some catalogues did not answer.</span>${button('again', 'Try again', 'text-button')}`
-        : '';
-      bind(missed, 'again', () => search(held!.query));
-    }
+    missed.hidden = !gaps;
+    if (gaps) {
+      const families = FILTERS.filter(([key]) => key && (!filter || key === filter) && held!.failedFamilies?.includes(key))
+        .map(([key], i) => {
+          const name = key === 'comic' ? 'Comics' : FAMILIES[key as Family];
+          return i ? name.toLowerCase() : name;
+        });
+      const missing = new Intl.ListFormat('en').format(families) || 'Some';
+      missed.innerHTML = `<span>${missing} catalogues did not answer.</span>${button('again', 'Try again', 'text-button')}`;
+      bind(missed, 'again', () => search(held!.query, undefined, true));
+    } else missed.replaceChildren();
     const drawn = new Map(
       [...grid.children].map((li) => [(li as HTMLElement).dataset.workKey, li as HTMLElement]),
     );
@@ -330,7 +338,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
    * one format more, and adds it to what is known. The answer to an earlier question never lands on a
    * later one.
    */
-  async function search(words: string, only?: Family) {
+  async function search(words: string, only?: Family, retry = false) {
     rest();
     const token = generation,
       { signal } = (asking = new AbortController());
@@ -350,7 +358,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
         partial?: boolean;
         failedFamilies?: string[];
       }>(
-        'discover?' + new URLSearchParams({ q: words, ...(only && { format: only }), lang: LANGUAGE }),
+        'discover?' + new URLSearchParams({ q: words, ...(only && { format: only }), lang: LANGUAGE, ...(retry && { fresh: '1' }) }),
         undefined,
         'GET',
         signal,
@@ -582,6 +590,7 @@ function details(summary: Work, host: Host, closed: () => void) {
           return body(only());
         });
     $('footer', dialog).innerHTML = credits(work.sources?.length ? work.sources : creditsOf(work), 'Source:');
+    if (!host.ui.showAcquire) $('footer', dialog).insertAdjacentHTML('beforeend', '<p class="quiet">Connect a download source on the server to get books from Find.</p>');
   }
   /** Asks for a book or a part. What the server answers shows where it was asked. */
   function request(control: HTMLElement, refusal: HTMLElement, what: () => Promise<object>, unit?: Unit) {
@@ -799,7 +808,7 @@ function details(summary: Work, host: Host, closed: () => void) {
     head();
     described();
     dialog.querySelector('.partial')?.remove();
-    if (latest.partial) about.insertAdjacentHTML('afterend', '<p class="partial" role="status">Some editions could not be loaded.</p>');
+    if (latest.partial && latest.formatFamily !== 'book') about.insertAdjacentHTML('afterend', '<p class="partial" role="status">Some editions could not be loaded.</p>');
     followed();
     units();
   }

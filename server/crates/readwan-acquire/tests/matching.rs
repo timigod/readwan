@@ -83,19 +83,25 @@ fn books() -> Vec<Case> {
             format!("{author} - {title} (retail) (epub)"),
             format!("{last}, {first} - {title} [EPUB]"),
             format!("{title} by {author}.pdf"),
-            format!("{title} - {author} (2015) [English] {{Group}}.epub"),
             format!(
                 "{}.{}.2015.RETAIL.EPUB.eBook-GROUP",
                 dots(author),
                 dots(title)
             ),
-            format!("[Group] {author} - {title} 50th Anniversary Edition (epub)"),
             format!("{} - {}.epub", author.to_uppercase(), title.to_uppercase()),
             format!("{title} (DRM-free) (en).epub"),
         ] {
             cases.push(case(&wanted, name, None));
         }
         for (name, reason) in [
+            (
+                format!("{title} - {author} (2015) [English] {{Group}}.epub"),
+                WrongTitle,
+            ),
+            (
+                format!("[Group] {author} - {title} 50th Anniversary Edition (epub)"),
+                WrongTitle,
+            ),
             (format!("{title}.epub.exe"), Executable),
             (format!("{author} - {title}.scr"), Executable),
             (format!("{title}.iso"), Executable),

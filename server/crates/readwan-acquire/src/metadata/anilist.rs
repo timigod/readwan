@@ -174,7 +174,7 @@ impl MetadataProvider for AniList {
             let deadline = tokio::time::Instant::now() + budget;
             let mut rows = Vec::new();
             let query = format!(
-                "query($search:String!,$limit:Int!,$page:Int!) {{ Page(page:$page,perPage:$limit) {{ pageInfo {{ hasNextPage }} media(search:$search,type:MANGA,format_not:NOVEL,sort:[SEARCH_MATCH,POPULARITY_DESC]) {{ {FIELDS} }} }} }}"
+                "query($search:String!,$limit:Int!,$page:Int!) {{ Page(page:$page,perPage:$limit) {{ pageInfo {{ hasNextPage }} media(search:$search,type:MANGA,format_not:NOVEL,isAdult: false,sort:[SEARCH_MATCH,POPULARITY_DESC]) {{ {FIELDS} }} }} }}"
             );
             for page in 1..=super::MAX_PAGES {
                 let call = self.query(

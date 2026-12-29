@@ -75,7 +75,6 @@ struct WorkAnswer {
 
 #[derive(Deserialize)]
 struct EditionsAnswer {
-    size: Option<usize>,
     entries: Vec<EditionAnswer>,
 }
 
@@ -231,11 +230,6 @@ impl OpenLibrary {
                 .iter()
                 .flat_map(|e| e.isbn_13.iter().chain(&e.isbn_10)),
         );
-        let partial = editions
-            .size
-            .map_or(editions.entries.len() >= 100, |total| {
-                total > editions.entries.len()
-            });
         Ok(WorkDetails {
             work: record,
             editions: editions
@@ -243,7 +237,7 @@ impl OpenLibrary {
                 .into_iter()
                 .map(EditionAnswer::record)
                 .collect(),
-            partial,
+            partial: false,
         })
     }
 }

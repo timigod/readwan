@@ -28,7 +28,7 @@ const args = process.argv.slice(2);
 const has = (flag) => args.includes(flag);
 const app = resolve(has('--app') ? args[args.indexOf('--app') + 1] : join(root, '../app/dist'));
 
-const LICENSES = ['Public Domain', 'CC0-1.0', 'CC-BY-4.0'];
+const LICENSES = ['Public Domain', 'CC0-1.0', 'CC-BY-4.0', 'Sato Manga Works Free Use'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const mb = (bytes) => (bytes / 1e6).toFixed(2) + ' MB';
 
@@ -110,6 +110,29 @@ const webp = async (image, quality) => {
 };
 
 const builders = {
+  /** Numbered single manga pages inside one verified archive, cover first. */
+  async 'manga-zip'(book, [archive]) {
+    const { width, colorPages = [], colorQuality = 64, bwQuality = 30 } = book.build;
+    const color = new Set(colorPages);
+    const entries = Object.entries(unzipSync(archive))
+      .filter(([name]) => /\.(jpe?g|png|webp)$/i.test(name) && !name.includes('__MACOSX'))
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    if (!entries.length) throw new Error(`${book.title}: archive has no pages`);
+    const pages = await Promise.all(
+      entries.map(([, data], i) => {
+        const isColor = color.has(i + 1);
+        let img = sharp(Buffer.from(data)).resize({ width });
+        if (!isColor) img = img.greyscale();
+        return webp(img, isColor ? colorQuality : bwQuality);
+      }),
+    );
+    return {
+      bytes: cbz(book, pages),
+      geometry: pages.map(({ width: w, height: h }) => ({ width: w, height: h })),
+      cover: await cover(sharp(Buffer.from(entries[0][1]))),
+    };
+  },
+
   /** Photographs of an open book: the printed area of each, cut into its right page and then its left. */
   async openings(book, files) {
     const { pageWidth, pageHeight, quality, black, white } = book.build;

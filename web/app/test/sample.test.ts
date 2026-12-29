@@ -9,7 +9,7 @@ const PUBLIC = [
   'try-little-nemo',
   'try-frankenstein',
   'try-calculus-made-easy',
-  'try-one-hundred-demons',
+  'try-black-jack',
   'try-potion-of-flight',
 ];
 const OWN = ['demo-moby-dick', 'demo-walden', 'demo-harbour-cat', 'demo-moonlit-laundry', 'demo-low-orbit'];

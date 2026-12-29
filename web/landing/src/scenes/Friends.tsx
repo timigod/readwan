@@ -3,7 +3,7 @@ import { Collapse } from '../stageshow/motion/Collapse';
 import { Swap } from '../stageshow/motion/Swap';
 import { Check } from '../stageshow/parts/Check';
 import calculus from '../art/cover-calculus-made-easy.webp';
-import demons from '../art/cover-one-hundred-demons.webp';
+import blackjack from '../art/cover-black-jack.webp';
 import frankenstein from '../art/cover-frankenstein.webp';
 import hound from '../art/cover-the-hound-of-the-baskervilles.webp';
 import nemo from '../art/cover-little-nemo.webp';
@@ -77,7 +77,7 @@ const SHELF = [
   [calculus, 'Calculus Made Easy', 'PDF'],
   [nemo, 'Little Nemo', 'Comic'],
   [potion, 'The Potion of Flight', 'Webtoon'],
-  [demons, 'One Hundred Demons', 'Manga'],
+  [blackjack, 'Give My Regards to Black Jack', 'Manga'],
   [hound, 'The Hound of the Baskervilles', 'Book'],
 ];
 const TABS = ['All', 'Books', 'Manga', 'Webtoons', 'Comics'];

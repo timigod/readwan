@@ -138,6 +138,52 @@ fn language(r: &WorkRecord, lang: &str) -> bool {
     r.evidence.language.as_deref() == Some(lang) || r.evidence.languages.iter().any(|s| s == lang)
 }
 
+/// Language explicitly named inside a parenthetical qualifier such as `(Portuguese Split)`
+/// or `(French Edition)`, using the existing ISO language parser on full language names.
+fn title_language(title: &str) -> Option<&'static str> {
+    let lower = title.to_ascii_lowercase();
+    for part in lower.split('(').skip(1) {
+        if let Some((inside, _)) = part.split_once(')') {
+            for token in inside.split(|c: char| !c.is_ascii_alphabetic()) {
+                if token.len() >= 4
+                    && let Some(code) = crate::rules::release::language(token)
+                {
+                    return Some(code);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn foreign_edition(r: &WorkRecord, lang: &str) -> bool {
+    if let Some(stated) = title_language(&r.title)
+        && stated != lang
+    {
+        return true;
+    }
+    if r.provider == Provider::Gcd {
+        return r.evidence.language.is_some() && !language(r, lang);
+    }
+    matches!(r.provider, Provider::OpenLibrary | Provider::Hardcover)
+        && (r.evidence.language.is_some() || !r.evidence.languages.is_empty())
+        && !language(r, lang)
+}
+
+fn explicit_unit_marker(title: &str) -> bool {
+    if title.contains('#') {
+        return true;
+    }
+    let lower = title.to_ascii_lowercase();
+    lower.ends_with("(comic)")
+        || [
+            " volume ", " vol. ", " vol.", " vol ", " issue ", " tome ", " tomo ", " bd. ",
+            " bd ", " band ",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
 fn art(r: &WorkRecord) -> bool {
     r.cover_url.is_some() || r.evidence.isbns.iter().any(|n| isbn(n).is_some())
 }
@@ -223,7 +269,7 @@ fn numbered_series_stem(title: &str) -> Option<String> {
         let mut trimmed_vol = false;
         for marker in [
             " volume ", " vol. ", " vol.", " vol ", " book ", " part ", " issue ", " no. ", " no.",
-            " v",
+            " tome ", " tomo ", " bd. ", " bd ", " band ", " v",
         ] {
             if let Some(idx) = lower.rfind(marker) {
                 let tail = s[idx + marker.len()..].trim();
@@ -295,12 +341,7 @@ pub fn present(
             .filter(|r| language(r, lang))
             .map(|r| key(&r.title))
             .collect();
-        rows.retain(|r| {
-            r.provider != Provider::Gcd
-                || r.evidence.language.is_none()
-                || language(r, lang)
-                || key(&r.title) == q && !local.contains(&q)
-        });
+        rows.retain(|r| !foreign_edition(r, lang) || key(&r.title) == q && !local.contains(&q));
     }
     let mut tracks = group(rows);
     // Attach only to a single unambiguous leader. Never bridge two runs through a reprint.
@@ -316,6 +357,7 @@ pub fn present(
         )
     });
     let mut cards: Vec<Card> = vec![];
+    let mut borrowed_creators: Vec<Option<Vec<String>>> = vec![];
     for track in tracks {
         let r = &track[0];
         let mut leaders = cards.iter_mut().filter(|c| matches(&c[0][0], r));
@@ -328,7 +370,7 @@ pub fn present(
             .flatten();
         if r.family == Book
             && !derivative(r)
-            && cards.iter().any(|c| {
+            && let Some(host_idx) = cards.iter().position(|c| {
                 let a = &c[0][0];
                 if derivative(a) {
                     return false;
@@ -345,9 +387,8 @@ pub fn present(
                         || r.evidence
                             .links
                             .contains(&(a.provider, a.external_id.clone()))
-                        || (a.creators.is_empty()
-                            && (r.title.contains('#')
-                                || r.title.to_ascii_lowercase().contains(" vol.")))
+                        || ((a.creators.is_empty() || r.creators.is_empty())
+                            && explicit_unit_marker(&r.title))
                         || r.title.to_ascii_lowercase().ends_with("(comic)"))
                 {
                     return true;
@@ -382,7 +423,13 @@ pub fn present(
                         !classic_novel
                             && !later_separate_book
                             && !different_maker
-                            && (illustrated(r) || r.provider == Provider::OpenLibrary)
+                            && (illustrated(r)
+                                || r.provider == Provider::OpenLibrary
+                                || (r.provider == Provider::Hardcover
+                                    && a.creators.is_empty()
+                                    && art(a)
+                                    && a.first_year.is_some()
+                                    && a.first_year == r.first_year))
                     }
                     Book => r.creators.is_empty() && !art(r) && !a.creators.is_empty(),
                     _ => {
@@ -398,9 +445,29 @@ pub fn present(
                 }
             })
         {
+            let host = &cards[host_idx][0][0];
+            if host.family == Comic
+                && host.creators.is_empty()
+                && borrowed_creators[host_idx].is_none()
+                && !r.creators.is_empty()
+                && host
+                    .first_year
+                    .zip(r.first_year)
+                    .is_none_or(|(cy, by)| (by - cy).abs() <= 2)
+            {
+                borrowed_creators[host_idx] = Some(r.creators.clone());
+            }
             continue;
         }
         cards.push(vec![track]);
+        borrowed_creators.push(None);
+    }
+    for (card, creators) in cards.iter_mut().zip(borrowed_creators) {
+        if let Some(creators) = creators
+            && card[0][0].creators.is_empty()
+        {
+            card[0][0].creators = creators;
+        }
     }
     cards.sort_by_cached_key(|c| {
         let r = &c[0][0];
@@ -438,6 +505,7 @@ pub fn present(
             return true;
         }
         if rows.clone().any(|row| !row.creators.is_empty()) {
+            covered.insert(title);
             return true;
         }
         // A dated run with its own sequence of issues is a separate choice.

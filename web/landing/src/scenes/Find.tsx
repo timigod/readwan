@@ -3,7 +3,7 @@ import type { Act } from '../stageshow/act';
 import { Swap } from '../stageshow/motion/Swap';
 import scarlet from '../art/cover-a-study-in-scarlet.webp';
 import calculus from '../art/cover-calculus-made-easy.webp';
-import demons from '../art/cover-one-hundred-demons.webp';
+import blackjack from '../art/cover-black-jack.webp';
 import frankenstein from '../art/cover-frankenstein.webp';
 import hound from '../art/cover-the-hound-of-the-baskervilles.webp';
 import nemo from '../art/cover-little-nemo.webp';
@@ -76,7 +76,7 @@ async function story(act: Act<Finding>, phone: boolean) {
 const OTHERS: [string, string, string][] = [
   ['Frankenstein', 'Book · 27%', frankenstein],
   ['Little Nemo in Slumberland', 'Comic', nemo],
-  ['Pictures of One Hundred Demons', 'Manga', demons],
+  ['Give My Regards to Black Jack', 'Manga', blackjack],
   ['Calculus Made Easy', 'PDF', calculus],
   ['The Potion of Flight', 'Webtoon', potion],
 ];

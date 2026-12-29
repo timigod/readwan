@@ -688,3 +688,98 @@ fn exact_coverless_comic_beats_unrelated_covered_titles() {
         ]
     );
 }
+
+#[test]
+fn hardcover_comic_duplicates_and_foreign_editions_collapse_cleanly() {
+    let mut run = named(1, Comic, "Absolute Batman");
+    run.first_year = Some(2024);
+    run.unit_count = Some(25);
+    run.creators.clear();
+    run.cover_url = Some("art".into());
+
+    let mut annual_gcd = named(2, Comic, "Absolute Batman 2025 Annual");
+    annual_gcd.first_year = Some(2025);
+    annual_gcd.unit_count = Some(1);
+    annual_gcd.creators.clear();
+    annual_gcd.cover_url = Some("art".into());
+
+    let mut annual_hc = named(3, Book, "Absolute Batman 2025 Annual");
+    annual_hc.provider = Provider::Hardcover;
+    annual_hc.first_year = Some(2025);
+    annual_hc.creators = vec!["Daniel Warren Johnson".into(), "James Harren".into()];
+    annual_hc.cover_url = Some("art".into());
+
+    let mut vol1_hc = named(4, Book, "Absolute Batman, Vol. 1: The Zoo");
+    vol1_hc.provider = Provider::Hardcover;
+    vol1_hc.first_year = Some(2025);
+    vol1_hc.creators = vec!["Scott Snyder".into(), "Nick Dragotta".into()];
+    vol1_hc.evidence.popularity = 273;
+    vol1_hc.cover_url = Some("art".into());
+
+    let mut issue4_hc = named(5, Book, "Absolute Batman #4");
+    issue4_hc.provider = Provider::Hardcover;
+    issue4_hc.first_year = Some(2025);
+    issue4_hc.creators.clear();
+    issue4_hc.cover_url = Some("art".into());
+
+    let mut pt_split = named(
+        6,
+        Book,
+        "Absolute Batman (Portuguese Split), Vol. 4: Zero Absoluto!",
+    );
+    pt_split.provider = Provider::Hardcover;
+    pt_split.first_year = Some(2026);
+    pt_split.cover_url = Some("art".into());
+
+    let mut french_tome = named(7, Book, "Absolute Batman Tome 1");
+    french_tome.provider = Provider::OpenLibrary;
+    french_tome.first_year = Some(2025);
+
+    let mut german_bd = named(8, Book, "Absolute Batman - Bd. 2");
+    german_bd.provider = Provider::OpenLibrary;
+    german_bd.first_year = Some(2025);
+
+    let mut inc_book = named(9, Book, "Absolute Batman Incorporated");
+    inc_book.provider = Provider::OpenLibrary;
+    inc_book.first_year = Some(2015);
+    inc_book.creators = vec!["Grant Morrison".into()];
+
+    let mut inc_gcd = named(10, Comic, "Absolute Batman Incorporated");
+    inc_gcd.first_year = Some(2015);
+    inc_gcd.creators.clear();
+    inc_gcd.unit_count = None;
+
+    let out = present(
+        vec![
+            run,
+            annual_gcd,
+            annual_hc,
+            vol1_hc,
+            issue4_hc,
+            pt_split,
+            french_tome,
+            german_bd,
+            inc_book,
+            inc_gcd,
+        ],
+        "Absolute Batman",
+        Some("en"),
+        None,
+        None,
+        None,
+    );
+    let summary: Vec<(&str, FormatFamily, &[String])> = out
+        .iter()
+        .map(|c| (c[0][0].title.as_str(), c[0][0].family, c[0][0].creators.as_slice()))
+        .collect();
+    assert_eq!(summary.len(), 3);
+    assert_eq!(summary[0].0, "Absolute Batman");
+    assert_eq!(summary[0].1, Comic);
+    assert_eq!(summary[0].2, ["Scott Snyder", "Nick Dragotta"]);
+    assert_eq!(summary[1].0, "Absolute Batman 2025 Annual");
+    assert_eq!(summary[1].1, Comic);
+    assert_eq!(summary[1].2, ["Daniel Warren Johnson", "James Harren"]);
+    assert_eq!(summary[2].0, "Absolute Batman Incorporated");
+    assert_eq!(summary[2].1, Comic);
+    assert_eq!(summary[2].2, ["Grant Morrison"]);
+}

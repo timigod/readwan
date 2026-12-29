@@ -192,11 +192,11 @@ const CALCULUS: Sample = {
   passage:
     'In plain words: a very small part of something small can be left out. That is what lets him simplify an expression and still reach the exact answer.',
 };
-const DEMONS: Sample = {
-  book: 'The book begins with an old game. People gather at night to tell ghost stories, and put out one light after each. When the last light is out, something is said to appear.',
-  who: 'No one here has a name. The figures are the ghosts and spirits of Japanese folk tales.',
-  says: 'There is no speech on these pages. The writing on the first pages gives the title, “Kyosai’s One Hundred Demons”, and the name of the artist, Kawanabe Kyosai.',
-  page: 'Kyosai draws his ghosts as if he had met them, with a good deal of humour. Look at the hands and the feet first. Many of these spirits are ordinary things, such as instruments and tools, that have come to life.',
+const BLACK_JACK: Sample = {
+  book: 'Eijiro Saito has just graduated from Eiroku University medical school and is working sixteen-hour days as an intern for 38,000 yen a month. To afford rent and food, he takes a night shift at another hospital.',
+  who: 'Eijiro Saito is the idealistic 25-year-old medical intern. Around him are his senior doctors at Eiroku University Hospital and the director at Seido Hospital, where he takes his part-time night shift.',
+  says: 'The dialogue follows Saito through his first rounds and his late-night shift. A connected model reads the exact panel or speech bubble you hold.',
+  page: 'Shuho Sato contrasts Saito’s pride in being an Eiroku graduate with the exhausting, underpaid reality of hospital internships in Japan.',
 };
 const POTION: Sample = {
   book: 'Pepper, a young witch, is brewing a potion of flight. Carrot, her cat, is asleep behind her.',
@@ -220,7 +220,7 @@ const ANSWERS: Record<string, Sample> = {
   },
   'try-frankenstein': FRANKENSTEIN,
   'try-calculus-made-easy': CALCULUS,
-  'try-one-hundred-demons': DEMONS,
+  'try-black-jack': BLACK_JACK,
   'try-potion-of-flight': POTION,
   'demo-moby-dick': MOBY,
   'demo-walden': NOTES,

@@ -37,7 +37,7 @@ figure img { position: absolute; display: block; }
 </style>
 <header><h1>Readwan</h1><p>One reader<br>for <i>every shelf.</i></p></header>
 <figure class="fill" style="left:905px;top:78px;width:222px;height:303px"><img src="${art('nemo')}"></figure>
-<figure class="fill" style="left:612px;top:78px;width:275px;height:205px"><img src="${art('demons-07')}"></figure>
+<figure class="fill" style="left:612px;top:78px;width:275px;height:205px"><img src="${art('black-jack-01')}"></figure>
 <figure class="fill board" style="left:630px;top:219px;width:220px;height:330px"><img src="${art('cover-frankenstein')}"></figure>
 <figure class="fill board" style="left:826px;top:267px;width:188px;height:282px"><img src="${art('cover-potion-of-flight')}"></figure>
 <figure class="fill board" style="left:980px;top:315px;width:156px;height:234px"><img src="${art('cover-calculus-made-easy')}"></figure>`;

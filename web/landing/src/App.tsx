@@ -6,7 +6,7 @@ import './scenes/scenes.css';
 import receipts from '../../../bench/baselines/server-receipts.json';
 import manifest from '../demo-manifest.json';
 import calculus from './art/cover-calculus-made-easy.webp';
-import demons from './art/cover-one-hundred-demons.webp';
+import blackjack from './art/cover-black-jack.webp';
 import frankenstein from './art/cover-frankenstein.webp';
 import nemo from './art/cover-little-nemo.webp';
 import potion from './art/cover-potion-of-flight.webp';
@@ -44,7 +44,7 @@ function Swatches() {
 }
 
 const FORMATS: [string, string, string, number][] = [
-  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.', demons, 472],
+  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.', blackjack, 472],
   ['Comics', 'Follow it one panel at a time, or read the whole page.', nemo, 410],
   ['Webtoons', 'One unbroken strip. The sides of the screen match the colour of the art.', potion, 434],
   ['Books', 'EPUB with footnotes that open on the page, highlights and notes.', frankenstein, 450],

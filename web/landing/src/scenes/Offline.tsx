@@ -1,7 +1,7 @@
 import type { Act } from '../stageshow/act';
 import { Swap } from '../stageshow/motion/Swap';
 import { Check } from '../stageshow/parts/Check';
-import demons from '../art/cover-one-hundred-demons.webp';
+import blackjack from '../art/cover-black-jack.webp';
 import frankenstein from '../art/cover-frankenstein.webp';
 import nemo from '../art/cover-little-nemo.webp';
 import potion from '../art/cover-potion-of-flight.webp';
@@ -54,7 +54,7 @@ async function story(act: Act<Travel>, phone: boolean) {
 const SHELF = [
   ['Frankenstein', 'Book', frankenstein],
   ['Little Nemo', 'Comic', nemo],
-  ['One Hundred Demons', 'Manga', demons],
+  ['Give My Regards to Black Jack', 'Manga', blackjack],
   ['The Potion of Flight', 'Webtoon', potion],
 ];
 

@@ -268,7 +268,7 @@ async function install(browser, engine, view) {
 }
 
 /** The five kinds of book above the reader are buttons. Each opens its own book and plays its part. */
-const KINDS = [['Manga', /One Hundred Demons/], ['Comic', /Little Nemo.*Panel 3 of 13/], ['Webtoon', /The Potion of Flight/], ['Book', /Frankenstein.*Ancient Mariner/], ['PDF', /Calculus Made Easy/]];
+const KINDS = [['Manga', /Give My Regards to Black Jack/], ['Comic', /Little Nemo.*Panel 3 of 13/], ['Webtoon', /The Potion of Flight/], ['Book', /Frankenstein.*Ancient Mariner/], ['PDF', /Calculus Made Easy/]];
 async function formats(browser, engine, view) {
   for (const still of [true, false]) {
     const where = `${engine} ${view[0]} ${still ? 'still' : 'moving'} formats`;

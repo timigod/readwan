@@ -3,8 +3,8 @@ import type { Act } from '../stageshow/act';
 import { Collapse } from '../stageshow/motion/Collapse';
 import { useReducedMotion } from '../stageshow/reduced-motion';
 import calculus from '../art/calculus.webp';
-import demons07 from '../art/demons-07.webp';
-import demons10 from '../art/demons-10.webp';
+import manga01 from '../art/black-jack-01.webp';
+import manga02 from '../art/black-jack-02.webp';
 import nemo from '../art/nemo.webp';
 import pepper from '../art/pepper.webp';
 import { Foot, Hud, Icon, Press, useTheme, type Theme } from './parts';
@@ -20,7 +20,7 @@ import { Scene } from './Scene';
  */
 
 const BOOKS = {
-  manga: ['Manga', 'Pictures of One Hundred Demons'],
+  manga: ['Manga', 'Give My Regards to Black Jack'],
   comic: ['Comic', 'Little Nemo in Slumberland'],
   webtoon: ['Webtoon', 'The Potion of Flight'],
   book: ['Book', 'Frankenstein'],
@@ -346,7 +346,7 @@ export function Hero() {
           const theme: Theme = s.mode === 'night' ? 'oled-dark' : s.mode === 'page' ? page : light;
           const [, title] = BOOKS[s.format];
           const [place, where] = ({
-            manga: s.turned ? [0.32, 'Page 10 of 31'] : [0.26, 'Page 8 of 31'],
+            manga: s.turned ? [0.22, 'Page 12 of 58'] : [0.19, 'Page 10 of 58'],
             comic: [0.04, s.guided ? `Page 1 · Panel ${s.panel + 1} of ${PANEL_COUNT}` : 'Page 1 of 6'],
             webtoon: s.sky ? [0.96, '96%'] : [0.04, '4%'],
             book: [0.27, 'Page 87 of 324 · Chapter V'],
@@ -372,8 +372,8 @@ export function Hero() {
                   <span className="r-side r-side-right" data-target="right" />
                   {s.format === 'manga' && (<div className="r-view" data-on="">
                     <div className="r-spread" data-turned={s.turned || undefined} data-night={s.night || undefined}>
-                      <img src={demons10} alt="" />
-                      <img src={demons07} alt="" />
+                      <img src={manga02} alt="" />
+                      <img src={manga01} alt="" />
                     </div>
                   </div>)}
                   {s.format === 'comic' && (<div className="r-view" data-on="">

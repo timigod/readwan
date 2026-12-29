@@ -2,14 +2,14 @@
 
 These five works are in the demo and in the pictures on the page. Two more covers are only in the pictures. Each licence was checked at its source.
 
-## Pictures of One Hundred Demons
+## Give My Regards to Black Jack
 
-- By Kawanabe Kyōsai, 1890
-- Source: <https://www.metmuseum.org/art/collection/search/78669>
-- Licence: [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/)
-- Credit: Kyōsai hyakki gadan, 1890. The Metropolitan Museum of Art, Open Access, CC0 1.0.
-- Changes: Cropped to the printed area, cut into right and left pages, and converted to black and white.
-- Demo file: 3.81 MB, SHA-256 `efb8bd8ef57c83fc3b1a9b536ec11701b2e8e4364ee2614f8fe81950ac4ad505`
+- By SHUHO SATO, 2002
+- Source: <https://densho810.com/free/>
+- Licence: [Sato Manga Works Free Use](https://densho810.com/free/)
+- Credit: Give My Regards to Black Jack, Episode 1 (Vol. 1), by SHUHO SATO. Official English distribution from Sato Manga Works Ltd. (densho810.com/free/), free secondary use.
+- Changes: Extracted Episode 1 (pages 1 to 58) from Sato Manga Works enbj001.zip (SHA-256 `150e3a2e8d2e71f8f43baf780753463093383bda19b09fbd9b825077da8d13ed`) and saved as WebP.
+- Demo file: 6.26 MB, SHA-256 `fb661eefc7c58ee1030bb15a59cf9d0d3447ee0ade1612010641726e2323b9da`
 
 ## Little Nemo in Slumberland
 

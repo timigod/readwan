@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { unzipSync } from 'fflate';
 import sharp from 'sharp';
 
 /** One page of a PDF as a picture. Needs pdftoppm, from poppler. Without it the picture in src/art stays as it is. */
@@ -37,18 +38,26 @@ export async function drawArt({ books, pictured, folder }) {
   const by = (name) => books.find(({ book }) => book.name === name);
   const file = ({ book, files }, name) => sharp(files[book.downloads.findIndex((d) => d.file === name)]);
 
-  const demons = by('one-hundred-demons');
-  const { black, white } = demons.book.build;
-  const contrast = 255 / (white - black);
-  for (const n of ['07', '10']) {
-    const { crop: [left, top, width, height] } = demons.book.downloads.find((d) => d.file === `demons-${n}.jpg`);
+  const manga = by('black-jack');
+  const mangaPages = Object.entries(unzipSync(manga.files[0]))
+    .filter(([name]) => /\.(jpe?g|png|webp)$/i.test(name) && !name.includes('__MACOSX'))
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  const spread = async (name, rightPage, leftPage) => {
+    const half = (n) =>
+      sharp(Buffer.from(mangaPages[n - 1][1])).resize(620, 876, { fit: 'cover' }).greyscale().png().toBuffer();
+    const [left, right] = await Promise.all([half(leftPage), half(rightPage)]);
     await save(
       folder,
-      'demons-' + n,
-      file(demons, `demons-${n}.jpg`).extract({ left, top, width, height }).resize(1240, 808, { fit: 'fill' }).greyscale().linear(contrast, -black * contrast),
-      { quality: 50 },
+      name,
+      sharp({ create: { width: 1240, height: 876, channels: 3, background: { r: 255, g: 255, b: 255 } } }).composite([
+        { input: left, left: 0, top: 0 },
+        { input: right, left: 620, top: 0 },
+      ]),
+      { quality: 58 },
     );
-  }
+  };
+  await spread('black-jack-01', 10, 11);
+  await spread('black-jack-02', 12, 13);
   await save(folder, 'nemo', file(by('little-nemo'), 'nemo-1905-10-15.jpg').resize({ width: 1400 }), { quality: 58 });
 
   const pepper = by('potion-of-flight');

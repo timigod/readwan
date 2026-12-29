@@ -1,132 +1,39 @@
 {
   "schemaVersion": 1,
-  "maxBytes": 12000000,
+  "maxBytes": 15000000,
   "books": [
     {
-      "name": "one-hundred-demons",
-      "title": "Pictures of One Hundred Demons",
-      "creator": "Kawanabe Kyōsai",
+      "name": "black-jack",
+      "title": "Give My Regards to Black Jack",
+      "creator": "SHUHO SATO",
       "format": "manga",
-      "year": 1890,
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "sourceUrl": "https://www.metmuseum.org/art/collection/search/78669",
-      "credit": "Kyōsai hyakki gadan, 1890. The Metropolitan Museum of Art, Open Access, CC0 1.0.",
-      "changes": "Cropped to the printed area, cut into right and left pages, and converted to black and white.",
+      "year": 2002,
+      "license": "Sato Manga Works Free Use",
+      "licenseUrl": "https://densho810.com/free/",
+      "sourceUrl": "https://densho810.com/free/",
+      "credit": "Give My Regards to Black Jack, Episode 1 (Vol. 1), by SHUHO SATO. Official English distribution from Sato Manga Works Ltd. (densho810.com/free/), free secondary use.",
+      "changes": "Extracted Episode 1 (pages 1 to 58) from Sato Manga Works enbj001.zip (SHA-256 150e3a2e8d2e71f8f43baf780753463093383bda19b09fbd9b825077da8d13ed) and saved as WebP.",
       "evidence": {
-        "url": "https://collectionapi.metmuseum.org/public/collection/v1/objects/78669",
-        "text": "\"isPublicDomain\":true"
+        "url": "https://densho810.com/free/",
+        "text": "reproduce and publicly transmit the work"
       },
       "build": {
-        "kind": "openings",
-        "pageWidth": 960,
-        "pageHeight": 1252,
-        "quality": 40,
-        "black": 52,
-        "white": 200
+        "kind": "manga-zip",
+        "width": 780,
+        "colorPages": [1, 3, 4, 5, 6],
+        "colorQuality": 64,
+        "bwQuality": 30
       },
       "downloads": [
         {
-          "file": "demons-01.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_01.jpg",
-          "sha256": "eb59f8f794350d1f128ebd148e7b6dc0e15d89233dceeae0627015d80b929c94",
-          "cover": true,
-          "crop": [1218, 95, 1570, 2470]
-        },
-        {
-          "file": "demons-04.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_04.jpg",
-          "sha256": "0d6ceeb1f2486eda40f5685ad82cae16bcee4661b856c0aa405f15e03c20413f",
-          "crop": [550, 486, 2995, 1949]
-        },
-        {
-          "file": "demons-05.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_05.jpg",
-          "sha256": "6d6b804683c3e761f7c67d5483c7f034d822c681e30864b3c7623128df4fda5b",
-          "crop": [548, 466, 2999, 1944]
-        },
-        {
-          "file": "demons-06.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_06.jpg",
-          "sha256": "d9960e8668b3ffac264d12f2df52f219fd8bcf7454a61540f0ab0113b4a70320",
-          "crop": [551, 477, 2996, 1947]
-        },
-        {
-          "file": "demons-07.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_07.jpg",
-          "sha256": "d9453015876dd338f02ddea223659a7cdb8bd589f7626fa3da86868f3c16fc2e",
-          "crop": [556, 484, 2991, 1943]
-        },
-        {
-          "file": "demons-08.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_08.jpg",
-          "sha256": "0283c9988527a8ed9e1b1045db0502b771d7ad1bc68c55d351a8260cc42a96ff",
-          "crop": [563, 484, 2986, 1938]
-        },
-        {
-          "file": "demons-10.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_10.jpg",
-          "sha256": "924a2ae0ad13734eb5ec598b84394d62beff8abc614fd8ad96ad1bc8e2462ed6",
-          "crop": [527, 482, 3010, 1941]
-        },
-        {
-          "file": "demons-12.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_12.jpg",
-          "sha256": "78fc52c575df366ddf5f7df1d0bd6197d748f4743037746e5b93f38baff1e5ad",
-          "crop": [543, 495, 3017, 1933]
-        },
-        {
-          "file": "demons-15.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_15.jpg",
-          "sha256": "109567066ce60a736d65fc3022db3077928a6bf41c965457a897f119e224c7a9",
-          "crop": [517, 473, 3019, 1948]
-        },
-        {
-          "file": "demons-16.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_16.jpg",
-          "sha256": "d44c8c92b98c0b2d73e20fabd0b03c581b78b16a3fce563ed4f929776123b600",
-          "crop": [521, 492, 3015, 1935]
-        },
-        {
-          "file": "demons-17.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_17.jpg",
-          "sha256": "7e634e0a943955131100a770ebfb64d8f68faa756cff4e139492ddfce6b5ebf6",
-          "crop": [522, 481, 3019, 1940]
-        },
-        {
-          "file": "demons-20.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_20.jpg",
-          "sha256": "6041f4792a8a2c24da5cfcd409e54e079db1ecbd55416aa5678595ef86c362df",
-          "crop": [545, 505, 3017, 1941]
-        },
-        {
-          "file": "demons-23.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_23.jpg",
-          "sha256": "23799578d20a6604c6c23842acb24e6f0e5820baf4789f77505a856ab97653e0",
-          "crop": [557, 463, 3014, 1959]
-        },
-        {
-          "file": "demons-24.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_24.jpg",
-          "sha256": "f1ea2ce87156c413b3bc13b02240b884732da10af6730cb4ba0a901a5bf07a2b",
-          "crop": [554, 472, 3016, 1948]
-        },
-        {
-          "file": "demons-27.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_27.jpg",
-          "sha256": "0812d9948ba110faa0a77d1845b373950ceb7c659fb2db376274f074dea412b3",
-          "crop": [587, 466, 2989, 1956]
-        },
-        {
-          "file": "demons-28.jpg",
-          "url": "https://images.metmuseum.org/CRDImages/as/original/2013_767_28.jpg",
-          "sha256": "faf4ffa04ef07442daf7725d101332dabf9beb769978c57c41e41c327f6def45",
-          "crop": [585, 492, 2987, 1940]
+          "file": "give-my-regards-to-black-jack-ep01.zip",
+          "url": "https://github.com/timigod/readwan/releases/download/demo-assets/give-my-regards-to-black-jack-ep01.zip",
+          "sha256": "a250ac78c321758a1fb0b0028bcd9c7e36422361cac0fb0d934bc306a5174dda"
         }
       ],
       "output": {
-        "bytes": 3814391,
-        "sha256": "efb8bd8ef57c83fc3b1a9b536ec11701b2e8e4364ee2614f8fe81950ac4ad505"
+        "bytes": 6260750,
+        "sha256": "fb661eefc7c58ee1030bb15a59cf9d0d3447ee0ade1612010641726e2323b9da"
       }
     },
     {

@@ -36,6 +36,10 @@ fn jwt(payload: Value) -> String {
     )
 }
 
+fn note() -> String {
+    json!({"answer":"A clue","nextScope":"through_here","citations":[],"suggestions":[],"notSettledSoFar":false}).to_string()
+}
+
 async fn mock() -> (Endpoints, Arc<Server>) {
     let state = Arc::new(Server::default());
     let router=Router::new()
@@ -99,19 +103,20 @@ async fn mock() -> (Endpoints, Arc<Server>) {
         }))
         .route("/v1internal:fetchAvailableModels",post(|headers:HeaderMap,Json(input):Json<Value>|async move {
             assert!(headers["authorization"]=="Bearer fixture-google-new" && input["project"]=="test-project");
-            Json(json!({"models":{"unrelated":{},"gemini-hidden":{"hidden":true},"gemini-3-flash":{"displayName":"Test model"}}}))
+            Json(json!({"models":{"unrelated":{},"gemini-hidden":{"hidden":true},"gemini-3-flash":{"displayName":"Test model","supportsVision":true}}}))
         }))
         .route("/v1internal:streamGenerateContent",post(|headers:HeaderMap,Json(body):Json<Value>|async move {
             assert!(headers["authorization"]=="Bearer fixture-google-new" && !headers.contains_key("x-goog-api-key"));
             assert_eq!(body["project"],"test-project");
             assert_eq!(body["model"],"gemini-3-flash");
             let request=&body["request"];
-            assert!(request["systemInstruction"].to_string().contains("Use only evidence"));
+            assert!(request["systemInstruction"].to_string().contains("READER CURRENT PLACE"));
             assert!(!request.to_string().contains("future-plot"));
             assert_eq!(request["generationConfig"]["thinkingConfig"]["thinkingLevel"],"MEDIUM");
-            assert_eq!(request["contents"][0]["parts"][1]["inlineData"]["mimeType"],"image/png");
-            concat!("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"private\"},{\"text\":\"A clue\"}]}}]}}\n\n",
-                "data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}]}}\n\n")
+            assert_eq!(request["contents"].as_array().unwrap().last().unwrap()["parts"][1]["inlineData"]["mimeType"],"image/png");
+            assert_eq!(request["generationConfig"]["responseMimeType"],"application/json");
+            let data=json!({"response":{"candidates":[{"content":{"parts":[{"thought":true,"text":"private"},{"text":note()}]}}]}});
+            format!("data: {data}\n\ndata: {}\n\n",json!({"response":{"candidates":[{"finishReason":"STOP"}]}}))
         }))
         .route("/v1/models",get(|headers:HeaderMap|async move {
             assert!(headers.contains_key("authorization"));
@@ -119,22 +124,29 @@ async fn mock() -> (Endpoints, Arc<Server>) {
         }))
         .route("/v1/responses",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["authorization"]=="Bearer fixture-new" && headers["chatgpt-account-id"]=="test-account");
-            assert_eq!(body["input"][0]["content"][1]["type"],"input_image");
+            assert_eq!(body["input"].as_array().unwrap().last().unwrap()["content"][1]["type"],"input_image");
             assert!(!body.to_string().contains("future-plot"));
             assert_eq!(body["reasoning"]["effort"],"medium");
             assert_eq!(body["store"],false);
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"A clue\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"
+            assert_eq!(body["text"]["format"]["strict"],true);
+            assert_eq!(body["prompt_cache_key"],"hash");
+            let data=json!({"type":"response.output_text.delta","delta":note()});
+            format!("data: {data}\n\ndata: {}\n\n",json!({"type":"response.completed"}))
         }))
         .route("/v1/messages",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["authorization"]=="Bearer fixture-updated" && !headers.contains_key("x-api-key"));
             assert_eq!(body["stream"],true);
             assert!(headers["anthropic-beta"].to_str().unwrap().contains("oauth-"));
-            assert_eq!(body["messages"][0]["content"][1]["source"]["media_type"],"image/png");
+            assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"][1]["source"]["media_type"],"image/png");
             assert!(body["metadata"]["user_id"].is_string());
-            assert!(body["system"].to_string().contains("Use only evidence"));
+            assert!(body["system"].to_string().contains("READER CURRENT PLACE"));
             assert!(!body.to_string().contains("future-plot"));
             assert_eq!(body["output_config"]["effort"],"medium");
-            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"A clue\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+            assert_eq!(body["messages"][0]["content"][0]["cache_control"]["type"],"ephemeral");
+            assert_eq!(body["output_config"]["format"]["type"],"json_schema");
+            let data=json!({"type":"content_block_delta","delta":{"type":"text_delta","text":note()}});
+            let stop=json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}});
+            format!("data: {data}\n\ndata: {stop}\n\ndata: {}\n\n",json!({"type":"message_stop"}))
         })).with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());

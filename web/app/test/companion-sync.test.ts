@@ -127,3 +127,24 @@ test('incompatible edits fail without overwriting another edition', () => {
   }
   assert.throws(() => rebase(queue(empty, { ...save, thread: tomb })));
 });
+test('pull pages extend the same head, discard overlap, and replace generations', () => {
+  const b = { ...turn, seq: 1, turnId: 'b' };
+  const next = { ...row, turns: [turn, b] };
+  const pull = (r: CompanionThreadRecord) => merge(cache, { revision: 10, threads: [r] }).threads[0];
+  assert.deepEqual(pull(next), next);
+  assert.deepEqual(pull({ ...next, head: 3 }), row);
+  assert.deepEqual(pull({ ...row, head: 5, color: 'blue', turns: [] }), { ...row, head: 5, color: 'blue' });
+  const reset = { ...row, generation: 1, head: 5, turns: [{ ...turn, turnId: 'new' }] };
+  assert.deepEqual(pull(reset), reset);
+  const prior = {
+    ...row,
+    turns: [
+      { ...turn, seq: 5 },
+      { ...b, seq: 11 },
+    ],
+  };
+  assert.deepEqual(merge({ ...cache, threads: [prior] }, { revision: 10, threads: [next] }).threads, [prior]);
+  const edit = rebase({ ...cache, outbox: [save] });
+  assert.deepEqual(edit.ops, [{ ...save, expectedHead: 4, thread: { ...row, head: 5, turns: [] } }]);
+  assert.deepEqual(edit.threads[0].turns, [turn]);
+});

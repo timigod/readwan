@@ -26,9 +26,11 @@ export interface FriendGrants {
 }
 export class CompanionHttpError extends Error {
   readonly status: number;
-  constructor(status: number) {
-    super('Could not complete the request.');
+  readonly code: string;
+  constructor(status: number, code = String(status), message = 'Could not complete the request.') {
+    super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -46,7 +48,13 @@ async function send(url: string, method: string, body?: string, signal?: AbortSi
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
   });
-  if (!response.ok) throw new CompanionHttpError(response.status);
+  if (!response.ok) {
+    let payload: { code?: string; message?: string; error?: string } | undefined;
+    try {
+      payload = await response.json();
+    } catch {}
+    throw new CompanionHttpError(response.status, payload?.code, payload?.message ?? payload?.error);
+  }
   return response;
 }
 
@@ -130,7 +138,9 @@ async function* events(response: Response, signal?: AbortSignal) {
 
 /** A closed slip is silent, including when two events arrived in the same network chunk. */
 export async function streamCompanionAsk(request: CompanionAskRequest, handlers: AskHandlers) {
-  const { signal, onScope, onDelta, onDone, onError } = handlers;
+  const { onScope, onDelta, onDone, onError } = handlers;
+  const timeout = AbortSignal.timeout(120_000);
+  const signal = handlers.signal ? AbortSignal.any([handlers.signal, timeout]) : timeout;
   if (signal?.aborted) return;
   try {
     const response = await send('/api/companion/ask', 'POST', encodeAsk(request), signal);
@@ -138,7 +148,6 @@ export async function streamCompanionAsk(request: CompanionAskRequest, handlers:
       if (signal?.aborted) return;
       switch (event.type) {
         case 'scope':
-          if (event.scope !== request.scope) throw Error();
           onScope?.(event);
           break;
         case 'delta':
@@ -149,7 +158,11 @@ export async function streamCompanionAsk(request: CompanionAskRequest, handlers:
           if (typeof event.answer !== 'string') throw Error();
           onDone?.({
             ...event,
-            citedPages: validateSafePageCitations(event.citedPages, request.currentPage ?? 0, request.scope),
+            citedPages: validateSafePageCitations(
+              event.citedPages,
+              request.currentPage ?? 0,
+              event.nextScope ?? (event.pastLimit ? 'spoilers_allowed' : 'through_here'),
+            ),
           });
           return;
         case 'error':
@@ -159,11 +172,24 @@ export async function streamCompanionAsk(request: CompanionAskRequest, handlers:
           throw Error();
       }
     }
-    if (!signal?.aborted) throw Error();
+    if (!handlers.signal?.aborted) throw Error();
   } catch (error) {
-    if (signal?.aborted) return;
+    if (handlers.signal?.aborted) return;
     if (!onError) throw error;
-    const code = error instanceof CompanionHttpError ? String(error.status) : 'stream';
-    onError({ type: 'error', code, message: 'Could not finish the answer.' });
+    if (error instanceof CompanionHttpError) {
+      onError({ type: 'error', code: error.code, message: error.message });
+      return;
+    }
+    const code = timeout.aborted
+      ? 'timeout'
+      : globalThis.navigator?.onLine === false
+        ? 'offline'
+        : error instanceof TypeError
+          ? 'network'
+          : error instanceof RangeError
+            ? 'invalid_request'
+            : 'stream';
+    const message = error instanceof RangeError ? error.message : 'Could not finish the answer. Try again.';
+    onError({ type: 'error', code, message });
   }
 }

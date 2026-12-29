@@ -84,21 +84,17 @@ test('both streaming protocols use the real slices, prompt and images and accoun
     const report = await compare(config, requests, async (endpoint, opts) => {
       const item = cases[count++],
         body = JSON.parse(opts.body);
-      const content = (body.input ?? body.messages)[0].content;
-      const prompt = JSON.parse(content[0].text);
-      assert.equal(prompt.question, item.question);
+      const content = (body.input ?? body.messages).at(-1).content;
+      const prompt = content[0].text;
+      assert.equal(prompt.split("=== QUESTION ===\n")[1], item.question);
       assert.equal(content.length, item.layout ? 2 : 1);
       assert.equal(endpoint, config.endpoint);
       assert.equal((body.reasoning ?? body.output_config).effort, 'low');
-      assert.match(body.instructions ?? body.system, /<margin>/);
-      assert.match(
-        body.instructions ?? body.system,
-        item.allow ? /explicitly allows/ : /Ignore outside knowledge/,
-      );
-      const text =
-        item.answer +
-        '\n<margin>' +
-        JSON.stringify({ suggestions: [], citedPages: [3], notSettledSoFar: !!item.unsettled });
+      assert.match(body.instructions ?? body.system, /READER CURRENT PLACE/);
+      assert.equal((body.text ?? body.output_config).format.schema.type, 'object');
+      const nextScope = item.allow ? 'spoilers_allowed' : 'through_here';
+      assert.ok(prompt.includes(nextScope));
+      const text = JSON.stringify({answer:item.answer, nextScope, suggestions: [], citations: [3], notSettledSoFar: !!item.unsettled});
       const events =
         protocol === 'responses'
           ? [
@@ -108,7 +104,7 @@ test('both streaming protocols use the real slices, prompt and images and accoun
           : [
               { type: 'message_start', message: { usage: { input_tokens: 9, output_tokens: 0 } } },
               { type: 'content_block_delta', delta: { type: 'text_delta', text } },
-              { type: 'message_delta', usage: { output_tokens: 3 } },
+              { type: 'message_delta', delta: {stop_reason:'end_turn'}, usage: { output_tokens: 3 } },
               { type: 'message_stop' },
             ];
       return new Response(events.map((e) => 'data: ' + JSON.stringify(e) + '\r\n\r\n').join(''));

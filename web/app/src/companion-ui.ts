@@ -1,7 +1,9 @@
 // The margin of a book: the slip of paper a conversation is written on, and the list of all of them.
 import {
-  resolveTurnScope,
   type CompanionAnchor,
+  type BookLocator,
+  type TaskId,
+  type CompanionAskEvent,
   type CompanionThreadRecord as Thread,
   type CompanionTurnRecord as Turn,
   type SpoilerScope,
@@ -29,11 +31,12 @@ import {
   comparePlaces,
   givesAway,
   isNote,
-  linkPages,
+  HAPPENS,
+  SAYS,
+  MEANT,
   openers,
   SO_FAR,
   subjectOf,
-  taskOf,
   writingLine,
 } from './rules';
 import { $, busy, edge, esc, icon, notice } from './ui';
@@ -53,7 +56,12 @@ export interface Pages {
   /** Where reading is, which is where an answer stops. */
   reading(): Reading;
   direction(): ReadingDirection;
-  evidence(about: { anchor: CompanionAnchor; question: string; scope: SpoilerScope }): Promise<Evidence>;
+  evidence(about: {
+    anchor: CompanionAnchor;
+    question: string;
+    scope: SpoilerScope;
+    citation?: BookLocator;
+  }): Promise<Evidence>;
   /** Where something is on the screen, if it is there. */
   where(anchor: CompanionAnchor): DOMRect | undefined;
   /** Brings it there, and says when it has. */
@@ -78,15 +86,40 @@ export interface Pages {
   changed(): void;
   connect(): Promise<void>;
 }
-type Live = { question: string; text: string; stop: AbortController; again: boolean };
+type Offer = { label: string; taskId: TaskId; who?: boolean };
+function starters(anchor: CompanionAnchor, pictures: boolean): Offer[] {
+  const subject = subjectOf(anchor);
+  const ids: TaskId[] =
+    subject === 'book'
+      ? ['story_so_far', 'ask']
+      : pictures
+        ? ['read_text', 'explain_panel']
+        : subject === 'word'
+          ? ['define_here']
+          : subject === 'page'
+            ? ['explain_panel']
+            : ['ask', 'ask'];
+  return openers(subject, pictures).map((label, i) => ({
+    label,
+    taskId: ids[i],
+    who: subject === 'book' && i === 1,
+  }));
+}
+// The reader toolbar still supplies a label. Typed questions never go through this adapter.
+const toolbar = new Map<string, TaskId>([
+  [MEANT, 'define_here'],
+  [HAPPENS, 'explain_panel'],
+  [SAYS, 'read_text'],
+]);
+type Live = { taskId: TaskId; question: string; text: string; stop: AbortController; again: boolean };
 type Open = {
   thread: Thread;
   /** Whether it is kept already, or is only here until the slip is closed. */
   kept: boolean;
   highlight?: Highlight;
   live?: Live;
-  failed?: { question: string; allow: boolean; words: string };
-  offers: string[];
+  failed?: { taskId: TaskId; question: string; allow: boolean; words: string };
+  offers: Offer[];
   /** The answer that the book so far does not settle. */
   unsettled?: string;
 };
@@ -98,11 +131,23 @@ export const brace = (look = '') =>
 /** What is kept free at the edge of the screen, and between the slip and what it is about. */
 const EDGE = 24,
   BESIDE = 18;
-const paragraphs = (text: string) =>
-  text
-    .split(/\n+/)
-    .map((words) => words.trim())
-    .filter(Boolean);
+function markdown(text: string) {
+  const inline = (line: string) =>
+    esc(line)
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  const blocks: string[] = [];
+  let list = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    const item = /^[-*]\s+(.+)$/.exec(line);
+    if (!!item !== list) blocks.push(item ? '<ul>' : '</ul>');
+    list = !!item;
+    if (line) blocks.push(item ? `<li>${inline(item[1])}</li>` : `<p>${inline(line)}</p>`);
+  }
+  if (list) blocks.push('</ul>');
+  return blocks.join('');
+}
 const plain = ({ normRect, quote, locator, pageIndex }: CompanionAnchor) =>
   JSON.stringify([normRect, quote, locator, pageIndex]);
 
@@ -196,11 +241,28 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       if (shown) void fill(head.querySelector('.crop'), anchor);
     }
   }
-  const answer = ({ answer, pastLimit, limitLabel, citedPages }: Turn) => {
-    const cite = (page: number, words: string) =>
-      `<button type="button" class="cite" data-cite="${page}" aria-label="Go to page ${page}">${words}</button>`;
-    const body = linkPages(paragraphs(answer).map(esc), citedPages, cite);
-    return `<div class="a">${pastLimit && limitLabel ? `<p class="past num">Spoilers past ${esc(limitLabel)}</p>` : ''}${body.map((words) => `<p>${words}</p>`).join('')}${sample ? `<p class="past sampled">${SAMPLE}</p>` : ''}</div>`;
+  const answer = ({
+    answer,
+    pastLimit,
+    limitLabel,
+    citedPages,
+    citations,
+    partial,
+    finishReason,
+    turnId,
+  }: Turn) => {
+    const refs: BookLocator[] = citations ?? citedPages.map((page) => ({ pageIndex: page - 1 }));
+    const links = refs
+      .map((loc, i) =>
+        'pageIndex' in loc
+          ? `<button type="button" class="cite" data-cite="${esc(String(loc.pageIndex + 1))}">p. ${esc(String(loc.pageIndex + 1))}</button>`
+          : `<button type="button" class="cite" data-ref="${esc(turnId)}" data-index="${i}" disabled>Section ${esc(String(loc.sectionIndex + 1))}</button>`,
+      )
+      .join(' ');
+    const interrupted = partial
+      ? `<p class="past">${finishReason === 'cancelled' ? 'Stopped' : 'Cut short'} · <button type="button" class="text-button" data-retry="${esc(turnId)}">Try again</button></p>`
+      : '';
+    return `<div class="a">${pastLimit && limitLabel ? `<p class="past num">Spoilers past ${esc(limitLabel)}</p>` : ''}${markdown(answer)}${links}${interrupted}${sample ? `<p class="past sampled">${SAMPLE}</p>` : ''}</div>`;
   };
   function drawTalk(scroll = false) {
     const open = now!;
@@ -217,7 +279,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
         turn.pastLimit && i > 0 && !isNote(turns[i - 1]) && turns[i - 1].question === turn.question;
       const offer = turn.turnId === open.unsettled && !live && !failed && canAsk();
       if (givesAway(turn.evidenceFraction, seen) && !revealed.has(turn.turnId))
-        return `<article class="turn"><p class="q">${esc(turn.question)}</p><button type="button" class="text-button hidden-reply" data-reveal="${turn.turnId}">Spoiler reply · Reveal</button></article>`;
+        return `<article class="turn"><p class="q">${esc(turn.question)}</p><button type="button" class="text-button hidden-reply" data-reveal="${esc(turn.turnId)}">Spoiler reply · Reveal</button></article>`;
       return `<article class="turn ${more ? 'more' : ''}">${more ? '' : `<p class="q">${esc(turn.question)}</p>`}${answer(turn)}${offer ? `<button type="button" class="text-button num" data-do="past">Allow spoilers</button>` : ''}</article>`;
     });
     const question = (words: string, again: boolean) => (again ? '' : `<p class="q">${esc(words)}</p>`);
@@ -226,9 +288,9 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       : failed
         ? `<article class="turn"><p class="q">${esc(failed.question)}</p><div class="a"><p>${esc(failed.words)}</p></div><button type="button" class="text-button" data-do="again">Try again</button></article>`
         : '';
-    const asked = new Set(turns.map((turn) => turn.question));
+    const asked = new Set(turns.filter((t) => !t.partial).map((turn) => turn.question));
     const offers =
-      live || failed || !canAsk() ? [] : open.offers.filter((words) => !asked.has(words)).slice(0, 3);
+      live || failed || !canAsk() ? [] : open.offers.filter(({ label }) => !asked.has(label)).slice(0, 3);
     const top = talk.scrollTop;
     talk.ariaBusy = String(!!live);
     talk.innerHTML =
@@ -236,8 +298,23 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       said.join('') +
       doing +
       (offers.length
-        ? `<div class="suggests">${offers.map((words) => `<button type="button" class="suggest" data-ask>${esc(words)}${icon('forward')}</button>`).join('')}</div>`
+        ? `<div class="suggests">${offers.map((offer) => `<button type="button" class="suggest" data-ask="${open.offers.indexOf(offer)}">${esc(offer.label)}${icon('forward')}</button>`).join('')}</div>`
         : '');
+    for (const button of talk.querySelectorAll<HTMLButtonElement>('[data-ref]')) {
+      const citation = turns.find((t) => t.turnId === button.dataset.ref)?.citations?.[
+        Number(button.dataset.index)
+      ];
+      if (!citation || book.format !== 'epub') continue;
+      void pages
+        .evidence({ anchor: thread.anchor, scope: scope(), question: '', citation })
+        .then(({ reference }) => {
+          if (!reference || !button.isConnected) return;
+          if (reference.page) button.textContent = 'p. ' + reference.page;
+          button.dataset.cfi = reference.cfi;
+          button.disabled = false;
+        })
+        .catch(() => {});
+    }
     if (live) drawLive();
     const last = [...talk.querySelectorAll<HTMLElement>('.turn')].at(-1);
     talk.scrollTop = scroll && last ? last.offsetTop - talk.offsetTop - 8 : top;
@@ -248,14 +325,12 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     if (!box || !live) return;
     const looking = pictures ? 'Looking' : allowed ? 'Reading ahead' : 'Reading back';
     box.innerHTML = live.text
-      ? `<div class="a">${paragraphs(live.text)
-          .map((words) => `<p>${esc(words)}</p>`)
-          .join('')}</div>`
+      ? `<div class="a">${markdown(live.text)}</div>`
       : `<p class="looking" role="status">${looking}<i></i></p>`;
   }
   function drawForm() {
     const { thread, highlight, live } = now!;
-    const able = canAsk();
+    const able = canAsk() && !sample;
     const inks = thread.anchor.quote ? inkButtons(highlight?.color ?? thread.color) : '';
     const keep =
       written(now!) && !live
@@ -269,7 +344,8 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
             ? ''
             : '<p class="away-line">Asking needs a connection. <button type="button" class="text-button" data-do="connect">Connect</button></p>'
         : '';
-    over.innerHTML = keep + away;
+    over.innerHTML =
+      keep + (sample ? '<p class="away-line">Choose a sample question or write a note.</p>' : away);
     const subject = subjectOf(thread.anchor);
     line.placeholder = writingLine(subject === 'panel' && book.format === 'pdf' ? 'part' : subject, able);
     line.ariaLabel = line.placeholder;
@@ -382,7 +458,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const kept = threads.find((thread) => (id ? thread.id === id : plain(thread.anchor) === plain(anchor)));
     const thread = kept ?? fresh(anchor);
     if (!kept && highlight) Object.assign(thread, { id: highlight.id, color: highlight.color });
-    show({ thread, kept: !!kept, highlight, offers: openers(subjectOf(thread.anchor), pictures) });
+    show({ thread, kept: !!kept, highlight, offers: starters(thread.anchor, pictures) });
   }
   function close() {
     const open = now;
@@ -443,15 +519,32 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
   type Limits = { pastLimit: boolean; limitLabel?: string; evidenceFraction: number };
   const limitOf = new WeakMap<Live, Limits>();
   /** Keeps an answer, or as much of one as came. */
-  const finish = (open: Open, live: Live, answer = live.text, citedPages: number[] = []) =>
-    keep(open, { question: live.question, answer: answer.trim(), citedPages, ...limitOf.get(live)! });
+  const finish = (open: Open, live: Live, event?: Extract<CompanionAskEvent, { type: 'complete' }>) =>
+    keep(open, {
+      question: live.question,
+      taskId: live.taskId,
+      answer: (event?.answer ?? live.text).trim(),
+      citedPages: event?.citedPages ?? [],
+      citations: event?.citations,
+      partial: event?.partial ?? !event,
+      finishReason: event?.finishReason ?? (event ? 'completed' : 'cancelled'),
+      ...limitOf.get(live)!,
+    });
 
-  async function ask(question: string, { again = false, allow = false } = {}) {
+  async function ask(
+    question: string,
+    {
+      again = false,
+      allow = false,
+      taskId = 'ask',
+      who = false,
+    }: { again?: boolean; allow?: boolean; taskId?: TaskId; who?: boolean } = {},
+  ) {
     const open = now;
     if (!open || open.live) return;
     if (!canAsk()) return void draw();
     const { thread } = open;
-    const live: Live = { question, text: '', stop: new AbortController(), again };
+    const live: Live = { taskId, question, text: '', stop: new AbortController(), again };
     open.failed = undefined;
     open.unsettled = undefined;
     open.live = live;
@@ -463,18 +556,51 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       if (live.stop.signal.aborted) return;
       open.live = undefined;
       const { fraction } = pages.reading();
-      const answer = sampleAnswer(book, thread.anchor, question, pages.panelOf(thread.anchor));
-      await keep(open, { question, answer, citedPages: [], pastLimit: false, evidenceFraction: fraction });
+      const answer = sampleAnswer(
+        book,
+        thread.anchor,
+        question,
+        pages.panelOf(thread.anchor),
+        who ? 'who' : taskId,
+      );
+      await keep(open, {
+        taskId,
+        question,
+        answer,
+        citedPages: [],
+        pastLimit: false,
+        evidenceFraction: fraction,
+      });
       if (now === open) draw(true);
       return;
     }
-    const fail = (code: string) => {
+    const fail = (code: string, message?: string) => {
       if (now !== open || open.live !== live) return;
       open.live = undefined;
       open.failed = {
+        taskId,
         question,
         allow: allowed,
-        words: code === 'vision_unavailable' ? 'This connection cannot see pictures.' : 'That did not work.',
+        words:
+          (
+            {
+              vision_unavailable:
+                'This connection cannot see pictures. Try a text question or connect a model with picture support.',
+              not_connected: 'Connect a model in Account before asking.',
+              sign_in: 'Your model sign-in ended. Reconnect it in Account.',
+              rate_limit: 'The model is busy. Try again in a moment.',
+              context_length: 'This question includes too much book text. Select a shorter passage.',
+              timeout: 'The model took too long. Try again.',
+              '401': 'Your sign-in expired. Sign in again.',
+              '429': 'Too many questions. Try again in a moment.',
+              '413': 'Select a shorter passage and try again.',
+              stream: 'The connection ended. Try again.',
+              network: 'Could not reach the server. Check your connection and try again.',
+              offline: 'You are offline. Reconnect and try again.',
+            } as Record<string, string>
+          )[code] ??
+          message ??
+          'The model could not answer. Try again.',
       };
       // It may have been taken away since.
       if (Number(code)) void check(Number(code)).catch(() => {});
@@ -484,7 +610,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       draw(true);
     };
     try {
-      const wanted = resolveTurnScope(scope(), question).scope;
+      const wanted = scope();
       const evidence = await pages.evidence({ anchor: thread.anchor, question, scope: wanted });
       if (live.stop.signal.aborted) return;
       limits.setScope(scope());
@@ -495,10 +621,25 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
         editionHash: book.contentHash,
         format: book.format,
         direction: pages.direction(),
-        task: taskOf(subjectOf(thread.anchor), question),
+        taskId,
         question,
         bookTitle: book.title,
-        history: thread.turns.filter((turn) => !isNote(turn)),
+        history: [
+          ...(pictures
+            ? threads
+                .filter(
+                  (t) => t.id !== thread.id && (t.anchor.pageIndex ?? -1) < (thread.anchor.pageIndex ?? 0),
+                )
+                .flatMap((t) => t.turns)
+                .filter(
+                  (t) =>
+                    !isNote(t) && !t.partial && !t.pastLimit && t.evidenceFraction <= evidence.here.fraction,
+                )
+                .sort((a, b) => a.evidenceFraction - b.evidenceFraction)
+                .slice(-3)
+            : []),
+          ...thread.turns.filter((t) => !isNote(t) && !t.partial).slice(-16),
+        ],
       });
       const free = request.scope === 'spoilers_allowed';
       allowed = free;
@@ -521,12 +662,18 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
         },
         onDone(event) {
           open.live = undefined;
-          finish(open, live, event.answer, event.citedPages).then(
+          allowed = event.nextScope ? event.nextScope === 'spoilers_allowed' : event.pastLimit;
+          limitOf.set(live, {
+            pastLimit: event.pastLimit,
+            limitLabel: event.pastLimit ? evidence.here.label : undefined,
+            evidenceFraction: event.pastLimit ? 1 : request.horizonFraction,
+          });
+          finish(open, live, event).then(
             ({ turnId }) => {
               open.offers = event.suggestions.length
-                ? event.suggestions
-                : openers(subjectOf(thread.anchor), pictures);
-              if (event.notSettledSoFar && !free) open.unsettled = turnId;
+                ? event.suggestions.map((label) => ({ label, taskId: 'ask' }))
+                : starters(thread.anchor, pictures);
+              if (!event.partial && event.notSettledSoFar && !allowed) open.unsettled = turnId;
               if (now === open) draw(true);
             },
             () => {
@@ -535,10 +682,27 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
             },
           );
         },
-        onError: ({ code }) => fail(code),
+        onError: ({ code, message }) => {
+          if (live.text) {
+            open.live = undefined;
+            void finish(open, live, {
+              type: 'complete',
+              answer: live.text,
+              partial: true,
+              finishReason: code,
+              pastLimit: allowed,
+              notSettledSoFar: null,
+              citedPages: [],
+              suggestions: [],
+            })
+              .then(() => now === open && draw(true))
+              .catch(() => notice());
+          } else fail(code, message);
+        },
       });
     } catch {
-      if (!live.stop.signal.aborted) fail('');
+      if (!live.stop.signal.aborted)
+        fail('evidence', 'Could not read this selection. Bring it into view and try again.');
     }
   }
   async function stop() {
@@ -650,11 +814,11 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     },
     past() {
       const turn = now?.thread.turns.find(({ turnId }) => turnId === now?.unsettled);
-      if (turn) void ask(turn.question, { again: true, allow: true });
+      if (turn) void ask(turn.question, { taskId: turn.taskId, again: true, allow: true });
     },
     again() {
       const failed = now?.failed;
-      if (failed) void ask(failed.question, { allow: failed.allow });
+      if (failed) void ask(failed.question, { taskId: failed.taskId, allow: failed.allow });
     },
     edit() {
       const highlight = now?.highlight;
@@ -667,16 +831,23 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const el = (e.target as Element).closest<HTMLButtonElement>('button');
     if (!el || el.type === 'submit') return;
     e.preventDefault();
-    if ('ask' in el.dataset) void ask(el.textContent);
-    else if (el.dataset.reveal) {
+    if ('ask' in el.dataset) {
+      const offer = now!.offers[Number(el.dataset.ask)];
+      void ask(offer.label, offer);
+    } else if (el.dataset.retry) {
+      const turn = now?.thread.turns.find((t) => t.turnId === el.dataset.retry);
+      if (turn) void ask(turn.question, { taskId: turn.taskId });
+    } else if (el.dataset.reveal) {
       revealed.add(el.dataset.reveal);
       drawTalk();
-    } else if (el.dataset.cite) {
+    } else if (el.dataset.cite || el.dataset.cfi) {
       aside = { open: now!, allowed };
       const kept = aside;
       close();
       aside = kept;
-      pages.cite(Number(el.dataset.cite));
+      if (el.dataset.cfi)
+        void pages.go({ editionHash: book.contentHash, format: book.format, locator: el.dataset.cfi });
+      else pages.cite(Number(el.dataset.cite));
     } else if (el.classList.contains('ink')) void busy(el, () => ink(el.value));
     else if (el.dataset.do) void busy(el, run[el.dataset.do]);
   });
@@ -684,7 +855,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     e.preventDefault();
     const words = line.value.trim();
     if (!words || now?.live) return;
-    if (!canAsk()) return void busy(line, jot);
+    if (sample || !canAsk()) return void busy(line, jot);
     line.value = '';
     void ask(words);
   };
@@ -741,14 +912,18 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     /** Asks at once. */
     ask(anchor: CompanionAnchor, id: string | undefined, question: string) {
       about(anchor, id);
-      void ask(question);
+      void ask(question, { taskId: toolbar.get(question) });
     },
     /** What happened up to here. What was already told up to this page is not asked again. */
     soFar(anchor: CompanionAnchor) {
       about(anchor);
       const { fraction } = pages.reading();
-      if (!now!.thread.turns.some((turn) => turn.question === SO_FAR && turn.evidenceFraction >= fraction))
-        void ask(SO_FAR);
+      if (
+        !now!.thread.turns.some(
+          (turn) => !turn.partial && turn.taskId === 'story_so_far' && turn.evidenceFraction >= fraction,
+        )
+      )
+        void ask(SO_FAR, { taskId: 'story_so_far' });
     },
     write: () => line.focus(),
     close,

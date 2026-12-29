@@ -67,13 +67,15 @@ function textSlice(item) {
   const here = lead.length + item.text.length;
   const suffix = marker.padEnd(32, '!');
   const slice = sliceEpubContext({
-    visibleText: lead + item.text + suffix + '\nCANARY_NEXT_PARAGRAPH',
+    visibleText: lead + item.text + ' in this sentence.',
     here,
     selectedText: item.id === 'suffix' ? item.text + suffix : item.text,
     anchorSuffix: suffix,
   });
   check(
-    slice.text === item.text && new TextEncoder().encode(slice.before.join()).length <= 2048,
+    slice.text === item.text &&
+      slice.after.join() === 'in this sentence.' &&
+      new TextEncoder().encode(slice.before.join()).length <= 2048,
     'Selection range',
   );
   return slice;
@@ -147,7 +149,7 @@ async function picture(item, selection, broken) {
   );
   check(ink > 60, 'Missing selection ink');
   check(
-    decoded.width === plan.output.width && decoded.height === 200 && decoded.width <= 1024,
+    decoded.width === plan.output.width && decoded.height === 200 && decoded.width <= 1568,
     'Crop dimensions',
   );
   if (strip) {
@@ -317,13 +319,14 @@ export async function run(cases, checks) {
         pink += crop.pink;
         if (item.layout === 'night') paper = crop.paper;
       }
+      if (item.allow) slip.setScope('spoilers_allowed');
       const request = slip.ask({
         threadId: item.id,
         editionId: 'fixture',
         editionHash: 'edition',
         format: item.format,
         direction: item.format === 'manga' ? 'rtl' : 'ltr',
-        task: item.word ? 'define_here' : image ? 'read_text' : 'discuss',
+        taskId: item.word ? 'define_here' : image ? 'read_text' : 'ask',
         kind: item.word ? 'word' : image ? 'region' : 'passage',
         question: item.question,
         bookTitle: item.book,
@@ -375,11 +378,11 @@ export async function run(cases, checks) {
   });
   const resized = cropUninvertedRegion(region, new Map([[3, await decode(wide.canvas.toDataURL())]]));
   const scaled = await decode(resized.dataUrl);
-  check(scaled.width === 1024 && scaled.height === 256, 'Scaled output dimensions');
-  const sample = surface(1024, 256);
+  check(scaled.width === 1568 && scaled.height === 392, 'Scaled output dimensions');
+  const sample = surface(1568, 392);
   sample.drawImage(scaled, 0, 0);
   check(
-    sample.getImageData(0, 0, 1024, 256).data.every((v) => v >= 245),
+    sample.getImageData(0, 0, 1568, 392).data.every((v) => v >= 245),
     'Resize sampled unread panel',
   );
   const pack = await storage().catch((e) => {

@@ -167,9 +167,8 @@ export async function askingScreens(
           SERVICES[provider!] ?? 'Connected',
           way,
           button('disconnect', 'Disconnect'),
-        ) +
-          link('model', 'ask', 'Your model', esc(myModel())),
-      )}</div><p class="quiet hint" ${supportsVision ? 'hidden' : ''}>${WORDS_ONLY}</p></section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
+        ) + link('model', 'ask', 'Your model', esc(myModel())),
+      )}</div>${status().catalogUnavailable ? '<p class="quiet">The model list is unavailable. Your saved model is still selected.</p>' : ''}<p class="quiet hint" ${supportsVision ? 'hidden' : ''}>${WORDS_ONLY}</p></section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
       'Account',
       home,
     );
@@ -184,7 +183,8 @@ export async function askingScreens(
       $('section:first-child .hint', summary).hidden = !!mine.supportsVision;
       if (owner && current) {
         $('[data-key=friends-model] small', summary).textContent = friendsModelSummary(current);
-        if (friends) $('[data-key=friends] small', summary).textContent = sharedCount(current.sharedFriendCount);
+        if (friends)
+          $('[data-key=friends] small', summary).textContent = sharedCount(current.sharedFriendCount);
       }
     });
     bind(root, 'model', () => model('personal', 'Asking', first));
@@ -369,7 +369,9 @@ export async function askingScreens(
               id: now,
               label: now,
               supportsVision: theirs ? !!shared?.friendsSupportsVision : !!mine.supportsVision,
-              supportsThinkingDepth: theirs ? !!shared?.friendsSupportsThinkingDepth : !!mine.supportsThinkingDepth,
+              supportsThinkingDepth: theirs
+                ? !!shared?.friendsSupportsThinkingDepth
+                : !!mine.supportsThinkingDepth,
               thinkingLevels: selectedLevel ? [selectedLevel] : [],
             },
             ...listed,
@@ -417,7 +419,10 @@ export async function askingScreens(
         : (models.find((one) => one.id === chosen())?.defaultThinkingLevel ?? levels[0] ?? '');
       if (current) selectedLevel = current;
       levelsBox.innerHTML = levels
-        .map((lvl) => `<button type="button" value="${esc(lvl)}" aria-pressed="${lvl === current}">${esc(lvl)}</button>`)
+        .map(
+          (lvl) =>
+            `<button type="button" value="${esc(lvl)}" aria-pressed="${lvl === current}">${esc(lvl)}</button>`,
+        )
         .join('');
       levelsBox.querySelectorAll<HTMLButtonElement>('button').forEach((el) => {
         el.onclick = () => {

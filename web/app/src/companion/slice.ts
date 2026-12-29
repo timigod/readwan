@@ -12,7 +12,13 @@ function preceding(text: string): string[] {
   return [space < 0 ? tail : tail.slice(space).trimStart()];
 }
 
-export type TextSlice = { text: string; before: string[]; page?: number };
+function following(text: string): string[] {
+  const bytes = encoder.encode(text.trimStart());
+  const result = new TextDecoder().decode(bytes.subarray(0, 2048), { stream: true });
+  return result ? [result] : [];
+}
+
+export type TextSlice = { text: string; before: string[]; after?: string[]; page?: number };
 
 /** here is the exclusive end of the selected range in visibleText, in DOM string offsets.
  * A locator's suffix and the rest of the chapter are never part of this range. */
@@ -29,7 +35,11 @@ export function sliceEpubContext(input: {
   if (anchorSuffix && !prefix.endsWith(selectedText)) selectedText = selectedText.split(anchorSuffix)[0];
   if (!Number.isInteger(here) || here !== prefix.length || !selectedText || !prefix.endsWith(selectedText))
     throw new RangeError('Selection is outside the reading limit.');
-  return { text: selectedText, before: preceding(prefix.slice(0, -selectedText.length)) };
+  return {
+    text: selectedText,
+    before: preceding(prefix.slice(0, -selectedText.length)),
+    after: following(visibleText.slice(here)),
+  };
 }
 
 type Size = { width: number; height: number };
@@ -51,7 +61,7 @@ function positive(n: number) {
 }
 
 function plan(width: number, height: number, pieces: CropPiece[]): CropPlan {
-  const scale = Math.min(1, 1024 / Math.max(width, height));
+  const scale = Math.min(1, 1568 / Math.max(width, height), Math.sqrt(1_600_000 / (width * height)));
   return {
     width,
     height,

@@ -310,3 +310,54 @@ test('a lost save receipt cannot keep the following offline append in conflict',
     [['op', 4]],
   ]);
 });
+
+test('the server can change the reading scope and explain a rejected question', async (t) => {
+  const allowed = { ...complete, nextScope: 'spoilers_allowed', pastLimit: true };
+  const replies = [
+    new Response('data: ' + JSON.stringify(allowed) + '\n\n'),
+    Response.json({ code: 'rate_limit', message: 'Try again shortly.' }, { status: 429 }),
+  ];
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (!replies.length) throw new TypeError('Failed to fetch');
+    return replies.shift()!;
+  });
+  const events: unknown[] = [];
+  for (let i = 0; i < 3; i++)
+    await api.streamCompanionAsk(request, { onDone: (e) => events.push(e), onError: (e) => events.push(e) });
+  assert.deepEqual(events, [
+    allowed,
+    { type: 'error', code: 'rate_limit', message: 'Try again shortly.' },
+    { type: 'error', code: 'network', message: 'Could not finish the answer. Try again.' },
+  ]);
+});
+
+test('a continuation holds the original revision until all turns arrive', async (t) => {
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url);
+    const seq = urls.length;
+    return Response.json({
+      revision: 8,
+      cursor: seq === 1 ? '8:1' : undefined,
+      threads: [{ ...thread, head: 4, turns: [{ turnId: 't' + seq, seq }] }],
+    });
+  });
+  const result = await flushMargin({ ...cache, outbox: [] }, new AbortController().signal);
+  assert.deepEqual(urls, [
+    '/api/companion/state?since_revision=6',
+    '/api/companion/state?since_revision=6&cursor=8%3A1',
+  ]);
+  assert.deepEqual(
+    result.threads[0].turns.map((turn) => turn.seq),
+    [1, 2],
+  );
+  assert.equal(result.revision, 8);
+});
+
+test('an unwritten question in a sample book never gets an unrelated answer', async () => {
+  const { sampleAnswer, SAMPLE } = await import('../src/sample.ts');
+  const book = { editionId: 'demo-moby-dick' } as Parameters<typeof sampleAnswer>[0];
+  for (const question of ['Why is the whale white?', 'Who wrote this?']) {
+    assert.equal(sampleAnswer(book, { format: 'epub', editionHash: 'demo' }, question, undefined), SAMPLE);
+  }
+});

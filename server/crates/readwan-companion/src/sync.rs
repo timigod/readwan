@@ -58,8 +58,24 @@ struct Turn {
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_label: Option<String>,
     evidence_fraction: f64,
-    cited_pages: Vec<u64>,
+    #[serde(flatten)]
+    details: Details,
     created_at: i64,
+}
+
+// The existing JSON column also accepts old page arrays. New locator data is encrypted separately.
+#[derive(Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Details {
+    cited_pages: Vec<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    citations: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partial: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finish_reason: Option<String>,
 }
 
 async fn revision(db: &mut SqliteConnection, account: &str) -> Result<i64> {
@@ -75,56 +91,104 @@ async fn revision(db: &mut SqliteConnection, account: &str) -> Result<i64> {
 
 impl Companion {
     pub async fn state(&self, reader: &Reader, since: i64) -> Result<Value> {
+        self.state_page(reader, since, None).await
+    }
+
+    pub async fn state_page(
+        &self,
+        reader: &Reader,
+        since: i64,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let (after, seq) = match cursor {
+            None => (since, -1),
+            Some(value) => value
+                .split_once(':')
+                .and_then(|(r, s)| Some((r.parse::<i64>().ok()?, s.parse::<i64>().ok()?)))
+                .ok_or(Error::Invalid)?,
+        };
         let mut tx = self.store.begin(reader, false).await?;
         let account = reader.id.as_str();
         let revision = revision(&mut tx, account).await?;
-        let rows = sqlx::query("SELECT * FROM companion_threads WHERE account_id=? AND sync_revision>? ORDER BY sync_revision")
-            .bind(account).bind(since).fetch_all(&mut *tx).await?;
-        let mut threads = Vec::new();
-        for row in rows {
+        // A revision belongs to just one operation. A thread changed during pagination moves
+        // forward and may be replayed. Clients merge by sequence before advancing their revision.
+        let rows=sqlx::query("SELECT t.*,u.turn_id,u.seq,u.question,u.answer,u.past_limit,u.limit_label,u.evidence_fraction,u.cited_pages_json,u.created_at
+            FROM companion_threads t LEFT JOIN companion_turns u
+              ON u.account_id=t.account_id AND u.thread_id=t.id AND u.sync_revision>?
+            WHERE t.account_id=? AND t.sync_revision>? AND t.sync_revision>=?
+            AND (t.sync_revision>? OR coalesce(u.seq,-1)>?)
+            ORDER BY t.sync_revision,u.seq LIMIT 65")
+            .bind(since).bind(account).bind(since).bind(after).bind(after).bind(seq).fetch_all(&mut *tx).await?;
+        let mut threads = Vec::<Value>::new();
+        let mut next = None;
+        let mut last = None;
+        for row in rows.iter().take(64) {
             let id: &str = row.get("id");
-            let text = self
-                .store
-                .unseal(&[account, id, "anchor"], row.get("anchor_json"))?;
-            let anchor: Value = serde_json::from_str(&text).map_err(|_| Error::Storage)?;
-            let turns = self.turns(&mut tx, account, id).await?;
-            threads.push(json!({"id":id,"editionId":row.get::<String,_>("edition_id"),
-                "color":row.get::<Option<String>,_>("color"),"anchor":anchor,
-                "generation":row.get::<i64,_>("generation"),"head":row.get::<i64,_>("head"),
-                "deleted":row.get::<bool,_>("deleted"),"updatedAt":row.get::<i64,_>("updated_at"),"turns":turns}));
+            if last != Some(id) {
+                last = Some(id);
+                let text = self
+                    .store
+                    .unseal(&[account, id, "anchor"], row.get("anchor_json"))?;
+                let anchor: Value = serde_json::from_str(&text).map_err(|_| Error::Storage)?;
+                threads.push(json!({"id":id,"editionId":row.get::<String,_>("edition_id"),
+                    "color":row.get::<Option<String>,_>("color"),"anchor":anchor,
+                    "generation":row.get::<i64,_>("generation"),"head":row.get::<i64,_>("head"),
+                    "deleted":row.get::<bool,_>("deleted"),"updatedAt":row.get::<i64,_>("updated_at"),"turns":[]}));
+            }
+            let seq: Option<i64> = row.get("seq");
+            if seq.is_some() {
+                let turn = self.read_turn(account, id, row)?;
+                threads.last_mut().unwrap()["turns"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(turn));
+            }
+            if rows.len() > 64 {
+                next = Some(format!(
+                    "{}:{}",
+                    row.get::<i64, _>("sync_revision"),
+                    seq.unwrap_or(-1)
+                ))
+            }
         }
-        Ok(json!({"revision":revision,"threads":threads}))
+        let mut result = json!({"revision":revision,"threads":threads});
+        if let Some(cursor) = next {
+            result["cursor"] = json!(cursor)
+        }
+        Ok(result)
     }
 
-    async fn turns(&self, db: &mut SqliteConnection, account: &str, id: &str) -> Result<Vec<Turn>> {
-        let rows = sqlx::query(
-            "SELECT * FROM companion_turns WHERE account_id=? AND thread_id=? ORDER BY seq",
-        )
-        .bind(account)
-        .bind(id)
-        .fetch_all(db)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                let tid: &str = row.get("turn_id");
-                Ok(Turn {
-                    turn_id: tid.into(),
-                    seq: row.get("seq"),
-                    question: self
-                        .store
-                        .unseal(&[account, id, tid, "question"], row.get("question"))?,
-                    answer: self
-                        .store
-                        .unseal(&[account, id, tid, "answer"], row.get("answer"))?,
-                    past_limit: row.get("past_limit"),
-                    limit_label: row.get("limit_label"),
-                    evidence_fraction: row.get("evidence_fraction"),
-                    cited_pages: serde_json::from_str(row.get("cited_pages_json"))
-                        .map_err(|_| Error::Storage)?,
-                    created_at: row.get("created_at"),
-                })
-            })
-            .collect()
+    fn read_turn(&self, account: &str, id: &str, row: &sqlx::sqlite::SqliteRow) -> Result<Turn> {
+        let tid: &str = row.get("turn_id");
+        let raw: &str = row.get("cited_pages_json");
+        let details = if raw.starts_with('[') {
+            Details {
+                cited_pages: serde_json::from_str(raw).map_err(|_| Error::Storage)?,
+                ..Default::default()
+            }
+        } else {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let encrypted = STANDARD.decode(raw).map_err(|_| Error::Storage)?;
+            let plain = self
+                .store
+                .unseal(&[account, id, tid, "details"], &encrypted)?;
+            serde_json::from_str(&plain).map_err(|_| Error::Storage)?
+        };
+        Ok(Turn {
+            turn_id: tid.into(),
+            seq: row.get("seq"),
+            question: self
+                .store
+                .unseal(&[account, id, tid, "question"], row.get("question"))?,
+            answer: self
+                .store
+                .unseal(&[account, id, tid, "answer"], row.get("answer"))?,
+            past_limit: row.get("past_limit"),
+            limit_label: row.get("limit_label"),
+            evidence_fraction: row.get("evidence_fraction"),
+            details,
+            created_at: row.get("created_at"),
+        })
     }
 
     pub async fn apply(&self, reader: &Reader, batch: Batch) -> Result<Value> {
@@ -230,7 +294,12 @@ impl Companion {
                 .bind(id).bind(account).bind(&t.edition_id).bind(&t.color).bind(anchor).bind(t.generation)
                 .bind(head+1).bind(rev).bind(now()).execute(&mut *db).await?;
             if !t.turns.is_empty() {
-                let existing = self.turns(db, account, id).await?;
+                let rows=sqlx::query("SELECT * FROM companion_turns WHERE account_id=? AND thread_id=? ORDER BY seq LIMIT ?")
+                    .bind(account).bind(id).bind(t.turns.len() as i64+1).fetch_all(&mut *db).await?;
+                let existing = rows
+                    .iter()
+                    .map(|row| self.read_turn(account, id, row))
+                    .collect::<Result<Vec<_>>>()?;
                 new_turns = t
                     .turns
                     .strip_prefix(existing.as_slice())
@@ -263,6 +332,11 @@ impl Companion {
             let a = self
                 .store
                 .seal(&[account, id, &t.turn_id, "answer"], &t.answer)?;
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let details = self.store.seal(
+                &[account, id, &t.turn_id, "details"],
+                &json!(t.details).to_string(),
+            )?;
             sqlx::query("INSERT INTO companion_turns VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
                 .bind(&t.turn_id)
                 .bind(account)
@@ -274,7 +348,7 @@ impl Companion {
                 .bind(t.past_limit)
                 .bind(&t.limit_label)
                 .bind(t.evidence_fraction)
-                .bind(json!(t.cited_pages).to_string())
+                .bind(STANDARD.encode(details))
                 .bind(rev)
                 .bind(t.created_at)
                 .execute(&mut *db)
@@ -292,5 +366,63 @@ impl Companion {
             last = Some(t.seq);
         }
         Ok(head + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn pages_turns_without_resending_an_acknowledged_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(dir.path().join("auth.db"))
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../../readwan-auth/src/schema.sql"))
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO accounts(id,display_name,role,auth_epoch,created_at) VALUES('a','reader','owner',1,0)").execute(&db).await.unwrap();
+        db.close().await;
+        let service = Companion::open(dir.path(), Default::default())
+            .await
+            .unwrap();
+        let reader = Reader {
+            id: "a".into(),
+            epoch: 1,
+            owner: true,
+        };
+        let turn = |n| json!({"turnId":format!("t{n}"),"seq":n,"answer":"A","question":"Q","evidenceFraction":0.5,"pastLimit":false,"citedPages":[],"createdAt":1,"citations":[{"sectionIndex":1,"offset":4}],"partial":true,"taskId":"ask","finishReason":"length"});
+        let turns = (0..70).map(turn).collect::<Vec<_>>();
+        let op = json!({"opId":"create","expectedHead":0,"thread":{"id":"b","editionId":"e","anchor":{"editionHash":"h","format":"epub"},"turns":turns}});
+        service
+            .apply(
+                &reader,
+                serde_json::from_value(json!({"ops":[op]})).unwrap(),
+            )
+            .await
+            .unwrap();
+        let page = service.state(&reader, 0).await.unwrap();
+        assert_eq!(page["threads"][0]["turns"].as_array().unwrap().len(), 64);
+        let rest = service
+            .state_page(&reader, 0, page["cursor"].as_str())
+            .await
+            .unwrap();
+        assert_eq!(rest["threads"][0]["turns"], json!(turns[64..]));
+        assert!(rest["cursor"].is_null());
+        let op = json!({"opId":"new","threadId":"b","expectedHead":1,"turn":turn(70)});
+        service
+            .apply(
+                &reader,
+                serde_json::from_value(json!({"ops":[op]})).unwrap(),
+            )
+            .await
+            .unwrap();
+        let delta = service.state(&reader, 1).await.unwrap();
+        assert_eq!(delta["threads"][0]["turns"], json!([turn(70)]));
     }
 }

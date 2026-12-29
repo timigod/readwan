@@ -4,64 +4,6 @@ use std::{path::Path, process::Command};
 
 #[test]
 fn reader_policy_matches_typescript() {
-    let mut cases: Vec<String> = [
-        "",
-        "Does he die?",
-        "don't spoil it",
-        "NO SPOILERS! Spoil me.",
-        "Don't mind spoilers",
-        "I don’t...mind\n spoilers",
-        "don‘t mind spoiler",
-        "No spoiler",
-        "without spoiler",
-        "without spoilers",
-        "do not spoil",
-        "never spoil",
-        "spoiler-free",
-        "stop spoilers",
-        "keep spoilers off",
-        "do not mind spoilers",
-        "spoilers are fine",
-        "spoilers fine",
-        "spoilers ok",
-        "spoilers okay",
-        "spoilers allowed",
-        "allow spoilers",
-        "turn on spoilers",
-        "give me spoilers",
-        "show me spoilers",
-        "spoil it",
-        "spoil me",
-        "spoil the ending",
-        "tell me the ending",
-        "I've read this before",
-        "Rereading",
-        "re-reading",
-        "prereading",
-        "rereading5",
-        "spoilers ok4",
-        "spoil itè",
-        "spoil it all without spoilers",
-        "spo il it",
-        "spoil 1 it",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    let shared: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(
-        include_str!("../../../../packages/core/test/spoiler-cases.json"),
-    )
-    .unwrap();
-    for (directive, messages) in shared {
-        for message in messages {
-            assert_eq!(
-                json!(detect_spoiler_directive(&message)),
-                directive,
-                "{message}"
-            );
-            cases.push(message);
-        }
-    }
     let history: Vec<_> = [0.1, 0.4, 0.5, 0.500001, 0.5000011, 0.9]
         .into_iter()
         .flat_map(|fraction| {
@@ -93,18 +35,15 @@ fn reader_policy_matches_typescript() {
     }
     let script = r#"
         import * as c from './packages/core/companion-contract.ts';
-        const {cases,history,pages,catalogs} = JSON.parse(process.argv[1]);
+        const {history,pages,catalogs} = JSON.parse(process.argv[1]);
         console.log(JSON.stringify([
-          cases.map(c.detectSpoilerDirective),
           ['through_here','spoilers_allowed'].map(scope => [
-            cases.map(q => c.resolveTurnScope(scope,q)),
             c.filterSafeHistory(history,scope,0.5),
             c.validateSafePageCitations(pages,2,scope)
           ]),
           catalogs.map(ms => ['0','1','2','3','?'].map(id=>c.defaultFriendsModel(ms,id)))
         ]))"#;
-    let input =
-        json!({"cases":cases.as_slice(),"history":history,"pages":pages,"catalogs":catalogs});
+    let input = json!({"history":history,"pages":pages,"catalogs":catalogs});
     let out = Command::new("node")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
         .args([
@@ -125,15 +64,7 @@ fn reader_policy_matches_typescript() {
     let expected: Value = serde_json::from_slice(&out.stdout).unwrap();
     let scopes = [SpoilerScope::ThroughHere, SpoilerScope::SpoilersAllowed];
     let actual = json!([
-        cases
-            .iter()
-            .map(|q| detect_spoiler_directive(q))
-            .collect::<Vec<_>>(),
         scopes.map(|scope| json!([
-            cases
-                .iter()
-                .map(|q| resolve_turn_scope(scope, q))
-                .collect::<Vec<_>>(),
             filter_safe_history(&history, scope, 0.5),
             validate_safe_page_citations(&pages, 2, scope)
         ])),

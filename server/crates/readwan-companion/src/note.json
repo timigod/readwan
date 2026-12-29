@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "nextScope": {
+      "type": "string",
+      "enum": [
+        "through_here",
+        "spoilers_allowed"
+      ]
+    },
+    "notSettledSoFar": {
+      "type": "boolean"
+    },
+    "suggestions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "citations": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    }
+  },
+  "required": [
+    "nextScope",
+    "answer",
+    "notSettledSoFar",
+    "suggestions",
+    "citations"
+  ]
+}

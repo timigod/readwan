@@ -17,12 +17,17 @@ test('the range end, not a repeated quote, a suffix or the end of the chapter, f
     selectedText: 'two',
     anchorSuffix: 'CANARY',
   };
-  assert.deepEqual(sliceEpubContext(input), { text: 'two', before: ['one two'] });
+  assert.deepEqual(sliceEpubContext(input), { text: 'two', before: ['one two'], after: ['CANARY two'] });
   assert.deepEqual(sliceEpubContext({ ...input, selectedText: 'twoCANARY two' }), {
     text: 'two',
     before: ['one two'],
+    after: ['CANARY two'],
   });
-  assert.deepEqual(sliceEpubContext({ ...input, anchorSuffix: 'two' }), { text: 'two', before: ['one two'] });
+  assert.deepEqual(sliceEpubContext({ ...input, anchorSuffix: 'two' }), {
+    text: 'two',
+    before: ['one two'],
+    after: ['CANARY two'],
+  });
   assert.throws(() => sliceEpubContext({ ...input, anchorSuffix: '', selectedText: 'twoAfter' }));
   assert.throws(() => sliceEpubContext({ ...input, anchorSuffix: '', selectedText: 'oops' }));
   for (const here of [NaN, 0, 10, 11.1, 13, -10, 99])
@@ -32,6 +37,12 @@ test('the range end, not a repeated quote, a suffix or the end of the chapter, f
   assert.throws(() => sliceEpubContext({ ...input, selectedText: '' }));
   const tail = (text: string) =>
     sliceEpubContext({ visibleText: text + 'a', here: text.length + 1, selectedText: 'a' }).before;
+  const after = (rest: string) =>
+    sliceEpubContext({ visibleText: 'a' + rest, selectedText: 'a', here: 1 }).after;
+  assert.deepEqual(after('  next  '), ['next  ']);
+  assert.deepEqual(after(' '), []);
+  assert.deepEqual(after('界'.repeat(700)), ['界'.repeat(682)]);
+  assert.deepEqual(after('b'.repeat(2049)), ['b'.repeat(2048)]);
   assert.deepEqual(tail(' '), []);
   assert.deepEqual(tail('x'.repeat(2047) + '   '), ['x'.repeat(2047)]);
   assert.deepEqual(tail('x'.repeat(2050) + '�'), ['x'.repeat(2045) + '�']);
@@ -77,15 +88,19 @@ test('the current page is inclusive and dimensions, order and bounds fail closed
   ])
     assert.throws(() => sliceVisualRegion({ ...page, rect }), { message: 'Invalid selection.' });
   assert.deepEqual(sliceVisualRegion({ ...page, rect: { x: -0.1, y: -0.4, w: 2, h: 3 } }), expected);
+  assert.deepEqual(sliceVisualRegion({ ...page, width: 2500, height: 2500 }).output, {
+    width: 1265,
+    height: 1265,
+  });
   const frame = sliceVisualRegion({ ...page, rect: { x: 0.122, y: 0.132, w: 0.156, h: 0.512 } });
   assert.deepEqual(frame.rect, { x: 0.12, y: 0.125, w: 0.16, h: 0.525 });
   assert.deepEqual(frame.pieces[0].source, { x: 12, y: 10, w: 16, h: 42 });
   assert.deepEqual(frame.output, { width: 16, height: 42 });
-  assert.deepEqual(sliceVisualRegion({ ...page, width: 4096, height: 2 }).output, { width: 1024, height: 1 });
-  assert.deepEqual(sliceVisualRegion({ ...page, width: 1, height: 4096 }).output, { width: 1, height: 1024 });
+  assert.deepEqual(sliceVisualRegion({ ...page, width: 4096, height: 2 }).output, { width: 1568, height: 1 });
+  assert.deepEqual(sliceVisualRegion({ ...page, width: 1, height: 4096 }).output, { width: 1, height: 1568 });
   assert.deepEqual(sliceVisualRegion({ ...page, width: 2048, height: 1025 }).output, {
-    width: 1024,
-    height: 513,
+    width: 1568,
+    height: 785,
   });
 });
 test('ordered panel masks and two-page spread use original source coordinates', () => {

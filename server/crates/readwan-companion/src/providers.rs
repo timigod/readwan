@@ -13,9 +13,16 @@ use std::{
 };
 use url::{Host, Url};
 
-pub(crate) type Deltas = BoxStream<'static, Result<String>>;
+#[derive(Debug, PartialEq)]
+pub(crate) enum Delta {
+    Text(String),
+    Local(String),
+    Finish(String),
+    Failure(&'static str, &'static str),
+}
+pub(crate) type Deltas = BoxStream<'static, Result<Delta>>;
 pub(crate) trait CompanionProvider {
-    async fn models(&self) -> Result<Vec<ModelInfo>>;
+    async fn models(&self, selected: Option<&str>) -> Result<Vec<ModelInfo>>;
     async fn stream(
         &self,
         model: &ModelInfo,
@@ -165,6 +172,28 @@ pub(crate) async fn read_json(mut response: Response) -> Result<Value> {
     serde_json::from_slice(&body).map_err(|_| Error::Provider)
 }
 
+fn vision_support(info: &Value) -> Option<bool> {
+    let capability = |name: &str| {
+        let value = &info["capabilities"][name];
+        value.as_bool().or_else(|| value["supported"].as_bool())
+    };
+    info["supportsVision"]
+        .as_bool()
+        .or(info["supports_vision"].as_bool())
+        .or_else(|| capability("image_input"))
+        .or_else(|| capability("vision"))
+        .or_else(|| {
+            info["input_modalities"]
+                .as_array()
+                .map(|items| items.iter().any(|v| v == "image"))
+        })
+        .or_else(|| {
+            info["capabilities"]
+                .as_array()
+                .map(|items| items.iter().any(|v| v == "vision"))
+        })
+}
+
 pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> ModelInfo {
     let name = id.to_ascii_lowercase();
     let has = |tokens: &[&str]| tokens.iter().any(|s| name.contains(s));
@@ -172,26 +201,7 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
         let value = &info["capabilities"][key];
         value.as_bool().or_else(|| value["supported"].as_bool())
     };
-    let vision = info["supportsVision"]
-        .as_bool()
-        .or(info["supports_vision"].as_bool())
-        .or_else(|| capability("image_input").or_else(|| capability("vision")))
-        .or_else(|| {
-            info["input_modalities"]
-                .as_array()
-                .map(|a| a.iter().any(|v| v == "image"))
-        })
-        .or_else(|| {
-            info["capabilities"]
-                .as_array()
-                .map(|a| a.iter().any(|v| v == "vision"))
-        })
-        .unwrap_or_else(|| {
-            has(&[
-                "vision", "llava", "-vl", "gemma3", "gpt-4o", "gpt-4.1", "gpt-5", "gpt-6",
-                "claude-", "gemini-",
-            ])
-        });
+    let vision = vision_support(info).unwrap_or(false);
     let mut advertised_levels = Vec::new();
     let push_level = |out: &mut Vec<String>, raw: &str| {
         if let Ok(clean) = crate::normalize_thinking_level(raw)
@@ -277,7 +287,9 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
                 {
                     true
                 }
-                Kind::DeviceGoogle | Kind::GeminiApi => has(&["gemini-2.5", "gemini-3", "gemini-4"]),
+                Kind::DeviceGoogle | Kind::GeminiApi => {
+                    has(&["gemini-2.5", "gemini-3", "gemini-4"])
+                }
                 Kind::DeviceAnthropic | Kind::MessagesApi => has(&[
                     "opus-4-6",
                     "opus-4-7",
@@ -310,12 +322,7 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
                     vec!["LOW".into(), "MEDIUM".into(), "HIGH".into()]
                 }
             }
-            _ => vec![
-                "low".into(),
-                "medium".into(),
-                "high".into(),
-                "xhigh".into(),
-            ],
+            _ => vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
         }
     } else {
         Vec::new()
@@ -428,32 +435,92 @@ impl HttpProvider {
 
     // Save the discovered protocol in the URL so asking never probes a second service.
     pub async fn discover(&mut self) -> Result<Vec<ModelInfo>> {
+        self.discover_selected(None).await
+    }
+
+    pub async fn discover_selected(&mut self, selected: Option<&str>) -> Result<Vec<ModelInfo>> {
         if self.kind == Kind::Local && !self.base.ends_with("/v1") && !self.ollama() {
             let root = self.base.clone();
             self.base = format!("{root}/api");
-            if let Ok(models) = self.models().await {
+            if let Ok(models) = self.catalog(selected).await {
                 return Ok(models);
             }
             self.base = format!("{root}/v1");
         }
-        self.models().await
+        self.catalog(selected).await
+    }
+
+    // Cache only public capabilities for local installations. The digest changes on model replacement.
+    async fn detail(&self, id: &str, digest: &str) -> Option<ModelInfo> {
+        use std::{collections::HashMap, sync::LazyLock, time::Instant};
+        type Details = HashMap<(String, String, String), (Instant, ModelInfo)>;
+        static CACHE: LazyLock<std::sync::Mutex<Details>> = LazyLock::new(Default::default);
+        let key = (self.base.clone(), id.into(), digest.into());
+        let cacheable = self.authorization.is_none();
+        if cacheable
+            && let Some((at, model)) = CACHE.lock().ok()?.get(&key)
+            && at.elapsed() < Duration::from_secs(120)
+        {
+            return Some(model.clone());
+        }
+        let req = self
+            .client
+            .post(format!("{}/show", self.base))
+            .json(&json!({"model":id}));
+        let response = self
+            .authorized(req)
+            .timeout(Duration::from_millis(600))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let body = read_json(response).await.ok()?;
+        let model = model_info(id, self.kind, &self.base, &body);
+        if cacheable {
+            let mut cache = CACHE.lock().ok()?;
+            if cache.len() >= 128 {
+                cache.clear()
+            }
+            cache.insert(key, (Instant::now(), model.clone()));
+        }
+        Some(model)
+    }
+
+    pub async fn catalog(&self, selected: Option<&str>) -> Result<Vec<ModelInfo>> {
+        let mut models = self.models(selected).await?;
+        if self.ollama()
+            && let Some(id) = selected
+            && !models.iter().any(|m| m.id == id)
+            && let Some(model) = self.detail(id, "").await
+        {
+            models.push(model)
+        }
+        Ok(models)
     }
 
     pub async fn check(&self, model: &ModelInfo, depth: &str) -> Result<()> {
         let mut stream = self.stream(model, depth, None).await?;
         let mut received = false;
         while let Some(chunk) = stream.next().await {
-            received |= !chunk?.is_empty()
+            match chunk? {
+                Delta::Text(s) | Delta::Local(s) => received |= !s.is_empty(),
+                Delta::Finish(_) => {
+                    return if received {
+                        Ok(())
+                    } else {
+                        Err(Error::Provider)
+                    };
+                }
+                Delta::Failure(..) => return Err(Error::Provider),
+            }
         }
-        if !received {
-            return Err(Error::Provider);
-        }
-        Ok(())
+        Err(Error::Provider)
     }
 }
 
 impl CompanionProvider for HttpProvider {
-    async fn models(&self) -> Result<Vec<ModelInfo>> {
+    async fn models(&self, selected: Option<&str>) -> Result<Vec<ModelInfo>> {
         let path = match self.kind {
             Kind::DeviceOpenai => "/models?client_version=0.106.0",
             _ if self.ollama() => "/tags",
@@ -492,6 +559,7 @@ impl CompanionProvider for HttpProvider {
             .as_array()
             .or_else(|| body["models"].as_array())
             .ok_or(Error::Provider)?;
+        let mut details = Vec::new();
         let mut models = Vec::new();
         for row in rows.iter().take(512) {
             let Some(id) = row["id"]
@@ -526,20 +594,34 @@ impl CompanionProvider for HttpProvider {
             {
                 continue;
             }
-            let mut model = model_info(id, self.kind, &self.base, row);
-            if self.ollama() && models.len() < 32 && row["capabilities"].is_null() {
-                let req = self
-                    .client
-                    .post(format!("{}/show", self.base))
-                    .json(&json!({"model":id}));
-                if let Ok(response) = self.authorized(req).send().await
-                    && response.status().is_success()
-                    && let Ok(details) = read_json(response).await
-                {
-                    model = model_info(id, self.kind, &self.base, &details)
-                }
+            if self.ollama() && vision_support(row).is_none() {
+                details.push((
+                    models.len(),
+                    id.to_owned(),
+                    row["digest"].as_str().unwrap_or_default().to_owned(),
+                ));
             }
-            models.push(model);
+            models.push(model_info(id, self.kind, &self.base, row));
+        }
+        details.sort_by_key(|(_, id, _)| Some(id.as_str()) != selected);
+        details.truncate(32);
+        let mut lookups = futures_util::stream::iter(details)
+            .map(|(i, id, digest)| async move { (i, self.detail(&id, &digest).await) })
+            .buffer_unordered(4);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+        while let Ok(Some((i, detail))) = tokio::time::timeout_at(deadline, lookups.next()).await {
+            if let Some(detail) = detail {
+                let mut model = detail;
+                model.label.clone_from(&models[i].label);
+                if models[i].supports_thinking_depth {
+                    model.supports_thinking_depth = true;
+                    model.thinking_levels.clone_from(&models[i].thinking_levels);
+                    model
+                        .default_thinking_level
+                        .clone_from(&models[i].default_thinking_level);
+                }
+                models[i] = model;
+            }
         }
         Ok(models)
     }
@@ -569,49 +651,118 @@ impl CompanionProvider for HttpProvider {
             }
             _ => turn.responses(&self.client, &self.base, self.kind, &self.access)?,
         };
-        let response = request.send().await?.error_for_status()?;
-        Ok(decode(response, self.ollama(), prompt.is_none()))
+        let failure = |code, message| -> Deltas {
+            Box::pin(futures_util::stream::once(async move {
+                Ok(Delta::Failure(code, message))
+            }))
+        };
+        let response = match request.send().await {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => {
+                return Ok(failure("timeout", "The service took too long. Try again."));
+            }
+            Err(_) => return Err(Error::Provider),
+        };
+        match response.status().as_u16() {
+            401 | 403 => return Err(Error::SignIn),
+            429 => {
+                return Ok(failure(
+                    "rate_limit",
+                    "Too many questions. Try again in a moment.",
+                ));
+            }
+            413 => {
+                return Ok(failure(
+                    "context_length",
+                    "Too much text. Try a shorter passage.",
+                ));
+            }
+            400 => {
+                let data = read_json(response).await?;
+                if matches!(
+                    data["error"]["code"].as_str(),
+                    Some("context_length_exceeded" | "context_window_exceeded")
+                ) {
+                    return Ok(failure(
+                        "context_length",
+                        "Too much text. Try a shorter passage.",
+                    ));
+                }
+                return Err(Error::Provider);
+            }
+            _ => (),
+        }
+        Ok(decode(response.error_for_status()?, self.ollama()))
     }
 }
 
-fn decode_event(event: Value, ollama: bool, probe: bool) -> Result<(Option<String>, bool)> {
-    if ollama {
-        return Ok((
-            event["message"]["content"].as_str().map(str::to_owned),
-            event["done"] == true,
-        ));
+#[derive(Default)]
+struct Decoder {
+    stop: Option<String>,
+}
+
+impl Decoder {
+    fn event(&mut self, event: Value, local: bool) -> Result<(Option<Delta>, Option<String>)> {
+        if local {
+            return Ok((
+                event["message"]["content"]
+                    .as_str()
+                    .map(|s| Delta::Local(s.into())),
+                (event["done"] == true)
+                    .then(|| event["done_reason"].as_str().unwrap_or("unknown").into()),
+            ));
+        }
+        let text = match event["type"].as_str() {
+            Some("response.output_text.delta") => {
+                match serde_json::from_value(event).map_err(|_| Error::Provider)? {
+                    ServerEvent::OutputTextDelta { delta, .. } => Some(delta),
+                    _ => return Err(Error::Provider),
+                }
+            }
+            Some("content_block_delta") => {
+                match serde_json::from_value(event["delta"].clone()).map_err(|_| Error::Provider)? {
+                    claude::ContentDelta::TextDelta { text } => Some(text),
+                    _ => None,
+                }
+            }
+            Some("message_delta") => {
+                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
+                    self.stop = Some(reason.into())
+                }
+                None
+            }
+            Some("message_stop") => {
+                return Ok((
+                    None,
+                    Some(self.stop.take().unwrap_or_else(|| "unknown".into())),
+                ));
+            }
+            Some("response.completed" | "response.incomplete") => {
+                let response = &event["response"];
+                let reason = response["incomplete_details"]["reason"]
+                    .as_str()
+                    .or(response["status"].as_str())
+                    .unwrap_or(if event["type"] == "response.completed" {
+                        "completed"
+                    } else {
+                        "incomplete"
+                    });
+                return Ok((None, Some(reason.into())));
+            }
+            Some("error" | "response.failed") => return Err(Error::Provider),
+            _ => None,
+        };
+        Ok((text.map(Delta::Text), None))
     }
-    let text = match event["type"].as_str() {
-        Some("response.output_text.delta") => {
-            match serde_json::from_value(event).map_err(|_| Error::Provider)? {
-                ServerEvent::OutputTextDelta { delta, .. } => Some(delta),
-                _ => return Err(Error::Provider),
-            }
-        }
-        Some("content_block_delta") if event["delta"]["type"].is_null() => {
-            event["delta"]["text"].as_str().map(str::to_owned)
-        }
-        Some("content_block_delta") => {
-            match serde_json::from_value(event["delta"].clone()).map_err(|_| Error::Provider)? {
-                claude::ContentDelta::TextDelta { text } => Some(text),
-                _ => None,
-            }
-        }
-        Some("response.completed" | "message_stop") => return Ok((None, true)),
-        Some("response.incomplete") if probe => return Ok((None, true)),
-        Some("error" | "response.failed" | "response.incomplete") => return Err(Error::Provider),
-        _ => None,
-    };
-    Ok((text, false))
 }
 
 // Chunk boundaries can split UTF-8, lines or an entire event. Require the provider's
 // terminal event so interrupted answers never become a completed note.
-fn decode(mut response: Response, ollama: bool, probe: bool) -> Deltas {
+fn decode(mut response: Response, ollama: bool) -> Deltas {
     Box::pin(async_stream::try_stream! {
         let mut pending=Vec::new();
         let mut total=0;
-        let mut done=false;
+        let mut decoder=Decoder::default();
         while let Some(bytes)=response.chunk().await? {
             total+=bytes.len();
             if total>8<<20 {Err(Error::Provider)?}
@@ -623,18 +774,16 @@ fn decode(mut response: Response, ollama: bool, probe: bool) -> Deltas {
                 start=i+1;
                 if line.is_empty() {continue}
                 let data=if ollama {line} else if let Some(data)=line.strip_prefix("data:") {data.trim()} else {continue};
-                if data=="[DONE]" {done=true;break}
+                if data=="[DONE]" {Err(Error::Provider)?}
                 let event:Value=serde_json::from_str(data).map_err(|_|Error::Provider)?;
                 if !event["error"].is_null() || !event["response"]["error"].is_null() {Err(Error::Provider)?}
-                let (text,terminal) = decode_event(event,ollama,probe)?;
-                if let Some(text)=text.filter(|s|!s.is_empty()) {yield text;}
-                done=terminal;
-                if done {break}
+                let (text,terminal) = decoder.event(event,ollama)?;
+                if let Some(text)=text {yield text;}
+                if let Some(reason)=terminal {yield Delta::Finish(reason);return}
             }
-            if done {break}
             pending.drain(..start);
         }
-        if !done {Err(Error::Provider)?}
+        Err(Error::Provider)?;
     })
 }
 
@@ -665,6 +814,46 @@ mod tests {
             json!({"thinking":{"values":["low","medium","high"]}})
         ));
         assert!(supported(json!({"capabilities":["thinking"]})));
+    }
+
+    #[tokio::test]
+    async fn local_details_prioritize_the_selection_and_reuse_recent_results() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        let router = Router::new()
+            .route(
+                "/api/tags",
+                get(|| async {
+                    let mut rows = vec![json!({"name":"explicit","supportsVision":false})];
+                    rows.extend(
+                        (0..36).map(|i| json!({"name":format!("book-{i}"),"digest":"one"})),
+                    );
+                    Json(json!({"models":rows}))
+                }),
+            )
+            .route(
+                "/api/show",
+                post(move || async move {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                    Json(json!({"capabilities":["vision"]}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let service = HttpProvider::new(Kind::Local, &base, String::new(), true)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let models = service.catalog(Some("book-35")).await.unwrap();
+            assert!(!models[0].supports_vision);
+            assert!(models[36].supports_vision);
+            assert_eq!(requests.load(Ordering::Relaxed), 32);
+        }
     }
 
     #[tokio::test]
@@ -735,10 +924,10 @@ mod tests {
                 assert_eq!(body["store"],false);
                 assert_eq!(body["stream"],true);
                 if body["max_output_tokens"].is_null() {
-                    assert_eq!(body["input"][0]["content"][1]["image_url"],"data:image/png;base64,AA==");
+                    assert_eq!(body["input"].as_array().unwrap().last().unwrap()["content"][1]["image_url"],"data:image/png;base64,AA==");
                     assert_eq!(body["reasoning"]["effort"],"xhigh");
                 }
-                "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"text\"}\r\n\r\ndata: [DONE]\r\n\r\n"
+                "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"text\"}\r\n\r\ndata: {\"type\":\"response.completed\"}\r\n\r\n"
             }))
             .route("/v1/messages",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
                 assert!(headers["x-api-key"]=="fixture" && !headers.contains_key("authorization"));
@@ -746,7 +935,7 @@ mod tests {
                 assert_eq!(body["stream"],true);
                 if body["max_tokens"]!=5 {
                     assert_eq!(body["system"],"rules");
-                    let img=&body["messages"][0]["content"][1];
+                    let img=&body["messages"].as_array().unwrap().last().unwrap()["content"][1];
                     assert_eq!(img["source"],json!({"media_type":"image/png","type":"base64","data":"AA=="}));
                 }
                 "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"text\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
@@ -754,7 +943,7 @@ mod tests {
             .route("/api/tags",get(||async{Json(json!({"models":[{"name":"installed"}]}))}))
             .route("/api/show",post(||async{Json(json!({"capabilities":["vision"]}))}))
             .route("/api/chat",post(|Json(body):Json<Value>|async move{
-                if body["options"]["num_predict"]!=5 {assert_eq!(body["messages"][1]["images"][0],"AA==")}
+                if body["options"]["num_predict"]!=5 {assert_eq!(body["messages"][2]["images"][0],"AA==")}
                 "{\"message\":{\"content\":\"text\"},\"done\":false}\n{\"done\":true}\n"
             }))
             .route("/redirect/models",get(||async{axum::response::Redirect::temporary("/v1/models")}))
@@ -767,7 +956,13 @@ mod tests {
             scope: SpoilerScope::ThroughHere,
             system: "rules".into(),
             text: "text".into(),
-            current_page: 1,
+            book: "source".into(),
+            cache_key: "edition".into(),
+            history: vec![],
+            current: None,
+            selection: None,
+            sources: vec![],
+            reflow: false,
             image: Some("data:image/png;base64,AA==".into()),
         };
         for kind in [Kind::MessagesApi, Kind::ResponsesApi, Kind::Local] {
@@ -783,11 +978,10 @@ mod tests {
             let model = &models[0];
             assert!(model.supports_vision);
             service.check(model, "low").await.unwrap();
-            let deltas = service
-                .stream(model, "xhigh", Some(&prompt))
-                .await
-                .unwrap();
-            assert_eq!(deltas.try_collect::<Vec<_>>().await.unwrap(), ["text"]);
+            let deltas = service.stream(model, "xhigh", Some(&prompt)).await.unwrap();
+            let parts = deltas.try_collect::<Vec<_>>().await.unwrap();
+            assert!(matches!(&parts[0],Delta::Text(t)|Delta::Local(t) if t=="text"));
+            assert!(matches!(&parts[1], Delta::Finish(_)));
             if kind != Kind::Local {
                 let broken =
                     HttpProvider::new(kind, &format!("{origin}/broken"), "fixture".into(), true)
@@ -804,7 +998,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(service.models().await.is_err());
+        assert!(service.models(None).await.is_err());
     }
 }
 
@@ -862,7 +1056,7 @@ mod cancellation {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gemini-3-flash");
         assert_eq!(models[0].label, "Flash");
-        assert!(models[0].supports_vision && models[0].supports_thinking_depth);
+        assert!(!models[0].supports_vision && models[0].supports_thinking_depth);
         let mut response = http.stream(&models[0], "MEDIUM", None).await.unwrap();
         let timeout = Duration::from_secs(5);
         assert_eq!(
@@ -871,7 +1065,7 @@ mod cancellation {
                 .unwrap()
                 .unwrap()
                 .unwrap(),
-            "first"
+            Delta::Text("first".into())
         );
         drop(response);
         tokio::time::timeout(timeout, closed.notified())
@@ -913,10 +1107,68 @@ mod cancellation {
             .unwrap();
         let model = model_info("m", http.kind, &http.base, &Value::Null);
         let mut response = http.stream(&model, "medium", None).await.unwrap();
-        assert_eq!(response.next().await.unwrap().unwrap(), "first");
+        assert_eq!(
+            response.next().await.unwrap().unwrap(),
+            Delta::Text("first".into())
+        );
         drop(response);
         tokio::time::timeout(Duration::from_secs(5), closed.notified())
             .await
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+    #[test]
+    fn capability_metadata_beats_the_name() {
+        assert!(!model_info("revision-2", Kind::Local, "", &Value::Null).supports_vision);
+        assert!(
+            model_info(
+                "unknown",
+                Kind::Local,
+                "",
+                &json!({"capabilities":["vision"]})
+            )
+            .supports_vision
+        );
+        assert!(
+            !model_info(
+                "vision",
+                Kind::Local,
+                "",
+                &json!({"supportsVision":false,"capabilities":["vision"]})
+            )
+            .supports_vision
+        );
+    }
+    #[test]
+    fn final_text_and_real_stop_reason_are_preserved() {
+        let mut decoder = Decoder::default();
+        decoder
+            .event(
+                json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"}}),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            decoder
+                .event(json!({"type":"message_stop"}), false)
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("max_tokens")
+        );
+        assert_eq!(
+            decoder
+                .event(
+                    json!({"message":{"content":"half"},"done":true,"done_reason":"length"}),
+                    true
+                )
+                .unwrap(),
+            (Some(Delta::Local("half".into())), Some("length".into()))
+        );
+        assert_eq!(decoder.event(json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),false).unwrap().1.as_deref(),Some("max_output_tokens"));
     }
 }

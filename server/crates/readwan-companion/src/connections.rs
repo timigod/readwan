@@ -3,7 +3,7 @@ use crate::{
     device_auth::{Access, Devices, Endpoints, Tokens},
     normalize_thinking_level,
     prompt::{Answer, Ask},
-    providers::{CompanionProvider, HttpProvider, configured_url, model_info},
+    providers::{CompanionProvider, Delta, HttpProvider, configured_url, model_info},
     rules::{ModelInfo, SpoilerScope, default_friends_model},
     store::{Store, now},
     stored_thinking_level,
@@ -48,6 +48,7 @@ pub struct Companion {
     pub(crate) store: Store,
     pub(crate) devices: Devices,
     presets: tokio::sync::Mutex<Option<Presets>>,
+    catalog_unavailable: std::sync::atomic::AtomicBool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -100,17 +101,21 @@ pub(crate) fn default_base(provider: Kind) -> Result<&'static str> {
     })
 }
 
-async fn discover(kind: Kind, base: &str, access: Access, operator: bool) -> Vec<ModelInfo> {
+async fn discover(
+    kind: Kind,
+    base: &str,
+    access: Access,
+    operator: bool,
+    selected: &str,
+) -> Result<Vec<ModelInfo>> {
     tokio::time::timeout(Duration::from_secs(3), async {
         HttpProvider::with_access(kind, base, access, operator)
             .await?
-            .models()
+            .catalog(Some(selected))
             .await
     })
     .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or_default()
+    .map_err(|_| Error::Provider)?
 }
 
 fn base(config: &Connect, managed: bool) -> Result<&str> {
@@ -166,6 +171,7 @@ impl Companion {
             store,
             devices,
             presets: tokio::sync::Mutex::new(Some(presets)),
+            catalog_unavailable: Default::default(),
         });
         companion.initialize().await?;
         Ok(companion)
@@ -208,9 +214,17 @@ impl Companion {
                     &base,
                     Access::Key(config.key.clone()),
                     true,
+                    name,
                 )
                 .await;
-                seeds.push((audience, Some((config, base, name, configured_depth, models))));
+                if models.is_err() {
+                    self.catalog_unavailable
+                        .store(true, std::sync::atomic::Ordering::Relaxed)
+                }
+                seeds.push((
+                    audience,
+                    Some((config, base, name, configured_depth, models)),
+                ));
             } else {
                 seeds.push((audience, None));
             }
@@ -223,10 +237,20 @@ impl Companion {
         }
         for (audience, seed) in seeds {
             if let Some((config, base, name, configured_depth, models)) = seed {
+                let models = match models {
+                    Ok(models) => models,
+                    Err(_) => {
+                        let old:Option<String>=sqlx::query_scalar("SELECT catalog_json FROM companion_connections WHERE account_id=? AND audience=? AND base_url=? AND provider_kind=? AND managed=1")
+                            .bind(&id).bind(audience).bind(&base).bind(config.provider).fetch_optional(&mut *tx).await?;
+                        old.and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default()
+                    }
+                };
                 let fallback = model_info(name, config.provider, &base, &Value::Null);
                 let chosen = models.iter().find(|m| m.id == name).unwrap_or(&fallback);
-                let depth = configured_depth
-                    .unwrap_or_else(|| default_thinking_level(chosen, audience == Audience::Friends));
+                let depth = configured_depth.unwrap_or_else(|| {
+                    default_thinking_level(chosen, audience == Audience::Friends)
+                });
                 self.save(
                     &mut tx,
                     &id,
@@ -320,11 +344,12 @@ impl Companion {
             false,
         )
         .await?;
-        let models = match provider.discover().await {
-            Ok(models) => models,
-            Err(_) if config.model_id.is_some() => Vec::new(),
-            Err(error) => return Err(error),
-        };
+        let (models, unavailable) =
+            match provider.discover_selected(config.model_id.as_deref()).await {
+                Ok(models) => (models, false),
+                Err(_) if config.model_id.is_some() => (Vec::new(), true),
+                Err(error) => return Err(error),
+            };
         let selected = model_id(
             config
                 .model_id
@@ -361,7 +386,11 @@ impl Companion {
         )
         .await?;
         tx.commit().await?;
-        self.status(reader).await
+        let mut status = self.status(reader).await?;
+        if unavailable {
+            status["catalogUnavailable"] = json!(true)
+        }
+        Ok(status)
     }
 
     pub async fn disconnect(&self, reader: &Reader) -> Result<()> {
@@ -391,8 +420,9 @@ impl Companion {
                 &c.base_url,
                 access,
                 c.managed || c.provider_kind.device(),
+                model,
             )
-            .await;
+            .await?;
         }
 
         let mut tx = self.store.begin(reader, true).await?;
@@ -452,6 +482,13 @@ impl Companion {
                 catalog.push(m.clone());
             }
             status["models"] = json!(catalog);
+            if c.managed
+                && self
+                    .catalog_unavailable
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                status["catalogUnavailable"] = json!(true);
+            }
             let has_key = !c.provider_kind.device()
                 && c.provider_kind != Kind::Local
                 && !self
@@ -584,9 +621,7 @@ impl Companion {
         }
         tx.commit().await?;
         let depth = stored_thinking_level(&c.thinking_depth);
-        provider
-            .stream(&model, &depth, Some(prompt))
-            .await
+        provider.stream(&model, &depth, Some(prompt)).await
     }
 
     pub fn ask(self: Arc<Self>, reader: Reader, ask: Ask) -> Result<BoxStream<'static, Value>> {
@@ -598,14 +633,22 @@ impl Companion {
                 Ok(s)=>s,Err(e)=>{yield error_event(e);return}
             };
             let mut answer=Answer::default();
+            let mut reason=String::from("interrupted");
             while let Some(chunk)=stream.next().await {
-                match chunk.and_then(|s|answer.push(&s)) {
+                let (s,local)=match chunk {
+                    Ok(Delta::Text(s))=>(s,false),
+                    Ok(Delta::Local(s))=>(s,true),
+                    Ok(Delta::Finish(stop))=>{reason=stop;break}
+                    Ok(Delta::Failure(code,message))=>{yield json!({"type":"error","code":code,"message":message});return}
+                    Err(_)=>break,
+                };
+                match answer.push(&s,local) {
                     Ok(Some(text))=>yield json!({"type":"delta","text":text}),
                     Ok(None)=>(),
-                    Err(e)=>{yield error_event(e);return}
+                    Err(_)=>break,
                 }
             }
-            yield answer.finish(&prompt).unwrap_or_else(error_event);
+            yield answer.finish(&prompt,&reason).unwrap_or_else(error_event);
         }))
     }
 }

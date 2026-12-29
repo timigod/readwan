@@ -98,6 +98,14 @@ async function onShelf(browser, url, bytes, expected, { name = 'book.pdf', check
       .waitFor();
     assert.equal(await page.locator('#stage').getAttribute('data-page'), String(expected - 1));
     if (checkResume) {
+      const jumps = await page.evaluate(() => {
+        const jump = (code) => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { code, key: code, cancelable: true }));
+          return document.querySelector('#stage').dataset.page;
+        };
+        return [jump('Home'), jump('End')];
+      });
+      assert.deepEqual(jumps, ['0', '5'], 'fraction jumps update the page before the key handler returns');
       if (!(await page.locator('body.controls').count()))
         await page.locator('.reveal').evaluate((b) => b.click());
       await page.locator('.hud .title').click();
@@ -150,6 +158,12 @@ try {
         { title: 'The Project Gutenberg eBook of Sea', xmp: 'River' },
         { title: null, name: 'Sea.pdf', checkResume: true },
         { title: null, xmp: 'Sea', name: 'River.pdf' },
+        { title: 'Untitled', xmp: 'Sea', name: 'Sea.pdf' },
+        { title: 'Sea.pdf', xmp: 'Sea', name: 'Sea.pdf' },
+        { title: 'Document', xmp: 'Sea', name: 'River.pdf' },
+        { title: 'Unknown', xmp: 'Sea', name: 'River.pdf' },
+        { title: 'Microsoft Word - Sea.docx', xmp: 'Sea', name: 'River.pdf' },
+        { title: 'Untitled', xmp: 'Document', name: 'Sea.pdf' },
       ]) {
         const pdf = await fixture('The Project Gutenberg eBook of Sea', options);
         const cover = await onShelf(browser, site.url, pdf, 5, options);

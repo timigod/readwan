@@ -9,7 +9,8 @@ import {
 } from 'pdfjs-dist';
 import type { PdfPiece } from './companion/slice.ts';
 import { PDF_FRONT_PAGES, pdfDistributionNotice, pdfNoticePages } from './positions';
-import { pdfPageText, pdfTitle, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
+import { pdfTitle } from './publication';
+import { pdfPageText, pdfTitles, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 export { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
 
 const FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
@@ -86,7 +87,7 @@ export async function pdfDetails(
     const file = await task.promise;
     const fields = await file.getMetadata();
     const { Author } = fields.info as { Author?: string };
-    const title = pdfTitle(fields) ?? bookTitle;
+    const title = pdfTitle(pdfTitles(fields), bookTitle);
     const front = await pdfFrontMatter(title, file.numPages, (number) => pdfPageText(file, number));
     return {
       title,

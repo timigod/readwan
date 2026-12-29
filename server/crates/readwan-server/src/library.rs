@@ -290,6 +290,7 @@ impl Library {
         let partial_md5 = partial_md5(&mut file)?;
         // Keep the parsed PDF under the shared memory permit through cover rendering.
         let pdf_permit = (kind == Kind::Pdf).then(readwan_archive::import::heavy_import);
+        let stem = relative.file_stem().unwrap_or_default().to_string_lossy();
         let facts = match kind {
             Kind::Archive { format, sure } => {
                 let (format, sure) = match verified.as_ref().map(|book| book.family) {
@@ -306,7 +307,13 @@ impl Library {
                 self.picture_facts(runtime, path, stamp, &content_hash, format, sure).map(|facts| (facts, None))
             }
             Kind::Epub => book_facts(path).map(|facts| (facts, None)),
-            Kind::Pdf => pdf_facts(path, &mut file, stamp.len, verified.is_some()),
+            Kind::Pdf => pdf_facts(
+                path,
+                &mut file,
+                stamp.len,
+                &stem,
+                verified.as_ref().map(|book| book.details.title.as_str()),
+            ),
         };
         let (mut facts, pdf) = match facts {
             Err(AddError::Unusable(reason)) if kind != Kind::Pdf => {
@@ -338,7 +345,6 @@ impl Library {
                 facts.cover = Some(cover);
             }
         }
-        let stem = relative.file_stem().unwrap_or_default().to_string_lossy();
         let title =
             facts.title.as_deref().filter(|t| *t != stem && Some(*t) != relative.file_name().and_then(|f| f.to_str()));
         let book = book_info::resolve(&stem, title, facts.creator.as_deref());
@@ -582,7 +588,8 @@ fn pdf_facts(
     path: &Path,
     file: &mut File,
     len: u64,
-    verified: bool,
+    stem: &str,
+    verified_title: Option<&str>,
 ) -> Result<(Facts, Option<lopdf::Document>), AddError> {
     let mut window = |from: u64, size: u64| -> io::Result<Vec<u8>> {
         file.seek(SeekFrom::Start(from))?;
@@ -623,13 +630,12 @@ fn pdf_facts(
         facts.page_count = Some(doc.get_pages().len() as i64).filter(|n| *n > 0);
         facts.language = doc.catalog().ok().and_then(|c| text(c, b"Lang"));
         if let Ok(info) = doc.trailer.get_deref(b"Info", &doc).and_then(lopdf::Object::as_dict) {
-            facts.title = text(info, b"Title");
             facts.creator = text(info, b"Author");
             facts.series = text(info, b"Series");
         }
-        // Only reuse a verified cover when verification already had the embedded title.
-        if !verified || facts.title.is_none() {
-            facts.title = facts.title.or_else(|| verifier::pdf_xmp_title(&doc).and_then(|t| clean(&t)));
+        facts.title = verifier::pdf_embedded_title(&doc, stem);
+        // A staged file had no filename. Reuse its cover only if the embedded title still agrees.
+        if facts.title.is_none() || facts.title.as_deref() != verified_title {
             return Ok((facts, Some(doc)));
         }
     }

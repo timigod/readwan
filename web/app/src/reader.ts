@@ -34,6 +34,7 @@ import {
   markName,
   paperWidth,
   pdfOpeningPage,
+  pdfTitle,
   printed,
   openingView,
   pageIndex,
@@ -1716,7 +1717,7 @@ export async function reader(
       if (!resume) {
         const text = pdf.pageText.bind(pdf);
         const opening = await pdfOpeningPage(toc, count, b.openingPage, async (page, notices) => {
-          const front = await pdfFrontMatter(opened.title ?? b.title, count, text, notices);
+          const front = await pdfFrontMatter(pdfTitle(opened, b.title), count, text, notices);
           return front?.opening ?? page;
         });
         pdf.goTo(opening);

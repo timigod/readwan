@@ -96,6 +96,13 @@ function stated(value: unknown) {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
   return LEFTOVERS.some((leftover) => leftover.test(text)) ? undefined : text;
 }
+/** A generated Info title must not hide the title in the XMP packet. */
+export function pdfTitle(
+  { infoTitle, xmpTitle }: { infoTitle: unknown; xmpTitle: unknown },
+  fallback: string,
+) {
+  return stated(infoTitle) ?? stated(xmpTitle) ?? fallback;
+}
 /** What a file says about itself wins over its name, wherever it says something of use. */
 export function bookDetails(known: Named, title: unknown, creator: unknown): Named {
   const by = stated(creator);

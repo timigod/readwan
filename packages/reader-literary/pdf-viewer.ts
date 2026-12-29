@@ -33,9 +33,9 @@ export interface PdfSource {
   read(start: number, end: number): Promise<ArrayBuffer | null>;
 }
 
-export function pdfTitle({ info, metadata }: Awaited<ReturnType<PDFDocumentProxy['getMetadata']>>) {
-  const usable = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
-  return usable((info as { Title?: unknown }).Title) || usable(metadata?.get('dc:title')) || null;
+export function pdfTitles({ info, metadata }: Awaited<ReturnType<PDFDocumentProxy['getMetadata']>>) {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  return { infoTitle: text((info as { Title?: unknown }).Title), xmpTitle: text(metadata?.get('dc:title')) };
 }
 
 export async function pdfPageText(document: PDFDocumentProxy, number: number) {
@@ -334,7 +334,7 @@ export class PdfViewer {
     return pdfPageText(this.#document!, number);
   }
 
-  async open(source: PdfSource): Promise<{ pages: number; title: string | null }> {
+  async open(source: PdfSource) {
     const failed = Promise.withResolvers<never>();
     failed.promise.catch(() => {});
     this.#transport = new ReaderTransport(source, failed.reject);
@@ -364,10 +364,10 @@ export class PdfViewer {
     if (this.#destroyed) throw new Error('The document was closed');
     this.#layout();
     this.#update();
-    const title = pdfTitle(await this.#document.getMetadata());
+    const titles = pdfTitles(await this.#document.getMetadata());
     this.#resizeObserver.observe(this.#scroller);
     this.#reportPosition();
-    return { pages: this.#pages.length, title };
+    return { pages: this.#pages.length, ...titles, title: titles.infoTitle || titles.xmpTitle || null };
   }
 
   #createPage(number: number, width: number, height: number): PageSlot {
@@ -519,6 +519,7 @@ export class PdfViewer {
   goToFraction(fraction: number): void {
     this.#turnMotion.cancel();
     this.#scroller.scrollTop = fraction * (this.#column.offsetHeight - this.#scroller.clientHeight);
+    this.#onScroll();
   }
 
   scrollByScreen(direction: 1 | -1): void {

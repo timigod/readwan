@@ -12,6 +12,7 @@ import {
   pdfDistributionNotice,
   pdfNoticePages,
   pdfTitleKey,
+  pdfTitle,
   printed,
   reasonOf,
   releaseState,
@@ -83,6 +84,16 @@ test('page indices take precedence, foreign places use fraction, both clamp', ()
   assert.equal(pageIndex({ canonical: 'p:15', fraction: 0 }, 10), 9);
   assert.equal(pageIndex({ canonical: 'koreader:opaque', fraction: 0.6 }, 10), 6);
   assert.equal(pageIndex({ canonical: 'p:-2', fraction: 1 }, 10), 9);
+});
+test('PDF cover and opening use the first usable Info, XMP or book title', () => {
+  const pages = ['Notes', 'Sea', 'Imprint', 'Sea: Poems', 'Chapter One'];
+  for (const infoTitle of [undefined, '', 'Untitled', 'Unknown', 'Document', 'Microsoft Word - Sea.docx', 'Sea.pdf']) {
+    const title = pdfTitle({ infoTitle, xmpTitle: ' Sea ' }, 'River');
+    assert.equal(title, 'Sea');
+    assert.deepEqual(pdfNoticePages(title, pages, new Set()), { cover: 5, opening: 5 });
+    assert.equal(pdfTitle({ infoTitle, xmpTitle: 'Document' }, 'Sea'), 'Sea');
+  }
+  assert.equal(pdfTitle({ infoTitle: ' Sea ', xmpTitle: 'River' }, 'Lake'), 'Sea');
 });
 test('PDF openings skip notice destinations, including a shared front matter heading', () => {
   const title = { label: 'Title Page', href: '4' };

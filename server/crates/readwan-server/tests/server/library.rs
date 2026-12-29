@@ -340,11 +340,19 @@ async fn the_watcher_imports_by_itself() {
     assert_eq!(total, 1);
 }
 
-fn gutenberg_pdf(title: Option<&str>, xmp: Option<&str>) -> Vec<u8> {
+fn gutenberg_pdf(title: Option<&str>, xmp: Option<&str>, indirect: bool) -> Vec<u8> {
     use lopdf::{Document, Object, Stream, dictionary};
     let mut doc = Document::with_version("1.5");
     let pages = doc.new_object_id();
     let font = doc.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica"});
+    let root = doc.new_object_id();
+    if let Some(title) = title {
+        let info = doc.new_object_id();
+        let text = Object::string_literal(title);
+        let value = if indirect { Object::Reference(doc.add_object(text)) } else { text };
+        doc.objects.insert(info, Object::Dictionary(dictionary! {"Title"=>value}));
+        doc.trailer.set("Info", info);
+    }
     let mut kids = Vec::new();
     for words in ["The Project Gutenberg eBook of Sea", "Notes", "Sea", "Imprint", "Sea: Poems", "Chapter One"] {
         let color = if words == "Sea: Poems" { "0 0 1" } else { "1 0 0" };
@@ -371,12 +379,8 @@ fn gutenberg_pdf(title: Option<&str>, xmp: Option<&str>) -> Vec<u8> {
         let metadata = Stream::new(dictionary! {"Type"=>"Metadata","Subtype"=>"XML"}, xml.into_bytes());
         catalog.set("Metadata", doc.add_object(metadata));
     }
-    let root = doc.add_object(catalog);
+    doc.objects.insert(root, Object::Dictionary(catalog));
     doc.trailer.set("Root", root);
-    if let Some(title) = title {
-        let info = doc.add_object(dictionary! {"Title"=>Object::string_literal(title)});
-        doc.trailer.set("Info", info);
-    }
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
     bytes
@@ -390,23 +394,32 @@ async fn pdf_cover_uses_the_resolved_title_and_skips_the_half_title() {
         let pixel = image.get_pixel(100, 100);
         assert!(pixel[2] > 230 && pixel[0] < 20, "{name}: only Page 5 is blue");
     };
-    for (name, title, xmp) in [
-        ("Book.pdf", Some("The Project Gutenberg eBook of Sea"), Some("River")),
-        ("Sea.pdf", None, None),
-        ("Jo Park - Sea (2013).pdf", None, None),
-        ("River.pdf", None, Some("Sea")),
+    for (name, title, xmp, indirect) in [
+        ("Book.pdf", Some("The Project Gutenberg eBook of Sea"), Some("River"), false),
+        ("Sea.pdf", None, None, false),
+        ("Jo Park - Sea (2013).pdf", None, None, false),
+        ("River.pdf", None, Some("Sea"), false),
+        ("River.pdf", Some(""), Some("Sea"), false),
+        ("River.pdf", Some("Untitled"), Some("Sea"), false),
+        ("River.pdf", Some("Unknown"), Some("Sea"), false),
+        ("River.pdf", Some("Document"), Some("Sea"), false),
+        ("River.pdf", Some("Microsoft Word - Sea.docx"), Some("Sea"), false),
+        ("River.pdf", Some("Sea.pdf"), Some("Sea"), false),
+        ("River.pdf", Some("River"), Some("Sea"), false),
+        ("River.pdf", Some("Sea"), Some("Sea"), true),
+        ("River.pdf", Some("Sea"), Some("Lake"), true),
+        ("Sea.pdf", Some("Untitled"), Some("Document"), false),
     ] {
         let app = Instance::local(&[]).await;
-        let id = app.add(name, &gutenberg_pdf(title, xmp)).await;
+        let id = app.add(name, &gutenberg_pdf(title, xmp, indirect)).await;
+        let case = format!("{name} Info={title:?} XMP={xmp:?} indirect={indirect}");
         let list = app.json("/api/library", &[]).await;
-        assert_eq!(list["items"][0]["title"], "Sea", "{name}");
+        assert_eq!(list["items"][0]["title"], "Sea", "{case}");
         let cover = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
-        assert_page_five(&cover.body, name);
-        if title.is_some() || xmp.is_none() {
-            let (_, details) = inspect_book(&app.library().join(name), FormatFamily::Book, None).unwrap();
-            assert_eq!(details.title, "Sea", "{name}");
-            assert_page_five(&details.cover_png.unwrap(), name);
-        }
+        assert_page_five(&cover.body, &case);
+        let (_, details) = inspect_book(&app.library().join(name), FormatFamily::Book, None).unwrap();
+        assert_eq!(details.title, "Sea", "{case}");
+        assert_page_five(&details.cover_png.unwrap(), &case);
     }
 }
 

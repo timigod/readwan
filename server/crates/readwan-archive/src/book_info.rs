@@ -39,6 +39,26 @@ pub fn clean(text: &str) -> Option<String> {
     }
 }
 
+// Match the publication reader's LEFTOVERS only for PDF titles. Names and
+// other metadata (including language codes) keep their own cleanup rules.
+static PDF_LEFTOVERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:untitled|unknown|unknown author|title|document|layout|author|user|admin|administrator|owner)[- \d]*$",
+        r"|^microsoft \w+ - |\.(?:docx?|pdf|indd|qx[dp]|rtf|odt|tex|dvi|ps|html?|txt|epub|cb[zr])$",
+        r"|^www\.|^\S*(?:_|\\|://)\S*$|^[\d-]{10,}$"
+    ))
+    .unwrap()
+});
+
+/// A filename copied into metadata should leave room for a better title.
+pub fn pdf_title(text: &str, stem: &str) -> Option<String> {
+    clean(text).filter(|title| {
+        !title.eq_ignore_ascii_case(stem)
+            && !PDF_LEFTOVERS.is_match(title)
+            && title.chars().any(char::is_alphanumeric)
+    })
+}
+
 /// The stem excludes the extension. Prefer an explicit separator over a
 /// "by" in a title. A lone word after "by" is ambiguous, as in "Stand by Me".
 pub fn resolve(stem: &str, title: Option<&str>, author: Option<&str>) -> BookInfo {
@@ -73,6 +93,20 @@ pub fn resolve(stem: &str, title: Option<&str>, author: Option<&str>) -> BookInf
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_candidates_exclude_filenames_and_generated_fields_only() {
+        for text in [
+            "", " Unknown ", "Untitled-1", "Document 12", "Microsoft Word - Notes", "Book.pdf",
+            "River", "RIVER", "www.example.com", "my_file", "978-1571313355", "???",
+        ] {
+            assert_eq!(pdf_title(text, "River"), None, "{text}");
+        }
+        for text in ["1984", "猫", "The Unknown", "A.pdf story", "My Microsoft Word - Notes"] {
+            assert_eq!(pdf_title(text, "River").as_deref(), Some(text));
+        }
+        assert_eq!(clean("Document").as_deref(), Some("Document"));
+    }
 
     #[test]
     fn clean_filenames_without_a_source_directory_or_site_list() {

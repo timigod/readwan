@@ -3,7 +3,7 @@ use crate::rules::quality::Quality;
 use crate::types::FormatFamily;
 use readwan_archive::{
     ArchiveError, ArchiveLimits, PageReader, ZipIndex,
-    book_info::resolve,
+    book_info::{pdf_title, resolve},
     comic_info,
     page_image::read_page_image,
     zip_index::{IndexedEntry, inspect_zip},
@@ -151,7 +151,7 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     if visible == 0 {
         return Err(Failure::Pdf);
     }
-    let embedded_title = metadata.title.or_else(|| pdf_xmp_title(&doc));
+    let embedded_title = pdf_embedded_title(&doc, stem);
     let book = resolve(stem, embedded_title.as_deref(), metadata.author.as_deref());
     let cover_png = pdf_cover(path, doc, &book.title, metadata.page_count);
     Ok(BookDetails {
@@ -169,8 +169,22 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     })
 }
 
+/// Resolve each candidate before moving on to the next metadata source.
+pub fn pdf_embedded_title(doc: &lopdf::Document, stem: &str) -> Option<String> {
+    let info = doc
+        .trailer
+        .get_deref(b"Info", doc)
+        .and_then(lopdf::Object::as_dict)
+        .and_then(|info| info.get_deref(b"Title", doc))
+        .and_then(lopdf::decode_text_string)
+        .ok();
+    info.as_deref()
+        .and_then(|title| pdf_title(title, stem))
+        .or_else(|| pdf_xmp_title(doc).and_then(|title| pdf_title(&title, stem)))
+}
+
 /// XMP is optional. Ignore malformed or excessively large metadata without losing the PDF.
-pub fn pdf_xmp_title(doc: &lopdf::Document) -> Option<String> {
+fn pdf_xmp_title(doc: &lopdf::Document) -> Option<String> {
     let stream = doc.catalog().ok()?.get_deref(b"Metadata", doc).ok()?.as_stream().ok()?;
     let bytes = stream.get_plain_content_with_limit(1 << 20).ok()?;
     let xml = Document::parse_with_options(
@@ -867,6 +881,21 @@ fn resource(opf: &str, href: &str) -> Check<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_titles_decode_indirect_text_strings_in_both_encodings() {
+        use lopdf::{Object, dictionary};
+        for (bytes, expected) in [
+            (b"\xfe\xff\x00S\x00e\x00a".as_slice(), "Sea"),
+            (b"Caf\xe9".as_slice(), "Café"),
+        ] {
+            let mut doc = lopdf::Document::new();
+            let title = doc.add_object(Object::string_literal(bytes));
+            let info = doc.add_object(dictionary! { "Title" => title });
+            doc.trailer.set("Info", info);
+            assert_eq!(pdf_embedded_title(&doc, "River").as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn package_xml_is_bounded_even_with_tiny_elements() {

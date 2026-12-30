@@ -877,3 +877,378 @@ fn exact_titles_outrank_other_works_in_either_arrival_order() {
         }
     }
 }
+
+#[test]
+fn complete_query_uses_the_whole_card_and_preserves_fuzzy_fallback() {
+    for (name, author, query) in [
+        ("Xenocide", "Card, Orson Scott", "Orson Scott Card Xenoc"),
+        ("Dune", "Frank Herbert", "Frank Herbert Dune"),
+        ("Tower of God", "SIU", "Tower God"),
+        ("Moby Dick", "Herman Melville", "Moby-Dick"),
+        (
+            "A Summary of the Law of Contracts",
+            "Langdell",
+            "Summary Law Contracts",
+        ),
+        (
+            "Ultimate Spider-Man",
+            "Brian Michael Bendis",
+            "Ultimate Spider Man",
+        ),
+        ("Été", "René", "ete"),
+        ("X", "Unknown", "X"),
+    ] {
+        let mut book = named(1, Book, name);
+        book.creators = vec![author.into()];
+        let partial = named(2, Webtoon, "Frank Tower Law Spider Man");
+        let mut results = cards(vec![book.clone(), partial]);
+        focus(&mut results, "misspelled example");
+        assert_eq!(results.len(), 2);
+        focus(&mut results, query);
+        assert_eq!(results, vec![vec![vec![book]]], "{query}");
+    }
+    let mut alias = named(3, Manga, "Original");
+    alias.aliases = vec!["Lune bleue".into()];
+    let mut results = vec![
+        vec![vec![alias], vec![named(4, Manga, "Tide")]],
+        vec![vec![named(5, Comic, "Moon")]],
+    ];
+    focus(&mut results, "a lune and tide");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].len(), 2);
+}
+
+#[test]
+fn a_confirmed_series_can_supply_the_missing_link_between_translated_names() {
+    let mut manga = named(1, Manga, "One Piece");
+    manga.creators = vec!["Eiichirou Oda".into()];
+    let mut volume = named(2, Book, "ONE PIECE 1");
+    volume.creators = vec!["尾田栄一郎".into()];
+    volume.evidence.subjects.push("series:ONE PIECE".into());
+    assert_eq!(cards(vec![manga, volume]).len(), 1);
+}
+
+#[test]
+fn edition_labels_group_collections_only_with_the_same_publisher() {
+    use crate::types::EditionKind::Hardcover;
+    let collection = row(1, "Tide", 2024, Hardcover);
+    let mut reissue = row(2, "Tide (30th Anniversary Edition)", 2019, Hardcover);
+    assert_eq!(cards(vec![collection.clone(), reissue.clone()]).len(), 1);
+    reissue.publisher = Some("Elsewhere".into());
+    assert_eq!(cards(vec![collection, reissue]).len(), 2);
+}
+
+#[test]
+fn an_unillustrated_novel_keeps_its_own_credit_and_art() {
+    let mut novel = named(1, Book, "Tide");
+    novel.evidence.subjects.push("Fiction".into());
+    novel.cover_url = Some("cover".into());
+    let mut comic = named(2, Comic, "Tide");
+    comic.creators.clear();
+    comic.unit_count = Some(8);
+    assert_eq!(cards(vec![comic, novel.clone()])[0][0][0], novel);
+}
+
+#[test]
+fn the_first_issue_supplies_the_credit_and_cover_independent_of_order() {
+    let mut run = named(1, Comic, "Tide");
+    run.creators.clear();
+    let mut old = named(2, Book, "Tide");
+    old.first_year = Some(1999);
+    old.evidence.popularity = 500;
+    old.creators = vec!["Earlier writer".into()];
+    let mut issue = named(3, Book, "Tide #1");
+    issue.creators = vec!["Writer".into(), "Artist".into()];
+    issue.cover_url = Some("art".into());
+    let mut later = named(4, Book, "Tide #2");
+    later.creators = vec!["Guest".into()];
+    let mut reissue = named(5, Book, "Tide Vol. 1");
+    reissue.first_year = Some(2001);
+    reissue.evidence.popularity = 600;
+    reissue.cover_url = Some("later cover".into());
+    let mut rows = vec![run, old, later, reissue, issue.clone()];
+    for _ in 0..2 {
+        let result = cards(rows.clone());
+        let comic = result
+            .iter()
+            .find(|card| card[0][0].family == Comic)
+            .unwrap();
+        assert_eq!(comic[0][0].creators, issue.creators);
+        assert_eq!(comic[1][0].cover_url, issue.cover_url);
+        rows.reverse();
+    }
+}
+
+#[test]
+fn catalogue_subtitles_identify_dated_issues_and_specials_only_when_confirmed() {
+    let mut issue = named(1, Comic, "Tide 2025 Annual");
+    issue.creators.clear();
+    issue.unit_count = Some(1);
+    let mut annual = named(2, Book, "Tide");
+    annual.aliases.push("Tide: Annual 2025 #1".into());
+    annual.cover_url = Some("art".into());
+    let mut story = named(3, Book, "Tide");
+    story.aliases.push("Tide: Blue Water".into());
+    let out = cards(vec![issue, annual, story]);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0][0][0].title, "Tide");
+    assert_eq!(out[1][1][0].title, "Tide: Annual 2025 #1");
+    assert_eq!(print_key("Tide: A-B"), print_key("Tide A B Special"));
+    assert_eq!(
+        print_key("Tide and Moon"),
+        print_key("Tide Moon (2026 Edition)")
+    );
+    assert_ne!(print_key("Tide (Part Two)"), print_key("Tide"));
+    assert_ne!(print_key("Tide Moon #1"), print_key("Tide Moon"));
+}
+
+#[test]
+fn sparse_imprints_do_not_lend_a_collected_run_their_credits() {
+    use crate::types::EditionKind::Tpb;
+    let mut run = named(1, Comic, "Tide");
+    run.creators.clear();
+    let trade = row(2, "Tide", 2001, Tpb);
+    let mut rows = vec![run, trade];
+    for id in 3..7 {
+        let mut imprint = named(id, Book, "Tide");
+        imprint.first_year = Some(1994 + id as i64);
+        imprint.evidence.popularity = 1;
+        imprint.creators = vec![format!("Other {id}")];
+        rows.push(imprint);
+    }
+    let mut novel = named(7, Book, "Tide");
+    novel.first_year = Some(1900);
+    novel.evidence.popularity = 1;
+    novel.evidence.subjects.push("Fiction".into());
+    rows.push(novel.clone());
+    let out = cards(rows);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0][0][0], novel);
+    assert!(out[1][0][0].creators.is_empty());
+}
+
+#[test]
+fn non_searchable_input_and_unfinished_qualifiers_preserve_candidates() {
+    let mut derivative = named(1, Manga, "Tide");
+    derivative.evidence.doujinshi = true;
+    let mut out = cards(vec![derivative, named(2, Book, "Tide (")]);
+    focus(&mut out, "a & the");
+    assert_eq!(out.len(), 2);
+    assert_eq!(numbered_series_stem("Tide #3-5"), None);
+    assert_eq!(
+        numbered_series_stem("Tide (Vol. 2)"),
+        Some(("tide".into(), true))
+    );
+}
+
+#[test]
+fn a_printed_pseudonym_connects_only_the_matching_series() {
+    let mut series = named(1, Webtoon, "Tower of God");
+    series.creators = vec!["SIU".into()];
+    let mut first = named(2, Book, "Tower of God Volume One");
+    first.creators = vec!["S.I.U.".into()];
+    let mut second = named(3, Book, "Tower of God 2");
+    second.creators = vec!["Lee Jong Hui".into()];
+    let mut third = named(4, Book, "Tower of God n.3");
+    third.creators = vec!["Lee Jong Hui (SIU)".into()];
+    let mut unrelated = named(5, Book, "Tower of God Volume Four");
+    unrelated.creators = vec!["Someone Else".into()];
+    let mut rows = vec![series, first, second, third, unrelated.clone()];
+    for _ in 0..2 {
+        let result = cards(rows.clone());
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().any(|c| c[0][0] == unrelated));
+        rows.reverse();
+    }
+}
+
+#[test]
+fn unnumbered_editions_require_a_unique_credit_or_a_matching_expansion() {
+    let mut book = named(1, Book, "Tide");
+    book.creators = vec!["Ada B. Smith".into()];
+    book.evidence.popularity = 3;
+    let mut missing = named(2, Book, "Tide");
+    missing.creators.clear();
+    missing.evidence.popularity = 1;
+    missing.cover_url = Some("scan".into());
+    let mut expanded = named(3, Book, "Tide");
+    expanded.creators = vec!["Ada B. (Ada Beth Smith".into()];
+    expanded.first_year = Some(2020);
+    let out = cards(vec![book.clone(), expanded.clone(), missing.clone()]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].len(), 3);
+    expanded.creators = vec!["Ada B. (Ada Beth Jones".into()];
+    expanded.first_year = book.first_year;
+    expanded.evidence.popularity = 5;
+    assert_eq!(
+        cards(vec![book.clone(), expanded, missing.clone()]).len(),
+        3
+    );
+    missing.evidence.isbns.push("9780306406157".into());
+    assert_eq!(cards(vec![book, missing]).len(), 2);
+}
+
+#[test]
+fn reprint_labels_do_not_override_other_identity_fields() {
+    use crate::types::EditionKind::Hardcover;
+    let mut a = row(1, "Tide (2026 Edition)", 2026, Hardcover);
+    let mut b = row(2, "Tide", 2000, Hardcover);
+    a.creators.push("A Writer".into());
+    assert!(reprint(&a, &b));
+    b.creators.push("B Writer".into());
+    assert!(!reprint(&a, &b));
+    b.creators.clone_from(&a.creators);
+    assert!(reprint(&a, &b));
+    b.series_volume = Some(2);
+    assert!(!reprint(&a, &b));
+    b.series_volume = None;
+    b.evidence.country = Some("ca".into());
+    assert!(!reprint(&a, &b));
+    b.evidence.country.clone_from(&a.evidence.country);
+    b.evidence.language = Some("fr".into());
+    assert!(!reprint(&a, &b));
+    b.title = "Wave".into();
+    assert!(!reprint(&a, &b));
+    assert!(!reprint(&b, &b));
+    assert_eq!(edition_base("(2026 Edition)"), "(2026 Edition)");
+    assert_ne!(print_key("Tide Issue One #1"), print_key("Tide One Issue"));
+    assert_ne!(
+        print_key("Tide Issue Four #1"),
+        print_key("Tide Four Issue")
+    );
+    a.creators = vec!["Writer".into()];
+    b.creators = vec!["Writer (Another Writer)".into()];
+    assert!(!expanded_credit(&a, &b));
+}
+
+#[test]
+fn incomplete_catalogue_records_do_not_bridge_authors_or_years() {
+    let mut book = named(1, Book, "Tide");
+    let mut copy = named(2, Book, "Tide");
+    book.creators = vec!["Ada B. Smith".into()];
+    for author in ["Ada C. (Ada Beth Smith)", "Ada B. (Alma Beth Smith)"] {
+        copy.creators = vec![author.into()];
+        assert!(!matches(&book, &copy));
+    }
+    copy.creators = vec!["Ada B. (Ada Beth Smith)".into()];
+    assert!(matches(&copy, &book));
+    book.evidence.popularity = 3;
+    copy.creators.clear();
+    assert!(!matches(&book, &copy));
+    copy.evidence.popularity = 1;
+    book.evidence.isbns.push("9780306406157".into());
+    assert!(!matches(&book, &copy));
+    book.evidence.isbns.clear();
+    book.first_year = None;
+    assert!(!matches(&book, &copy));
+    copy.creators.clone_from(&book.creators);
+    copy.evidence.subjects.push("Comics".into());
+    assert!(!matches(&book, &copy));
+    book.evidence.language = None;
+    book.title = "Tide (English Edition)".into();
+    assert!(!foreign_edition(&book, "en"));
+    book.evidence.languages.push("fr".into());
+    assert!(foreign_edition(&book, "en"));
+}
+
+#[test]
+fn comic_print_evidence_accounts_for_the_whole_run() {
+    use crate::types::EditionKind::Tpb;
+    let mut run = named(1, Comic, "Tide");
+    run.creators.clear();
+    let trade = row(2, "Tide", 2001, Tpb);
+    let mut print = named(3, Book, "Tide");
+    let collected = vec![vec![run.clone(), trade.clone()]];
+    assert!(comic_print(&collected, &print, false));
+    assert!(comic_print(&vec![vec![trade]], &print, false));
+    print.first_year = Some(1950);
+    assert!(!comic_print(&collected, &print, false));
+    print.evidence.subjects = vec!["Fiction".into(), "Comics".into()];
+    assert!(!comic_print(&collected, &print, true));
+    print.first_year = Some(2001);
+    run.cover_url = Some("art".into());
+    assert!(comic_print(&vec![vec![run.clone()]], &print, false));
+    print.evidence.subjects.clear();
+    print.creators.clear();
+    print.provider = Provider::MangaUpdates;
+    assert!(!comic_print(&collected, &print, false));
+    run.evidence.links.push((Provider::Hardcover, "3".into()));
+    run.evidence
+        .links
+        .push((print.provider, print.external_id.clone()));
+    assert!(comic_print(&vec![vec![run]], &print, false));
+}
+
+#[test]
+fn numbered_prints_require_series_evidence_and_respect_prose() {
+    let manga = named(1, Manga, "Tide");
+    let mut volume = named(2, Book, "Tide Vol. 1");
+    volume.evidence.subjects.push("Fiction".into());
+    assert_eq!(cards(vec![manga.clone(), volume.clone()]).len(), 2);
+    volume.evidence.subjects.push("Graphic novels".into());
+    assert_eq!(cards(vec![manga.clone(), volume.clone()]).len(), 1);
+    volume.evidence.subjects.clear();
+    volume.creators.insert(0, "Other (Unknown)".into());
+    assert_eq!(cards(vec![manga.clone(), volume.clone()]).len(), 1);
+    volume.creators.pop();
+    volume
+        .evidence
+        .links
+        .push((manga.provider, manga.external_id.clone()));
+    assert_eq!(cards(vec![manga.clone(), volume.clone()]).len(), 1);
+    volume.evidence.links.clear();
+    volume.creators.clear();
+    assert_eq!(cards(vec![manga.clone(), volume.clone()]).len(), 1);
+    volume.title = "Tide 1".into();
+    assert_eq!(cards(vec![manga.clone(), volume.clone()]).len(), 2);
+    volume.evidence.doujinshi = true;
+    assert_eq!(cards(vec![manga.clone(), volume]).len(), 2);
+    for title in ["Volume Two", "Other Volume Two"] {
+        assert_eq!(cards(vec![manga.clone(), named(3, Book, title)]).len(), 2);
+    }
+    assert_eq!(
+        cards(vec![named(4, Book, "Wave"), named(5, Book, "Wave #1")]).len(),
+        2
+    );
+    for title in [
+        "Tide #",
+        "Tide #10000",
+        "Tide Vol. 1234",
+        "Tide Vol. 2abc",
+        "- 2",
+    ] {
+        assert_eq!(numbered_series_stem(title), None, "{title}");
+    }
+    assert_eq!(
+        numbered_series_stem("Tide  2"),
+        Some(("tide".into(), false))
+    );
+}
+
+#[test]
+fn an_alias_alone_does_not_identify_a_print() {
+    let mut strip = named(1, Manga, "Tide");
+    strip.aliases.push("Wave".into());
+    let mut comic = named(2, Comic, "Tide");
+    comic.creators.clear();
+    assert!(matches(&strip, &comic));
+    comic.title = "Wave".into();
+    strip.first_year = None;
+    assert!(!matches(&strip, &comic));
+    let mut book = named(3, Book, "Tide");
+    book.evidence.subjects.push("Comics".into());
+    book.creators.insert(0, "Editor".into());
+    assert!(matches(&strip, &book));
+    book.creators.clear();
+    assert!(matches(&strip, &book));
+    book.evidence.subjects.push("Fiction".into());
+    assert!(!matches(&strip, &book));
+    book.title = "Wave".into();
+    book.evidence.subjects.clear();
+    strip.creators.clear();
+    assert_eq!(cards(vec![strip.clone(), book.clone()]).len(), 1);
+    book.creators.push("Other".into());
+    assert_eq!(cards(vec![strip, book]).len(), 2);
+    comic.first_year = None;
+    assert_eq!(cards(vec![comic]).len(), 1);
+}

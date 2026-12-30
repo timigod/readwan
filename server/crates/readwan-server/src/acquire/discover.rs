@@ -397,7 +397,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let shelf = local(&app).await?;
     let mut works = vec![];
     let mut providers = std::collections::BTreeMap::new();
-    let groups = readwan_acquire::rules::discover::presentation::present(
+    let mut groups = readwan_acquire::rules::discover::presentation::present(
         records,
         series.title,
         lang,
@@ -405,16 +405,20 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         requested,
         series.unit,
     );
-    let (cards, conflicts) = service.remember_batch(&groups).await?;
+    readwan_acquire::rules::discover::presentation::focus(&mut groups, series.title);
+    let (mut cards, conflicts) = service.remember_batch(&groups).await?;
     let partial = conflicts || !failed_families.is_empty();
     let q = readwan_acquire::rules::title::key(series.title);
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-    const INLINE_COVERS: usize = 12;
-    let artwork = join_all(cards.iter().enumerate().map(|(i, (key, saved))| {
-        super::covers::artwork(&app, key, &saved.rows, (i < INLINE_COVERS).then_some(deadline))
-    }))
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    const INLINE_COVERS: usize = 20;
+    cards.truncate(INLINE_COVERS);
+    let artwork = join_all(
+        cards
+            .iter()
+            .map(|(key, saved)| super::covers::artwork(&app, key, &saved.rows, Some(deadline))),
+    )
     .await;
-    for (i, ((key, saved), art)) in cards.into_iter().zip(artwork).enumerate() {
+    for ((key, saved), art) in cards.into_iter().zip(artwork) {
         let group = saved.rows;
         let record = group
             .iter()
@@ -431,27 +435,35 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let mut owned = saved.owned;
         for r in &group {
             providers.insert(r.provider, super::canonical::source(r));
-            let identity = Identity { title: &r.title, creators: &r.creators, first_year: r.first_year };
-            owned |= !r.creators.is_empty()
-                && shelf.iter().any(|b| b.matches(r.family, r.binding, identity).is_some());
+            let identity = Identity {
+                title: &r.title,
+                creators: &r.creators,
+                first_year: r.first_year,
+            };
+            owned |= !r.creators.is_empty() && shelf.iter().any(|b| b.matches(r.family, r.binding, identity).is_some());
         }
         let mut card = summary(record, chosen.map(String::as_str), owned, saved.active);
-        let run =
-            group.iter().find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
+        let run = group
+            .iter()
+            .find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue))
+            .unwrap_or(record);
         card["firstYear"] = json!(run.first_year);
-        // Keep the catalogue hint for sorting, but do not advertise an
-        // unverified cover outside the inline lookup window.
-        let visible = match art {
-            super::covers::Artwork::Listed if i >= INLINE_COVERS => super::covers::Artwork::Missing,
-            _ => art,
-        };
-        super::canonical::enrich(&mut card, &key, &group, visible);
+        super::canonical::enrich(&mut card, &key, &group, art);
         card["sources"] = super::canonical::sources(std::iter::once(record).chain(&group));
         let tier = readwan_acquire::rules::discover::presentation::match_tier(run, &q, year.map(i64::from));
-        works.push((tier, art, card));
+        let bare = !owned && !saved.active && group.iter().all(|r| r.creators.is_empty());
+        works.push((tier, art, bare, card));
     }
-    works.sort_by_key(|(tier, art, _)| (*tier, *art));
-    let works: Vec<_> = works.into_iter().map(|(_, _, card)| card).collect();
+    use super::covers::Artwork;
+    if works.iter().filter(|(_, art, _, _)| *art != Artwork::Missing).count() >= 3 {
+        works.retain(|(_, art, bare, _)| !bare || *art != Artwork::Missing);
+    }
+    // A slower image host must not demote an otherwise stronger match.
+    works.sort_by_key(|(tier, art, _, _)| (*tier, *art == Artwork::Missing));
+    if all {
+        works.truncate(12);
+    }
+    let works: Vec<_> = works.into_iter().map(|(_, _, _, card)| card).collect();
     let partial_families: Vec<_> = failed_families
         .iter()
         .filter(|family| works.iter().any(|card| card["formatFamily"] == family.as_str()))

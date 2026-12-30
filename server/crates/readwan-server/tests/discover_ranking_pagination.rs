@@ -50,18 +50,20 @@ async fn exact_book_titles_lead_and_other_authors_keep_their_cards() {
         (
             "A Summary of the Law of Contracts",
             "C. C. Langdell",
-            "Samuel Williston",
+            None,
         ),
-        ("Dune", "Frank Herbert", "BookCaps"),
+        ("Dune", "Frank Herbert", Some("BookCaps")),
     ] {
         let path = format!("/api/discover?q={}&format=book", query.replace(' ', "+"));
         let result = app.json(&path, &[]).await;
         let cards = result["works"].as_array().unwrap();
-        assert_eq!(cards.len(), 2);
+        assert_eq!(cards.len(), 1 + usize::from(other.is_some()));
         assert_eq!(cards[0]["title"], query);
         assert_eq!(cards[0]["creators"][0], author);
-        assert_eq!(cards[1]["creators"][0], other);
-        assert_ne!(cards[0]["workKey"], cards[1]["workKey"]);
+        if let Some(other) = other {
+            assert_eq!(cards[1]["creators"][0], other);
+            assert_ne!(cards[0]["workKey"], cards[1]["workKey"]);
+        }
     }
 }
 

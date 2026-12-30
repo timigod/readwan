@@ -2040,7 +2040,7 @@ async fn apple_art_is_last_after_primary_and_isbn_and_never_uses_another_run() {
         .route("/search.json",get(||async {Json(json!({"docs":[
             {"key":"/works/OL10W","title":"Xenocide","author_name":["Orson Scott Card"],
              "cover_i":10,"isbn":["9780306406157"],"first_publish_year":1991},
-            {"key":"/works/OL11W","title":"Anonymous"}
+            {"key":"/works/OL11W","title":"Xenocide Anonymous"}
         ]}))}))
         .route("/series/name/{name}/",get(||async {Json(json!({"results":[
             {"id":1,"name":"Absolute Batman","language":"en","year_began":2024,"publisher":"/api/publisher/54/",
@@ -2519,12 +2519,20 @@ async fn popular_searches_with_more_hits_than_the_window_have_no_failure_banner(
         assert_eq!(reply["partial"], false, "{q}");
         assert_eq!(reply["failedFamilies"], json!([]), "{q}");
         assert_eq!(reply["partialFamilies"], json!([]), "{q}");
+        // The catalogue still supplies a full page for each family. The reader
+        // receives a bounded window and narrowing the format uses the same page.
+        assert_eq!(reply["works"].as_array().unwrap().len(), 12, "{q}");
         for family in ["manga", "webtoon"] {
-            assert_eq!(
-                reply["works"].as_array().unwrap().iter().filter(|r| r["formatFamily"] == family).count(),
-                25,
-                "{q}"
+            let narrowed = app.json(&format!("{url}&format={family}"), &[]).await;
+            assert_eq!(narrowed["works"].as_array().unwrap().len(), 20);
+            assert!(
+                narrowed["works"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["formatFamily"] == family)
             );
+            assert_eq!(narrowed["partial"], false);
         }
         assert_eq!(app.json(&url, &[]).await, reply);
     }
@@ -2591,7 +2599,7 @@ async fn absolute_batman_verified_art_leads_and_cached_misses_stay_off_cards() {
     let result = app.json(url, &[]).await;
     assert_eq!(result["partial"], false, "{result}");
     let rows = result["works"].as_array().unwrap();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 5);
     assert_eq!(rows[0]["title"], "Absolute Batman");
     for (index, row) in rows.iter().enumerate() {
         let present =
@@ -2662,7 +2670,7 @@ async fn discovery_ranks_the_issue_year_even_when_the_card_selects_a_later_trade
 }
 
 #[tokio::test]
-async fn discovery_only_promises_verified_covers_beyond_the_inline_window() {
+async fn discovery_checks_every_visible_cover_and_keeps_sparse_results() {
     use axum::{extract::OriginalUri, response::IntoResponse};
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
@@ -2704,11 +2712,13 @@ async fn discovery_only_promises_verified_covers_beyond_the_inline_window() {
     let result = app.json(url, &[]).await;
     let rows = result["works"].as_array().unwrap();
     assert_eq!(rows.len(), 14);
-    assert_eq!(calls.load(Ordering::SeqCst), 12);
+    assert_eq!(calls.load(Ordering::SeqCst), 14);
     assert_eq!(rows[0]["externalId"], "OL11W");
+    assert_eq!(rows[1]["externalId"], "OL14W");
+    assert_eq!(rows[1]["coverPresent"], true);
     assert_eq!(rows[0]["coverPresent"], true);
     assert!(
-        rows[1..]
+        rows[2..]
             .iter()
             .all(|r| r["coverPresent"] == false && r["coverUrl"].is_null())
     );
@@ -2723,4 +2733,88 @@ async fn discovery_only_promises_verified_covers_beyond_the_inline_window() {
         assert_eq!(next["works"][2]["coverPresent"], false);
     }
     assert_eq!(calls.load(Ordering::SeqCst), 14);
+}
+
+// Search fields captured 2026-12-30. Grand Comics Database series data CC BY-SA 4.0.
+// The local mirror supplies synthetic images and Hardcover identifiers.
+#[tokio::test]
+async fn print_search_across_four_catalogues_keeps_one_covered_run() {
+    let fixture: Value = serde_json::from_str(include_str!("catalogues/print-search.json")).unwrap();
+    let rows = |name: &str, count| {
+        assert_eq!(fixture[name].as_array().unwrap().len(), count);
+        fixture[name].clone()
+    };
+    let docs = rows("open_library", 25);
+    let comics = rows("gcd", 25);
+    let hits = rows("hardcover", 25);
+    let strips = rows("mangaupdates", 32);
+    let mirror = Router::new()
+        .route("/search.json", get(move || async move { Json(json!({"docs":docs})) }))
+        .route(
+            "/series/name/Absolute%20Batman/",
+            get(move || async move { Json(json!({"results":comics})) }),
+        )
+        .route(
+            "/graphql",
+            post(move || async move { Json(json!({"data":{"search":{"results":{"hits":hits}}}})) }),
+        )
+        .route(
+            "/series/search",
+            post(move || async move { Json(json!({"results":strips})) }),
+        )
+        .route("/", post(|| async { Json(json!({"data":{"Page":{"media":[]}}})) }))
+        .route("/search", get(|| async { Json(json!({"results":[]})) }))
+        .fallback(get(|| async {
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                .encode_image(&image::RgbImage::new(64, 96))
+                .unwrap();
+            ([("content-type", "image/jpeg")], bytes)
+        }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"open_library_url":base,"gcd_url":base,
+        "mangaupdates_url":base,"hardcover":{"url":base,"key_file":"key"},"itunes_url":format!("{base}/search")}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let url = "/api/discover?q=Absolute+Batman";
+    let result = app.json(url, &[]).await;
+    assert_eq!(result["partial"], false, "{result}");
+    let cards = result["works"].as_array().unwrap();
+    let titles: Vec<_> = cards.iter().map(|c| c["title"].as_str().unwrap()).collect();
+    assert_eq!(cards.len(), 10, "{titles:?}");
+    let lead = &cards[0];
+    assert_eq!(lead["title"], "Absolute Batman");
+    assert_eq!(lead["firstYear"], 2024);
+    assert_eq!(lead["formatFamily"], "comic");
+    assert_eq!(lead["creators"], json!(["Scott Snyder", "Nick Dragotta"]));
+    assert_eq!(lead["counts"], json!({"issues":25,"volumes":3}));
+    assert_eq!(lead["coverPresent"], true);
+    let cover = app.get(lead["coverUrl"].as_str().unwrap(), &[]).await;
+    assert_eq!(cover.status, StatusCode::OK);
+    assert_eq!(cover.header("content-type"), "image/jpeg");
+    for name in [
+        "Absolute Batman",
+        "Absolute Batman: Year One",
+        "Absolute Batman: The Long Halloween",
+        "Absolute Batman 2025 Annual",
+        "Absolute Batman: Ark-M",
+        "Absolute Batman and Robin: Batman Reborn",
+        "Absolute Batman Zero Year",
+        "Absolute Batman Hush",
+        "Absolute Batman Incorporated",
+        "Absolute Batman : the Dark Knight",
+    ] {
+        assert_eq!(titles.iter().filter(|t| **t == name).count(), 1, "{titles:?}");
+    }
+    for card in cards {
+        assert!(
+            card["title"].as_str().unwrap().starts_with("Absolute Batman"),
+            "{titles:?}"
+        );
+        assert!(card["coverPresent"] == true || !card["creators"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(app.json(url, &[]).await, result);
 }

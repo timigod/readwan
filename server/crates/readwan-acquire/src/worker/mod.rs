@@ -353,7 +353,21 @@ impl Worker {
         } else {
             None
         };
+        // A job queued before restart can already be known to cover a wider run.
+        // Refuse it before collection, or quarantine bytes already staged below.
+        let wider_run = wanted.standalone
+            && attempt
+                .and_then(|a| a.coverage.as_ref())
+                .is_some_and(|coverage| coverage.span != wanted.unit.span);
         if !stage.file().exists() && published.is_none() {
+            if wider_run {
+                return self
+                    .step(
+                        &intent,
+                        Move::to(NeedsManual).because(crate::rules::stages::IDENTITY),
+                    )
+                    .await;
+            }
             let Some(ticket) = attempt.and_then(|a| a.ticket.as_ref()) else {
                 return self
                     .step(
@@ -419,13 +433,20 @@ impl Worker {
         let mut tier = None;
         let mut score = 0;
         if let Ok((format, details)) = &checked.verdict {
-            if details.conflicts(
-                *format,
-                wanted,
-                attempt
-                    .and_then(|a| a.coverage.as_ref())
-                    .unwrap_or(&wanted.unit),
-            ) {
+            let coverage = attempt
+                .and_then(|a| a.coverage.as_ref())
+                .unwrap_or(&wanted.unit);
+            // ComicInfo can name a set in the subtitle or number as well as the series.
+            let collection = wanted.standalone
+                && [
+                    Some(details.title.as_str()),
+                    details.series.as_deref(),
+                    details.number.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|field| crate::rules::pack::collection_label(wanted, field));
+            if wider_run || collection || details.conflicts(*format, wanted, coverage) {
                 let mut tx = self.store.begin().await?;
                 let result = self
                     .store

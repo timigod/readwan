@@ -1421,13 +1421,17 @@ async fn a_single_verified_volume_is_copied_and_an_ambiguous_pack_is_refused() {
     let root = tempdir().unwrap();
     let store = common::store(root.path(), &ManualClock::new()).await;
     let work = store
-        .add_work(&NewWork::new(Webtoon, "Solo Leveling"))
+        .add_work(&NewWork {
+            latest_unit: Some(14.),
+            ..NewWork::new(Webtoon, "Solo Leveling")
+        })
         .await
         .unwrap();
     let unit = Span::one(UnitKind::Volume, 1.).unwrap();
     let wanted = store.wanted(&work.id, unit, Some("en")).await.unwrap();
     let client = Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
     let spool = root.path().join("spool");
+    assert!(!wanted.standalone);
     let job = spool.join("Solo Leveling Vol 1-14");
     fs::create_dir_all(&job).unwrap();
     let check = async |id: &str| {
@@ -1691,6 +1695,125 @@ async fn standalone_deliveries_refuse_collection_names_before_staging() {
     assert_eq!(fs::read(chosen).unwrap(), epub());
 }
 
+fn standalone(family: readwan_acquire::types::FormatFamily) -> (NewWork, Span, &'static str) {
+    let (unit, ext) = if family == Book {
+        (UnitKind::Book, "epub")
+    } else {
+        (UnitKind::Volume, "cbz")
+    };
+    let mut work = NewWork::new(family, "Island");
+    work.status = readwan_acquire::types::WorkStatus::Completed;
+    work.unit_kind = Some(unit);
+    work.latest_unit = Some(1.);
+    (work, Span::one(unit, 1.).unwrap(), ext)
+}
+
+#[tokio::test]
+async fn completed_single_volumes_refuse_collections_at_the_spool_boundary() {
+    let root = tempdir().unwrap();
+    let store = common::store(root.path(), &ManualClock::new()).await;
+    let client = Client::new("https://example.org/api".parse().unwrap(), Secret::new(KEY)).unwrap();
+    for family in [Book, Manga, Webtoon, Comic] {
+        let (model, span, ext) = standalone(family);
+        let work = store.add_work(&model).await.unwrap();
+        let wanted = store.wanted(&work.id, span, None).await.unwrap();
+        assert!(wanted.standalone);
+        let spool = root.path().join(family.as_str());
+        let bytes = if family == Book { epub() } else { comic() };
+        for (i, label) in [
+            "Island",
+            "Island (Unabridged)",
+            "Island [01-03]",
+            "Island (1-6)",
+            "Island {Vol 1-3}",
+            "Island Box Set",
+            "Island 3-in-1",
+            "Box Set/book",
+            "Island Box Set/book",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let file = spool.join(format!("{label}.{ext}"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, &bytes).unwrap();
+            let stage = Stage::new(root.path(), &format!("{}{i}", family.as_str())).unwrap();
+            let result = client
+                .collect_for(&file, &spool, &stage, Some(&wanted))
+                .await;
+            if i < 2 {
+                assert_eq!(fs::read(result.unwrap()).unwrap(), bytes);
+            } else {
+                assert!(
+                    matches!(result, Err(Error::AmbiguousPack)),
+                    "{family:?}: {label}"
+                );
+                assert_eq!(fs::read_dir(stage.directory()).unwrap().count(), 0);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovered_jobs_reject_embedded_sets_and_old_multi_volume_coverage() {
+    for (title, number, end, staged) in [
+        ("Island Box Set", "1", 1., true),
+        ("Island", "1-3", 1., true),
+        ("Island", "1", 3., true),
+        ("Island", "1", 3., false),
+    ] {
+        let root = tempdir().unwrap();
+        let store = common::store(root.path(), &ManualClock::new()).await;
+        let (model, span, _) = standalone(Manga);
+        let work = store.add_work(&model).await.unwrap();
+        let mut current = request(&store, &work.id, span).await;
+        let reference = json!({"key":"copy", "ticket":"Direct",
+            "coverage":{"span":{"kind":"volume","start":1.,"end":end},"contents":[]}})
+        .to_string();
+        for state in [Searching, Queued, Downloading, Verifying] {
+            current = store
+                .transition(
+                    &current.id,
+                    current.generation,
+                    &Move::to(state).transfer(&reference),
+                )
+                .await
+                .unwrap();
+        }
+        let job = &store.jobs_of(&current.id).await.unwrap()[0];
+        let stage = Stage::new(root.path(), &job.id).unwrap();
+        let info = format!(
+            "<ComicInfo><Series>Island</Series><Title>{title}</Title><Number>{number}</Number></ComicInfo>"
+        );
+        if staged {
+            fs::write(
+                stage.file(),
+                zip(&[
+                    ("page.png", &png(64, 96)),
+                    ("ComicInfo.xml", info.as_bytes()),
+                ]),
+            )
+            .unwrap();
+        }
+        let (worker, recovery) = Worker::start(store.clone(), root.path(), Sources::default())
+            .await
+            .unwrap();
+        assert_eq!(recovery.resumed, 1);
+        let result = worker
+            .run(store.intent(&current.id).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(result.state, NeedsManual, "{title}, {number}, {end}");
+        assert_eq!(
+            result.note.as_deref(),
+            Some(readwan_acquire::rules::stages::IDENTITY),
+            "{title}, {number}, {end}, staged={staged}"
+        );
+        assert!(!stage.file().exists());
+        assert!(store.editions(&work.id).await.unwrap().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn signed_listing_and_delivery_must_both_match_before_staging() {
     let ready = [
@@ -1709,6 +1832,7 @@ async fn signed_listing_and_delivery_must_both_match_before_staging() {
         ("Island", "Island Box Set.epub", false),
         ("Island", "Island 3-in-1.epub", false),
         ("Island", "Island [01-03]/book.epub", false),
+        ("Island", "Box Set/book.epub", false),
         ("Island", "Island Box Set/sub/Island.epub", false),
     ];
     let binary = [
@@ -1718,21 +1842,29 @@ async fn signed_listing_and_delivery_must_both_match_before_staging() {
         "attachment; FILENAME*=utf-8'en'Island%20Box%20Set%2Fbook.epub",
         r#"attachment; other="x;y"; filename="Island; Box Set.epub""#,
     ];
-    for (offer, member, accept, stream) in ready
+    let cases = ready
         .into_iter()
         .map(|(o, m, a)| (o, m, a, false))
-        .chain(binary.into_iter().map(|h| ("Island", h, false, true)))
+        .chain(binary.into_iter().map(|h| ("Island", h, false, true)));
+    for (family, (offer, member, accept, stream)) in [Book, Manga, Webtoon, Comic]
+        .into_iter()
+        .flat_map(|family| cases.clone().map(move |case| (family, case)))
     {
         let root = tempdir().unwrap();
         let clock = ManualClock::new();
         let store = common::store(root.path(), &clock).await;
-        let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
-        let intent = request(&store, &work.id, Span::BOOK).await;
+        let (model, span, ext) = standalone(family);
+        let work = store.add_work(&model).await.unwrap();
+        let intent = request(&store, &work.id, span).await;
+        let member = member.replace(".epub", &format!(".{ext}"));
+        let delivery = member.clone();
         let folder = root.path().to_owned();
         let server = Server::start(&clock, move |r, _| {
+            let member = delivery.as_str();
+            let payload = || if family == Book { epub() } else { comic() };
             if r.path.ends_with("search") {
                 return Reply::ok(
-                    json!([{"id":"copy","name":offer,"format_hint":"epub","token":"copy"}]),
+                    json!([{"id":"copy","name":offer,"format_hint":ext,"token":"copy"}]),
                 );
             }
             if stream {
@@ -1745,15 +1877,15 @@ async fn signed_listing_and_delivery_must_both_match_before_staging() {
             // Another file in the same directory is not the selected delivery.
             fs::write(
                 dir.join(if accept {
-                    "Island Box Set.epub"
+                    format!("Island Box Set.{ext}")
                 } else {
-                    "Island.epub"
+                    format!("Island.{ext}")
                 }),
-                epub(),
+                payload(),
             )
             .unwrap();
             fs::create_dir_all(dir.join(member).parent().unwrap()).unwrap();
-            fs::write(dir.join(member), epub()).unwrap();
+            fs::write(dir.join(member), payload()).unwrap();
             Reply::ok(json!({"ready_path":member})).with("content-type", "application/json")
         })
         .await;

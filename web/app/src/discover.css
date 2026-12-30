@@ -264,10 +264,7 @@
   margin-top: 8px;
 }
 .credits {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 5px;
+  line-height: var(--touch);
   color: var(--ink-2);
   font-size: var(--text-xs);
 }
@@ -275,14 +272,11 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  min-width: var(--touch);
+  vertical-align: middle;
   min-height: var(--touch);
+  line-height: normal;
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
-}
-.credits i {
-  margin-left: -5px;
-  font-style: normal;
 }
 .more {
   display: flex;

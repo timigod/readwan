@@ -29,7 +29,7 @@ pub struct MetadataRouter {
 pub struct Search {
     pub works: Vec<WorkRecord>,
     /// At least one provider returned an incomplete page or could not answer.
-    /// An empty page is still an answer, even if its continuation failed.
+    /// A filtered page is still an answer, even if its continuation failed.
     pub partial: bool,
     /// Providers that were asked and could not answer, for the owner to see.
     pub failed: Vec<(Provider, MetadataError)>,

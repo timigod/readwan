@@ -255,13 +255,7 @@ impl Acquisition {
 
     // Also check a request made from an older search after a manual import.
     pub(super) async fn link_shelf(&self, app: &App, work: &Work) -> Result<()> {
-        if work.creators.0.is_empty()
-            || readwan_acquire::rules::discover::presentation::guide(
-                &work.canonical_title,
-                &work.creators.0,
-                &work.aliases.0,
-            )
-        {
+        if work.creators.0.is_empty() {
             return Ok(());
         }
         let identity =
@@ -438,8 +432,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         for r in &group {
             providers.insert(r.provider, super::canonical::source(r));
             let identity = Identity { title: &r.title, creators: &r.creators, first_year: r.first_year };
-            owned |= !readwan_acquire::rules::discover::presentation::guide(&r.title, &r.creators, &r.aliases)
-                && !r.creators.is_empty()
+            owned |= !r.creators.is_empty()
                 && shelf.iter().any(|b| b.matches(r.family, r.binding, identity).is_some());
         }
         let mut card = summary(record, chosen.map(String::as_str), owned, saved.active);

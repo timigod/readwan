@@ -104,7 +104,7 @@ const credits = (sources: Source[], before: string) => {
       ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`
       : `<span>${text}</span>`;
   });
-  return names.length ? `<p class="credits"><span>${before}</span> ${names.join('<i>,</i> ')}</p>` : '';
+  return names.length ? `<p class="credits"><span>${before}</span> ${names.join(', ')}</p>` : '';
 };
 /** Covers that did not arrive, or were only a dot. They are not asked for again in this visit. */
 const broken = new Set<string>();

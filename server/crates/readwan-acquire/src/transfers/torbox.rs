@@ -252,10 +252,17 @@ mod tests {
             db::NewWork,
             rules::containment::Span,
             state::{Admission, Move, NewIntent},
-            types::{FormatFamily::Book, State::*},
+            types::{FormatFamily::*, State::*, UnitKind, WorkStatus},
             worker::{Sources, Worker},
         };
-        for (name, disposition) in [
+        let cases = [
+            ("Island [01-03].epub", None),
+            ("Island (1-6).epub", None),
+            ("Island {Vol 1-3}.epub", None),
+            ("Island Box Set.epub", None),
+            ("Island 3-in-1.epub", None),
+            ("Box Set/book.epub", None),
+            ("Island Box Set/book.epub", None),
             ("Island [01-03]/book.epub", None),
             (r"delivery\Island Box Set\Island.epub", None),
             (
@@ -271,12 +278,21 @@ mod tests {
                 "book.epub",
                 Some("attachment; filename*=UTF-8''Island%20%5B01-03%5D.epub"),
             ),
-        ] {
+        ];
+        for (family, (name, disposition)) in [Book, Manga, Webtoon, Comic]
+            .into_iter()
+            .flat_map(|family| cases.map(|case| (family, case)))
+        {
+            let (unit, ext) = if family == Book {
+                (UnitKind::Book, "epub")
+            } else {
+                (UnitKind::Volume, "cbz")
+            };
             let (client, base, listener, acceptor) = fixture().await;
             let service = tokio::spawn(async move {
-                let mut files = vec![json!({"id":4,"name":name,"size":4})];
+                let mut files = vec![json!({"id":4,"name":name.replace("epub",ext),"size":4})];
                 if name == "Island.epub" {
-                    files.push(json!({"id":5,"name":"Island Box Set.epub","size":4}));
+                    files.push(json!({"id":5,"name":format!("Island Box Set.{ext}"),"size":4}));
                 }
                 let mut replies = vec![(
                     "/torrents/mylist?",
@@ -288,6 +304,7 @@ mod tests {
                     .to_string(),
                 )];
                 if let Some(header) = disposition {
+                    let header = header.replace("epub", ext);
                     replies.push((
                         "/torrents/requestdl?",
                         String::new(),
@@ -322,13 +339,21 @@ mod tests {
             )
             .await
             .unwrap();
-            let work = store.add_work(&NewWork::new(Book, "Island")).await.unwrap();
+            let work = store
+                .add_work(&NewWork {
+                    status: WorkStatus::Completed,
+                    latest_unit: Some(1.),
+                    unit_kind: Some(unit),
+                    ..NewWork::new(family, "Island")
+                })
+                .await
+                .unwrap();
             let Admission::Created(mut intent) = store
                 .request(&NewIntent {
                     work_id: &work.id,
                     account_id: "reader",
                     follow_id: None,
-                    span: Span::BOOK,
+                    span: Span::one(unit, 1.).unwrap(),
                     approved: true,
                     cap: None,
                 })
@@ -356,7 +381,7 @@ mod tests {
                     .unwrap();
             }
             let done = worker.run(intent).await.unwrap();
-            assert_eq!(done.state, NeedsManual, "{name} {disposition:?}");
+            assert_eq!(done.state, NeedsManual, "{family:?} {name} {disposition:?}");
             assert_eq!(done.note.as_deref(), Some(crate::rules::stages::PACK));
             let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_publications")
                 .fetch_one(&store.pool)

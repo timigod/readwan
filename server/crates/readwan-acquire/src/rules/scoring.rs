@@ -217,6 +217,9 @@ struct UnitMatch {
 /// Whether the release holds everything asked for.
 fn match_unit(wanted: &Wanted, release: &Release) -> Result<UnitMatch, Rejection> {
     use FormatFamily::*;
+    if wanted.standalone && release.is_collection() {
+        return Err(Rejection::WrongUnit);
+    }
     // Compare bindings before expanding a collection into the issues it contains.
     let offered = release
         .collection

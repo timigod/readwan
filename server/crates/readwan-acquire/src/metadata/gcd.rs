@@ -423,6 +423,7 @@ impl Gcd {
                     SearchResponse::Page { results, next } => (results, next),
                     SearchResponse::List(results) => (results, None),
                 };
+                let next = super::next_cursor(&series, next);
                 let runs = series
                     .into_iter()
                     .filter(|s| {

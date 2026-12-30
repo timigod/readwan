@@ -913,10 +913,11 @@ impl Store {
             })
         });
         let standalone = work.format_family == FormatFamily::Book
-            || (editions.is_empty() && work.latest_unit.is_none_or(|n| n <= 1.0))
-            || (work.status == WorkStatus::Completed
-                && editions.len() <= 1
-                && work.latest_unit.is_none_or(|n| n <= 1.0));
+            || (span.end() <= 1.0
+                && work.latest_unit.is_none_or(|n| n <= 1.0)
+                && (editions.is_empty()
+                    || (work.status == WorkStatus::Completed
+                        && editions.iter().all(|edition| edition.holds.span == span))));
         Ok(Wanted {
             family: work.format_family,
             binding: work.binding,
@@ -1028,9 +1029,18 @@ async fn find_same_work(
     Ok(namesakes
         .into_iter()
         .find(|old| {
-            use crate::rules::discover::presentation::guide;
-            if guide(&work.title, &work.creators, &work.aliases)
-                != guide(&old.canonical_title, &old.creators.0, &old.aliases.0)
+            // A matching year cannot override conflicting author credits.
+            if work.family == FormatFamily::Book
+                && !work.creators.is_empty()
+                && !old.creators.0.is_empty()
+                && !same_work(
+                    new,
+                    Identity {
+                        title: &old.canonical_title,
+                        first_year: None,
+                        creators: &old.creators.0,
+                    },
+                )
             {
                 return false;
             }

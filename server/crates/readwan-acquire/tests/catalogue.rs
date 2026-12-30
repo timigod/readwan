@@ -829,3 +829,23 @@ async fn upgrade_recovers_only_the_exact_job_handoff_and_keeps_its_details() {
     .unwrap();
     assert_eq!(owned, ["hash1234"]);
 }
+
+#[tokio::test]
+async fn a_shared_title_and_year_do_not_override_independent_book_authors() {
+    let folder = TempDir::new().unwrap();
+    let store = store(folder.path(), &ManualClock::new()).await;
+    let mut model = NewWork::new(FormatFamily::Book, "Dune");
+    model.first_year = Some(1965);
+    model.creators = vec!["Frank Herbert".into()];
+    let original = store.add_work(&model).await.unwrap();
+    model.creators = vec!["BookCaps".into()];
+    store
+        .cache_refs(&[record(Provider::OpenLibrary, "2", 1)])
+        .await
+        .unwrap();
+    let other = store
+        .link_work(Provider::OpenLibrary, "2", &model, &[])
+        .await
+        .unwrap();
+    assert_ne!(original.id, other.id);
+}

@@ -118,6 +118,8 @@ pub struct Release {
     pub grouped_numbers: Vec<Numbers>,
     /// It says it is an omnibus, a trade paperback, a hardcover or a tankobon.
     pub collection: Option<EditionKind>,
+    /// A set of works, independent of its binding or any later format tag.
+    pub bundle: bool,
     pub formats: Vec<FileFormat>,
     /// Two-letter codes.
     pub languages: Vec<&'static str>,
@@ -131,6 +133,15 @@ pub struct Release {
 impl Release {
     pub(super) fn specifies_units(&self) -> bool {
         self.collection.is_some() || !self.grouped_numbers.is_empty() || self.has_number()
+    }
+
+    pub(crate) fn is_collection(&self) -> bool {
+        self.bundle
+            || [self.volume, self.chapter, self.issue, self.bare]
+                .iter()
+                .flatten()
+                .chain(&self.grouped_numbers)
+                .any(Numbers::is_run)
     }
 
     fn has_number(&self) -> bool {
@@ -408,6 +419,7 @@ enum Tag {
     Language(&'static str),
     Hint(Hint),
     Collection(EditionKind),
+    Bundle(EditionKind),
     Pixels(u32),
     /// Says nothing that matters here.
     Noise,
@@ -421,7 +433,7 @@ fn in_one(tokens: &[Token]) -> bool {
 /// The tag that starts at `i`, and how many tokens it takes.
 fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
     if in_one(&tokens[i..]) {
-        return Some((Tag::Collection(EditionKind::Omnibus), 3));
+        return Some((Tag::Bundle(EditionKind::Omnibus), 3));
     }
     let word = tokens[i].text.as_str();
     let next = tokens
@@ -441,7 +453,7 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         ("no" | "without", "panels") => Tag::Noise,
         // Outside brackets it is a word like any other: "Broken Panels 001".
         ("panels", _) if tokens[i].group != 0 => return Some((Tag::Hint(Hint::Panels), 1)),
-        ("box", "set") | ("complete", "series") => Tag::Collection(EditionKind::Omnibus),
+        ("box", "set") | ("complete", "series") => Tag::Bundle(EditionKind::Omnibus),
         ("trade", "paperback") => Tag::Collection(EditionKind::Tpb),
         ("drm", "free") | ("no", "drm") | ("a", "novel") => Tag::Noise,
         _ => return one_word_tag(word).map(|tag| (tag, 1)),
@@ -486,9 +498,10 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "sample" | "preview" | "excerpt" | "summary" | "summaries" | "cliffsnotes" | "ashcan"
         | "solicitation" | "solicitations" => Tag::Hint(Hint::Sample),
         "omnibus" | "deluxe" | "compendium" | "trilogy" | "boxset" => {
-            Tag::Collection(EditionKind::Omnibus)
+            Tag::Bundle(EditionKind::Omnibus)
         }
-        "tpb" | "collection" | "collected" => Tag::Collection(EditionKind::Tpb),
+        "tpb" => Tag::Collection(EditionKind::Tpb),
+        "collection" | "collected" => Tag::Bundle(EditionKind::Tpb),
         "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),
         "tankobon" | "tankoubon" => Tag::Collection(EditionKind::Tankobon),
         "unabridged" | "ebook" | "ebooks" | "edition" | "anniversary" | "illustrated"
@@ -543,7 +556,10 @@ impl Reading {
             Tag::Hint(hint) => {
                 release.hints.insert(hint);
             }
-            Tag::Collection(kind) => release.collection = Some(kind),
+            Tag::Collection(kind) | Tag::Bundle(kind) => {
+                release.bundle |= matches!(tag, Tag::Bundle(_));
+                release.collection = Some(kind);
+            }
             Tag::Pixels(height) => release.pixels = Some(height),
             Tag::Noise => {}
         }
@@ -590,7 +606,7 @@ impl Reading {
                 i += taken;
             } else if let Some((tag, taken)) = tag(tokens, i) {
                 self.add_tag(tag);
-                if matches!(tag, Tag::Collection(_)) {
+                if matches!(tag, Tag::Collection(_) | Tag::Bundle(_)) {
                     (certain, number_next) = (true, true);
                 }
                 i += taken;
@@ -760,7 +776,7 @@ impl Name {
                 .groups
                 .iter()
                 .flat_map(|g| &g.fields)
-                .any(|f| matches!(f, Field::Tag(Tag::Collection(_))));
+                .any(|f| matches!(f, Field::Tag(Tag::Collection(_) | Tag::Bundle(_))));
         for group in &self.groups {
             reading.group(group, collected);
         }

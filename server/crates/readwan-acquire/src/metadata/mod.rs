@@ -221,7 +221,13 @@ pub trait MetadataProvider: Send + Sync {
 /// Every page of a long list costs a request. After this many the list is long enough.
 const MAX_PAGES: u32 = 5;
 
-/// Retain earlier answers (including an empty first page) on interruption.
+/// A raw empty page ends a search even when the catalogue advertises more.
+/// A nonempty page may still yield no usable rows after filtering.
+fn next_cursor<T>(results: &[T], next: Option<String>) -> Option<String> {
+    next.filter(|_| !results.is_empty())
+}
+
+/// Retain earlier answers (including filtered pages) on interruption.
 /// Stop before inspecting the next cursor when the requested window is full.
 async fn paginate<
     T,

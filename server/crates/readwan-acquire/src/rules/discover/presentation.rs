@@ -9,50 +9,26 @@ use std::{cmp::Reverse, collections::HashSet};
 pub type Track = Vec<WorkRecord>;
 pub type Card = Vec<Track>;
 
-pub fn guide(title: &str, creators: &[String], aliases: &[String]) -> bool {
-    std::iter::once(title)
-        .chain(creators.iter().chain(aliases).map(String::as_str))
-        .any(|name| {
-            let text = key(name);
-            [
-                "bookcaps",
-                "studyguide",
-                "summaryandanalysis",
-                "summaryof",
-                "summaryandreview",
-                "supersummary",
-                "sparknotes",
-                "cliffsnotes",
-                "quickread",
-                "instaread",
-                "brightsummaries",
-                "companionworkbook",
-            ]
-            .iter()
-            .any(|tag| text.contains(tag))
-        })
-}
-fn derivative(r: &WorkRecord) -> bool {
-    r.evidence.doujinshi || guide(&r.title, &r.creators, &r.aliases)
+// Compatibility for the cover lookup. Free text is not evidence of a derivative.
+pub fn guide(_: &str, _: &[String], _: &[String]) -> bool {
+    false
 }
 
+// Only explicit catalogue subjects can identify the medium of a print edition.
 fn illustrated(r: &WorkRecord) -> bool {
-    r.evidence.subjects.iter().chain(&r.aliases).any(|s| {
-        let text = key(s);
-        ["comic", "graphicnovel", "manga", "manhwa", "webtoon"]
-            .iter()
-            .any(|t| text.contains(t))
+    r.evidence.subjects.iter().any(|subject| {
+        matches!(
+            subject.to_ascii_lowercase().as_str(),
+            "comics" | "comic books, strips" | "graphic novels" | "manga" | "manhwa" | "webtoon"
+        )
     })
 }
 
 fn prose_fiction(r: &WorkRecord) -> bool {
-    r.evidence.subjects.iter().any(|s| {
-        let lower = s.to_ascii_lowercase();
-        !lower.contains("fictitious")
-            && !lower.contains("comic")
-            && !lower.contains("superhero")
-            && (lower == "fiction" || lower == "novels" || lower.ends_with(" fiction"))
-    })
+    r.evidence
+        .subjects
+        .iter()
+        .any(|subject| subject.eq_ignore_ascii_case("fiction"))
 }
 
 fn strip(r: &WorkRecord) -> bool {
@@ -78,7 +54,7 @@ fn shares_lead(a: &WorkRecord, b: &WorkRecord) -> bool {
 
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
     let title = key(&b.title);
-    if title.is_empty() || derivative(a) != derivative(b) {
+    if title.is_empty() || a.evidence.doujinshi != b.evidence.doujinshi {
         return false;
     }
     let exact_title = key(&a.title) == title;
@@ -170,20 +146,6 @@ fn foreign_edition(r: &WorkRecord, lang: &str) -> bool {
         && !language(r, lang)
 }
 
-fn explicit_unit_marker(title: &str) -> bool {
-    if title.contains('#') {
-        return true;
-    }
-    let lower = title.to_ascii_lowercase();
-    lower.ends_with("(comic)")
-        || [
-            " volume ", " vol. ", " vol.", " vol ", " issue ", " tome ", " tomo ", " bd. ", " bd ",
-            " band ",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
-}
-
 fn art(r: &WorkRecord) -> bool {
     r.cover_url.is_some() || r.evidence.isbns.iter().any(|n| isbn(n).is_some())
 }
@@ -200,34 +162,13 @@ fn depth(r: &WorkRecord) -> usize {
     .unwrap()
 }
 
-/// True when a title explicitly labels itself as a prose novel or light novel
-/// rather than a comic, manga, webtoon, or graphic novel edition.
-fn explicit_prose_novel(title: &str) -> bool {
-    let lower = title.to_ascii_lowercase();
-    for part in lower.split('(').skip(1) {
-        if let Some((inside, _)) = part.split_once(')') {
-            let inside = inside.trim();
-            if matches!(inside, "novel" | "light novel" | "web novel")
-                || inside.starts_with("light novel ")
-                || inside.starts_with("web novel ")
-                || inside.starts_with("novel ")
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// If a book title names a single issue or volume of a series (e.g. "Absolute Batman #4",
 /// "Absolute Batman Vol. 1", "Solo Leveling, Vol. 4 (comic)", "ONE PIECE 1",
-/// "Omniscient Reader's Viewpoint, Vol. 1"), returns the normalized base series key.
-fn numbered_series_stem(title: &str) -> Option<String> {
-    if explicit_prose_novel(title) {
-        return None;
-    }
+/// "Omniscient Reader's Viewpoint, Vol. 1"), returns the base key and whether the unit was explicit.
+fn numbered_series_stem(title: &str) -> Option<(String, bool)> {
     let mut s = title.trim();
     let mut stripped = false;
+    let mut explicit = false;
 
     loop {
         let before = s;
@@ -247,12 +188,14 @@ fn numbered_series_stem(title: &str) -> Option<String> {
                     })
                 })
                 || inside.trim_start_matches('#').parse::<u16>().is_ok();
-            if qualifier {
-                stripped = true;
-                s = s[..open].trim_end_matches(|c: char| {
-                    c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
-                });
+            if !qualifier {
+                break;
             }
+            explicit = true;
+            stripped = true;
+            s = s[..open].trim_end_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
+            });
         }
         // Strip trailing `#N` single-issue markers.
         if let Some((head, num)) = s.rsplit_once('#') {
@@ -262,6 +205,7 @@ fn numbered_series_stem(title: &str) -> Option<String> {
                     c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
                 });
                 stripped = true;
+                explicit = true;
             }
         }
         // Strip trailing `Vol. N` / `Volume N` / `Book N` / `Part N` / `Issue N` / `vN` markers.
@@ -280,15 +224,13 @@ fn numbered_series_stem(title: &str) -> Option<String> {
                 let rest = tail[digits.len()..].trim();
                 let clean_tail = !digits.is_empty()
                     && digits.len() <= 3
-                    && (rest.is_empty()
-                        || rest.starts_with(':')
-                        || rest.starts_with('-')
-                        || rest.starts_with('('));
+                    && (rest.is_empty() || rest.starts_with(':') || rest.starts_with('-'));
                 if clean_tail {
                     s = s[..idx].trim_end_matches(|c: char| {
                         c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
                     });
                     stripped = true;
+                    explicit = true;
                     trimmed_vol = true;
                     break;
                 }
@@ -319,7 +261,7 @@ fn numbered_series_stem(title: &str) -> Option<String> {
         return None;
     }
     let k = key(s);
-    (!k.is_empty()).then_some(k)
+    (!k.is_empty()).then_some((k, explicit))
 }
 
 fn card_has_title(a: &WorkRecord, target: &str) -> bool {
@@ -364,17 +306,20 @@ fn comic_print(card: &Card, book: &WorkRecord) -> bool {
 
 /// Artwork can reorder peers without moving a derivative or a looser
 /// title/year match above the work the reader searched for.
-pub fn match_tier(
-    r: &WorkRecord,
-    normalized_query: &str,
-    year: Option<i64>,
-) -> (bool, bool, bool, bool) {
+pub fn match_tier(r: &WorkRecord, normalized_query: &str, year: Option<i64>) -> (bool, u8, bool) {
     let title = key(&r.title);
-    let exact = title == normalized_query || r.aliases.iter().any(|s| key(s) == normalized_query);
+    let relevance = if title == normalized_query {
+        0
+    } else if r.aliases.iter().any(|s| key(s) == normalized_query) {
+        1
+    } else if title.starts_with(normalized_query) {
+        2
+    } else {
+        3
+    };
     (
-        derivative(r),
-        !exact,
-        !exact && !title.starts_with(normalized_query),
+        r.evidence.doujinshi,
+        relevance,
         year.is_some_and(|y| r.first_year != Some(y)),
     )
 }
@@ -403,7 +348,9 @@ pub fn present(
         (
             !strip(r),
             r.family == Book,
-            derivative(r),
+            r.evidence.doujinshi,
+            // A popular strip with a matching alias must not absorb the exact title.
+            strip(r) && key(&r.title) != q,
             r.creators.is_empty(),
             Reverse(depth(r)),
             r.first_year,
@@ -422,16 +369,13 @@ pub fn present(
             .then(|| numbered_series_stem(&r.title))
             .flatten();
         if r.family == Book
-            && !derivative(r)
+            && !r.evidence.doujinshi
             && let Some(host_idx) = cards.iter().position(|c| {
                 let a = &c[0][0];
-                if derivative(a) {
+                if a.evidence.doujinshi {
                     return false;
                 }
-                if a.family != Book && explicit_prose_novel(&r.title) {
-                    return false;
-                }
-                if let Some(stem) = &numbered
+                if let Some((stem, explicit)) = &numbered
                     && a.family != Book
                     && card_has_title(a, stem)
                     && !prose_fiction(r)
@@ -440,8 +384,7 @@ pub fn present(
                         || r.evidence
                             .links
                             .contains(&(a.provider, a.external_id.clone()))
-                        || ((a.creators.is_empty() || r.creators.is_empty())
-                            && explicit_unit_marker(&r.title))
+                        || ((a.creators.is_empty() || r.creators.is_empty()) && *explicit)
                         || r.title.to_ascii_lowercase().ends_with("(comic)"))
                 {
                     return true;

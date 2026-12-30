@@ -29,7 +29,8 @@ fn reprints_preserve_tracks_and_companions_stay_apart() {
     stub.creators.clear();
     let mut companion = a.clone();
     companion.external_id = "5".into();
-    companion.aliases = vec!["Summary & Analysis".into()];
+    companion.title = "Study Guide: Tide".into();
+    companion.creators = vec!["BookCaps".into()];
     companion.evidence.popularity = 500;
     companion
         .evidence
@@ -50,19 +51,6 @@ fn reprints_preserve_tracks_and_companions_stay_apart() {
     assert_eq!(cards(vec![a.clone(), stub]).len(), 2);
     b.evidence.subjects.push("Graphic novels".into());
     assert_eq!(cards(vec![a, b]).len(), 2);
-    for marker in [
-        "BookCaps",
-        "Study Guide",
-        "SuperSummary",
-        "SparkNotes",
-        "CliffsNotes",
-        "QuickRead",
-        "Instaread",
-        "BrightSummaries",
-    ] {
-        assert!(guide("", &[marker.into()], &[]));
-    }
-    assert!(!guide("A Study in Scarlet", &[], &[]));
 }
 
 #[test]
@@ -288,7 +276,7 @@ fn namesakes_and_explicit_reader_preferences() {
     assert_eq!(cards(vec![other.clone(), stub.clone()]).len(), 2);
     other.title = "Tide".into();
     other.creators = vec!["QuickRead".into()];
-    assert_eq!(cards(vec![other, stub.clone()]).len(), 2);
+    assert_eq!(cards(vec![other, stub.clone()]).len(), 1);
     stub.evidence.popularity = 5;
     stub.cover_url = Some("art".into());
     assert_eq!(cards(vec![manga, stub]).len(), 1);
@@ -574,7 +562,7 @@ fn volume_stems_are_hints_only() {
     assert_eq!(numbered_series_stem("Tide (Revolution)"), None);
     assert_eq!(
         numbered_series_stem("Sword Art Online 19"),
-        Some("swordartonline".into())
+        Some(("swordartonline".into(), false))
     );
 }
 
@@ -839,4 +827,53 @@ fn a_direct_print_link_is_stronger_than_an_uncredited_namesake() {
     let out = cards(vec![print, comic]);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0][0][0].family, Comic);
+}
+
+#[test]
+fn exact_titles_outrank_other_works_in_either_arrival_order() {
+    for (family, title, author, other, writer) in [
+        (
+            Book,
+            "A Summary of the Law of Contracts",
+            "C. C. Langdell",
+            "The Law of Contracts",
+            "Samuel Williston",
+        ),
+        (
+            Book,
+            "Dune",
+            "Frank Herbert",
+            "Study Guide: Dune",
+            "BookCaps",
+        ),
+        (
+            Manga,
+            "Naruto",
+            "Masashi Kishimoto",
+            "Naruto Pilot",
+            "Masashi Kishimoto",
+        ),
+    ] {
+        let mut exact = named(2, family, title);
+        exact.creators = vec![author.into()];
+        exact.aliases = vec!["Summary & Analysis".into()];
+        let mut loose = named(1, family, other);
+        loose.creators = vec![writer.into()];
+        if family == Manga {
+            loose.provider = Provider::MangaUpdates;
+        }
+        loose.cover_url = Some("cover".into());
+        loose.evidence.popularity = 500;
+        for aliases in [vec![], vec![title.into()]] {
+            loose.aliases = aliases;
+            let mut rows = vec![loose.clone(), exact.clone()];
+            for _ in 0..2 {
+                let results = present(rows.clone(), title, None, None, Some(family), None);
+                assert_eq!(results.len(), 2);
+                assert_eq!(results[0][0][0], exact);
+                assert_eq!(results[1][0][0], loose);
+                rows.reverse();
+            }
+        }
+    }
 }

@@ -187,9 +187,10 @@ impl Metron {
                     .0
                     .search_json("series", request, !link.is_empty())
                     .await?;
+                let next = super::next_cursor(&page.results, page.next);
                 Ok((
                     page.results.into_iter().filter_map(Row::record).collect(),
-                    page.next,
+                    next,
                 ))
             },
         )
@@ -214,6 +215,10 @@ impl Metron {
                 .get(&["series", &id, "issue_list", ""])?
                 .query(&[("page", page)]);
             let answer: Page<Issue> = self.0.json("series", request).await?;
+            if answer.results.is_empty() {
+                complete = true;
+                break;
+            }
             issues.extend(answer.results);
             if answer.next.is_none() {
                 complete = answer.count.is_none_or(|count| issues.len() >= count);

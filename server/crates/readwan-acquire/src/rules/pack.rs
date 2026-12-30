@@ -24,20 +24,18 @@ fn candidate(name: &str) -> Candidate {
     }
 }
 
-// A serial can live in a folder naming the entire run. For a standalone
-// title, a collection anywhere in the delivered path contradicts the offer.
+// A folder or an embedded field can be just a qualifier ("Box Set", "01-03").
+// Read it as a group so its first word is not lost as a title.
+pub(crate) fn collection_label(wanted: &Wanted, value: &str) -> bool {
+    parse_release(&format!("[{value}]")).is_collection()
+        && judge(wanted, &candidate(value)).is_err()
+}
+
+// A serial can live in a folder naming the entire run.
 fn member(wanted: &Wanted, path: &str) -> Option<Candidate> {
     let mut parts = path.rsplit(['/', '\\']);
     let file = parts.next()?;
-    if wanted.standalone
-        && parts.any(|dir| {
-            // A folder can be just a qualifier ("Box Set", "01-03").
-            // Read it as a group so its first word is not lost as a title.
-            let group = parse_release(&format!("[{dir}]"));
-            (group.collection.is_some() || group.grouped_numbers.iter().any(|n| n.is_run()))
-                && judge(wanted, &candidate(dir)).is_err()
-        })
-    {
+    if wanted.standalone && parts.any(|dir| collection_label(wanted, dir)) {
         return None;
     }
     Some(candidate(file))
@@ -53,6 +51,7 @@ pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
     }
     let parsed = parse_release(&candidate.name);
     parsed.specifies_units()
+        || (wanted.standalone && collection_label(wanted, &candidate.name))
         || wanted.titles.iter().any(|title| {
             let expected = key(title);
             !expected.is_empty() && key(&candidate.name).contains(&expected)

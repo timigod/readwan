@@ -117,8 +117,6 @@ fn direct(a: &WorkRecord, b: &WorkRecord) -> bool {
 fn compatible(a: &WorkRecord, b: &WorkRecord) -> bool {
     if a.family != b.family
         || a.evidence.doujinshi != b.evidence.doujinshi
-        || presentation::guide(&a.title, &a.creators, &a.aliases)
-            != presentation::guide(&b.title, &b.creators, &b.aliases)
         || a.series_volume
             .zip(b.series_volume)
             .is_some_and(|(x, y)| x != y)

@@ -838,3 +838,69 @@ fn standalone_books_and_pack_members_refuse_every_grouped_run_or_collection() {
         }
     }
 }
+
+#[test]
+fn standalone_is_independent_of_format_and_a_serial_still_accepts_covering_runs() {
+    use FormatFamily::*;
+    use readwan_acquire::rules::pack::{member_conflicts, select_pack_member};
+    for family in [Book, Manga, Webtoon, Comic] {
+        let ext = if family == Book { "epub" } else { "cbz" };
+        let span = if family == Book {
+            Span::BOOK
+        } else {
+            run(UnitKind::Volume, 1., 1.)
+        };
+        let mut work = wanted(family, "Look Back", "Writer", 2022, span);
+        work.standalone = true;
+        for (label, valid) in [
+            ("Look Back", true),
+            ("Look Back (Unabridged)", true),
+            ("Look Back [01-03]", false),
+            ("Look Back (1-6)", false),
+            ("Look Back {Vol 1-3}", false),
+            ("Look Back Box Set", false),
+            ("Look Back 3-in-1", false),
+            ("Box Set/book", false),
+            ("Look Back Box Set/book", false),
+            ("Look Back Box Set/Look Back", false),
+            ("Look Back Omnibus (Hardcover)", false),
+            ("Look Back Collection", false),
+            ("Look Back v01 [01-03]", false),
+            ("Look Back v01-03", false),
+        ] {
+            let name = format!("{label}.{ext}");
+            let candidate = Candidate {
+                id: "copy".into(),
+                name: name.clone(),
+                bytes: None,
+            };
+            assert_eq!(
+                judge(&work, &candidate).is_ok(),
+                valid,
+                "{family:?}: {name}"
+            );
+            assert_eq!(member_conflicts(&work, &name), !valid, "{family:?}: {name}");
+            assert_eq!(
+                select_pack_member(&work, &["notes.txt", &name]),
+                valid.then_some(1),
+                "{family:?}: {name}"
+            );
+        }
+        if family != Book {
+            work.standalone = false;
+            let candidate = Candidate {
+                id: "run".into(),
+                name: "Look Back v01-03.cbz".into(),
+                bytes: None,
+            };
+            assert!(judge(&work, &candidate).is_ok(), "{family:?}");
+            assert!(!member_conflicts(&work, &candidate.name));
+            assert_eq!(
+                select_pack_member(&work, &["Box Set/Look Back v01.cbz"]),
+                Some(0)
+            );
+            work.unit.span = run(UnitKind::Volume, 1., 3.);
+            assert_eq!(select_pack_member(&work, &[&candidate.name]), Some(0));
+        }
+    }
+}

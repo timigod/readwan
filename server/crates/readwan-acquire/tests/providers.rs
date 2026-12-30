@@ -1671,7 +1671,7 @@ async fn continuation_and_language_precede_the_result_limit_and_cache() {
     } = fixture().await;
     let server=Server::start(&clock,|r,_|match r.param("cursor"){
         None=>Reply::ok(json!({"next":"?cursor=second","results":(1..=25).map(|id|json!({"id":id,"name":format!("Wave {id}"),"language":"en"})).collect::<Vec<_>>()})),
-        Some("second")=>Reply::ok(json!({"next":"?cursor=last","results":[]})),
+        Some("second")=>Reply::ok(json!({"next":"?cursor=last","results":[{"name":"Wave"}]})),
         Some("last")=>Reply::ok(json!({"results":[{"id":99,"name":"Wave","language":"fr"}]})),
         _=>unreachable!()
     }).await;
@@ -1756,21 +1756,30 @@ async fn explicit_genres_require_an_explicit_search_and_a_cap_is_not_an_outage()
 }
 
 #[tokio::test]
-async fn an_empty_numbered_page_ends_search_despite_an_advertised_total() {
-    let clock = ManualClock::new();
-    let server = Server::start(&clock, |_, n| match n {
-        0 => Reply::ok(json!({"numFound":999, "docs":[dune_doc()]})),
-        _ => Reply::ok(json!({"numFound":999, "docs":[]})),
-    })
-    .await;
-    let client = make(Provider::OpenLibrary, &server);
-    let (rows, partial) = client
-        .page(&any_query(&*client), Duration::from_secs(7))
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert!(!partial);
-    assert_eq!(server.seen().len(), 2);
+async fn every_catalogue_caches_a_search_ending_on_an_empty_page_despite_more_results() {
+    for &source in Provider::ALL {
+        let Fixture {
+            _folder,
+            clock,
+            store,
+        } = fixture().await;
+        let server = Server::start(&clock, move |_, n| match n {
+            0 => Reply::ok(search_batch(source, 1..=1, true)),
+            1 => Reply::ok(search_batch(source, (n + 1)..=n, true)),
+            _ => Reply::status(503, "past end"),
+        })
+        .await;
+        let provider = make(source, &server);
+        let q = any_query(provider.as_ref());
+        let router = MetadataRouter::new(store, vec![provider]);
+        for _ in 0..2 {
+            let result = router.search(&q).await.unwrap();
+            assert_eq!(result.works.len(), 1, "{source:?}");
+            assert!(!result.partial, "{source:?}");
+            assert!(result.failed.is_empty());
+            assert_eq!(server.seen().len(), 2, "{source:?}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1886,5 +1895,45 @@ async fn every_catalogue_stops_at_the_limit_and_retries_interrupted_windows() {
         assert_eq!(capped.works.len(), 10, "{source:?}");
         assert_eq!(router.search(&q).await.unwrap(), capped);
         assert_eq!(server.seen().len(), 5, "{source:?}");
+    }
+}
+
+#[tokio::test]
+async fn cursor_search_distinguishes_empty_and_filtered_first_pages() {
+    for provider in [Provider::Gcd, Provider::Metron] {
+        for empty in [true, false] {
+            let Fixture {
+                _folder,
+                clock,
+                store,
+            } = fixture().await;
+            let server = Server::start(&clock, move |r, _| {
+                if r.param("page") == Some("2") {
+                    return Reply::ok(json!({"results":[{"id":1,"name":"Wave","series":"Wave"}]}));
+                }
+                let rows = if empty {
+                    vec![]
+                } else {
+                    vec![json!({"id":2,"name":""})]
+                };
+                Reply::ok(json!({"results":rows,"next":"?page=2"}))
+            })
+            .await;
+            let router = MetadataRouter::new(store, vec![make(provider, &server)]);
+            for _ in 0..2 {
+                let found = router
+                    .search(&query(FormatFamily::Comic, "Wave"))
+                    .await
+                    .unwrap();
+                assert!(!found.partial, "{provider:?}");
+                assert_eq!(found.works.len(), usize::from(!empty));
+                assert!(found.failed.is_empty());
+                assert_eq!(
+                    server.seen().len(),
+                    if empty { 1 } else { 2 },
+                    "{provider:?}"
+                );
+            }
+        }
     }
 }

@@ -10,7 +10,7 @@ use axum::{
 use readwan_acquire::{
     metadata::{Limit, Pacer, WorkRecord},
     rules::{
-        discover::{isbn, presentation::guide, publisher},
+        discover::{isbn, publisher},
         title::{key, same_person, words},
     },
     types::{FormatFamily, Provider, UnitKind},
@@ -187,7 +187,7 @@ pub(super) fn comic_run(r: &WorkRecord) -> bool {
 }
 
 fn eligible(r: &WorkRecord) -> bool {
-    if key(&r.title).is_empty() || r.evidence.doujinshi || guide(&r.title, &r.creators, &r.aliases) {
+    if key(&r.title).is_empty() || r.evidence.doujinshi {
         return false;
     }
     if r.family == FormatFamily::Comic {
@@ -227,7 +227,7 @@ impl Listing {
     fn matches(&self, r: &WorkRecord) -> bool {
         use FormatFamily::*;
         let title = key(&r.title);
-        if self.kind != "ebook" || title.is_empty() || guide(&self.track_name, &[], &[]) {
+        if self.kind != "ebook" || title.is_empty() {
             return false;
         }
         let comic =

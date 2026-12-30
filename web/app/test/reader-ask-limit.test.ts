@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readingLimit } from './companion/reading-limit.ts';
+import { readingLimit } from '../src/companion/reading-limit.ts';
 
 const imprint = { canonical: 'imprint', fraction: 0.01 };
 const letter = { canonical: 'letter', fraction: 0.06 };

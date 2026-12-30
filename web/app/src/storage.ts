@@ -14,6 +14,8 @@ export type Saved = { hash: string; storage: 'opfs' | 'idb' | 'memory'; temporar
 export type Book = {
   editionId: string;
   title: string;
+  /** Raw filename without extension, kept so local PDF placeholder checks match the server. */
+  fileStem?: string;
   creator?: string;
   format: ReadingFormat;
   defaultDirection: string;

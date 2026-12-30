@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pdfNoticePages, pdfOpeningPage } from './positions.ts';
-import { bookDetails, pdfTitle } from './publication.ts';
+import { pdfNoticePages, pdfOpeningPage } from '../src/positions.ts';
+import { bookDetails, pdfTitle } from '../src/publication.ts';
 
 const cover = { label: 'Cover', href: '0' };
 const chapter = { label: 'Chapter I', href: '7' };
@@ -76,4 +76,31 @@ test('catalogue syntax, control characters and genuine numbered titles survive b
     assert.equal(pdfTitle({ infoTitle: value, xmpTitle: 'Lake' }, 'River'), expected);
     assert.equal(pdfTitle({ infoTitle: 'River', xmpTitle: value }, 'River'), expected);
   }
+});
+
+test('raw filename stems with author or release details fall through to XMP consistently', () => {
+  assert.equal(
+    pdfTitle(
+      { infoTitle: 'Jane Doe - River (2020)', xmpTitle: 'Sea' },
+      'River',
+      'Jane Doe - River (2020)',
+    ),
+    'Sea',
+  );
+  assert.equal(
+    pdfTitle(
+      { infoTitle: 'River', xmpTitle: 'Sea' },
+      'River',
+      'Jane Doe - River (2020)',
+    ),
+    'Sea',
+  );
+  assert.equal(
+    pdfTitle(
+      { infoTitle: 'Jane Doe - River (2020)', xmpTitle: 'Jane Doe - River (2020)' },
+      'River',
+      'Jane Doe - River (2020)',
+    ),
+    'River',
+  );
 });

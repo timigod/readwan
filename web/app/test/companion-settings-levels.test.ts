@@ -24,7 +24,7 @@ registerHooks({
     return next(name, context);
   },
 });
-const { askingScreens } = await import('./companion-settings.ts');
+const { askingScreens } = await import('../src/companion-settings.ts');
 const { known } = await import(asking);
 
 for (const audience of ['personal', 'friends'] as const) {

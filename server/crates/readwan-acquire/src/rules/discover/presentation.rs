@@ -9,11 +9,6 @@ use std::{cmp::Reverse, collections::HashSet};
 pub type Track = Vec<WorkRecord>;
 pub type Card = Vec<Track>;
 
-// Compatibility for the cover lookup. Free text is not evidence of a derivative.
-pub fn guide(_: &str, _: &[String], _: &[String]) -> bool {
-    false
-}
-
 // Only explicit catalogue subjects can identify the medium of a print edition.
 fn illustrated(r: &WorkRecord) -> bool {
     r.evidence.subjects.iter().any(|subject| {

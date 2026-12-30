@@ -143,7 +143,11 @@
     },
     "app-publication": {
       "source": "web/app/src/publication.ts",
-      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
+      "tests": [
+        "web/app/test/rules.test.ts",
+        "web/app/src/app.test.ts",
+        "web/app/test/pdf-front-matter.test.ts"
+      ],
       "runner": "node"
     },
     "app-catalogue": {
@@ -168,7 +172,11 @@
     },
     "app-positions": {
       "source": "web/app/src/positions.ts",
-      "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
+      "tests": [
+        "web/app/test/rules.test.ts",
+        "web/app/src/app.test.ts",
+        "web/app/test/pdf-front-matter.test.ts"
+      ],
       "runner": "node"
     },
     "app-rules": {
@@ -199,6 +207,11 @@
     "companion-sync": {
       "source": "web/app/src/companion/sync.ts",
       "tests": ["web/app/test/companion-sync.test.ts"],
+      "runner": "node"
+    },
+    "companion-reading-limit": {
+      "source": "web/app/src/companion/reading-limit.ts",
+      "tests": ["web/app/test/reader-ask-limit.test.ts"],
       "runner": "node"
     },
     "measured-gate": {

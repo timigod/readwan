@@ -2360,7 +2360,11 @@ async fn discover_reports_interrupted_catalogues_even_when_the_first_page_is_emp
                 async move {
                     match (n, params.get("page").map(String::as_str)) {
                         (0, None) => {
-                            let rows = if populated { vec![dune_comic()] } else { vec![] };
+                            let rows = if populated {
+                                vec![dune_comic()]
+                            } else {
+                                vec![json!({"id":70, "name":"", "language":"en", "year_began":2020})]
+                            };
                             (StatusCode::OK, Json(json!({"results":rows,"next":"?page=2"})))
                         }
                         (1, Some("2")) | (3..=5, None) => (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
@@ -2445,12 +2449,16 @@ async fn metron_follows_empty_and_populated_pages_and_retries_only_interruptions
                                     ]})),
                                 );
                             }
-                            let rows = (1..=nrows)
-                                .map(|id| {
-                                    json!({"id":id,"series":format!("Island Chronicles {id}"),
-                            "year_began":2000+id})
-                                })
-                                .collect::<Vec<_>>();
+                            let rows = if nrows == 0 {
+                                vec![json!({"id":99,"series":"","year_began":2000})]
+                            } else {
+                                (1..=nrows)
+                                    .map(|id| {
+                                        json!({"id":id,"series":format!("Island Chronicles {id}"),
+                                "year_began":2000+id})
+                                    })
+                                    .collect::<Vec<_>>()
+                            };
                             (StatusCode::OK, Json(json!({"count":nrows+1,"next":"?q=Island&page=2","results":rows})))
                         }
                     }),

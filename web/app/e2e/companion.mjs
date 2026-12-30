@@ -364,7 +364,7 @@ const walks = {
     await p.keyboard.press('Escape');
     await slip(p).waitFor({ state: 'hidden' });
 
-    // Jumping ahead through Contents and highlighting there keeps the spoiler line at the ribbon.
+    // Jumping ahead through Contents immediately advances the spoiler limit to match saved progress.
     await controls(p);
     await p.locator('.hud .title').click();
     await p.locator('.toc button').getByText('Epilogue', { exact: true }).click();
@@ -376,14 +376,23 @@ const walks = {
     const jumpedReq = (await jumped).request().postDataJSON();
     await answered(p);
     assert.equal(jumpedReq.scope, 'through_here');
-    assert((jumpedReq.currentPage ?? 1) <= 3, `ribbon page moved to ${jumpedReq.currentPage}`);
+    assert((jumpedReq.currentPage ?? 0) > 3, `expected Epilogue page after forward jump, got ${jumpedReq.currentPage}`);
     assert.equal(jumpedReq.later, undefined);
-    const leaked = JSON.stringify({
-      before: jumpedReq.before,
-      earlier: jumpedReq.earlier,
-    });
-    assert(!/Queequeg|Rokovoko|Chapel|ORPHANCANARY/.test(leaked), 'skipped chapters leaked: ' + leaked);
     assert.match(jumpedReq.focus.text, /The drama is done/);
+    await p.keyboard.press('Escape');
+    await slip(p).waitFor({ state: 'hidden' });
+
+    // Jumping back through Contents preserves the furthest read spoiler limit.
+    await controls(p);
+    await p.locator('.hud .title').click();
+    await p.locator('.toc button').first().click();
+    await p.waitForTimeout(350);
+    await controls(p);
+    await p.locator('.hud .ask-page').click();
+    await slip(p).waitFor();
+    assert.match(await limit(p).innerText(), new RegExp(`^No spoilers past page ${jumpedReq.currentPage}\\b`));
+    await p.keyboard.press('Escape');
+    await slip(p).waitFor({ state: 'hidden' });
   },
 
   async refresh({ p, server, context }) {

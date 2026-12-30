@@ -105,11 +105,14 @@ function statedTitle(value: unknown) {
 export function pdfTitle(
   { infoTitle, xmpTitle }: { infoTitle: unknown; xmpTitle: unknown },
   fallback: string,
+  fileStem?: string,
 ) {
-  const stem = normalized(fallback).toLowerCase();
+  const known = normalized(fallback).toLowerCase();
+  const stem = normalized(fileStem).toLowerCase();
   for (const value of [infoTitle, xmpTitle]) {
     const title = statedTitle(value);
-    if (title && title.toLowerCase() !== stem) return title;
+    const lower = title?.toLowerCase();
+    if (title && lower !== known && lower !== stem) return title;
   }
   return fallback;
 }

@@ -79,6 +79,7 @@ export async function pdfDetails(
   asset: (path: string) => Promise<Uint8Array>,
   width: number,
   bookTitle: string,
+  fileStem?: string,
 ) {
   const { task, failed } = openFile(source, port, asset);
   // A file that never ends would keep every later one waiting.
@@ -87,7 +88,7 @@ export async function pdfDetails(
     const file = await task.promise;
     const fields = await file.getMetadata();
     const { Author } = fields.info as { Author?: string };
-    const title = pdfTitle(pdfTitles(fields), bookTitle);
+    const title = pdfTitle(pdfTitles(fields), bookTitle, fileStem);
     const front = await pdfFrontMatter(title, file.numPages, (number) => pdfPageText(file, number));
     return {
       title,

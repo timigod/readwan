@@ -1449,9 +1449,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
           )
         : inferred.format;
       const { hash, storage } = await saveFile(file);
+      const fileStem = file.name.replace(/\.[^.]+$/, '');
       const book: Book = {
         editionId: 'local-' + hash,
-        ...named(file.name.replace(/\.[^.]+$/, ''), format),
+        ...named(fileStem, format),
+        fileStem,
         described: false,
         format,
         defaultDirection: format === 'manga' ? 'rtl' : 'ltr',

@@ -125,16 +125,16 @@ async function ofEpub(blob: Blob): Promise<Details> {
   };
 }
 
-async function ofPdf(blob: Blob, title: string): Promise<Details> {
+async function ofPdf(blob: Blob, title: string, fileStem?: string): Promise<Details> {
   const [{ pdfDetails }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
   try {
     const source = { size: blob.size, read: (start: number, end: number) => bytesOf(blob, start, end) };
-    const { page, ...words } = await pdfDetails(source, worker, pdfAsset, WIDTH, title);
+    const { page, ...words } = await pdfDetails(source, worker, pdfAsset, WIDTH, title, fileStem);
     return { ...words, cover: page && (await drawn(() => thumbnail(page))) };
   } finally {
     worker.terminate();
   }
 }
 
-export const detailsOf = ({ format, title }: Book, blob: Blob) =>
-  format === 'pdf' ? ofPdf(blob, title) : format === 'epub' ? ofEpub(blob) : ofPictures(blob);
+export const detailsOf = ({ format, title, fileStem }: Book, blob: Blob) =>
+  format === 'pdf' ? ofPdf(blob, title, fileStem) : format === 'epub' ? ofEpub(blob) : ofPictures(blob);

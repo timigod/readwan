@@ -97,6 +97,22 @@ test('raw filename stems with author or release details fall through to XMP cons
   );
   assert.equal(
     pdfTitle(
+      { infoTitle: 'River', xmpTitle: 'Sea' },
+      'Sea',
+      'Jane Doe - River (2020)',
+    ),
+    'Sea',
+  );
+  assert.equal(
+    pdfTitle(
+      { infoTitle: 'Sea', xmpTitle: 'Other' },
+      'Sea',
+      'Jane Doe - River (2020)',
+    ),
+    'Sea',
+  );
+  assert.equal(
+    pdfTitle(
       { infoTitle: 'Jane Doe - River (2020)', xmpTitle: 'Jane Doe - River (2020)' },
       'River',
       'Jane Doe - River (2020)',

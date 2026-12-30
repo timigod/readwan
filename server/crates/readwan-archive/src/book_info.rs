@@ -55,8 +55,12 @@ static PDF_LEFTOVERS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A filename copied into metadata should leave room for a better title.
 pub fn pdf_title(text: &str, stem: &str) -> Option<String> {
+    let raw = normalized(stem).to_lowercase();
+    let parsed = (!raw.is_empty()).then(|| resolve(stem, None, None).title.to_lowercase());
     clean(text).filter(|title| {
-        title.to_lowercase() != normalized(stem).to_lowercase()
+        let lower = title.to_lowercase();
+        lower != raw
+            && parsed.as_deref() != Some(lower.as_str())
             && !PDF_LEFTOVERS.is_match(title)
             && title.chars().any(char::is_alphanumeric)
     })

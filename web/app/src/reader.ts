@@ -1737,7 +1737,8 @@ export async function reader(
       if (!resume) {
         const text = pdf.pageText.bind(pdf);
         const opening = await pdfOpeningPage(toc, count, b.openingPage, async (page, notices) => {
-          const front = await pdfFrontMatter(pdfTitle(opened, b.title, b.fileStem), count, text, notices);
+          const title = !b.local || b.described ? b.title : pdfTitle(opened, b.title, b.fileStem);
+          const front = await pdfFrontMatter(title, count, text, notices);
           return front?.opening ?? page;
         });
         pdf.goTo(opening);

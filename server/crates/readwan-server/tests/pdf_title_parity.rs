@@ -42,13 +42,13 @@ fn river(info_title: &str, indirect: bool) -> Vec<u8> {
     bytes
 }
 
-async fn check(bytes: &[u8]) {
+async fn check_named(filename: &str, bytes: &[u8]) {
     let app = Instance::local(&[]).await;
-    let id = app.add("River.pdf", bytes).await;
+    let id = app.add(filename, bytes).await;
     let list = app.json("/api/library?q=Sea", &[]).await;
     assert_eq!(list["items"][0]["title"], "Sea");
     let cover = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
-    let (_, book) = inspect_book(&app.library().join("River.pdf"), FormatFamily::Book, None).unwrap();
+    let (_, book) = inspect_book(&app.library().join(filename), FormatFamily::Book, None).unwrap();
     assert_eq!(book.title, "Sea");
     for bytes in [cover.body.as_ref(), book.cover_png.as_deref().unwrap()] {
         let image = image::load_from_memory(bytes).unwrap().to_rgb8();
@@ -60,32 +60,38 @@ async fn check(bytes: &[u8]) {
 #[tokio::test]
 async fn xmp_wins_over_a_filename_or_a_catalogue_placeholder() {
     for (name, title) in [("stem", "River"), ("prefix", "The Project Gutenberg eBook of Untitled")] {
-        check(&river(title, false)).await;
-        check(&river(title, true)).await;
+        check_named("River.pdf", &river(title, false)).await;
+        check_named("River.pdf", &river(title, true)).await;
         if let Some(folder) = std::env::var_os("READWAN_PDF_FIXTURES") {
             let path = std::path::PathBuf::from(folder).join(format!("fixture-{name}.pdf"));
-            check(&std::fs::read(path).unwrap()).await;
+            check_named("River.pdf", &std::fs::read(path).unwrap()).await;
         }
     }
+    check_named("Jane Doe - River (2020).pdf", &river("River", false)).await;
+    check_named("Jane Doe - River (2020).pdf", &river("Jane Doe - River (2020)", false)).await;
 }
 
 #[test]
 fn browser_and_verifier_choose_the_same_title() {
     use readwan_acquire::verifier::pdf_embedded_title;
     let inputs = [
-        "", "  ", "River", "RIVER", "River.pdf", "Unknown", "Document", "Microsoft Word - Draft",
-        "The Project Gutenberg eBook of Untitled", "The Project Gutenberg eBook #12345: Document",
-        "THE PROJECT GUTENBERG EBOOK OF 1984", "1. Introduction", "The Project Gutenberg eBook #12345: Ocean",
+        "", "  ", "River", "RIVER", "River.pdf", "Jane Doe - River (2020)", "Unknown", "Document",
+        "Microsoft Word - Draft", "The Project Gutenberg eBook of Untitled",
+        "The Project Gutenberg eBook #12345: Document", "THE PROJECT GUTENBERG EBOOK OF 1984",
+        "1. Introduction", "The Project Gutenberg eBook #12345: Ocean",
     ];
-    let titles: Vec<_> = inputs.iter().map(|title| {
-        let doc = Document::load_mem(&river(title, true)).unwrap();
-        pdf_embedded_title(&doc, "River").unwrap()
-    }).collect();
-    let script = r#"
-        import { pdfTitle } from './web/app/src/publication.ts';
-        console.log(JSON.stringify(input.map(infoTitle => pdfTitle({ infoTitle, xmpTitle: 'Sea' }, 'River'))));
-    "#;
-    if let Some(browser) = common::typescript(script, &serde_json::json!(inputs)) {
-        assert_eq!(browser, serde_json::json!(titles));
+    for (stem, fallback) in [("River", "River"), ("Jane Doe - River (2020)", "River")] {
+        let titles: Vec<_> = inputs.iter().map(|title| {
+            let doc = Document::load_mem(&river(title, true)).unwrap();
+            pdf_embedded_title(&doc, stem).unwrap()
+        }).collect();
+        let script = format!(
+            "import {{ pdfTitle }} from './web/app/src/publication.ts';\
+             console.log(JSON.stringify(input.map(infoTitle => pdfTitle({{ infoTitle, xmpTitle: 'Sea' }}, {:?}, {:?}))));",
+            fallback, stem
+        );
+        if let Some(browser) = common::typescript(&script, &serde_json::json!(inputs)) {
+            assert_eq!(browser, serde_json::json!(titles), "stem={stem}");
+        }
     }
 }

@@ -1,7 +1,10 @@
 //! Open Library: books. Its catalogue is open data and needs no key. Without a contact address
 //! in the user agent it allows one request a second.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
@@ -15,6 +18,7 @@ use crate::{
     clock::{BoxFuture, Clock},
     rules::{
         containment::Span,
+        discover::isbn,
         release::language,
         title::{same_person, words},
     },
@@ -38,6 +42,65 @@ struct SearchAnswer {
     num_found: Option<usize>,
     #[serde(rename = "num_found")]
     num_found_legacy: Option<usize>,
+}
+
+struct SearchHit {
+    work: WorkRecord,
+    shortened: bool,
+}
+
+// Grouping uses the first ID for a shared ISBN and the earliest year
+// across reprints. Do not let a weaker duplicate replace the confirmed
+// short edition's ID or supply an uncorroborated earlier publication date.
+fn search_works(hits: Vec<SearchHit>) -> Vec<WorkRecord> {
+    let mut redundant = HashSet::new();
+    for hit in hits
+        .iter()
+        .filter(|hit| hit.shortened && hit.work.cover_url.is_some())
+    {
+        let original = &hit.work;
+        let Some(lead) = original.creators.first() else {
+            continue;
+        };
+        let creator = words(lead);
+        let title = words(&original.title).concat();
+        let numbers: HashSet<_> = original
+            .evidence
+            .isbns
+            .iter()
+            .filter_map(|s| isbn(s))
+            .collect();
+        for (i, other) in hits.iter().enumerate() {
+            let row = &other.work;
+            if row.evidence.popularity >= original.evidence.popularity
+                || words(&row.title).concat() != title
+                || !row
+                    .creators
+                    .first()
+                    .is_some_and(|name| same_person(&creator, &words(name)))
+            {
+                continue;
+            }
+            let earlier = row
+                .first_year
+                .zip(original.first_year)
+                .is_some_and(|(a, b)| a < b);
+            if earlier && row.cover_url.is_none()
+                || row
+                    .evidence
+                    .isbns
+                    .iter()
+                    .filter_map(|s| isbn(s))
+                    .any(|n| numbers.contains(&n))
+            {
+                redundant.insert(i);
+            }
+        }
+    }
+    hits.into_iter()
+        .enumerate()
+        .filter_map(|(i, hit)| (!redundant.contains(&i)).then_some(hit.work))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -134,7 +197,7 @@ fn work_id(key: &str) -> Option<&str> {
 // same author ID, even within one page. Use the most widely published
 // spelling in the reader's script, never a guessed transliteration.
 impl SearchAnswer {
-    fn records(self, lang: &str, query: &str) -> Vec<WorkRecord> {
+    fn records(self, lang: &str, query: &str) -> Vec<SearchHit> {
         let mut names = HashMap::new();
         let mut titles = HashMap::new();
         let terms = words(query);
@@ -163,13 +226,13 @@ impl SearchAnswer {
                 let id = doc.author_key.first();
                 let local_title = id.and_then(|key| titles.get(key));
                 let name = id.and_then(|key| names.get(key));
-                let mut record = doc.record(lang, &terms, local_title)?;
+                let mut hit = doc.record(lang, query, &terms, local_title)?;
                 if let Some((_, name)) = name
-                    && let Some(lead) = record.creators.first_mut()
+                    && let Some(lead) = hit.work.creators.first_mut()
                 {
                     lead.clone_from(name);
                 }
-                Some(record)
+                Some(hit)
             })
             .collect()
     }
@@ -179,11 +242,13 @@ impl Doc {
     fn record(
         self,
         lang: &str,
-        query: &[String],
+        query: &str,
+        terms: &[String],
         local_title: Option<&String>,
-    ) -> Option<WorkRecord> {
+    ) -> Option<SearchHit> {
         let id = work_id(&self.key)?;
         let mut title = text(self.title)?;
+        let mut shortened = false;
         let mut aliases: Vec<_> = text(self.subtitle)
             .map(|subtitle| format!("{title}: {subtitle}"))
             .into_iter()
@@ -214,10 +279,16 @@ impl Doc {
             }
             let mut parts = words(&local);
             let work = words(&title);
+            let edition_key = parts.concat();
+            let work_key = work.concat();
+            // The work itself attests a short local title, even when the
+            // search includes a creator or is a lookup by work ID.
+            let short_title = WorkRecord::is_base_title(&title, &edition_key);
             // A volume's edition can omit its number or subtitle. The same
             // positive image ID on both records confirms the art, even then.
             // Preserve the full work title and its volume identity.
-            if parts.len() >= 2
+            if !short_title
+                && parts.len() >= 2
                 && work.starts_with(&parts)
                 && edition.cover_i == self.cover_i
                 && edition.cover_i.is_some_and(|id| id > 0)
@@ -225,22 +296,22 @@ impl Doc {
                 cover = edition.cover_i;
                 break;
             }
-            if parts.concat() != work.concat() {
+            if edition_key != work_key {
                 // Edition names also include box sets, adaptations and new
                 // volumes. Only a script change or a dropped subtitle can
                 // replace the work title, never a mere query match.
-                let different_script = work.concat().is_ascii() != parts.concat().is_ascii();
-                let short_title = title
-                    .split_once([';', ':'])
-                    .is_some_and(|(base, _)| words(base) == parts);
+                let different_script = work_key.is_ascii() != edition_key.is_ascii();
                 if !different_script && !short_title {
                     continue;
                 }
-                let translated = if parts == query {
+                let translated = if short_title
+                    || parts == terms
+                    || WorkRecord::matches_credited_title(query, &local, &self.author_name)
+                {
                     local
                 } else if let Some(attested) = local_title {
                     parts.sort();
-                    let mut wanted = query.to_vec();
+                    let mut wanted = terms.to_vec();
                     wanted.sort();
                     if parts != wanted {
                         continue;
@@ -251,6 +322,7 @@ impl Doc {
                     continue;
                 };
                 aliases.push(std::mem::replace(&mut title, translated));
+                shortened = short_title;
             }
             cover = edition.cover_i.filter(|id| *id > 0);
             if cover.is_some() {
@@ -269,7 +341,7 @@ impl Doc {
             let base = base.trim_end().to_owned();
             aliases.push(std::mem::replace(&mut title, base));
         }
-        Some(WorkRecord {
+        let work = WorkRecord {
             evidence: crate::rules::discover::Evidence {
                 isbns: self.isbn,
                 popularity: self.edition_count.unwrap_or_default(),
@@ -301,7 +373,8 @@ impl Doc {
             description: None,
             attribution_url: format!("{SITE}/works/{id}"),
             credits: vec![],
-        })
+        };
+        Some(SearchHit { work, shortened })
     }
 }
 
@@ -371,8 +444,13 @@ impl OpenLibrary {
         .await?;
         // The edition returned for a work varies with the search text.
         // An author suffix can select an adaptation even with the original
-        // author credited first. Recheck the leading work by ID, as in details.
-        if let Some(row) = rows.first_mut()
+        // author credited first. Recheck the leading work by ID unless the
+        // full title already confirms the covered edition's short title.
+        if let Some(SearchHit {
+            work: row,
+            shortened,
+        }) = rows.first_mut()
+            && !(*shortened && row.cover_url.is_some())
             && crate::rules::discover::presentation::matches_byline(&q.text, row)
         {
             let lang = q.language.as_deref().unwrap_or("en");
@@ -387,14 +465,25 @@ impl OpenLibrary {
                 self.0.json_once::<SearchAnswer>("search", request),
             )
             .await;
-            row.cover_url = answer
+            let verified = answer
                 .ok()
                 .and_then(Result::ok)
                 .and_then(|page| page.records(lang, &row.title).into_iter().next())
-                .filter(|work| work.external_id == row.external_id)
-                .and_then(|work| work.cover_url);
+                .filter(|hit| hit.work.external_id == row.external_id);
+            // Sometimes only the ID lookup returns the short local edition.
+            if let Some(SearchHit {
+                work,
+                shortened: true,
+            }) = &verified
+                && work.aliases.contains(&row.title)
+            {
+                row.aliases
+                    .push(std::mem::replace(&mut row.title, work.title.clone()));
+                *shortened = true;
+            }
+            row.cover_url = verified.and_then(|hit| hit.work.cover_url);
         }
-        Ok((rows, partial))
+        Ok((search_works(rows), partial))
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {

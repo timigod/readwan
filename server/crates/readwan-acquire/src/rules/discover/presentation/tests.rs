@@ -1255,6 +1255,80 @@ fn an_alias_alone_does_not_identify_a_print() {
 }
 
 #[test]
+fn credited_queries_match_whole_titles_and_aliases_in_either_order() {
+    for (catalogue, requested, creator) in [
+        ("Moby Dick", "Moby-Dick", "Herman Melville"),
+        ("Moby-Dick; or, The Whale", "Moby Dick", "Herman Melville"),
+        ("Spider-Man: Blue", "Spider Man", "Jeph Loeb"),
+        ("Spider Man", "Spider-Man", "Jeph Loeb"),
+        (
+            "Frankenstein; or, The Modern Prometheus",
+            "Frankenstein",
+            "Mary Shelley",
+        ),
+        ("Dune", "Dune", "Frank Herbert"),
+    ] {
+        let mut row = named(1, Book, catalogue);
+        row.creators = vec![creator.into()];
+        for alias in [false, true] {
+            if alias {
+                row.title = "Original title".into();
+                row.aliases.push(catalogue.into());
+            }
+            for query in [
+                format!("{creator}'s {requested}"),
+                format!("{creator}’s {requested}"),
+                format!("{creator} {requested}"),
+                format!("{requested} by {creator}"),
+                format!("{catalogue} by {creator}"),
+            ] {
+                assert!(matches_byline(&query, &row), "{query} (alias={alias})");
+            }
+        }
+    }
+}
+
+#[test]
+fn credited_queries_require_the_entire_title_and_an_attested_creator() {
+    let mut row = named(1, Book, "The Stand-In");
+    row.creators = vec!["Stephen King".into()];
+    row.aliases.push("The Stand: Part One".into());
+    for query in [
+        "Stephen King's Stand",
+        "Stephen Kings The Stand",
+        "Stephen King's The Stand Part",
+        "The Stand by Another Writer",
+        "The Stand with Stephen King",
+        "Stephen King",
+    ] {
+        assert!(!matches_byline(query, &row), "{query}");
+    }
+    row.aliases.clear();
+    assert!(!matches_byline("The Stand by Stephen King", &row));
+    assert!(!matches_byline("Stephen King’s The Stand", &row));
+}
+
+#[test]
+fn unqualified_series_search_keeps_the_catalogue_title_or_alias() {
+    for (family, title, query) in [
+        (Manga, "Frieren: Beyond Journey's End", "Sousou no Frieren"),
+        (Comic, "Absolute Batman", "Absolute Batman"),
+        (Comic, "Ultimate Spider Man", "Ultimate Spider-Man"),
+    ] {
+        let mut series = named(1, family, title);
+        if family == Manga {
+            series.aliases.push(query.into());
+        }
+        let mut results = vec![
+            vec![vec![named(2, family, "Other")]],
+            vec![vec![series.clone()]],
+        ];
+        focus(&mut results, query);
+        assert_eq!(results, vec![vec![vec![series]]], "{query}");
+    }
+}
+
+#[test]
 fn focus_keeps_the_original_when_a_listing_includes_the_byline() {
     let mut original = named(1, Book, "Moby Dick");
     original.first_year = Some(1851);

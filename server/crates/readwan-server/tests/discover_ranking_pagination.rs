@@ -355,6 +355,77 @@ async fn corrected_book_keeps_literal_creator_and_both_possessives_use_the_credi
 }
 
 #[tokio::test]
+async fn melville_queries_rank_the_novel_ahead_of_the_study_guide() {
+    let mirror = Router::new().route("/search.json", get(|| async {
+        Json(json!({"docs":[
+            {"key":"/works/OL16062709W","title":"Herman Melville's Moby-Dick",
+             "author_name":["Harold Bloom"],"edition_count":6,"cover_i":12},
+            {"key":"/works/OL102749W","title":"Moby Dick","author_name":["Herman Melville"],
+             "first_publish_year":1851,"edition_count":1200,"cover_i":13}
+        ]}))
+    }));
+    let app = catalogue(mirror, None).await;
+    for query in [
+        "Herman Melville's Moby-Dick",
+        "Herman Melville’s Moby-Dick",
+        "Herman Melville Moby-Dick",
+        "Moby-Dick by Herman Melville",
+    ] {
+        let params = url::form_urlencoded::Serializer::new(String::new()).append_pair("q", query).finish();
+        let result = app.json(&format!("/api/discover?{params}&format=book"), &[]).await;
+        let first = &result["works"][0];
+        assert_eq!(first["externalId"], "OL102749W", "{query}: {result}");
+        assert_eq!(first["firstYear"], 1851);
+        assert_eq!(first["creators"][0], "Herman Melville");
+    }
+}
+
+#[tokio::test]
+async fn shelley_queries_rank_the_covered_original_ahead_of_a_single_edition() {
+    let mirror = Router::new().route("/search.json", get(|Query(params): Query<HashMap<String,String>>| async move {
+        let mut docs = vec![json!({
+            "key":"/works/OL450063W","title":"Frankenstein; or, The Modern Prometheus",
+            "author_name":["Mary Shelley"],"first_publish_year":1818,"edition_count":2000,"isbn":["9788594540188"],
+            "editions":{"docs":[{"title":"Frankenstein","language":["eng"],
+                "author_name":["Mary Shelley"],"cover_i":12513880}]}
+        })];
+        if params["q"] != "key:\"/works/OL450063W\"" {
+            // A possessive search can select a different edition from the work lookup.
+            if params["q"].ends_with("s Frankenstein") {
+                docs[0]["editions"]["docs"][0]["title"] = json!("Mary Shelley's Mary Shelley's Frankenstein");
+                docs[0]["editions"]["docs"][0]["cover_i"] = json!(13665290);
+            }
+            docs.push(json!({"key":"/works/OL34412196W","title":"Frankenstein",
+                "author_name":["Mary Shelley"],"edition_count":1,"first_publish_year":2021}));
+            if params["q"] == "Frankenstein" {
+                docs.push(json!({"key":"/works/OL41706747W","title":"Frankenstein",
+                    "author_name":["Mary Shelley"],"edition_count":8,"first_publish_year":1816}));
+            }
+            // The later work shares an ISBN and sorts first by catalogue ID.
+            docs.push(json!({"key":"/works/OL26860869W","title":"Frankenstein",
+                "author_name":["Mary Shelley"],"edition_count":85,"first_publish_year":2017,"isbn":["8594540183"]}));
+        }
+        Json(json!({"docs":docs}))
+    }));
+    let app = catalogue(mirror, None).await;
+    for query in [
+        "Frankenstein",
+        "Mary Shelley's Frankenstein",
+        "Mary Shelley’s Frankenstein",
+        "Mary Shelley Frankenstein",
+        "Frankenstein by Mary Shelley",
+    ] {
+        let params = url::form_urlencoded::Serializer::new(String::new()).append_pair("q", query).finish();
+        let result = app.json(&format!("/api/discover?{params}&format=book"), &[]).await;
+        let first = &result["works"][0];
+        assert_eq!(first["externalId"], "OL450063W", "{query}: {result}");
+        assert_eq!(first["title"], "Frankenstein");
+        assert_eq!(first["firstYear"], 1818);
+        assert_eq!(first["coverPresent"], true);
+    }
+}
+
+#[tokio::test]
 async fn a_translated_edition_with_its_own_cover_leads_sparse_namesakes() {
     let mirror = Router::new().route("/search.json", get(|| async {
         Json(json!({"docs":[

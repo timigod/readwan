@@ -2015,6 +2015,71 @@ async fn book_art_uses_the_local_edition_with_matching_title_and_lead() {
 }
 
 #[tokio::test]
+async fn short_local_editions_keep_the_work_title_as_an_alias_and_their_own_art() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| {
+        Reply::ok(json!({"docs":[
+            {"key":"/works/OL450063W","title":"Frankenstein; or, The Modern Prometheus",
+             "author_name":["Mary Shelley"],"first_publish_year":1818,"edition_count":2000,
+             "editions":{"docs":[
+                {"title":"Frankenstein","language":["fre"],"author_name":["Mary Shelley"],"cover_i":10},
+                {"title":"Frankenstein","language":["eng"],"author_name":["Another Writer"],"cover_i":11},
+                {"title":"Frankenstein","language":["eng"],"author_name":["Mary Shelley"],"cover_i":12513880}
+             ]}},
+            {"key":"/works/OL3W","title":"High-Tide: A Novel","author_key":["OL4A"],"cover_i":15,
+             "editions":{"docs":[{"title":"High Tide","author_key":["OL4A"],"language":["eng"],"cover_i":15}]}}
+        ]}))
+    }).await;
+    let provider = make(Provider::OpenLibrary, &server);
+    let queries = [
+        "Mary Shelley's Frankenstein",
+        "Mary Shelley’s Frankenstein",
+        "Frankenstein by Mary Shelley",
+        "Mary Shelley Frankenstein",
+        "Mary Shelley",
+    ];
+    for text in queries {
+        let rows = provider.search(&query(FormatFamily::Book, text)).await.unwrap();
+        let novel = &rows[0];
+        assert_eq!(novel.external_id, "OL450063W");
+        assert_eq!(novel.title, "Frankenstein", "{text}");
+        assert_eq!(novel.aliases, ["Frankenstein; or, The Modern Prometheus"]);
+        assert_eq!(novel.cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/12513880-L.jpg"));
+        assert_eq!(rows[1].title, "High Tide");
+        assert_eq!(rows[1].aliases, ["High-Tide: A Novel"]);
+    }
+    // A work lookup could replace the matching edition with a different cover.
+    assert_eq!(server.seen().len(), queries.len());
+}
+
+#[tokio::test]
+async fn a_translated_edition_needs_the_requested_title_and_credit() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| {
+        let work = |id, title, creator| json!({
+            "key":format!("/works/OL{id}W"), "title":title, "author_name":[creator],
+            "editions":{"docs":[{"title":"High Tide","author_name":[creator],"language":["eng"],"cover_i":50}]}
+        });
+        Reply::ok(json!({"docs":[
+            work(1, "High Tide Vol. 2", "A. Writer"),
+            work(2, "満潮", "Other Writer"),
+            work(3, "満潮", "A. Writer")
+        ]}))
+    }).await;
+    let provider = make(Provider::OpenLibrary, &server);
+    for text in ["High-Tide by A. Writer", "A. Writer’s High Tide", "A. Writer High Tide"] {
+        let rows = provider.search(&query(FormatFamily::Book, text)).await.unwrap();
+        assert_eq!(rows[0].title, "High Tide Vol. 2");
+        assert_eq!(rows[0].cover_url, None);
+        assert_eq!(rows[1].title, "満潮");
+        assert_eq!(rows[1].cover_url, None);
+        assert_eq!(rows[2].title, "High Tide", "{text}");
+        assert_eq!(rows[2].aliases, ["満潮"]);
+        assert_eq!(rows[2].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/50-L.jpg"));
+    }
+}
+
+#[tokio::test]
 async fn byline_art_is_chosen_by_work_id_independently_of_the_query() {
     let clock = ManualClock::new();
     let server = Server::start(&clock, |seen, _| {

@@ -108,33 +108,34 @@ fn contains(terms: &[String], mut fields: Vec<Vec<String>>, fuzzy: bool) -> bool
     true
 }
 
+// Compare a whole title, or its complete lead before a subtitle. Keep
+// articles and never join words across the boundary with the creator.
+fn title_matches(terms: &[String], title: &str) -> bool {
+    let requested = terms.concat();
+    !requested.is_empty()
+        && (words(title).concat() == requested || WorkRecord::is_base_title(title, &requested))
+}
+
 pub(super) fn byline(query: &[String], title: &str, creators: &[String]) -> bool {
-    let title = words(title).concat();
-    (1..query.len().saturating_sub(1)).any(|end| {
-        query[..end].concat() == title
-            && creators
-                .first()
-                .is_some_and(|c| same_person(&query[end + 1..], &words(c)))
+    let Some(lead) = creators.first() else {
+        return false;
+    };
+    query.iter().enumerate().any(|(i, term)| {
+        term == "by"
+            && title_matches(&query[..i], title)
+            && same_person(&query[i + 1..], &words(lead))
     })
 }
 
 // A possessive is removable only at an attested creator/title boundary.
 // Do not change ordinary title tokens, shelf keys or creator names.
-fn creator_first(query: &str, row: &WorkRecord) -> bool {
-    let terms = tokens(query);
-    let title = tokens(&row.title);
-    let Some(prefix) = terms
-        .strip_suffix(title.as_slice())
-        .filter(|p| !p.is_empty())
-    else {
-        return false;
-    };
+fn creator_first(query: &str, terms: &[String], title: &str, creators: &[String]) -> bool {
     let credited = |prefix: &[String]| {
-        row.creators
+        creators
             .iter()
             .any(|name| same_person(prefix, &words(name)))
     };
-    if credited(prefix) {
+    if (1..terms.len()).any(|i| credited(&terms[..i]) && title_matches(&terms[i..], title)) {
         return true;
     }
     query.match_indices(['\'', '’']).any(|(i, mark)| {
@@ -142,13 +143,30 @@ fn creator_first(query: &str, row: &WorkRecord) -> bool {
             return false;
         };
         rest.starts_with(char::is_whitespace)
-            && tokens(rest) == title
             && credited(&tokens(&query[..i]))
+            && title_matches(&tokens(rest), title)
     })
 }
 
+impl WorkRecord {
+    pub(crate) fn is_base_title(full: &str, key: &str) -> bool {
+        !key.is_empty()
+            && full
+                .split_once([';', ':'])
+                .is_some_and(|(base, _)| words(base).concat() == key)
+    }
+
+    // Edition titles need the same credit check before a record is assembled.
+    pub(crate) fn matches_credited_title(query: &str, title: &str, creators: &[String]) -> bool {
+        let terms = tokens(query);
+        byline(&terms, title, creators) || creator_first(query, &terms, title, creators)
+    }
+}
+
 pub fn matches_byline(query: &str, row: &WorkRecord) -> bool {
-    byline(&tokens(query), &row.title, &row.creators) || creator_first(query, row)
+    std::iter::once(&row.title)
+        .chain(&row.aliases)
+        .any(|title| WorkRecord::matches_credited_title(query, title, &row.creators))
 }
 
 fn covers(row: &WorkRecord, terms: &[String], fuzzy: bool, strong: bool) -> bool {

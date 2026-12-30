@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -49,6 +49,7 @@ impl Acquisition {
         let mut jobs = tokio::task::JoinSet::new();
         let mut active = HashMap::new();
         let mut polls = HashMap::new();
+        let mut failed = HashSet::new();
         const SLOTS: usize = 4;
         let mut refresh = Box::pin(async {
             let mut retry = HashMap::new();
@@ -77,18 +78,23 @@ impl Acquisition {
                 polls.retain(|_, until| *until > tokio::time::Instant::now());
                 let excluded: Vec<_> = active.values().chain(polls.keys()).cloned().collect();
                 match self.due(&excluded, SLOTS - active.len()).await {
-                    Err(_) => tracing::warn!("Could not load due requests."),
+                    Err(error) => {
+                        app.health.queue.tick(false);
+                        tracing::warn!(%error, "Could not load due requests.");
+                    }
                     Ok(due) => {
+                        // A good poll cannot clear a failed transfer while it is
+                        // active or waiting for retry. A full page may omit it too.
+                        if due.len() < SLOTS - active.len() {
+                            failed.retain(|id| excluded.contains(id) || due.iter().any(|(key, _)| key == id));
+                        }
+                        if failed.is_empty() {
+                            app.health.queue.tick(true);
+                        }
                         for (id, generation) in due {
                             let service = self.clone();
                             let key = id.clone();
-                            let task = jobs.spawn(async move {
-                                if service.drive(&id, generation).await.is_err() {
-                                    tracing::warn!("Request recovery failed. It will be retried.");
-                                    return true;
-                                }
-                                service.store.intent(&id).await.is_ok_and(|i| i.state == State::Downloading)
-                            });
+                            let task = jobs.spawn(async move { service.drive(&id, generation).await });
                             active.insert(task.id(), key);
                         }
                     }
@@ -100,15 +106,26 @@ impl Acquisition {
                 _ = self.wake.notified() => (),
                 _ = tokio::time::sleep(Duration::from_secs(2)) => (),
                 Some(result) = jobs.join_next_with_id(), if !jobs.is_empty() => {
-                    let (task, waiting) = match result {
+                    let (task, outcome) = match result {
                         Ok(pair) => pair,
-                        Err(e) => {
-                            tracing::warn!("Acquisition task stopped unexpectedly.");
-                            (e.id(), true)
-                        }
+                        Err(e) => (e.id(), Err(e.into())),
                     };
-                    if let Some(id) = active.remove(&task) && waiting {
-                        polls.insert(id, tokio::time::Instant::now() + Duration::from_secs(2));
+                    if let Some(id) = active.remove(&task) {
+                        let waiting = match outcome {
+                            Ok(waiting) => {
+                                failed.remove(&id);
+                                waiting
+                            }
+                            Err(error) => {
+                                app.health.queue.tick(false);
+                                tracing::warn!(%error, "Request recovery failed. It will be retried.");
+                                failed.insert(id.clone());
+                                true
+                            }
+                        };
+                        if waiting {
+                            polls.insert(id, tokio::time::Instant::now() + Duration::from_secs(2));
+                        }
                     }
                     publication.notify_one();
                 }
@@ -142,6 +159,7 @@ impl Acquisition {
     }
 
     async fn due(&self, active: &[String], slots: usize) -> Result<Vec<(String, i64)>, StartError> {
+        crate::check_database_dir(&self.db).await?;
         sqlx::query(
             "DELETE FROM server_retries WHERE NOT EXISTS (
             SELECT 1 FROM acquisition_intents i WHERE i.id=intent_id AND i.generation=server_retries.generation)",
@@ -161,18 +179,20 @@ impl Acquisition {
         .await?;
         Ok(due)
     }
-    async fn drive(&self, id: &str, generation: i64) -> Result<(), StartError> {
-        {
-            let intent = self.store.intent(id).await?;
-            if intent.generation != generation {
-                return Ok(());
-            }
-            if matches!(intent.state, State::Searching | State::Verifying) {
-                self.store.recover_abandoned(Some((id, generation))).await?;
-                return Ok(());
-            }
+
+    // Return whether this transfer needs another poll. Remote failures are
+    // request outcomes, but local storage errors must reach queue health.
+    async fn drive(&self, id: &str, generation: i64) -> Result<bool, StartError> {
+        let intent = self.store.intent(id).await?;
+        if intent.generation != generation {
+            return Ok(intent.state == State::Downloading);
+        }
+        if matches!(intent.state, State::Searching | State::Verifying) {
+            self.store.recover_abandoned(Some((id, generation))).await?;
+        } else {
             match self.worker.run(intent).await {
                 Ok(_) | Err(Error::Stale { .. } | Error::Busy) => (),
+                Err(error @ (Error::Database(_) | Error::Storage | Error::Corrupt(_))) => return Err(error.into()),
                 Err(_) => {
                     // Preserve the generation fence if the requester cancelled mid-transfer.
                     let current = self.store.intent(id).await?;
@@ -183,7 +203,7 @@ impl Acquisition {
                 }
             }
         }
-        Ok(())
+        Ok(self.store.intent(id).await?.state == State::Downloading)
     }
 
     // The engine records a pending publication alongside the verified file.

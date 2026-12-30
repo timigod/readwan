@@ -27,6 +27,7 @@ use crate::{
     db::{Db, now},
     epub::clean,
     error::{ApiError, Result, from_json},
+    incoming::ScanHealth,
     library::{Format, hex},
 };
 
@@ -40,7 +41,36 @@ pub struct Webhook {
     url: Url,
     secret: Option<String>,
     wake: Notify,
-    sending: Mutex<()>,
+    sending: Mutex<Option<Receipt>>,
+}
+
+// If the receiver answered but SQLite failed, retry the receipt before sending
+// anything else. A process crash still uses the stable delivery ID for deduplication.
+struct Receipt {
+    id: String,
+    attempts: i64,
+    next: Option<i64>,
+    delivered_at: Option<i64>,
+    error: Option<String>,
+}
+
+impl Receipt {
+    async fn save(&self, db: &Db) -> sqlx::Result<()> {
+        crate::check_database_dir(&db.read).await?;
+        let mut write = db.begin().await?;
+        sqlx::query(
+            "UPDATE server_deliveries SET attempts = ?, next_attempt_at = ?, delivered_at = ?,
+               last_error = ? WHERE id = ?",
+        )
+        .bind(self.attempts)
+        .bind(self.next)
+        .bind(self.delivered_at)
+        .bind(&self.error)
+        .bind(&self.id)
+        .execute(&mut *write)
+        .await?;
+        write.commit().await
+    }
 }
 
 impl Webhook {
@@ -51,7 +81,7 @@ impl Webhook {
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("Readwan/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        Ok(Self { client, url, secret, wake: Notify::new(), sending: Mutex::new(()) })
+        Ok(Self { client, url, secret, wake: Notify::new(), sending: Mutex::new(None) })
     }
 
     async fn post(&self, delivery: &str, payload: String) -> std::result::Result<(), String> {
@@ -70,47 +100,55 @@ impl Webhook {
 
     /// Send everything that is due. Returns how many messages arrived.
     pub async fn deliver_due(&self, db: &Db) -> sqlx::Result<usize> {
-        let _one_sender = self.sending.lock().await;
-        let due: Vec<(String, String, usize)> = sqlx::query_as::<_, (String, String, i64)>(
+        let mut pending = self.sending.lock().await;
+        let mut delivered = 0;
+        if let Some(receipt) = pending.as_ref() {
+            receipt.save(db).await?;
+            delivered += usize::from(receipt.delivered_at.is_some());
+            *pending = None;
+        }
+        let due: Vec<(String, String, i64)> = sqlx::query_as(
             "SELECT id, payload, attempts FROM server_deliveries WHERE next_attempt_at <= ? ORDER BY created_at, id",
         )
         .bind(now())
         .fetch_all(&db.read)
-        .await?
-        .into_iter()
-        .map(|(id, payload, attempts)| (id, payload, attempts as usize))
-        .collect();
-        let mut delivered = 0;
+        .await?;
         for (id, payload, attempts) in due {
             let outcome = self.post(&id, payload).await;
             delivered += outcome.is_ok() as usize;
             let time = now();
-            let next = RETRY_AFTER.get(attempts).filter(|_| outcome.is_err()).map(|minutes| time + minutes * 60_000);
+            let next = RETRY_AFTER
+                .get(attempts as usize)
+                .filter(|_| outcome.is_err())
+                .map(|minutes| time + minutes * 60_000);
             if let Err(error) = &outcome {
                 tracing::warn!(delivery = id, %error, retrying = next.is_some(), "a request was not delivered");
             }
-            let mut write = db.begin().await?;
-            sqlx::query(
-                "UPDATE server_deliveries SET attempts = attempts + 1, next_attempt_at = ?, delivered_at = ?,
-                   last_error = ? WHERE id = ?",
-            )
-            .bind(next)
-            .bind(outcome.is_ok().then_some(time))
-            .bind(outcome.err())
-            .bind(id)
-            .execute(&mut *write)
-            .await?;
-            write.commit().await?;
+            let receipt = pending.insert(Receipt {
+                id,
+                attempts: attempts + 1,
+                next,
+                delivered_at: outcome.is_ok().then_some(time),
+                error: outcome.err(),
+            });
+            receipt.save(db).await?;
+            *pending = None;
         }
         Ok(delivered)
     }
 
-    pub async fn run(&self, db: &Db) {
+    pub async fn run(&self, db: &Db, health: &ScanHealth) {
         loop {
-            if let Err(error) = self.deliver_due(db).await {
-                tracing::error!(%error, "could not read outgoing requests");
-            }
-            let _ = tokio::time::timeout(Duration::from_secs(30), self.wake.notified()).await;
+            // HTTP failures are saved as retries. Only local errors escape deliver_due.
+            let result = self.deliver_due(db).await;
+            health.tick(result.is_ok());
+            let interval = if let Err(error) = result {
+                tracing::error!(%error, "could not read or save outgoing requests");
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(30)
+            };
+            let _ = tokio::time::timeout(interval, self.wake.notified()).await;
         }
     }
 }

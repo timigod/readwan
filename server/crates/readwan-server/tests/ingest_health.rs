@@ -228,6 +228,257 @@ async fn acquisition_database(app: &Instance) -> sqlx::SqlitePool {
     .unwrap()
 }
 
+async fn serve_probe(app: &Instance) -> (tokio::task::JoinHandle<()>, impl Fn(i32) + use<>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = app.web.clone().into_make_service_with_connect_info::<SocketAddr>();
+    let http = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let check = move |expected| {
+        let result = Command::new(env!("CARGO_BIN_EXE_readwan"))
+            .args(["healthcheck", "--bind", &address.to_string()])
+            .env("TOKIO_WORKER_THREADS", "2")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(expected), "{result:?}");
+        if expected != 0 {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("a background job is unhealthy"));
+        }
+    };
+    (http, check)
+}
+
+async fn wait_for_worker(app: &Instance, status: StatusCode) {
+    tokio::time::timeout(Duration::from_secs(18), wait_for_health(app, status))
+        .await
+        .expect("worker health should change without a library rescan");
+}
+
+#[cfg(unix)]
+struct ReadOnlyData(std::path::PathBuf);
+
+#[cfg(unix)]
+impl ReadOnlyData {
+    fn new(app: &Instance) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let path = app.dir.path().join("data");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
+        Self(path)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyData {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+async fn webhook(status: StatusCode) -> (Instance, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (sender, received) = tokio::sync::mpsc::unbounded_channel();
+    let receiver = axum::Router::new().route(
+        "/",
+        axum::routing::post(move || async move {
+            sender.send(()).unwrap();
+            status
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let app = Instance::local(&["--acquire-enabled=false", "--request-webhook-url", &url]).await;
+    let response = app.send("POST", "/api/requests", &[], Some(serde_json::json!({"title":"Letters"}))).await;
+    assert_eq!(response.status, StatusCode::CREATED);
+    (app, received)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webhook_reports_read_only_data_and_resumes_without_a_second_post() {
+    let (app, mut received) = webhook(StatusCode::NO_CONTENT).await;
+    let db = database(&app).await;
+    let (http, check) = serve_probe(&app).await;
+    let read_only = ReadOnlyData::new(&app);
+    let jobs = app.server.start_background();
+    wait_for_worker(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    check(1);
+    drop(read_only);
+    wait_for_worker(&app, StatusCode::OK).await;
+    check(0);
+    let delivered: bool =
+        sqlx::query_scalar("SELECT delivered_at IS NOT NULL FROM server_deliveries").fetch_one(&db).await.unwrap();
+    assert!(delivered);
+    assert_eq!(received.try_recv(), Ok(()));
+    assert!(received.try_recv().is_err());
+    for task in jobs {
+        task.abort();
+    }
+    http.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_webhook_failures_are_retried_without_failing_local_health() {
+    let (app, _received) = webhook(StatusCode::INTERNAL_SERVER_ERROR).await;
+    let db = database(&app).await;
+    let jobs = app.server.start_background();
+    let (http, check) = serve_probe(&app).await;
+    // Three separate passes would exhaust the grace period for local errors.
+    for expected in 1..=3_i64 {
+        if expected > 1 {
+            let body = serde_json::json!({"title":format!("Book {expected}")});
+            assert_eq!(app.send("POST", "/api/requests", &[], Some(body)).await.status, StatusCode::CREATED);
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let retries: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM server_deliveries WHERE attempts=1 AND next_attempt_at IS NOT NULL
+                     AND delivered_at IS NULL AND last_error LIKE '%500%'",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap();
+                if retries == expected {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(health(&app).await, StatusCode::OK);
+    check(0);
+    for task in jobs {
+        task.abort();
+    }
+    http.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_successful_post_does_not_hide_a_failed_delivery_update_or_repeat_on_retry() {
+    let (app, mut received) = webhook(StatusCode::NO_CONTENT).await;
+    let db = database(&app).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_receipt BEFORE UPDATE ON server_deliveries
+                 BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let jobs = app.server.start_background();
+    let (http, check) = serve_probe(&app).await;
+    wait_for_worker(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    check(1);
+    assert_eq!(received.try_recv(), Ok(()));
+    sqlx::query("DROP TRIGGER fail_receipt").execute(&db).await.unwrap();
+    wait_for_worker(&app, StatusCode::OK).await;
+    check(0);
+    let saved: (i64, bool) =
+        sqlx::query_as("SELECT attempts, delivered_at IS NOT NULL AND next_attempt_at IS NULL FROM server_deliveries")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(saved, (1, true));
+    assert!(received.try_recv().is_err(), "the receiver already accepted the delivery");
+    for task in jobs {
+        task.abort();
+    }
+    http.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_acquisition_reports_read_only_data_and_recovers_promptly() {
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let db = acquisition_database(&app).await;
+    let jobs = app.server.start_background();
+    let (http, check) = serve_probe(&app).await;
+    assert_eq!(health(&app).await, StatusCode::OK);
+    check(0);
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM pending_publications").fetch_one(&db).await.unwrap();
+    assert_eq!(pending, 0);
+    assert_eq!(fs::read_dir(app.incoming("ready")).unwrap().count(), 0);
+    let read_only = ReadOnlyData::new(&app);
+    wait_for_worker(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    check(1);
+    drop(read_only);
+    wait_for_worker(&app, StatusCode::OK).await;
+    check(0);
+    for task in jobs {
+        task.abort();
+    }
+    http.abort();
+}
+
+#[tokio::test]
+async fn a_failed_acquisition_write_recovers_even_when_the_indexer_returns_500() {
+    use readwan_acquire::{Store, SystemClock, db::NewWork, types::State};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (sender, mut hits) = tokio::sync::mpsc::unbounded_channel();
+    let indexer = axum::Router::new().fallback(move || async move {
+        sender.send(()).unwrap();
+        StatusCode::INTERNAL_SERVER_ERROR
+    });
+    let upstream = tokio::spawn(async move { axum::serve(listener, indexer).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("settings.json");
+    fs::write(dir.path().join("key"), "fixture").unwrap();
+    fs::write(&config, json!({"indexers":[{"id":"fixture","url":url,"key_file":"key"}]}).to_string()).unwrap();
+    let app = Instance::new(dir, &["--acquire-config", config.to_str().unwrap()]).await;
+    let engine = Store::open(&app.dir.path().join("data/acquire.db"), Arc::new(SystemClock::default())).await.unwrap();
+    let work = engine.add_work(&NewWork::new(FormatFamily::Manga, "Harbour")).await.unwrap();
+    let ask = app.send("POST", "/api/acquire/requests", &[], Some(json!({"workId":work.id,"number":1}))).await;
+    assert_eq!(ask.status, StatusCode::CREATED);
+    let request = ask.json();
+    let id = request["id"].as_str().unwrap();
+    let db = acquisition_database(&app).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_drive BEFORE UPDATE OF state ON acquisition_intents
+                 BEGIN SELECT RAISE(ABORT, 'request unavailable'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let jobs = app.server.start_background();
+    wait_for_worker(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    sqlx::query("DROP TRIGGER fail_drive").execute(&db).await.unwrap();
+    wait_for_worker(&app, StatusCode::OK).await;
+    assert_eq!(hits.try_recv(), Ok(()));
+    assert_eq!(engine.intent(id).await.unwrap().state, State::FailedRetryable);
+    for task in jobs {
+        task.abort();
+    }
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn a_healthy_queue_cannot_mask_failed_follow_progress_writes() {
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let db = database(&app).await;
+    sqlx::raw_sql(
+        "INSERT INTO server_follow_progress(account_id,edition_id,revision,person) VALUES ('reader','old',1,1);
+         CREATE TRIGGER fail_progress BEFORE DELETE ON server_follow_progress
+         BEGIN SELECT RAISE(ABORT, 'progress unavailable'); END;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let jobs = app.server.start_background();
+    wait_for_worker(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    sqlx::query("DROP TRIGGER fail_progress").execute(&db).await.unwrap();
+    wait_for_worker(&app, StatusCode::OK).await;
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM server_follow_progress").fetch_one(&db).await.unwrap();
+    assert_eq!(remaining, 0);
+    for task in jobs {
+        task.abort();
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publication_reports_unwritable_library_and_recovers_once_without_a_new_download() {
@@ -295,21 +546,7 @@ async fn publication_reports_unwritable_library_and_recovers_once_without_a_new_
         return;
     }
     let jobs = app.server.start_background();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let router = app.web.clone().into_make_service_with_connect_info::<SocketAddr>();
-    let http = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let check = |expected| {
-        let result = Command::new(env!("CARGO_BIN_EXE_readwan"))
-            .args(["healthcheck", "--bind", &address.to_string()])
-            .env("TOKIO_WORKER_THREADS", "2")
-            .output()
-            .unwrap();
-        assert_eq!(result.status.code(), Some(expected), "{result:?}");
-        if expected != 0 {
-            assert!(String::from_utf8_lossy(&result.stderr).contains("a background job is unhealthy"));
-        }
-    };
+    let (http, check) = serve_probe(&app).await;
     assert_eq!(health(&app).await, StatusCode::OK);
     check(0);
     let work = app.json("/api/discover/work/mangaupdates/7", &[]).await;

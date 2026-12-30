@@ -275,12 +275,15 @@ impl Acquisition {
 
     pub(crate) async fn drain_progress(&self, app: &App) {
         let Ok(_guard) = self.progress_lock.try_lock() else { return };
-        if self.deliver_progress(app).await.is_err() {
-            tracing::warn!("Saved reading progress will be retried.");
+        let result = self.deliver_progress(app).await;
+        app.health.follows.tick(result.is_ok());
+        if let Err(error) = result {
+            tracing::warn!(?error, "Saved reading progress will be retried.");
         }
     }
 
     async fn deliver_progress(&self, app: &App) -> Result<()> {
+        let mut result = Ok(());
         let pending:Vec<(String,String,i64,bool)>=sqlx::query_as("SELECT account_id,edition_id,revision,person FROM server_follow_progress WHERE retry_at<=? ORDER BY retry_at,revision LIMIT 32")
             .bind(crate::db::now()).fetch_all(&app.library.db.read).await?;
         for (account, edition, revision, person) in pending {
@@ -289,9 +292,18 @@ impl Acquisition {
             let mut retry = false;
             if let Some(p) = position
                 && p.sync_revision == revision
-                && let Some(role) = self.auth.active_role(&account).await.map_err(|_| ApiError::FORBIDDEN)?
+                && let Some(role) = self.auth.active_role(&account).await?
+                && let Err(error) = self.progress(&account, person.then_some(role), &p).await
             {
-                retry = self.progress(&account, person.then_some(role), &p).await.is_err();
+                // This path only plans from local state. A saved retry is
+                // not proof that the acquisition database was updated.
+                if matches!(
+                    error,
+                    ApiError::Internal(_) | ApiError::Auth(_) | ApiError::Refused(StatusCode::SERVICE_UNAVAILABLE, _)
+                ) {
+                    result = Err(error);
+                }
+                retry = true;
             }
             let mut tx = app.library.db.begin().await?;
             if retry {
@@ -315,7 +327,7 @@ impl Acquisition {
             }
             tx.commit().await?;
         }
-        Ok(())
+        result
     }
 
     async fn progress(&self, account: &str, person: Option<Role>, progress: &Progress) -> Result<()> {

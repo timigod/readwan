@@ -91,6 +91,9 @@ struct Health {
     incoming: incoming::ScanHealth,
     library: incoming::ScanHealth,
     publication: incoming::ScanHealth,
+    delivery: incoming::ScanHealth,
+    queue: incoming::ScanHealth,
+    follows: incoming::ScanHealth,
     workers: Mutex<Vec<(&'static str, AbortHandle)>>,
 }
 
@@ -112,8 +115,29 @@ impl Health {
         if self.publication.failing() {
             return Some("acquisition publication failing");
         }
+        if self.delivery.failing() {
+            return Some("request delivery storage failing");
+        }
+        if self.queue.failing() {
+            return Some("acquisition queue failing");
+        }
+        if self.follows.failing() {
+            return Some("follow progress failing");
+        }
         None
     }
+}
+
+// SQLite can keep using open WAL files after the directory becomes read-only.
+// Check the directory too, without creating a probe file on every idle poll.
+async fn check_database_dir(pool: &sqlx::SqlitePool) -> std::io::Result<()> {
+    let options = pool.connect_options();
+    let dir = options.get_filename().parent().expect("database path includes a directory");
+    let metadata = tokio::fs::metadata(dir).await?;
+    if !metadata.is_dir() || (cfg!(unix) && metadata.permissions().readonly()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "data directory is not writable"));
+    }
+    Ok(())
 }
 
 // Only a direct probe on this machine gets worker status. All other requests,
@@ -353,7 +377,7 @@ impl Server {
             let app = app.clone();
             tasks.push(("webhook delivery stopped", tokio::spawn(async move {
                 if let Some(webhook) = &app.webhook {
-                    webhook.run(&app.library.db).await;
+                    webhook.run(&app.library.db, &app.health.delivery).await;
                 }
             })));
         }

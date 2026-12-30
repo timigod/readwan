@@ -359,7 +359,7 @@ export async function askingScreens(
     const { personal: mine, ownerSharing: shared } = status();
     const theirs = audience === 'friends';
     const now = theirs ? (shared?.friendsModelId ?? '') : (mine.modelId ?? '');
-    const savedLevel = (theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth) ?? '';
+    const savedLevel = theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth;
     const models = (theirs ? shared?.friendsModels : status().models) ?? [];
     const levelsOf = (info?: CompanionModelInfo): string[] => {
       if (!info) return [];
@@ -370,7 +370,6 @@ export async function askingScreens(
     const listed = models.find((one) => one.id === now);
     const typed =
       !models.length || (!!now && (!listed || (!!savedLevel && !levelsOf(listed).includes(savedLevel))));
-    let selectedLevel = typed ? '' : savedLevel;
     const choice = (id: string, name: string, words: string, on: boolean) =>
       `<label class="choice"><input type="radio" name="model" value="${esc(id)}" ${on ? 'checked' : ''} required><span><b>${esc(name)}</b>${words && `<span class="quiet">${esc(words)}</span>`}</span></label>`;
     const managed = theirs ? shared?.managed : mine.managed;
@@ -403,14 +402,12 @@ export async function askingScreens(
       customLevelInput = $<HTMLInputElement>('input', customLevel);
     if (typed && now) {
       customModel.value = now;
-      customLevelInput.value = savedLevel;
+      customLevelInput.value = savedLevel ?? '';
     }
     const chosen = () => String(new FormData(form).get('model') ?? '');
-    const drawLevels = (levels: string[]) => {
-      const current = levels.includes(selectedLevel)
-        ? selectedLevel
-        : (models.find((one) => one.id === chosen())?.defaultThinkingLevel ?? levels[0] ?? '');
-      if (current) selectedLevel = current;
+    const drawLevels = (levels: string[], info: CompanionModelInfo) => {
+      const saved = !typed && info.id === now ? savedLevel : undefined;
+      const current = saved ?? info.defaultThinkingLevel ?? levels[0];
       levelsBox.innerHTML = levels
         .map(
           (lvl) =>
@@ -419,8 +416,10 @@ export async function askingScreens(
         .join('');
       levelsBox.querySelectorAll<HTMLButtonElement>('button').forEach((el) => {
         el.onclick = () => {
-          selectedLevel = el.value;
-          levelsBox.querySelectorAll('button').forEach((one) => (one.ariaPressed = String(one === el)));
+          const select = el.ariaPressed !== 'true';
+          levelsBox
+            .querySelectorAll('button')
+            .forEach((one) => (one.ariaPressed = String(select && one === el)));
         };
       });
     };
@@ -435,10 +434,11 @@ export async function askingScreens(
         return;
       }
       customLevel.hidden = true;
-      const levels = levelsOf(models.find((one) => one.id === chosen()));
+      const info = models.find((one) => one.id === chosen());
+      const levels = levelsOf(info);
       time.hidden = !levels.length;
       levelsBox.hidden = !levels.length;
-      if (levels.length) drawLevels(levels);
+      if (info && levels.length) drawLevels(levels, info);
     };
     look();
     form.querySelectorAll<HTMLInputElement>('[name=model]').forEach((radio) => {

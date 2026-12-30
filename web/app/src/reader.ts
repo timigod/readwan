@@ -46,6 +46,7 @@ import {
   ownKeys,
 } from './rules';
 import { asks, canAsk, home, known as asked } from './asking';
+import { readingLimit } from './companion/reading-limit.ts';
 import { brace, margin, type Margin, type Pages } from './companion-ui';
 import { camera } from './camera';
 import { picking, type Picked, type Sheet } from './pick';
@@ -264,7 +265,7 @@ export async function reader(
   const resume = progress?.resumeLocator;
   if (resume) here = resume;
   // Everything up to here was read on this screen, or is already on offer.
-  let known = progress?.furthestLocator?.fraction ?? 0,
+  let furthest = readingLimit(here, undefined, progress?.furthestLocator),
     ahead = progress && furtherAhead(progress, await get<number>('ahead:' + id));
   function toggle() {
     if (!panel.hidden) {
@@ -315,6 +316,7 @@ export async function reader(
       .filter(Boolean)
       .join(' · ');
   };
+  let furthestView: readonly number[] = [];
   let shown: ProgressLocator | undefined;
   function drawOffer() {
     // One page is a different fraction on every shape of screen, and two can be open at once.
@@ -402,6 +404,8 @@ export async function reader(
       way.onclick = $('button', floating).onclick = goBack;
     } else if (ready) floating.replaceChildren();
     if (ready) drawOffer();
+    if (comic && here === furthest) furthestView = comic.view;
+    side?.readingChanged();
   }
   async function record(kind?: 'restart' | 'explicit_resume') {
     clearTimeout(timer);
@@ -506,7 +510,7 @@ export async function reader(
     if (disposed || locked || !host.isConnected) return;
     previous = here;
     here = next;
-    known = Math.max(known, here.fraction);
+    furthest = readingLimit(here, returning, furthest);
     if (format !== 'epub' && !strip) index = pageIndex(here, count);
     if (there) for (const tell of landed.splice(0)) tell();
     if (!ready || (previous.canonical === here.canonical && previous.fraction === here.fraction)) return;
@@ -959,13 +963,15 @@ export async function reader(
     if ($('#kindle')) $('#kindle').onclick = action(() => share(true));
     if ($('#manage')) $('#manage').onclick = () => extra!.onManage!(b);
     $('#restart').onclick = action(async () => {
+      returning = undefined;
       jump({ canonical: '', fraction: 0 }, false);
       here = page(0);
       index = 0;
-      draw();
       if (book) here.canonical = '';
       ahead = undefined;
-      known = 0;
+      furthest = here;
+      furthestView = [];
+      draw();
       completedHere = false;
       await put('ahead:' + id, 0);
       await record('restart');
@@ -1138,7 +1144,7 @@ export async function reader(
       .filter((one) => one.top < height && one.top + one.height > 0);
   }
   /** How much of the book has been on the screen up to there, to the end of the page. */
-  function seen(at: ProgressLocator) {
+  function seen(at: ProgressLocator, near: number[]) {
     if (scroll) {
       const { boundaries, dpr } = scroll.layout;
       const { pageIndex: i, normRect } = art.visible(scroll.scroller.scrollTop * dpr, boundaries);
@@ -1148,21 +1154,31 @@ export async function reader(
       return at === here
         ? (book.text.opened()?.view.lastLocation?.fraction ?? at.fraction)
         : at.fraction + 1 / Math.max(1, count);
-    return (at === here && comic ? Math.max(...comic.view) + 1 : pageIndex(at, count) + 1) / count;
+    return (Math.max(...near) + 1) / count;
   }
-  /** Reading is where the ribbon would be, and not where a jump has led. */
+  /** A saved place may be in a chapter this screen has never laid out. */
+  async function labelLimit() {
+    const { canonical } = furthest;
+    if (!book || !canonical.startsWith('epubcfi(') || pageLabels.has(canonical)) return;
+    const page = await book.text.page({ ...own, locator: canonical }).catch(() => undefined);
+    if (page && !disposed && !pageLabels.has(canonical)) {
+      pageLabels.set(canonical, page);
+      side?.readingChanged();
+    }
+  }
   function reading() {
-    const raw = returning ?? here;
-    const at =
-      strip && !returning && known > raw.fraction ? { canonical: raw.canonical, fraction: known } : raw;
+    const at = readingLimit(here, returning, furthest);
+    const i = pageIndex(at, count);
     const near =
       format === 'epub'
         ? [(pageLabels.get(at.canonical) ?? 0) - 1]
-        : comic && !returning
+        : comic && at === here
           ? [...comic.view]
-          : [pageIndex(at, count)];
+          : comic && furthestView.includes(i)
+            ? [...furthestView]
+            : [i];
     const page = strip ? undefined : format === 'epub' ? pageLabels.get(at.canonical) : Math.max(...near) + 1;
-    return { page, near, fraction: at.fraction, seen: seen(at), label: place(at) };
+    return { canonical: at.canonical, page, near, fraction: at.fraction, seen: seen(at, near), label: place(at) };
   }
   const labelOf = (i: number) => (strip ? '' : 'p. ' + (i + 1));
   const panelAnchor = ({ page, box }: Picked): CompanionAnchor => {
@@ -1271,18 +1287,17 @@ export async function reader(
     reading,
     direction: () => (rtl || b.defaultDirection === 'rtl' ? 'rtl' : 'ltr'),
     evidence(about) {
-      const { page = 1, fraction } = reading();
+      const { canonical, page, fraction } = reading();
       if (book) {
-        const { canonical } = returning ?? here;
         const known = canonical && !canonical.startsWith('koreader:');
         return book.text.evidence(
           about,
           known ? canonical : book.text.opened()!.view.lastLocation!.cfi,
-          reading().page,
+          page,
         );
       }
-      if (pdf) return papers.evidence(about, { page }, canSee());
-      return art.evidence(about, { page: strip ? 1 : page, fraction });
+      if (pdf) return papers.evidence(about, { page: page ?? 1 }, canSee());
+      return art.evidence(about, { page: page ?? 1, fraction });
     },
     where: whereIs,
     async go(anchor) {
@@ -1471,6 +1486,7 @@ export async function reader(
       paperPop = popover(b, sheetsOfPaper.surface, () => lexicon, askAbout);
       pop = paperPop;
     }
+    await labelLimit();
     side = await margin(b, host, bookSide, events.signal);
     for (const { id: key, color, anchor } of pdf ? side.highlights : [])
       if (anchor.includes('"rects"')) sheetsOfPaper!.surface.draw(key, color, JSON.parse(anchor));
@@ -1602,10 +1618,14 @@ export async function reader(
       }
     }
     const latest = ready && !locked ? await store.getProgress(id) : null;
-    const found = latest && furtherAhead({ ...latest, resumeLocator: here }, known);
-    if (!found || disposed) return;
+    if (!latest || disposed || latest.furthestLocator.fraction <= furthest.fraction) return;
+    const found = furtherAhead({ ...latest, resumeLocator: here }, furthest.fraction);
+    furthest = latest.furthestLocator;
+    furthestView = [];
+    side?.readingChanged();
+    void labelLimit();
+    if (!found) return;
     ahead = found;
-    known = found.fraction;
     drawOffer();
   };
   addEventListener('synced', () => void synced().catch(() => {}), { signal: events.signal });

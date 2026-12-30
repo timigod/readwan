@@ -2805,10 +2805,12 @@ async fn print_search_across_four_catalogues_keeps_one_covered_run() {
         "Absolute Batman Zero Year",
         "Absolute Batman Hush",
         "Absolute Batman Incorporated",
-        "Absolute Batman : the Dark Knight",
+        "Absolute Batman: The Dark Knight",
     ] {
         assert_eq!(titles.iter().filter(|t| **t == name).count(), 1, "{titles:?}");
     }
+    let halloween = cards.iter().find(|c| c["title"] == "Absolute Batman: The Long Halloween").unwrap();
+    assert_eq!(halloween["creators"], json!(["Jeph Loeb"]));
     for card in cards {
         assert!(
             card["title"].as_str().unwrap().starts_with("Absolute Batman"),

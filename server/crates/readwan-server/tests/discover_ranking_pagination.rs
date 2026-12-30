@@ -118,3 +118,33 @@ async fn empty_cursor_pages_complete_and_cache_but_failed_continuations_retry() 
         }
     }
 }
+
+#[tokio::test]
+async fn covered_alternatives_lead_missing_art_only_with_a_covered_exact_title() {
+    for covered_exact in [true, false] {
+        let mirror = Router::new().route("/search.json", get(move || async move {
+            let mut docs = vec![
+                json!({"key":"/works/OL1W","title":"Wave","author_name":["  Lee   Ray ", "LEE RAY", " "]}),
+                json!({"key":"/works/OL2W","title":"Wave : a story","author_name":["Kay"],"cover_i":2}),
+            ];
+            if covered_exact {
+                docs.push(json!({"key":"/works/OL3W","title":"Wave","author_name":["Kim"],"cover_i":3}));
+            }
+            Json(json!({"docs":docs}))
+        }));
+        let app = catalogue(mirror, false).await;
+        let url = "/api/discover?q=Wave&format=book";
+        let result = app.json(url, &[]).await;
+        let order: Vec<_> = result["works"].as_array().unwrap().iter()
+            .map(|c| (c["title"].as_str().unwrap(), c["creators"].clone(), c["coverPresent"] == true))
+            .collect();
+        let exact = ("Wave", json!(["Lee Ray"]), false);
+        let alternative = ("Wave: A story", json!(["Kay"]), true);
+        if covered_exact {
+            assert_eq!(order, [("Wave", json!(["Kim"]), true), alternative, exact]);
+        } else {
+            assert_eq!(order, [exact, alternative]);
+        }
+        assert_eq!(app.json(url, &[]).await, result);
+    }
+}

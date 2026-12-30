@@ -458,8 +458,13 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     if works.iter().filter(|(_, art, _, _)| *art != Artwork::Missing).count() >= 3 {
         works.retain(|(_, art, bare, _)| !bare || *art != Artwork::Missing);
     }
-    // A slower image host must not demote an otherwise stronger match.
-    works.sort_by_key(|(tier, art, _, _)| (*tier, *art == Artwork::Missing));
+    // Keep an obscure exact title ahead of illustrated alternatives until
+    // there is an exact title with art to lead the list.
+    if works.iter().any(|(tier, art, _, _)| *tier == (false, 0, false) && *art != Artwork::Missing) {
+        works.sort_by_key(|(tier, art, _, _)| (*art == Artwork::Missing, *tier));
+    } else {
+        works.sort_by_key(|(tier, art, _, _)| (*tier, *art == Artwork::Missing));
+    }
     if all {
         works.truncate(12);
     }

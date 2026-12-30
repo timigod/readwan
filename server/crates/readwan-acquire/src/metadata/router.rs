@@ -182,6 +182,9 @@ impl MetadataRouter {
                 let (mut works, partial) = provider
                     .page(query, budget.saturating_sub(Duration::from_millis(350)))
                     .await?;
+                for work in &mut works {
+                    work.clean_display();
+                }
                 // An interrupted search should never replace a complete result in the cache.
                 if partial {
                     return Ok((works, true));
@@ -247,6 +250,7 @@ impl MetadataRouter {
             .ok_or(MetadataError::BadSettings(provider))?
             .fetch(external_id)
             .await?;
+        details.work.clean_display();
         if details.work.family == FormatFamily::Book
             && let Some((brief, _, _)) = kept.as_ref().and_then(read)
             && brief.external_id == details.work.external_id
@@ -321,6 +325,7 @@ fn read(kept: &ExternalRef) -> Option<Payload> {
     if work.provider == Provider::Gcd && work.latest_unit.is_some() && work.unit_count.is_none() {
         work.unit_count = Some(editions.as_ref()?.len());
     }
+    work.clean_display();
     Some((work, editions, partial))
 }
 

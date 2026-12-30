@@ -16,6 +16,12 @@ use readwan_acquire::{
 use readwan_auth::Person;
 use serde_json::{Value, json};
 
+fn saved_record(raw: &str) -> serde_json::Result<WorkRecord> {
+    let mut record: WorkRecord = serde_json::from_str(raw)?;
+    record.clean_display();
+    Ok(record)
+}
+
 pub(super) fn source(r: &WorkRecord) -> Value {
     let name = match r.provider {
         Provider::OpenLibrary => "Open Library",
@@ -232,7 +238,7 @@ impl Acquisition {
             }
             let r = match input.get(s.record.as_str()) {
                 Some(original) => (*original).clone(),
-                None => serde_json::from_str(&s.record)?,
+                None => saved_record(&s.record)?,
             };
             if !self.metadata.enabled(r.provider) {
                 continue;
@@ -285,7 +291,7 @@ impl Acquisition {
                         .bind(&r.external_id)
                         .fetch_one(&mut *tx)
                         .await?;
-                let prior: WorkRecord = serde_json::from_str(&prior)?;
+                let prior = saved_record(&prior)?;
                 if r.family == FormatFamily::Book || enriched.evidence.isbns.is_empty() {
                     enriched.include_isbns(&prior.evidence.isbns);
                 }
@@ -376,7 +382,7 @@ impl Acquisition {
         let extra:Vec<String>=sqlx::query_scalar("SELECT m.record FROM display_tracks d JOIN canonical_members m ON m.work_key=d.track_key WHERE d.work_key=coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?1),?1) AND NOT EXISTS(SELECT 1 FROM canonical_conflicts c WHERE c.work_key=d.track_key) ORDER BY m.provider,m.external_id")
             .bind(key).fetch_all(&self.db).await?;
         for raw in extra {
-            let row: WorkRecord = serde_json::from_str(&raw)?;
+            let row = saved_record(&raw)?;
             if self.metadata.enabled(row.provider) {
                 rows.push(row)
             }
@@ -390,7 +396,7 @@ impl Acquisition {
         }
         let records:Vec<String>=sqlx::query_scalar("SELECT record FROM canonical_members WHERE work_key=coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?1),?1) ORDER BY provider,external_id").bind(key).fetch_all(&self.db).await?;
         let mut rows =
-            records.iter().map(|s| serde_json::from_str::<WorkRecord>(s)).collect::<serde_json::Result<Vec<_>>>()?;
+            records.iter().map(|s| saved_record(s)).collect::<serde_json::Result<Vec<_>>>()?;
         rows.retain(|r| self.metadata.enabled(r.provider));
         if rows.is_empty() {
             return Err(ApiError::NOT_FOUND);

@@ -1043,6 +1043,43 @@ async fn fixture() -> Fixture {
 }
 
 #[tokio::test]
+async fn catalogue_display_is_consistent_across_search_details_and_cache() {
+    let Fixture {
+        clock,
+        store,
+        _folder,
+    } = fixture().await;
+    let server = Server::start(&clock, |seen, _| {
+        let mut book = hardcover_book();
+        book["title"] = json!("Dune : a novel");
+        if seen.json()["query"].as_str().unwrap().contains("search(") {
+            book["author_names"] = json!([" Frank Herbert ", "FRANK  HERBERT"]);
+            Reply::ok(json!({"data":{"search":{"results":{"found":1,"hits":[{"document":book}]}}}}))
+        } else {
+            book["contributions"] = json!([
+                {"author":{"name":"Frank  Herbert "}},
+                {"author":{"name":"frank herbert"}}
+            ]);
+            book["editions"] = json!([]);
+            Reply::ok(json!({"data":{"books":[book]}}))
+        }
+    })
+    .await;
+    let router = MetadataRouter::new(store, vec![make(Provider::Hardcover, &server)]);
+    let asked = query(FormatFamily::Book, "Dune");
+    for _ in 0..2 {
+        let results = router.search(&asked).await.unwrap();
+        let details = router.fetch(Provider::Hardcover, "312460").await.unwrap();
+        for work in [&results.works[0], &details.work] {
+            assert_eq!(work.title, "Dune: A novel");
+            assert_eq!(work.aliases, ["Dune: A novel: Deluxe"]);
+            assert_eq!(work.creators, ["Frank Herbert"]);
+        }
+    }
+    assert_eq!(server.seen().len(), 2);
+}
+
+#[tokio::test]
 async fn answers_are_kept_and_asked_for_again_when_old() {
     let Fixture {
         clock,

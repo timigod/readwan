@@ -6,6 +6,7 @@
 
 pub mod anilist;
 pub mod comic_vine;
+mod display;
 pub mod gcd;
 pub mod hardcover;
 pub(crate) mod http;
@@ -131,6 +132,15 @@ pub struct WorkRecord {
 }
 
 impl WorkRecord {
+    /// Apply the same display conventions to fresh listings and saved records.
+    pub fn clean_display(&mut self) {
+        self.title = display::title(&self.title);
+        for alias in &mut self.aliases {
+            *alias = display::title(alias);
+        }
+        display::creators(&mut self.creators);
+    }
+
     /// A detail page can list fewer printings than the search index.
     pub fn include_isbns<'a>(&mut self, numbers: impl IntoIterator<Item = &'a String>) {
         let mut seen: std::collections::HashSet<_> = self.evidence.isbns.iter().collect();

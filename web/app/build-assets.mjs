@@ -19,7 +19,7 @@ function substitute(input, marker, replacement) {
   return input.replace(marker, () => replacement);
 }
 for (const n of [180, 192, 512])
-  await sharp(art + '/app-icon.png')
+  await sharp(art + '/icon.svg', { density: 300 })
     .resize(n, n)
     .png({ compressionLevel: 9 })
     .toFile(out + '/icon-' + n + '.png');

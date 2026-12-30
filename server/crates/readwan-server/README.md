@@ -87,23 +87,28 @@ An older library refreshes its metadata on the next scan without losing reading 
 
 ## Discover and acquire books
 
-These features are off until a provider or configuration file is supplied.
-`readwan serve --acquire-enabled` searches Open Library for books, AniList and
-MangaUpdates for manga and webtoons, and the Grand Comics Database (GCD) for
-comics without keys. Hardcover adds books. Metron and Comic Vine add comic
-records and art. These three optional catalogues require credentials.
+**Find** is on by default on a fresh server. It searches Open Library for books,
+AniList and MangaUpdates for manga and webtoons, and the Grand Comics Database
+(GCD) for comics. None of these catalogues needs a key.
+
+Set `READWAN_ACQUIRE_ENABLED=false` or `--acquire-enabled=false` to turn off
+Find. This overrides all provider settings.
+
+Hardcover adds books. Metron and Comic Vine add comic records and art.
+These three optional catalogues require credentials.
 AniList lookups use the non-commercial API on demand with expiring cache entries.
 Use `anilist_url` to override the GraphQL endpoint in a test configuration.
 
 After catalogue artwork and Open Library ISBN lookups miss, the cover proxy
 can ask Apple Books for a US ebook cover. This sends the title and, for
 comics, the run year. It sends no reader or account information. Set
-`itunes_enabled = false` to turn this off. A custom metadata endpoint disables
-the default lookup. Set `itunes_url` to the full search endpoint to override it.
+`itunes_enabled = false` to turn this off. A custom catalogue endpoint leaves
+this lookup enabled. Set `itunes_url` to override the Apple Books search endpoint.
 A loopback search endpoint also serves the artwork paths for isolated tests.
 
-Metadata alone cannot supply books. A download needs a signed source or an indexer with a transfer service. Without a
-matching copy, the request needs attention. The request webhook is independent.
+To download files into your library, connect a signed source or an indexer with
+a transfer service. Without a matching copy, the request needs attention.
+The request webhook is independent.
 
 | Environment variable | Command line | Meaning |
 | --- | --- | --- |

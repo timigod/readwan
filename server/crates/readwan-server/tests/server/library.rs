@@ -160,7 +160,7 @@ async fn whole_files_answer_ranges() {
     let bytes = fixtures::pdf();
     let id = app.add("Field Guide.pdf", &bytes).await;
     assert_valid(&app.json(&format!("/api/editions/{id}/manifest"), &[]).await);
-    assert_eq!(app.get(&format!("/api/editions/{id}/cover"), &[]).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.get(&format!("/api/editions/{id}/cover"), &[]).await.status, StatusCode::OK);
     let path = format!("/api/editions/{id}/file");
     let total = bytes.len();
 

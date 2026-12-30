@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -25,9 +25,38 @@ use crate::{
 };
 
 const LOOK_EVERY: Duration = Duration::from_secs(5);
-const RETRY_AFTER: Duration = Duration::from_secs(60);
 const SCAN_EVERY: Duration = Duration::from_secs(600);
 const MAX_DEPTH: usize = 16;
+
+#[derive(Default)]
+pub(crate) struct ScanHealth(Mutex<ScanState>);
+
+#[derive(Default)]
+struct ScanState {
+    consecutive_errors: u32,
+    first_failure: Option<Instant>,
+    last_healthy: Option<Instant>,
+}
+
+impl ScanHealth {
+    fn tick(&self, healthy: bool) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if healthy {
+            *state = ScanState { last_healthy: Some(Instant::now()), ..Default::default() };
+        } else {
+            state.first_failure.get_or_insert_with(Instant::now);
+            state.consecutive_errors = state.consecutive_errors.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn failing(&self) -> bool {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.consecutive_errors >= 3
+            || state.first_failure.is_some_and(|at| at.elapsed() >= Duration::from_secs(15))
+            // Leave room for a full library scan and a long import under the shared lock.
+            || state.last_healthy.is_some_and(|at| at.elapsed() > SCAN_EVERY * 3)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Incoming(PathBuf);
@@ -74,8 +103,14 @@ pub struct Problem {
 }
 
 /// Files below `root`, sorted. Hidden ones are skipped and folder links are not followed.
-fn walk(root: &Path) -> io::Result<Vec<PathBuf>> {
-    fn visit(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) -> io::Result<()> {
+#[derive(Default)]
+struct Walk {
+    files: Vec<PathBuf>,
+    incomplete: bool,
+}
+
+fn walk(root: &Path) -> io::Result<Walk> {
+    fn visit(folder: &Path, depth: usize, found: &mut Walk) -> io::Result<()> {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with('.') {
@@ -83,22 +118,23 @@ fn walk(root: &Path) -> io::Result<Vec<PathBuf>> {
             }
             let path = entry.path();
             if !entry.file_type()?.is_dir() {
-                found.push(path);
+                found.files.push(path);
             } else if depth < MAX_DEPTH
                 && let Err(error) = visit(&path, depth + 1, found)
             {
-                tracing::warn!(folder = %path.display(), %error, "could not read a folder");
+                found.incomplete = true;
+                tracing::warn!(%error, "could not read a subfolder");
             }
         }
         Ok(())
     }
-    let mut found = Vec::new();
+    let mut found = Walk::default();
     visit(root, 0, &mut found)?;
-    found.sort();
+    found.files.sort();
     Ok(found)
 }
 
-async fn files_in(root: PathBuf) -> io::Result<Vec<PathBuf>> {
+async fn files_in(root: PathBuf) -> io::Result<Walk> {
     tokio::task::spawn_blocking(move || walk(&root)).await.map_err(io::Error::other)?
 }
 
@@ -110,7 +146,7 @@ impl App {
     /// Import everything in `ready` now.
     pub async fn import_incoming_once(&self) -> io::Result<ImportReport> {
         let files = files_in(self.incoming.ready()).await?;
-        self.import_ready(files).await
+        self.import_ready(files.files).await
     }
 
     async fn import_ready(&self, files: Vec<PathBuf>) -> io::Result<ImportReport> {
@@ -124,7 +160,11 @@ impl App {
             let is_link = match fs::symlink_metadata(&path) {
                 Ok(meta) => !meta.is_file(),
                 // Taken by an earlier pass.
-                Err(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    report.postponed.push(Problem { file, reason: error.to_string() });
+                    continue;
+                }
             };
             let outcome = if is_link {
                 Err(AddError::Unusable("links are not accepted, only files".to_owned()))
@@ -141,7 +181,7 @@ impl App {
                     }
                 }
                 Err(AddError::Later(reason)) => {
-                    tracing::warn!(file, reason, "import postponed");
+                    tracing::warn!("incoming import postponed");
                     report.postponed.push(Problem { file, reason });
                 }
                 Err(AddError::Unusable(reason)) => {
@@ -151,7 +191,7 @@ impl App {
                             report.quarantined.push(Problem { file, reason });
                         }
                         Err(error) => {
-                            tracing::error!(file, reason, %error, "could not quarantine a bad file");
+                            tracing::error!(kind = ?error.kind(), "could not quarantine a bad file");
                             report.postponed.push(Problem { file, reason });
                         }
                     }
@@ -165,7 +205,8 @@ impl App {
     /// Add books that were put straight into the library folder, and hide ones taken out of it.
     pub async fn scan_library(&self) -> io::Result<Vec<Imported>> {
         let _scan = self.importing.lock().await;
-        let mut files = files_in(self.library_dir.clone()).await?;
+        let Walk { mut files, incomplete } = files_in(self.library_dir.clone()).await?;
+        let failed = AtomicBool::new(incomplete);
         // A crash can leave retired files in place or a verified handoff awaiting indexing.
         let mut reserved: Vec<String> =
             sqlx::query_scalar("SELECT j.value FROM server_operations o,json_each(o.paths) j")
@@ -191,7 +232,12 @@ impl App {
         futures_util::stream::iter(files)
             .for_each_concurrent(workers, async |path| {
                 let relative = path.strip_prefix(&self.library_dir).unwrap_or(&path).to_owned();
-                let Some(stamp) = stamp(&path).filter(|s| s.len > 0) else { return };
+                let Some(stamp) = stamp(&path) else {
+                    if path.try_exists().unwrap_or(true) {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                    return;
+                };
                 let known_bad = |bad: &HashMap<PathBuf, FileStamp>| bad.get(&path) == Some(&stamp);
                 if known_bad(&self.refused.lock().unwrap_or_else(|e| e.into_inner())) {
                     return;
@@ -207,8 +253,9 @@ impl App {
                             });
                         }
                     }
-                    Err(AddError::Later(reason)) => {
-                        tracing::warn!(file = %relative.display(), reason, "could not add a file, will try again");
+                    Err(AddError::Later(_)) => {
+                        failed.store(true, Ordering::Relaxed);
+                        tracing::warn!("library import postponed");
                     }
                     Err(AddError::Unusable(reason)) => {
                         tracing::warn!(file = %relative.display(), reason, "skipped a file in the library folder");
@@ -224,52 +271,64 @@ impl App {
             let _handoff = service.handoff.lock().await;
             service.sync_missing(self).await.map_err(io::Error::other)?;
         }
+        if failed.into_inner() {
+            return Err(io::Error::other("library scan incomplete"));
+        }
         Ok(added)
     }
 
     pub(crate) async fn watch_incoming(self) {
         // A file must look the same twice in a row, in case something writes straight to `ready`.
         let mut seen: HashMap<PathBuf, FileStamp> = HashMap::new();
-        let mut postponed: HashMap<PathBuf, Instant> = HashMap::new();
         loop {
-            match files_in(self.incoming.ready()).await {
-                Ok(files) => {
+            let healthy = match files_in(self.incoming.ready()).await {
+                Ok(Walk { files, incomplete }) => {
                     let mut now = HashMap::new();
                     let mut settled = Vec::new();
                     for path in files {
                         let stamp = stamp(&path);
-                        let waiting = postponed.get(&path).is_some_and(|at| at.elapsed() < RETRY_AFTER);
                         // A dangling link has no stamp and is quarantined right away.
-                        if !waiting && (stamp.is_none() || seen.get(&path) == stamp.as_ref()) {
+                        if stamp.is_none() || seen.get(&path) == stamp.as_ref() {
                             settled.push(path.clone());
                         }
                         now.extend(stamp.map(|stamp| (path, stamp)));
                     }
                     seen = now;
-                    postponed.retain(|path, _| seen.contains_key(path));
-                    if !settled.is_empty() {
+                    if settled.is_empty() {
+                        // After an outage the first sight of a queued file only
+                        // establishes its stamp. Wait for the actual import.
+                        !incomplete && (seen.is_empty() || !self.health.incoming.failing())
+                    } else {
                         match self.import_ready(settled).await {
-                            Ok(report) => {
-                                let ready = self.incoming.ready();
-                                let again = report.postponed.iter().map(|p| (ready.join(&p.file), Instant::now()));
-                                postponed.extend(again);
+                            Ok(report) => !incomplete && report.postponed.is_empty(),
+                            Err(error) => {
+                                tracing::error!(%error, "import failed");
+                                false
                             }
-                            Err(error) => tracing::error!(%error, "import failed"),
                         }
                     }
                 }
-                Err(error) => tracing::error!(%error, "could not read the incoming folder"),
-            }
+                Err(error) => {
+                    tracing::error!(%error, "could not read the incoming folder");
+                    false
+                }
+            };
+            self.health.incoming.tick(healthy);
             tokio::time::sleep(LOOK_EVERY).await;
         }
     }
 
     pub(crate) async fn watch_library(self) {
         loop {
-            if let Err(error) = self.scan_library().await {
+            let result = self.scan_library().await;
+            self.health.library.tick(result.is_ok());
+            let interval = if let Err(error) = result {
                 tracing::error!(%error, "could not read the library folder");
-            }
-            let _ = tokio::time::timeout(SCAN_EVERY, self.rescan.notified()).await;
+                LOOK_EVERY
+            } else {
+                SCAN_EVERY
+            };
+            let _ = tokio::time::timeout(interval, self.rescan.notified()).await;
         }
     }
 }
@@ -299,5 +358,5 @@ pub async fn import_now(State(app): State<App>, person: Person) -> Result<Json<I
 
 /// One file, or every file in a folder.
 pub(crate) fn books_at(path: &Path) -> io::Result<Vec<PathBuf>> {
-    if path.is_dir() { walk(path) } else { Ok(vec![path.to_owned()]) }
+    if path.is_dir() { Ok(walk(path)?.files) } else { Ok(vec![path.to_owned()]) }
 }

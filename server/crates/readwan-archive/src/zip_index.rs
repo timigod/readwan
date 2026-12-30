@@ -65,7 +65,9 @@ pub struct IndexedEntry {
 #[derive(Debug)]
 pub struct ZipIndex {
     pub stamp: FileStamp,
-    /// Image entries in natural reading order.
+    /// A container declaration is enough to require EPUB package validation.
+    pub is_epub: bool,
+    /// Comic pages in natural reading order. EPUB artwork is never a comic page.
     pub pages: Vec<IndexedEntry>,
     /// All regular entries, including metadata and non-image payloads.
     pub entries: Vec<IndexedEntry>,
@@ -160,8 +162,33 @@ pub fn inspect_zip(path: &Path, limits: &ArchiveLimits) -> Result<ZipIndex, Arch
     if !disjoint || spans.last().is_some_and(|s| s.1 > body_end) {
         return Err(ArchiveError::OverlappingEntries);
     }
-    pages.sort_by(|a, b| natural_cmp(&a.name, &b.name));
-    Ok(ZipIndex { stamp, pages, entries, comic_info })
+    let is_epub = epub_container(path, stamp, &entries)?;
+    if is_epub {
+        pages.clear();
+    } else {
+        pages.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    }
+    Ok(ZipIndex { stamp, is_epub, pages, entries, comic_info })
+}
+
+// The package path in container.xml need not end in .opf. Leave resolution and
+// validation to the book reader, even for damaged books with a usable jacket.
+fn epub_container(path: &Path, stamp: FileStamp, entries: &[IndexedEntry]) -> Result<bool, ArchiveError> {
+    for entry in entries {
+        if entry.name.eq_ignore_ascii_case("META-INF/container.xml") {
+            return Ok(true);
+        }
+        if entry.name.eq_ignore_ascii_case("mimetype") && entry.location.decoded_length <= 256 {
+            let mut bytes = Vec::new();
+            crate::PageReader::open(path, stamp, &entry.location)?
+                .read_to_end(&mut bytes)
+                .map_err(|_| ArchiveError::CorruptEntry { name: entry.name.clone() })?;
+            if bytes.trim_ascii() == b"application/epub+zip" {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Entry count from the end-of-central-directory record, read before anything is allocated for
@@ -286,6 +313,21 @@ mod tests {
         let at = index.pages[0].location;
         assert_eq!(&bytes[at.data_offset as usize..][..at.compressed_length as usize], png);
         assert_eq!(at.crc32, crc32fast::hash(&png));
+    }
+
+    #[test]
+    fn epub_artwork_is_never_indexed_as_comic_pages() {
+        let cover = png_page(8, 8);
+        for (name, bytes) in [
+            ("mimetype", b"application/epub+zip".as_slice()),
+            ("META-INF/container.xml", b"<container/>"),
+        ] {
+            let path = ZipBuilder::new().stored("jacket.png", &cover).deflated(name, bytes).write();
+            assert!(inspect_zip(&path, &Default::default()).unwrap().is_epub);
+            assert!(matches!(index(&path), Err(ArchiveError::NoPages)));
+        }
+        let path = ZipBuilder::new().stored("mimetype", b"image/png").stored("1.png", &cover).write();
+        assert_eq!(index(&path).unwrap().pages.len(), 1);
     }
 
     #[test]

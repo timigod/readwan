@@ -15,8 +15,8 @@ use readwan_archive::{
     ArchiveError, ArchiveLimits, ImportOptions, PageReader, Store, book_info,
     comic_info::{self, ComicInfo},
     import::ImportError,
-    index_zip,
-    zip_index::{FileStamp, IndexedEntry},
+    ZipIndex,
+    zip_index::{FileStamp, IndexedEntry, inspect_zip},
 };
 use readwan_core::ReadingDirection;
 use serde::{Deserialize, Serialize};
@@ -206,7 +206,16 @@ impl Library {
     /// Add one file. `relative` is its path inside the library or incoming folder; the folders in
     /// it help tell a webtoon from a comic.
     pub async fn add(&self, path: &Path, relative: &Path, place: Place) -> Result<Outcome, AddError> {
-        self.add_with_details(path, relative, place, None).await.map(|(outcome, _)| outcome)
+        let in_place = matches!(place, Place::Here);
+        let result = self.add_with_details(path, relative, place, None).await;
+        if in_place && matches!(result, Err(AddError::Unusable(_))) {
+            // A damaged replacement is no longer a source of the previous edition.
+            let mut write = self.db.begin().await?;
+            sqlx::query("UPDATE server_files SET missing=1 WHERE path=? AND missing=0")
+                .bind(path.to_string_lossy()).execute(&mut *write).await?;
+            write.commit().await?;
+        }
+        result.map(|(outcome, _)| outcome)
     }
 
     pub(crate) async fn add_with_details(
@@ -238,14 +247,6 @@ impl Library {
         let kind = Kind::of(relative).ok_or_else(|| {
             AddError::Unusable("this kind of file is not supported. Use CBZ, ZIP, EPUB or PDF".to_owned())
         })?;
-        if let Some(book) = &verified {
-            let container = match kind {
-                Kind::Archive { .. } => verifier::Format::Cbz,
-                Kind::Epub => verifier::Format::Epub,
-                Kind::Pdf => verifier::Format::Pdf,
-            };
-            container.check(book.family, None).map_err(|e| AddError::Unusable(e.to_string()))?;
-        }
         let mut file = File::open(path)?;
         let stamp = FileStamp::of(&file)?;
         if verified.is_none()
@@ -254,11 +255,47 @@ impl Library {
         {
             return Ok((Outcome::Unchanged(edition), None));
         }
+        // A jacket is an image too. Resolve the container before checking a
+        // handoff or attaching these bytes to an edition from an older scan.
+        let index = if matches!(kind, Kind::Archive { .. }) {
+            let index = match inspect_zip(path, &ArchiveLimits::default()).map_err(AddError::from) {
+                Err(AddError::Unusable(reason)) => {
+                    return Err(AddError::Unusable(not_a_zip(&mut file)?.map_or(reason, str::to_owned)));
+                }
+                result => result?,
+            };
+            if index.stamp != stamp {
+                return Err(ArchiveError::FileChanged.into());
+            }
+            Some(index)
+        } else {
+            None
+        };
+        let kind = if index.as_ref().is_some_and(|zip| zip.is_epub) { Kind::Epub } else { kind };
+        if let Some(book) = &verified {
+            let container = match kind {
+                Kind::Archive { .. } => verifier::Format::Cbz,
+                Kind::Epub => verifier::Format::Epub,
+                Kind::Pdf => verifier::Format::Pdf,
+            };
+            container.check(book.family, None).map_err(|e| AddError::Unusable(e.to_string()))?;
+        }
         let content_hash = sha256(&mut file)?;
         let id = content_hash[..32].to_owned();
 
-        let known = runtime.block_on(self.display_version(&id))?;
-        if known == Some(1) {
+        let known = runtime.block_on(self.cached_format(&id))?;
+        if let Some((version, format, pages)) = known
+            && version > 0
+            && match kind {
+                Kind::Epub => format == Format::Epub,
+                Kind::Pdf => format == Format::Pdf && pages.is_some_and(|n| n > 0),
+                Kind::Archive { .. } => !matches!(format, Format::Epub | Format::Pdf),
+            }
+        {
+            if version == 1 && kind == Kind::Pdf {
+                let _permit = readwan_archive::import::heavy_import();
+                BookDetails::local_pdf(path, stamp.len).map_err(|error| AddError::Unusable(error.to_string()))?;
+            }
             if matches!(place, Place::Into(_)) && runtime.block_on(self.has_live_file(&id))? {
                 fs::remove_file(path)?;
                 return Ok((Outcome::AlreadyKnown(id), None));
@@ -273,6 +310,11 @@ impl Library {
             };
             runtime.block_on(async {
                 let mut write = self.db.begin().await?;
+                if version == 1 {
+                    // Preserve owner edits on a correctly classified legacy edition.
+                    sqlx::query("UPDATE server_editions SET display_version=2 WHERE id=? AND display_version=1")
+                        .bind(&id).execute(&mut *write).await?;
+                }
                 link(&mut write, &path, &id, stamp).await?;
                 if let Some((track,replaces,series))=verified {
                     reconcile(&mut write,&id,track,replaces.as_deref()).await?;
@@ -304,7 +346,7 @@ impl Library {
                     Some(FormatFamily::Manga) => (Format::Manga, true),
                     _ => (format, sure),
                 };
-                self.picture_facts(runtime, path, stamp, &content_hash, format, sure).map(|facts| (facts, None))
+                self.picture_facts(runtime, path, index.as_ref().expect("archive index"), &content_hash, format, sure).map(|facts| (facts, None))
             }
             Kind::Epub => book_facts(path).map(|facts| (facts, None)),
             Kind::Pdf => pdf_facts(
@@ -391,12 +433,14 @@ impl Library {
             "INSERT INTO server_editions (id, work_id, content_hash, partial_md5, format, direction, title, creator,
                series, language, search_text, sort_key, byte_length, page_count, sections, has_cover,
                archive_edition, added_at, display_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-             ON CONFLICT(id) DO UPDATE SET work_id=excluded.work_id, title=excluded.title, creator=excluded.creator,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
+             ON CONFLICT(id) DO UPDATE SET format=excluded.format, direction=excluded.direction, sections=excluded.sections,
+                work_id=excluded.work_id, title=excluded.title, creator=excluded.creator,
                 series=excluded.series, language=excluded.language, page_count=excluded.page_count,
                 search_text=excluded.search_text, sort_key=excluded.sort_key, has_cover=excluded.has_cover,
                 archive_edition=excluded.archive_edition, display_version=excluded.display_version,
-                manifest_revision=server_editions.manifest_revision+1 WHERE server_editions.display_version=0",
+                manifest_revision=server_editions.manifest_revision+1 WHERE server_editions.display_version<2
+                OR (server_editions.format='pdf' AND coalesce(server_editions.page_count,0)<=0)",
         )
         .bind(id)
         .bind(work_id(title, creator.as_deref(), series.as_deref()))
@@ -427,27 +471,21 @@ impl Library {
     }
 
     async fn known_file(&self, path: &Path, stamp: FileStamp) -> sqlx::Result<Option<String>> {
-        let known: Option<(String, bool)> = sqlx::query_as(
-            "SELECT f.edition_id, f.missing FROM server_files f JOIN server_editions e ON f.edition_id=e.id
-             WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND e.display_version=1",
+        // A returning mount must establish the content hash before reactivating a link.
+        sqlx::query_scalar(
+            "SELECT f.edition_id FROM server_files f JOIN server_editions e ON f.edition_id=e.id
+             WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND f.missing=0 AND e.display_version=2
+               AND (e.format != 'pdf' OR e.page_count > 0)",
         )
         .bind(path.to_string_lossy())
         .bind(stamp.len as i64)
         .bind(stamp.mtime_ns)
         .fetch_optional(&self.db.read)
-        .await?;
-        let Some((edition, missing)) = known else { return Ok(None) };
-        if missing {
-            // The same file is back, for instance after a disk was mounted again.
-            let mut write = self.db.begin().await?;
-            link(&mut write, path, &edition, stamp).await?;
-            write.commit().await?;
-        }
-        Ok(Some(edition))
+        .await
     }
 
-    async fn display_version(&self, id: &str) -> sqlx::Result<Option<i64>> {
-        sqlx::query_scalar("SELECT display_version FROM server_editions WHERE id = ?")
+    async fn cached_format(&self, id: &str) -> sqlx::Result<Option<(i64, Format, Option<i64>)>> {
+        sqlx::query_as("SELECT display_version, format, page_count FROM server_editions WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.db.read)
             .await
@@ -503,14 +541,13 @@ impl Library {
         &self,
         runtime: &tokio::runtime::Handle,
         path: &Path,
-        stamp: FileStamp,
+        index: &ZipIndex,
         content_hash: &str,
         guess: Format,
         sure: bool,
     ) -> Result<Facts, AddError> {
-        let index = index_zip(path, &ArchiveLimits::default())?;
-        if index.stamp != stamp {
-            return Err(ArchiveError::FileChanged.into());
+        if index.pages.is_empty() {
+            return Err(ArchiveError::NoPages.into());
         }
         let xml = match &index.comic_info {
             Some(entry) => read_start(path, index.stamp, entry, 1 << 20)?,
@@ -521,7 +558,7 @@ impl Library {
         let (format, direction) = classify(guess, sure, &info, is_strip(path, index.stamp, &index.pages));
 
         let options = ImportOptions { default_direction: direction, ..Default::default() };
-        readwan_archive::import::import_indexed(runtime, &self.archive, path, &options, content_hash, &index).map_err(
+        readwan_archive::import::import_indexed(runtime, &self.archive, path, &options, content_hash, index).map_err(
             |error| match error {
                 ImportError::Archive(error) => error.into(),
                 ImportError::Store(error) => AddError::Later(error.to_string()),
@@ -583,7 +620,7 @@ fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
     })
 }
 
-/// Preserve range serving for older documents even if metadata cannot be read.
+/// Metadata and covers are optional. A readable page tree is required.
 fn pdf_facts(
     path: &Path,
     file: &mut File,
@@ -605,6 +642,7 @@ fn pdf_facts(
     if !has(&window(len.saturating_sub(TAIL), TAIL)?, b"%%EOF") {
         return Err(AddError::Unusable("the PDF is cut short".to_owned()));
     }
+    let (pages, doc) = BookDetails::local_pdf(path, len).map_err(|error| AddError::Unusable(error.to_string()))?;
     let mut facts = Facts {
         format: Format::Pdf,
         direction: ReadingDirection::Ltr,
@@ -614,20 +652,14 @@ fn pdf_facts(
         language: None,
         sections: Vec::new(),
         cover: None,
-        page_count: None,
+        page_count: Some(pages as i64),
         archive: None,
     };
-    if len <= 512 << 20
-        && let Ok(doc) = lopdf::Document::load(path)
-    {
-        if doc.is_encrypted() {
-            return Err(AddError::Unusable("password-protected PDF".to_owned()));
-        }
+    if let Some(doc) = doc {
         let text = |dict: &lopdf::Dictionary, key: &[u8]| {
             let value = dict.get_deref(key, &doc).ok()?;
             clean(&lopdf::decode_text_string(value).ok()?)
         };
-        facts.page_count = Some(doc.get_pages().len() as i64).filter(|n| *n > 0);
         facts.language = doc.catalog().ok().and_then(|c| text(c, b"Lang"));
         if let Ok(info) = doc.trailer.get_deref(b"Info", &doc).and_then(lopdf::Object::as_dict) {
             facts.creator = text(info, b"Author");

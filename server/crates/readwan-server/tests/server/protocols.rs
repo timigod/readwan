@@ -61,7 +61,7 @@ async fn an_opds_reader_can_walk_from_the_root_to_a_book() {
 async fn long_shelves_have_pages() {
     let app = Instance::friends(&["--opds-enabled"]).await;
     for i in 0..51u8 {
-        app.put(&format!("{i}.pdf"), &[format!("%PDF-{i}").as_bytes(), b"%%EOF"].concat());
+        app.put(&format!("{i}.pdf"), &fixtures::pdf_page(i, 0));
     }
     assert_eq!(app.server.import_incoming_once().await.unwrap().imported.len(), 51);
     let owner = app.owner().await;

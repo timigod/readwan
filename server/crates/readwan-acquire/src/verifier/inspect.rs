@@ -72,21 +72,102 @@ fn language(tag: &str) -> Option<String> {
 const MAX_IN_MEMORY_PDF: u64 = 512 << 20;
 const MAX_LARGE_PDF: u64 = 2 << 30;
 
+fn visible_page(doc: &lopdf::Document, page: lopdf::ObjectId) -> Check<bool> {
+    // The convenience page reader accepts a damaged compressed stream
+    // as raw bytes. Require every referenced content stream to decode.
+    let mut bytes = Vec::new();
+    for id in doc.get_page_contents(page) {
+        let stream = doc
+            .get_object(id)
+            .and_then(lopdf::Object::as_stream)
+            .map_err(|_| Failure::Pdf)?;
+        let remaining = (16_usize << 20)
+            .checked_sub(bytes.len())
+            .ok_or(Failure::Pdf)?;
+        stream
+            .decompress_to_writer(&mut bytes, remaining)
+            .map_err(|_| Failure::Pdf)?;
+        bytes.push(b'\n');
+    }
+    visible_content(&bytes)
+}
+
+fn visible_content(bytes: &[u8]) -> Check<bool> {
+    let mut content = false;
+    for op in lopdf::content::Content::decode_iter(bytes) {
+        let op = op.map_err(|_| Failure::Pdf)?;
+        content |= matches!(
+            op.operator.as_str(),
+            "Tj" | "TJ"
+                | "'"
+                | "\""
+                | "Do"
+                | "BI"
+                | "sh"
+                | "S"
+                | "s"
+                | "F"
+                | "f"
+                | "f*"
+                | "B"
+                | "B*"
+                | "b"
+                | "b*"
+        );
+    }
+    Ok(content)
+}
+
+impl BookDetails {
+    /// Local books may have a repaired cross-reference table or incomplete
+    /// metadata. Require an actual readable leaf, not the declared /Count.
+    /// The caller holds the import permit until it finishes with the document.
+    pub fn local_pdf(path: &Path, len: u64) -> Check<(usize, Option<lopdf::Document>)> {
+        if len > MAX_LARGE_PDF {
+            return Err(Failure::Pdf);
+        }
+        if len > MAX_IN_MEMORY_PDF {
+            return Ok((large_pdf(path, len, "")?.quality.pages, None));
+        }
+        if let Ok(doc) = lopdf::Document::load(path) {
+            if doc.is_encrypted() || doc.was_encrypted() {
+                return Err(Failure::EncryptedPdf);
+            }
+            let pages = doc.get_pages();
+            if pages.values().any(|&page| visible_page(&doc, page) == Ok(true)) {
+                return Ok((pages.len(), Some(doc)));
+            }
+        }
+        // The renderer has its own recovery parser for older, non-standard files.
+        Ok((renderable_pages(path)?, None))
+    }
+}
+
+fn renderable_pages(path: &Path) -> Check<usize> {
+    let bytes = std::fs::read(path).map_err(|_| Failure::Pdf)?;
+    let doc = hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| Failure::Pdf)?;
+    let pages = doc.pages();
+    if !pages.iter().any(|page| page.page_stream().is_some_and(|bytes| visible_content(bytes) == Ok(true))) {
+        return Err(Failure::Pdf);
+    }
+    Ok(pages.len())
+}
+
 fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     use lopdf::Document;
     let len = path.metadata().map_err(|_| Failure::Pdf)?.len();
     if len > MAX_LARGE_PDF {
         return Err(Failure::Pdf);
     }
+    let _permit = readwan_archive::import::heavy_import();
     if len > MAX_IN_MEMORY_PDF {
         return large_pdf(path, len, stem);
     }
-    let _permit = readwan_archive::import::heavy_import();
     let metadata = Document::load_metadata(path).map_err(|_| Failure::Pdf)?;
     if metadata.encrypted {
         return Err(Failure::EncryptedPdf);
     }
-    if metadata.page_count == 0 || metadata.xref_recovery.is_some() {
+    if metadata.page_count == 0 {
         return Err(Failure::Pdf);
     }
     let doc = Document::load(path).map_err(|_| Failure::Pdf)?;
@@ -97,45 +178,7 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     let mut visible = 0;
     let mut text_pages = 0;
     for (&number, &page) in &pages {
-        let mut content = false;
-        // The convenience page reader accepts a damaged compressed stream
-        // as raw bytes. Require every referenced content stream to decode.
-        let mut bytes = Vec::new();
-        for id in doc.get_page_contents(page) {
-            let stream = doc
-                .get_object(id)
-                .and_then(lopdf::Object::as_stream)
-                .map_err(|_| Failure::Pdf)?;
-            let remaining = (16_usize << 20)
-                .checked_sub(bytes.len())
-                .ok_or(Failure::Pdf)?;
-            stream
-                .decompress_to_writer(&mut bytes, remaining)
-                .map_err(|_| Failure::Pdf)?;
-            bytes.push(b'\n');
-        }
-        for op in lopdf::content::Content::decode_iter(&bytes) {
-            let op = op.map_err(|_| Failure::Pdf)?;
-            content |= matches!(
-                op.operator.as_str(),
-                "Tj" | "TJ"
-                    | "'"
-                    | "\""
-                    | "Do"
-                    | "BI"
-                    | "sh"
-                    | "S"
-                    | "s"
-                    | "F"
-                    | "f"
-                    | "f*"
-                    | "B"
-                    | "B*"
-                    | "b"
-                    | "b*"
-            );
-        }
-        if content {
+        if visible_page(&doc, page)? {
             visible += 1;
             let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 doc.extract_text_with_limit(&[number], 1 << 20)
@@ -275,8 +318,8 @@ fn starts_with_indirect_obj(bytes: &[u8]) -> bool {
             .is_none_or(|b| pdf_name_delimiter(*b))
 }
 
-/// Bounded streaming verification for full-color graphic novel / webtoon PDFs above 512 MiB.
-/// Keeps verification memory under ~70 KiB instead of buffering the entire file in `lopdf`.
+/// Reject bad headers and trailers before loading a large document. The renderer
+/// resolves the page tree lazily, without copying every embedded image into lopdf.
 fn large_pdf(path: &Path, len: u64, stem: &str) -> Check<BookDetails> {
     let mut file = File::open(path).map_err(|_| Failure::Pdf)?;
     let mut head = [0u8; 1024];
@@ -347,7 +390,7 @@ fn large_pdf(path: &Path, len: u64, stem: &str) -> Check<BookDetails> {
         language: None,
         quality: Quality {
             searchable: false,
-            pages: 0,
+            pages: renderable_pages(path)?,
             ..Default::default()
         },
         title: book.title,
@@ -395,7 +438,6 @@ fn zip(path: &Path, stem: &str, strict: bool) -> Check<(Format, BookDetails)> {
             .map_err(|_| Failure::Archive)?;
         Ok(data)
     };
-    let mut package = false;
     for e in &index.entries {
         let name = e.name.to_ascii_lowercase();
         if name == "meta-inf/encryption.xml" {
@@ -449,9 +491,8 @@ fn zip(path: &Path, stem: &str, strict: bool) -> Check<(Format, BookDetails)> {
         {
             return Err(Failure::Nested);
         }
-        package |= matches!(name.as_str(), "meta-inf/container.xml" | "mimetype") || ext == "opf";
     }
-    if package {
+    if index.is_epub {
         return Ok((Format::Epub, epub(&index, read, stem, strict)?));
     }
     if index.pages.is_empty() {
@@ -949,6 +990,31 @@ mod tests {
     }
 
     #[test]
+    fn large_pdf_counts_real_pages_in_either_xref_format() {
+        use lopdf::{Document, Object, Stream, dictionary, xref::XrefType};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Book.pdf");
+        for xref in [XrefType::CrossReferenceTable, XrefType::CrossReferenceStream] {
+            let mut doc = Document::with_version("1.5");
+            doc.reference_table.cross_reference_type = xref;
+            let pages = doc.new_object_id();
+            let stream = doc.add_object(Stream::new(dictionary! {}, b"0 0 40 60 re f".to_vec()));
+            let page = doc.add_object(dictionary! {
+                "Type"=>"Page", "Parent"=>pages, "Contents"=>stream,
+                "MediaBox"=>vec![0.into(),0.into(),120.into(),180.into()]
+            });
+            doc.set_object(pages, dictionary! {
+                "Type"=>"Pages", "Kids"=>vec![Object::Reference(page)], "Count"=>1
+            });
+            let catalog = doc.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages});
+            doc.trailer.set("Root", catalog);
+            doc.save(&path).unwrap();
+            let book = large_pdf(&path, path.metadata().unwrap().len(), "Book").unwrap();
+            assert_eq!(book.quality.pages, 1);
+        }
+    }
+
+    #[test]
     fn large_pdf_validates_classic_and_xref_streams_and_rejects_encrypted_or_corrupt() {
         let dir = tempfile::tempdir().unwrap();
 
@@ -968,9 +1034,8 @@ mod tests {
             .as_bytes(),
         );
         let p = write_file("Solo Leveling Vol 1.pdf", &classic);
-        let ok = large_pdf(&p, classic.len() as u64, "Solo Leveling Vol 1").unwrap();
-        assert_eq!(ok.title, "Solo Leveling Vol 1");
-        assert!(ok.cover_png.is_none());
+        // Neither cross-reference format proves a page exists.
+        assert_eq!(large_pdf(&p, classic.len() as u64, "Solo Leveling Vol 1"), Err(Failure::Pdf));
 
         // 2. PDF 1.5+ cross-reference stream.
         let mut stream = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
@@ -982,7 +1047,7 @@ mod tests {
             .as_bytes(),
         );
         let p = write_file("stream.pdf", &stream);
-        assert!(large_pdf(&p, stream.len() as u64, "Solo Leveling").is_ok());
+        assert_eq!(large_pdf(&p, stream.len() as u64, "Solo Leveling"), Err(Failure::Pdf));
 
         // 3. Encrypted classic trailer -> EncryptedPdf.
         let mut enc_classic = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();

@@ -1974,3 +1974,57 @@ async fn cursor_search_distinguishes_empty_and_filtered_first_pages() {
         }
     }
 }
+
+#[tokio::test]
+async fn book_art_uses_the_local_edition_with_matching_title_and_lead() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| {
+        assert_eq!(seen.param("lang"), Some("en"));
+        assert!(seen.param("fields").unwrap().contains("editions.cover_i"));
+        let mut doc = dune_doc();
+        doc["language"] = json!(["fre", "eng"]);
+        doc["editions"] = json!({"docs":[
+            {"title":"Dune","author_name":["Frank Herbert"],"language":["fre"],"cover_i":11},
+            {"title":"Dune","author_name":["Another Writer","Frank Herbert"],"language":["eng"],"cover_i":12},
+            {"title":"Another Book","author_name":["Frank Herbert"],"language":["eng"],"cover_i":13},
+            {"title":"Dune","author_name":["Herbert, Frank"],"language":["eng"],"cover_i":14}
+        ]});
+        let mut other = doc.clone();
+        other["key"] = json!("/works/OL2W");
+        other["editions"]["docs"].as_array_mut().unwrap().pop();
+        let mut same_language = other.clone();
+        same_language["key"] = json!("/works/OL3W");
+        same_language["language"] = json!(["eng"]);
+        Reply::ok(json!({"docs":[doc,other,same_language]}))
+    }).await;
+    let rows = make(Provider::OpenLibrary, &server)
+        .search(&query(FormatFamily::Book, "Dune"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0].cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/14-L.jpg")
+    );
+    assert_eq!(rows[1].cover_url, None);
+    assert_eq!(rows[2].cover_url, None);
+}
+
+#[tokio::test]
+async fn byline_art_is_chosen_by_work_id_independently_of_the_query() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| {
+        let mut doc = dune_doc();
+        let image = match seen.param("q") {
+            Some("Dune by Frank Herbert") => 11,
+            Some("key:\"/works/OL893414W\"") => 22,
+            query => panic!("unexpected lookup {query:?}"),
+        };
+        doc["editions"] = json!({"docs":[
+            {"title":"Dune","author_name":["Frank Herbert"],"language":["eng"],"cover_i":image}
+        ]});
+        Reply::ok(json!({"docs":[doc]}))
+    }).await;
+    let rows = make(Provider::OpenLibrary, &server)
+        .search(&query(FormatFamily::Book, "Dune by Frank Herbert")).await.unwrap();
+    assert_eq!(rows[0].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/22-L.jpg"));
+}

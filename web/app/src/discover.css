@@ -106,7 +106,7 @@
   grid-template-rows: minmax(0, 1fr) auto;
   place-items: center;
   aspect-ratio: 2 / 3;
-  padding: clamp(17px, 10cqi, 20px);
+  padding: clamp(11px, 11.5cqi, 22px);
   border-radius: var(--radius-cover);
   color: #fff7df;
   background: linear-gradient(90deg, #0002 3%, transparent 7%), var(--cloth);
@@ -126,18 +126,28 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  overflow-wrap: break-word;
+  overflow-wrap: normal;
+  word-break: normal;
   overflow: hidden;
   text-wrap: balance;
 }
 .plate strong {
   -webkit-line-clamp: 5;
   max-height: 100%;
-  font: 600 clamp(12px, 10cqi, 20px)/1.12 Georgia, serif;
+  font: 600 clamp(10px, 10cqi, 20px)/1.12 Georgia, serif;
 }
 .plate small {
   -webkit-line-clamp: 3;
   font: 500 clamp(10px, 8cqi, 16px)/1.25 var(--font-display);
+}
+.cover.plain > img {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity var(--quick);
+}
+.cover.plain > img.ready {
+  opacity: 1;
 }
 .cover.plain::after {
   display: none;

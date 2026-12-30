@@ -1,0 +1,276 @@
+//! Search identity is stricter than shelf sorting. Keep every word, including
+//! articles. A hyphen inside a compound is not a boundary for a partial hit.
+use super::{Card, WorkRecord, depth, words};
+use crate::rules::title::{is_silent, same_person};
+
+pub(super) fn tokens(text: &str) -> Vec<String> {
+    let mut folded = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, '-' | '‐' | '‑' | '–' | '‒' | '−' | '－')
+            && folded.ends_with(char::is_alphanumeric)
+            && chars.peek().is_some_and(|c| c.is_alphanumeric())
+        {
+            continue;
+        }
+        if !is_silent(c) {
+            folded.push(c);
+        }
+    }
+    words(&folded)
+}
+
+fn one_edit(a: &str, b: &str) -> bool {
+    let (n, m) = (a.chars().count(), b.chars().count());
+    if n.min(m) < 5 || n.abs_diff(m) > 1 {
+        return false;
+    }
+    let (mut a, mut b) = (a.chars(), b.chars());
+    while let (Some(x), Some(y)) = (a.next(), b.next()) {
+        if x != y {
+            return match n.cmp(&m) {
+                std::cmp::Ordering::Equal => a.eq(b),
+                std::cmp::Ordering::Less => std::iter::once(x).chain(a).eq(b),
+                std::cmp::Ordering::Greater => a.eq(std::iter::once(y).chain(b)),
+            };
+        }
+    }
+    true
+}
+
+// A final fragment can complete a phrase already anchored by a whole
+// word. It cannot make a single short query match a plural or compound.
+fn can_complete(terms: &[String], i: usize) -> bool {
+    i + 1 == terms.len() && terms[..i].iter().any(|t| t.chars().count() >= 4)
+}
+
+fn near(term: &str, token: &str, last: bool) -> bool {
+    one_edit(term, token)
+        || last
+            && term.chars().count() >= 4
+            && token
+                .strip_prefix(term)
+                .is_some_and(|rest| (2..=3).contains(&rest.chars().count()))
+}
+
+fn contains(terms: &[String], mut fields: Vec<Vec<String>>, fuzzy: bool) -> bool {
+    let mut i = 0;
+    let mut edited = false;
+    while i < terms.len() {
+        let mut found = false;
+        for width in 1..=2.min(terms.len() - i) {
+            let term = terms[i..i + width].concat();
+            for field in &mut fields {
+                for size in 1..=2 {
+                    if let Some(at) = field.windows(size).position(|pair| pair.concat() == term) {
+                        field.drain(at..at + size);
+                        i += width;
+                        found = true;
+                        break;
+                    }
+                }
+                if found {
+                    break;
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        if found {
+            continue;
+        }
+        if !fuzzy || edited {
+            return false;
+        }
+        let last = can_complete(terms, i);
+        let pair = terms.get(i..i + 2).map(|pair| pair.concat());
+        let Some((field, at, width)) = fields.iter_mut().find_map(|field| {
+            let (at, width) = field.iter().enumerate().find_map(|(at, w)| {
+                if near(&terms[i], w, last) {
+                    Some((at, 1))
+                } else if pair.as_ref().is_some_and(|pair| one_edit(pair, w)) {
+                    Some((at, 2))
+                } else {
+                    None
+                }
+            })?;
+            Some((field, at, width))
+        }) else {
+            return false;
+        };
+        field.remove(at);
+        i += width;
+        edited = true;
+    }
+    true
+}
+
+pub(super) fn byline(query: &[String], title: &str, creators: &[String]) -> bool {
+    let title = words(title).concat();
+    (1..query.len().saturating_sub(1)).any(|end| {
+        query[..end].concat() == title
+            && creators
+                .first()
+                .is_some_and(|c| same_person(&query[end + 1..], &words(c)))
+    })
+}
+
+pub fn matches_byline(query: &str, row: &WorkRecord) -> bool {
+    byline(&tokens(query), &row.title, &row.creators)
+}
+
+fn covers(row: &WorkRecord, terms: &[String], fuzzy: bool, strong: bool) -> bool {
+    let creators: Vec<_> = row.creators.iter().map(|c| tokens(c)).collect();
+    std::iter::once(&row.title)
+        .chain(&row.aliases)
+        .any(|title| {
+            let parts = tokens(title);
+            if strong && title != &row.title && parts != terms {
+                return false;
+            }
+            if let [a, b] = terms
+                && parts.contains(a)
+                && parts.contains(b)
+                && !parts.windows(2).any(|pair| pair == terms)
+            {
+                // Two isolated words in a long title are not a phrase.
+                // Permit one omitted interior token in a complete short title.
+                return !strong && parts.len() == 3 && &parts[0] == a && &parts[2] == b;
+            }
+            if strong && terms.len() == 2 {
+                let phrase = terms.concat();
+                // A passing mention at the end of an unrelated book title
+                // cannot displace the work. Allow an imprint or a subtitle.
+                let start = row.family == super::Book && !title.contains(':');
+                let limit = if start { 2 } else { parts.len() };
+                return parts
+                    .iter()
+                    .take(limit)
+                    .any(|part| part == &phrase || fuzzy && one_edit(&phrase, part))
+                    || parts.windows(2).take(limit).any(|pair| {
+                        pair.concat() == phrase
+                            || fuzzy
+                                && (pair[0] == terms[0]
+                                    && near(&terms[1], &pair[1], can_complete(terms, 1))
+                                    || one_edit(&terms[0], &pair[0]) && pair[1] == terms[1])
+                    });
+            }
+            let mut fields = vec![parts];
+            fields.extend_from_slice(&creators);
+            contains(terms, fields, fuzzy)
+        })
+}
+
+/// A spelling for one more catalogue lookup, witnessed by a complete title
+/// or the leading words of a print listing. Never invent a title from a typo.
+pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<String> {
+    let terms = tokens(query);
+    let local = |r: &&WorkRecord| !lang.is_some_and(|l| super::foreign_edition(r, l));
+    let original = words(query);
+    if terms.len() < 2
+        || rows
+            .iter()
+            .filter(local)
+            .any(|r| words(&r.title) == original && r.family != super::Book)
+    {
+        return None;
+    }
+    let mut choices = Vec::new();
+    for row in rows.iter().filter(local) {
+        let mut parts = row.title.split_whitespace();
+        let mut edits = 0;
+        let mut title = Vec::new();
+        for term in &terms {
+            let Some(part) = parts.next() else { break };
+            let part = part.trim_matches(|c: char| !c.is_alphanumeric());
+            let candidate = tokens(part).concat();
+            if &candidate != term {
+                if edits > 0 || !one_edit(term, &candidate) {
+                    break;
+                }
+                edits += 1;
+            }
+            title.push(part);
+        }
+        if title.len() == terms.len() {
+            let title = title.join(" ");
+            choices.push((
+                edits,
+                parts.next().is_some(),
+                std::cmp::Reverse(depth(row)),
+                title,
+            ));
+        }
+    }
+    let (_, _, _, title) = choices.into_iter().min()?;
+    (words(&title) != original).then_some(title)
+}
+
+/// Keep hits from a single title or alias plus its own credits. A failed
+/// lookup never licenses showing partial catalogue noise.
+pub fn focus(cards: &mut Vec<Card>, query: &str) {
+    let terms = tokens(query);
+    if terms.is_empty() {
+        cards.clear();
+        return;
+    }
+    let credited = |card: &Card| {
+        card.iter().flatten().any(|r| {
+            byline(&terms, &r.title, &r.creators)
+                || r.creators.iter().any(|name| {
+                    let creator = words(name);
+                    terms
+                        .strip_suffix(tokens(&r.title).as_slice())
+                        .is_some_and(|prefix| same_person(prefix, &creator))
+                })
+        })
+    };
+    if cards.iter().any(credited) {
+        cards.retain(credited);
+        return;
+    }
+    let matches = |card: &Card, fuzzy, strong| {
+        card.iter()
+            .flatten()
+            .any(|r| covers(r, &terms, fuzzy, strong))
+    };
+    let fuzzy = !cards.iter().any(|card| matches(card, false, false));
+    let strong = cards.iter().any(|card| {
+        let title = tokens(&card[0][0].title);
+        title == terms
+            || fuzzy
+                && title.len() == terms.len()
+                && terms
+                    .iter()
+                    .zip(&title)
+                    .enumerate()
+                    .all(|(i, (a, b))| a == b || near(a, b, can_complete(&terms, i)))
+    });
+    cards.retain(|card| matches(card, fuzzy, strong));
+
+    // For a fragment shared by many unrelated titles, prefer a repeated
+    // completion corroborated by independent records and a deep catalogue.
+    if terms.len() >= 2 && !cards.iter().any(|c| tokens(&c[0][0].title) == terms) {
+        let mut completions = std::collections::HashMap::<_, (usize, usize)>::new();
+        for card in cards.iter() {
+            let row = &card[0][0];
+            let parts = tokens(&row.title);
+            if let Some(at) = parts.windows(terms.len()).position(|w| w == terms)
+                && parts.len() >= at + terms.len() + 2
+            {
+                let completion = parts[at..].concat();
+                let entry = completions.entry(completion).or_default();
+                entry.0 += 1;
+                entry.1 = entry.1.max(row.evidence.popularity);
+            }
+        }
+        if let Some((completion, _)) = completions
+            .into_iter()
+            .filter(|(_, (count, popularity))| *count >= 3 && *popularity > 1)
+            .max_by_key(|(name, score)| (*score, name.clone()))
+        {
+            cards.retain(|c| tokens(&c[0][0].title).concat().contains(&completion));
+        }
+    }
+}

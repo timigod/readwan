@@ -302,7 +302,14 @@ impl Acquisition {
                 if enriched.creators.is_empty() {
                     enriched.creators.clone_from(&prior.creators);
                 }
-                if enriched.cover_url.is_none() {
+                if r.provider == Provider::OpenLibrary && prior.cover_url != r.cover_url {
+                    let path = self.cover_dir.join(format!("{old}.jpg"));
+                    if let Err(error) = tokio::fs::remove_file(path).await
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(error.into());
+                    }
+                } else if enriched.cover_url.is_none() {
                     enriched.cover_url.clone_from(&prior.cover_url);
                 }
                 if enriched.family != FormatFamily::Comic

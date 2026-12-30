@@ -38,7 +38,7 @@ pub fn fold(c: char) -> impl Iterator<Item = char> {
 pub fn is_silent(c: char) -> bool {
     matches!(
         c,
-        '\'' | '\u{2018}' | '\u{2019}' | '`' | '\u{02BC}' | '\u{0300}'..='\u{036F}'
+        '\'' | '\u{2018}' | '\u{2019}' | '`' | '\u{02BC}' | '＇' | '‛' | '\u{0300}'..='\u{036F}'
     )
 }
 

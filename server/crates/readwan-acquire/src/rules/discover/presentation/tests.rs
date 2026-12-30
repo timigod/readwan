@@ -879,7 +879,7 @@ fn exact_titles_outrank_other_works_in_either_arrival_order() {
 }
 
 #[test]
-fn complete_query_uses_the_whole_card_and_preserves_fuzzy_fallback() {
+fn complete_query_requires_a_coherent_title_and_credit() {
     for (name, author, query) in [
         ("Xenocide", "Card, Orson Scott", "Orson Scott Card Xenoc"),
         ("Dune", "Frank Herbert", "Frank Herbert Dune"),
@@ -902,8 +902,9 @@ fn complete_query_uses_the_whole_card_and_preserves_fuzzy_fallback() {
         book.creators = vec![author.into()];
         let partial = named(2, Webtoon, "Frank Tower Law Spider Man");
         let mut results = cards(vec![book.clone(), partial]);
-        focus(&mut results, "misspelled example");
-        assert_eq!(results.len(), 2);
+        let mut missed = results.clone();
+        focus(&mut missed, "misspelled example");
+        assert!(missed.is_empty());
         focus(&mut results, query);
         assert_eq!(results, vec![vec![vec![book]]], "{query}");
     }
@@ -913,7 +914,7 @@ fn complete_query_uses_the_whole_card_and_preserves_fuzzy_fallback() {
         vec![vec![alias], vec![named(4, Manga, "Tide")]],
         vec![vec![named(5, Comic, "Moon")]],
     ];
-    focus(&mut results, "a lune and tide");
+    focus(&mut results, "Lune bleue");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].len(), 2);
 }
@@ -993,8 +994,8 @@ fn catalogue_subtitles_identify_dated_issues_and_specials_only_when_confirmed() 
     assert_eq!(out.len(), 2);
     assert_eq!(out[0][0][0].title, "Tide");
     assert_eq!(out[1][1][0].title, "Tide: Annual 2025 #1");
-    assert_eq!(print_key("Tide: A-B"), print_key("Tide A B Special"));
-    assert_eq!(
+    assert_ne!(print_key("Tide: A-B"), print_key("Tide A B Special"));
+    assert_ne!(
         print_key("Tide and Moon"),
         print_key("Tide Moon (2026 Edition)")
     );
@@ -1028,12 +1029,12 @@ fn sparse_imprints_do_not_lend_a_collected_run_their_credits() {
 }
 
 #[test]
-fn non_searchable_input_and_unfinished_qualifiers_preserve_candidates() {
+fn unmatched_words_are_not_ignored_and_qualifiers_must_be_complete() {
     let mut derivative = named(1, Manga, "Tide");
     derivative.evidence.doujinshi = true;
     let mut out = cards(vec![derivative, named(2, Book, "Tide (")]);
     focus(&mut out, "a & the");
-    assert_eq!(out.len(), 2);
+    assert!(out.is_empty());
     assert_eq!(numbered_series_stem("Tide #3-5"), None);
     assert_eq!(
         numbered_series_stem("Tide (Vol. 2)"),
@@ -1259,14 +1260,15 @@ fn focus_keeps_the_original_when_a_listing_includes_the_byline() {
     original.first_year = Some(1851);
     original.creators = vec!["Herman Melville".into()];
     let byline = named(2, Book, "Moby Dick by Herman Melville");
-    let other = named(3, Book, "Moby Dick");
+    let mut other = named(3, Book, "Moby Dick");
+    other.creators.push("Herman Melville".into());
     let mut results = vec![
         vec![vec![original.clone()]],
         vec![vec![byline.clone()]],
         vec![vec![other]],
     ];
     focus(&mut results, "Moby-Dick by Herman Melville");
-    assert_eq!(results, vec![vec![vec![original]], vec![vec![byline]]]);
+    assert_eq!(results, vec![vec![vec![original]]]);
 }
 
 #[test]
@@ -1334,4 +1336,120 @@ fn focus_requires_single_letters_and_korean_syllables() {
         focus(&mut results, query);
         assert_eq!(results, vec![vec![vec![hit]]], "{query} against {noise}");
     }
+}
+
+#[test]
+fn focus_preserves_compounds_articles_and_one_edit_without_crossing_aliases() {
+    for noise in [
+        "The Stand-In",
+        "The Stand‐by",
+        "The Standby",
+        "Stand",
+        "Last Stand",
+        "Between the Scenes: Follow & Stand By",
+        "Myanmar, the Last Stand",
+        "We Stand at the End of the World",
+    ] {
+        let mut results = vec![vec![vec![named(1, Book, noise)]]];
+        focus(&mut results, "The Stand");
+        assert!(results.is_empty(), "{noise}");
+    }
+    for (query, hit, noise) in [
+        ("The Stand", "The Stand", "The Stand-In"),
+        (
+            "The Stand",
+            "The Stand: Part One",
+            "The Stand‑by Significant Other",
+        ),
+        ("The Stand", "The Stand", "Stand"),
+        ("The Stand", "The Stand", "Lingerie Design on the Stand"),
+        ("The One", "The One", "One"),
+        ("Solo Level", "Solo Leveling", "Piano Solos"),
+        ("Solo Levelling", "Solo Leveling", "Sacred Solos"),
+        ("Ultimte Spider-Man", "Ultimate Spider-Man", "Spider-Man"),
+        ("Hitchhiker’s Guide", "Hitchhiker's Guide", "Guide"),
+        ("Complete Tome", "Complete Tome", "Incomplete Tome"),
+    ] {
+        let mut other = named(2, Book, noise);
+        other.aliases = vec!["Leveling".into(), "Solo".into()];
+        let mut results = vec![vec![vec![named(1, Book, hit)]], vec![vec![other]]];
+        focus(&mut results, query);
+        assert_eq!(results.len(), 1, "{query}");
+        assert_eq!(results[0][0][0].title, hit);
+    }
+}
+
+#[test]
+fn display_copies_need_matching_credits_and_leave_distinct_runs_intact() {
+    let mut novel = named(1, Book, "Moby Dick");
+    novel.creators = vec!["Herman Melville".into()];
+    novel.evidence.popularity = 100;
+    let mut byline = named(2, Book, "Moby Dick by Herman Melville");
+    byline.creators.clone_from(&novel.creators);
+    let mut other = named(3, Book, "Moby Dick");
+    other.creators = vec!["Different Writer".into()];
+    let results = present(
+        vec![byline, novel, other],
+        "Moby-Dick",
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|c| c[0][0].title == "Moby Dick"));
+
+    let mut works = present(
+        vec![
+            named(1, Book, "The Ultimate Spider-Man (Spiderman)"),
+            named(2, Book, "The Ultimate Spider-Man"),
+            named(3, Book, "Ultimate Spider-Man Web-Warriors"),
+            named(4, Book, "Marvel Ultimate Spider-Man Web Warriors"),
+        ],
+        "Ultimate Spider-Man",
+        None,
+        None,
+        None,
+        None,
+    );
+    focus(&mut works, "Ultimate Spider-Man");
+    assert_eq!(works.len(), 2);
+}
+
+#[test]
+fn a_print_only_answer_shows_one_unqualified_listing_for_numbered_collections() {
+    let mut unrelated = named(4, Book, "Ultimate Spider-Man Vol. 3");
+    unrelated.creators = vec!["Different Writer".into()];
+    let works = present(
+        vec![
+            named(1, Book, "Ultimate Spider-Man"),
+            named(2, Book, "Ultimate Spider-Man, Vol. 1"),
+            named(3, Book, "Ultimate Spider-Man Vol. 2"),
+            unrelated,
+        ],
+        "Ultimate Spider-Man",
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(works.len(), 2);
+    assert_eq!(works[0][0][0].title, "Ultimate Spider-Man");
+    assert_eq!(works[1][0][0].creators[0], "Different Writer");
+}
+
+#[test]
+fn comic_subtitles_absorb_only_matching_same_author_prints_near_the_run() {
+    let mut run = named(
+        1,
+        Comic,
+        "Marvel Universe Ultimate Spider-Man: Web Warriors",
+    );
+    run.first_year = Some(2015);
+    let mut print = named(2, Book, "Ultimate Spider-Man web-warriors");
+    print.first_year = Some(2016);
+    print.evidence.subjects = vec!["Fiction".into()];
+    assert!(duplicate(&run, &print, "ultimatespiderman"));
+    print.first_year = Some(1994);
+    assert!(!duplicate(&run, &print, "ultimatespiderman"));
 }

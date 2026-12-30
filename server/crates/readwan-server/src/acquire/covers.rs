@@ -481,8 +481,13 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
     if !refresh && let Some(bytes) = cached(&path).await {
         return Some(bytes);
     }
-    let lookup = service.books.as_ref().zip(subject(&rows).cloned());
     let signature = signature(&rows);
+    // Display tracks may include abridgements and adaptations credited to
+    // the original author. They must not supply a novel's image or ISBN.
+    if rows.first().is_some_and(|r| r.family == FormatFamily::Book && r.provider == Provider::OpenLibrary) {
+        rows.truncate(1);
+    }
+    let lookup = service.books.as_ref().zip(subject(&rows).cloned());
     if !refresh && missed(service, key, &signature).await {
         return None;
     }
@@ -492,7 +497,10 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
         _ => 2,
     });
     let mut urls: Vec<_> = rows.iter().filter_map(|r| r.cover_url.as_deref().and_then(allowed)).collect();
-    let mut numbers: Vec<_> = rows.iter().flat_map(|r| r.evidence.isbns.iter().filter_map(|n| isbn(n))).collect();
+    // A work's unsorted ISBNs span every translation, including adaptations.
+    let mut numbers: Vec<_> = rows.iter()
+        .filter(|r| r.provider != Provider::OpenLibrary || r.evidence.languages.len() <= 1)
+        .flat_map(|r| r.evidence.isbns.iter().filter_map(|n| isbn(n))).collect();
     let mut tried = std::collections::HashSet::new();
     let mirror = service.books.as_ref().filter(|b| service.local_catalogue && loopback(&b.endpoint));
     for round in 0..3 {
@@ -528,7 +536,10 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
         let mut attempts = stream::iter(attempts)
             .map(|url| async move {
                 let _slot = FETCH.acquire().await.ok()?;
-                tokio::time::timeout(Duration::from_secs(4), image(url, mirror)).await.ok().flatten()
+                // Archived editions require two redirects before the image bytes.
+                // The shared first-screen deadline still bounds inline probes.
+                let seconds = if url.host_str() == Some("covers.openlibrary.org") { 9 } else { 4 };
+                tokio::time::timeout(Duration::from_secs(seconds), image(url, mirror)).await.ok().flatten()
             })
             .buffered(3);
         while let Some(result) = attempts.next().await {

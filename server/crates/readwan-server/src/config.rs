@@ -254,7 +254,7 @@ impl CompanionSettings {
 
 #[derive(Clone, Args)]
 pub struct AcquireSettings {
-    /// Enable discovery and requests. By default, supplying a provider enables both.
+    /// Find is on by default. Downloads require a configured source and delivery method.
     #[arg(id = "acquire_enabled", long = "acquire-enabled", env = "READWAN_ACQUIRE_ENABLED", num_args = 0..=1, require_equals = true,
           action = ArgAction::Set, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub enabled: Option<bool>,
@@ -289,8 +289,6 @@ pub struct AcquireSettings {
 
 impl AcquireSettings {
     pub(crate) fn enabled(&self) -> bool {
-        self.enabled.unwrap_or_else(|| self.config.is_some() || self.hardcover_key_file.is_some()
-            || self.metron_user.is_some() || self.metron_password_file.is_some() || self.comicvine_key_file.is_some()
-            || self.sabnzbd_url.is_some() || self.sabnzbd_key_file.is_some() || self.torbox_key_file.is_some())
+        self.enabled.unwrap_or(true)
     }
 }

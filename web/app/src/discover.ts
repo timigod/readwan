@@ -55,7 +55,6 @@ import {
   busy,
   button,
   chooser,
-  coverOf,
   esc,
   icon,
   label,
@@ -109,40 +108,37 @@ const credits = (sources: Source[], before: string) => {
 /** Covers that did not arrive, or were only a dot. They are not asked for again in this visit. */
 const broken = new Set<string>();
 const byOf = (work: Work) => work.creators[0] ?? work.publisher?.split(' · ')[0];
-const plate = (work: Work) => {
-  const by = byOf(work);
-  return `<span class="cover plain" aria-hidden="true"><span class="plate" data-format="${esc(work.formatFamily)}"><strong>${label(work.title)}</strong>${by ? `<small>${label(by)}</small>` : ''}</span></span>`;
-};
 /** What stands on this shelf, set by whoever opens these screens. */
 let shelf: Host['books'] = () => [];
 const ownedCover = (work: Work) =>
   onShelf(work, shelf())?.cover;
 /** The picture of a part already here, or else what the catalogue has. */
 const pictureOf = (work: Work) =>
-  ownedCover(work) ?? (hasArt(work) && !broken.has(work.coverUrl!) ? work.coverUrl! : undefined);
+  [ownedCover(work), hasArt(work) ? work.coverUrl : undefined].find((src) => src && !broken.has(src));
 const art = (work: Work) => {
   const src = pictureOf(work);
-  return src
-    ? coverOf(work.formatFamily, work.title, src, 'referrerpolicy="no-referrer" decoding="async"')
-    : plate(work);
+  const by = byOf(work);
+  const image = src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" decoding="async">` : '';
+  return `<span class="cover plain" aria-hidden="true"><span class="plate" data-format="${esc(work.formatFamily)}"><strong>${label(work.title)}</strong>${by ? `<small>${label(by)}</small>` : ''}</span>${image}</span>`;
 };
-/** A cover that does not arrive, or is only a dot in the place of one, becomes a plain plate. */
-function mend(root: HTMLElement, titled: (el: Element) => Work | undefined) {
-  const check = (e: Event) => {
-    const img = e.target as HTMLImageElement;
-    if (img.tagName !== 'IMG' || (e.type === 'load' && img.naturalWidth > 16)) return;
-    const work = titled(img);
-    if (!work) return;
+/** Keep the printed jacket in place until real pixels arrive, including cached images. */
+function mend(root: HTMLElement) {
+  const check = (img: HTMLImageElement, failed = false) => {
+    if (!img.matches('.cover.plain > img') || (!failed && !img.complete)) return;
+    if (!failed && img.naturalWidth > 16) {
+      img.classList.add('ready');
+      return;
+    }
     const src = img.getAttribute('src');
     if (src) broken.add(src);
-    const local = ownedCover(work);
-    img.closest('.cover')!.outerHTML =
-      local && local !== src
-        ? coverOf(work.formatFamily, work.title, local, 'decoding="async"')
-        : plate(work);
+    img.remove();
   };
-  root.addEventListener('error', check, true);
-  root.addEventListener('load', check, true);
+  const settle = (event: Event) => {
+    if (event.target instanceof HTMLImageElement) check(event.target, event.type === 'error');
+  };
+  root.addEventListener('error', settle, true);
+  root.addEventListener('load', settle, true);
+  root.querySelectorAll<HTMLImageElement>('.cover.plain > img').forEach((img) => check(img));
 }
 
 /** The last answer stays while someone looks at a title, reads something or changes the tab. */
@@ -195,10 +191,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       $('b', el).textContent = many === undefined ? '' : ` ${many}`;
     });
   }
-  mend(box, (el) => {
-    const key = el.closest<HTMLElement>('li')?.dataset.workKey;
-    return held?.works.find((work) => keyOf(work) === key);
-  });
+  mend(box);
   let pause = 0;
   function rest() {
     clearTimeout(pause);
@@ -467,7 +460,7 @@ function details(summary: Work, host: Host, closed: () => void) {
   );
   dialog.classList.add('work');
   let work: Work & Partial<Details> = summary;
-  mend(dialog, () => work);
+  mend(dialog);
   /** One thing to read has one button. A series has parts, and can be followed. */
   const alone = () => standsAlone({ ...summary, ...work });
   /** Which stretch of a long series is open, for each kind of part. */

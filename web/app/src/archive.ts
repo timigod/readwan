@@ -1,10 +1,21 @@
 import { Uint8ArrayReader, ZipReader, type FileEntry } from '@zip.js/zip.js';
+import { isEpubContainer } from '../../../packages/core/bake-contract.ts';
 import { findArchiveProblem } from '../../../packages/reader-literary/archive-limits.ts';
 import { RangeReader } from '../../../packages/reader-literary/archive-port.ts';
 import { bytesOf } from './bytes';
 import { comparePages, statedFormat } from './rules';
 
-export async function entriesOf(blob: Blob) {
+const directories = new WeakMap<Blob, Promise<FileEntry[]>>();
+export function entriesOf(blob: Blob) {
+  let entries = directories.get(blob);
+  if (!entries) {
+    entries = readDirectory(blob);
+    directories.set(blob, entries);
+    entries.catch(() => directories.delete(blob));
+  }
+  return entries;
+}
+async function readDirectory(blob: Blob) {
   const zip = new ZipReader(
     new RangeReader({ size: blob.size, read: (start, end) => bytesOf(blob, start, end) }),
   );
@@ -20,6 +31,15 @@ export async function entriesOf(blob: Blob) {
       !e.directory && !e.filename.split('/').some((part) => part.startsWith('.') || part === '__MACOSX'),
   );
 }
+export async function isEpub(blob: Blob) {
+  const entries = await entriesOf(blob);
+  const mime = entries.find((e) => e.filename.toLowerCase() === 'mimetype' && e.uncompressedSize <= 256);
+  return isEpubContainer(
+    entries.map((e) => e.filename),
+    mime ? new TextDecoder().decode(await readPage(mime)) : '',
+  );
+}
+
 /** What a file of pictures says about itself, in the lines the server reads too. */
 export async function comicInfo(blob: Blob) {
   const info = (await entriesOf(blob)).find((e) => /(^|\/)comicinfo\.xml$/i.test(e.filename));
@@ -32,6 +52,7 @@ export async function comicInfo(blob: Blob) {
 /** Whether the file itself says it is manga. */
 export const statedIn = async (blob: Blob) => statedFormat((await comicInfo(blob))?.('Manga'));
 export async function pageFiles(blob: Blob) {
+  if (await isEpub(blob)) throw Error();
   const pages = (await entriesOf(blob))
     .filter((e) => /\.(png|jpe?g|webp)$/i.test(e.filename))
     .sort((a, b) => comparePages(a.filename, b.filename));

@@ -42,9 +42,9 @@ import {
   closeSheets,
   UNSAVED,
 } from './ui';
-import { statedIn } from './archive';
+import { isEpub, statedIn } from './archive';
 import { geometry } from './visual';
-import { blobsWork } from './bytes';
+import { blobsWork, bytesOf } from './bytes';
 import { detailsOf } from './details';
 import {
   SORTS,
@@ -77,7 +77,7 @@ import {
 } from './rules';
 import { settings } from './settings';
 import { reader } from './reader';
-import { prepare } from './runtime';
+import { pdfAsset, pdfViewer, pdfWorker, prepare } from './runtime';
 import { ensureEnglishPack, holdDictionary } from './dictionary/index.ts';
 import { maybePromptInstall } from './install';
 import { home as dictionaryAccount, startAsking } from './asking';
@@ -173,7 +173,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   };
   type Tab = keyof typeof tabNames;
   const initial = location.hash.slice(1);
-  let tab: Tab = initial && Object.hasOwn(tabNames, initial) ? (initial as Tab) : 'reading',
+  const requested = initial.startsWith('read/')
+    ? books.find((b) => initial === 'read/' + encodeURIComponent(b.editionId))
+    : undefined;
+  const startTab = initial.startsWith('read/') ? history.state?.fromTab ?? 'library' : initial;
+  let tab: Tab = Object.hasOwn(tabNames, startTab) ? (startTab as Tab) : 'reading',
     filter = 'all',
     query = '',
     sort: SortKey = SORTS.find(([key]) => key === localStorage.getItem('readwan-sort'))?.[0] ?? 'recent',
@@ -1202,7 +1206,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     tab = next;
     if (locked || token !== generation) return;
     if (tab === 'find' && !searches()) tab = 'library';
-    history.replaceState(history.state,'','#'+tab);
+    history.replaceState(null, '', '#' + tab);
     const library = tab === 'library',
       looking = tab === 'find';
     // Read before anything is drawn, so the page is whole the first time it is seen.
@@ -1356,9 +1360,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const scroll = maybe('.shell > .scroll');
     if (scroll) spot = { tab, top: scroll.scrollTop };
     await closeSheets();
-    const entry = { readwanView: 'reader', editionId: b.editionId };
-    if (reading()) history.replaceState(entry, '');
-    else history.pushState(entry, '');
+    const entry = { readwanView: 'reader', editionId: b.editionId, fromTab: tab };
+    const url = '#read/' + encodeURIComponent(b.editionId);
+    if (reading()) history.replaceState(entry, '', url);
+    else history.pushState(entry, '', url);
     const token = ++generation;
     await leave();
     if (locked || token !== generation) return;
@@ -1431,21 +1436,48 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         void ensureEnglishPack(account).catch(() => {});
     }
   }
+  async function checkPdf(file: File) {
+    const { readablePages } = await pdfViewer();
+    const worker = await pdfWorker();
+    try {
+      return await readablePages(
+        { size: file.size, read: (a, z) => bytesOf(file, a, z) },
+        worker,
+        pdfAsset,
+      );
+    } finally {
+      worker.terminate();
+    }
+  }
   async function add(files: FileList) {
     let first: Book | undefined,
       unsaved = false;
+    const unreadable: string[] = [];
     for (const file of files) {
       const inferred = inferFormatFromPath(file.name);
       if (!inferred) throw Error();
-      const sizes = ['epub', 'pdf'].includes(inferred.format) ? undefined : await geometry(file);
-      const format = sizes
-        ? pictureFormat(
-            file.name,
-            isStrip(sizes),
-            await statedIn(file).catch(() => undefined),
-            usualFormat.get(),
-          )
-        : inferred.format;
+      let format = inferred.format;
+      let sizes: Book['geometry'];
+      let pageCount = 0;
+      if (format === 'pdf') {
+        try {
+          pageCount = await checkPdf(file);
+        } catch {
+          unreadable.push(file.name);
+          continue;
+        }
+      } else if (await isEpub(file)) format = 'epub';
+      else {
+        if (format === 'epub') throw Error();
+        sizes = await geometry(file);
+        pageCount = sizes.length;
+        format = pictureFormat(
+          file.name,
+          isStrip(sizes),
+          await statedIn(file).catch(() => undefined),
+          usualFormat.get(),
+        );
+      }
       const { hash, storage } = await saveFile(file);
       const fileStem = file.name.replace(/\.[^.]+$/, '');
       const book: Book = {
@@ -1458,24 +1490,42 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         contentHash: hash,
         local: true,
         geometry: sizes,
-        pageCount: sizes?.length ?? 0,
+        pageCount,
         addedAt: Date.now(),
         storage,
       };
       const existing = local.find((b) => b.editionId === book.editionId);
       if (storage === 'memory') unsaved = true;
       else if (existing) existing.storage = storage;
+      if (existing && format === 'epub' && existing.format !== 'epub') {
+        // Keep the edition and its notes, but discard the jacket's geometry and picture position.
+        await drop('pages:' + existing.editionId);
+        await store.recordProgress(existing.editionId, { canonical: '', fraction: 0 }, { kind: 'restart' });
+        Object.assign(existing, book, {
+          addedAt: existing.addedAt,
+          storage: existing.storage ?? storage,
+          progress: undefined,
+          bookPages: undefined,
+          bookPage: undefined,
+          bookPageAt: undefined,
+          manifest: undefined,
+        });
+      }
       if (!existing) {
         local.unshift(book);
         books.unshift(book);
       }
       first ??= existing ?? book;
     }
-    await keep();
-    ready();
-    if (first) await open(first);
-    if (unsaved && !locked) notice(UNSAVED);
-    describe();
+    if (first) {
+      await keep();
+      ready();
+      await open(first);
+      if (unsaved && !locked) notice(UNSAVED);
+      describe();
+    }
+    if (unreadable.length && !locked)
+      notice(`Could not read ${unreadable.join(', ')}. Try another copy of the PDF.`);
   }
   /** The shelf can be drawn again while someone looks for a file. What they choose still arrives. */
   function picks(root: ParentNode) {
@@ -1515,11 +1565,14 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     true,
   );
   if (ui.showAcquire && state) addEventListener('arrivals', () => void arrived().catch(() => {}));
-  await show();
+  // Discard transient dialogs, but retain the reader entry and the shelf behind it.
+  await closeSheets();
+  if (requested && !away(requested)) {
+    // A pasted URL or restored tab may have no history. Give Back a shelf to return to.
+    if (!reading()) history.replaceState(null, '', '#' + tab);
+    await open(requested);
+  } else await show();
   ready();
   describe();
-  // Reloading a page with a book open starts on the shelf, so step off the book's entry.
-  if (reading() || history.state?.sheetDepth)
-    history.go(-Number(reading()) - (history.state?.sheetDepth ?? 0));
   if (state && !demo && !offline && !locked) maybePromptInstall(ui.showPushNotifications);
 }

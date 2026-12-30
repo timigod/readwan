@@ -12,7 +12,8 @@ import {
 } from '../core/bake-contract.ts';
 import { validatePublicationManifest } from '../core/capabilities-contract.ts';
 import type { PublicationManifest } from '../core/source-adapter.ts';
-import { archivePages } from './archive.ts';
+import { inspectArchive } from './archive.ts';
+import { readablePdf } from './pdf.ts';
 
 interface Options { title?: string; baseUrl?: string }
 
@@ -55,7 +56,8 @@ function outputDirectory(raw: string, input: string) {
       expected.add(dirname(book.manifestPath));
       expected.add(book.manifestPath);
       expected.add(book.assetPrefix.slice(0, -1));
-      expected.add(book.assetPrefix + book.contentHash + extname(book.sourceRelativePath).toLowerCase());
+      const extension = book.format === 'epub' ? '.epub' : extname(book.sourceRelativePath).toLowerCase();
+      expected.add(book.assetPrefix + book.contentHash + extension);
     }
     function check(dir: string) {
       for (const item of readdirSync(dir, { withFileTypes: true })) {
@@ -105,7 +107,18 @@ export async function bake(inputDir: string, outputDir: string, options: Options
       const copy = join(temp, 'publication');
       await pipeline(stream, createWriteStream(copy));
       const sha256 = hash.digest('hex');
-      if (!stream.bytesRead || unique.has(sha256)) continue;
+      if (!stream.bytesRead) continue;
+      const previous = unique.get(sha256);
+      if (previous) {
+        // Prefer a correctly named source even when the ZIP alias sorted first.
+        if (/\.epub$/i.test(relativePath) && !/\.epub$/i.test(previous.relativePath))
+          previous.relativePath = relativePath;
+        continue;
+      }
+      if (/\.pdf$/i.test(relativePath) && !(await readablePdf(copy))) {
+        console.warn('Skipping unreadable PDF: ' + relativePath);
+        continue;
+      }
       unique.set(sha256, { relativePath, sha256, byteLength: stream.bytesRead });
       renameSync(copy, join(temp, sha256));
     }
@@ -114,15 +127,28 @@ export async function bake(inputDir: string, outputDir: string, options: Options
     const index = buildBakedLibraryIndex([...unique.values()], generatedAt);
     const links = [];
     for (const entry of index.publications) {
-      const { assetPrefix, contentHash, title, slug, format, defaultDirection } = entry;
-      const extension = extname(entry.sourceRelativePath).toLowerCase();
-      const assetPath = assetPrefix + contentHash + extension;
-      const asset = join(site, assetPath);
-      mkdirSync(dirname(asset), { recursive: true });
-      renameSync(join(temp, contentHash), asset);
-      const fd = openSync(asset, 'r');
+      const { assetPrefix, contentHash, title, slug } = entry;
+      const source = join(temp, contentHash);
       try {
-        const pages = extension === '.zip' || extension === '.cbz' ? archivePages(fd, entry.byteLength) : [];
+        let extension = extname(entry.sourceRelativePath).toLowerCase();
+        let pages: ReturnType<typeof inspectArchive>['pages'] = [];
+        if (entry.format !== 'pdf') {
+          const fd = openSync(source, 'r');
+          try {
+            const archive = inspectArchive(fd, entry.byteLength);
+            if (archive.epub) {
+              entry.format = 'epub';
+              entry.defaultDirection = 'ltr';
+              extension = '.epub';
+            } else if (entry.format === 'epub') throw new Error('Missing EPUB package');
+            pages = archive.pages;
+          } finally { closeSync(fd); }
+        }
+        const { format, defaultDirection } = entry;
+        const assetPath = assetPrefix + contentHash + extension;
+        const asset = join(site, assetPath);
+        mkdirSync(dirname(asset), { recursive: true });
+        renameSync(source, asset);
         const manifest = {
           editionId: contentHash, workId: slug, contentHash, manifestRevision: 1,
           title, format, defaultDirection, assetPath, byteLength: entry.byteLength,
@@ -134,7 +160,7 @@ export async function bake(inputDir: string, outputDir: string, options: Options
         links.push(`<li><a href="${baseUrl}${assetPath}" download>${escapeHtml(title)}</a> (${extension.slice(1).toUpperCase()})</li>`);
       } catch (error) {
         throw new Error(`${entry.sourceRelativePath}: ${(error as Error).message}`);
-      } finally { closeSync(fd); }
+      }
     }
     const library = { ...index, title, baseUrl };
     json(join(site, 'library.json'), library);

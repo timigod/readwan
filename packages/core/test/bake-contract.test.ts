@@ -6,6 +6,7 @@ import {
   buildIsolatedEpubCsp,
   humanTitleFromPath,
   inferFormatFromPath,
+  isEpubContainer,
   normalizeSafeRelativePath,
   slugifyPublicationTitle,
 } from '../bake-contract.ts';
@@ -112,4 +113,16 @@ test('buildIsolatedEpubCsp builds exact restrictive policy with and without inli
       "style-src 'self' https://render.readwan.test blob:",
     ].join('; '),
   );
+});
+
+test('EPUB declarations take precedence over pictures in the same archive', () => {
+  const art = ['cover.jpg', '2.png'];
+  const container = 'META-INF/container.xml';
+  const opf = 'OPS/Book.OPF';
+  assert.equal(isEpubContainer(art, ' application/epub+zip\n'), true);
+  assert.equal(isEpubContainer([...art, container, opf], ''), true);
+  assert.equal(isEpubContainer(art, 'image/png'), false);
+  assert.equal(isEpubContainer([container, 'book.opf.bak', 'bookxopf'], ''), false);
+  assert.equal(isEpubContainer([opf, 'other/container.xml'], ''), false);
+  assert.equal(isEpubContainer([], ''), false);
 });

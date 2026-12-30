@@ -47,6 +47,26 @@ function openFile({ size, read }: PdfSource, port: Worker, asset: (path: string)
   });
   return { task, failed };
 }
+/** Use the same range reader and worker as the PDF viewer before storing any bytes. */
+export async function readablePages(
+  source: PdfSource,
+  port: Worker,
+  asset: (path: string) => Promise<Uint8Array>,
+) {
+  const { task, failed } = openFile(source, port, asset);
+  const late = setTimeout(failed.reject, 30_000);
+  try {
+    const file = await Promise.race([task.promise, failed.promise]);
+    if (!(file.numPages >= 1)) throw Error();
+    const first = await Promise.race([file.getPage(1), failed.promise]);
+    first.cleanup();
+    return file.numPages;
+  } finally {
+    clearTimeout(late);
+    void task.destroy().catch(() => {});
+  }
+}
+
 async function draw(file: PDFDocumentProxy, number: number, scaleFor: (size: PageViewport) => number) {
   const page = await file.getPage(number);
   const viewport = page.getViewport({ scale: scaleFor(page.getViewport({ scale: 1 })) });

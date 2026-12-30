@@ -61,7 +61,24 @@ const pages: [string, Buffer][] = [
   ['strip/10.png', png], ['strip/2.PNG', png], ['.hidden.png', png],
   ['__MACOSX/cover.jpg', png], ['ComicInfo.xml', Buffer.from('<ComicInfo/>')],
 ];
-const pdf = Buffer.from('%PDF-1.7\n%%EOF');
+// A real page tree with a classic cross-reference table, independent of the web build.
+function makePdf() {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>',
+    ...Array(4).fill('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> >>'),
+  ];
+  let data = '%PDF-1.7\n';
+  const offsets = objects.map((body, i) => {
+    const offset = data.length;
+    data += `${i+1} 0 obj\n${body}\nendobj\n`;
+    return String(offset).padStart(10, '0') + ' 00000 n \n';
+  });
+  const start = data.length;
+  data += 'xref\n0 7\n0000000000 65535 f \n' + offsets.join('');
+  return Buffer.from(data + `trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${start}\n%%EOF`);
+}
+const pdf = makePdf();
 const cli = join(import.meta.dirname, '..', 'readwan-bake.mjs');
 
 function snapshot(root: string) {
@@ -202,4 +219,70 @@ test('stored and deflated pages need real image headers with nonzero dimensions'
       assert.equal(existsSync(output), false);
     }
   }
+});
+
+test('EPUB bytes under three names bake as one prose download after every addition', async t => {
+  const built = join(import.meta.dirname, '../../../web/app/dist/assets/demo/moby-dick.epub');
+  const epub = existsSync(built) ? readFileSync(built) : zip([
+    ['mimetype', Buffer.from('application/epub+zip')], ['art.png', png],
+    ['META-INF/container.xml', Buffer.from('<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')],
+    ['book.opf', Buffer.from('<package><manifest><item id="c" href="chapter.xhtml"/></manifest><spine><itemref idref="c"/></spine></package>')],
+    ['chapter.xhtml', Buffer.from('<html><body>Cetology</body></html>')],
+  ]);
+  for (const order of ['zce', 'zec', 'cze', 'cez', 'ezc', 'ecz']) {
+    const { input, output } = setup(t);
+    let correct = '';
+    for (const [i, code] of [...order].entries()) {
+      const ext = { z: 'zip', c: 'cbz', e: 'epub' }[code];
+      const name = String.fromCharCode(65 + i) + '.' + ext;
+      if (ext === 'epub') correct = name;
+      writeFileSync(join(input, name), epub);
+      const { publications } = await bake(input, output);
+      assert.equal(publications.length, 1, order);
+      const entry = publications[0]!;
+      if (correct) assert.equal(entry.sourceRelativePath, correct);
+      assert.deepEqual([entry.format, entry.defaultDirection], ['epub', 'ltr']);
+      const manifest = JSON.parse(readFileSync(join(output, entry.manifestPath), 'utf8'));
+      assert.equal(manifest.format, 'epub');
+      assert.deepEqual(manifest.chapters[0].pages, []);
+      assert.match(manifest.assetPath, /\.epub$/);
+      assert.deepEqual(readFileSync(join(output, manifest.assetPath)), epub);
+      assert.ok(readFileSync(join(output, 'index.html'), 'utf8').includes('/' + manifest.assetPath + '" download'));
+    }
+  }
+});
+
+test('ZIP inspection checks deflated MIME data and the package even without a MIME file', async t => {
+  const { input, output } = setup(t);
+  writeFileSync(join(input, 'MIME.cbz'), zip([['mimetype', Buffer.from('application/epub+zip')], ...pages], true));
+  writeFileSync(join(input, 'Container.zip'), zip([['META-INF/container.xml', Buffer.from('<container/>')],
+    ['OPS/book.opf', Buffer.from('<package/>')], ...pages], true));
+  for (const ext of ['cbz', 'zip'])
+    writeFileSync(join(input, 'Pictures.' + ext), zip([['mimetype', Buffer.from('image/png')], ...pages], ext === 'zip'));
+  const { publications } = await bake(input, output);
+  assert.deepEqual(publications.map(b => b.format).sort(), ['comic', 'epub', 'epub', 'manga']);
+  for (const item of publications.filter(b => b.format !== 'epub')) {
+    const manifest = JSON.parse(readFileSync(join(output, item.manifestPath), 'utf8'));
+    assert.equal(manifest.chapters[0].pages.length, 2);
+  }
+});
+
+test('a PDF needs a readable first page before any asset, manifest or link is published', async t => {
+  const { input, output } = setup(t);
+  const built = join(import.meta.dirname, '../../../web/app/dist/assets/demo/walden.pdf');
+  const control = existsSync(built) ? readFileSync(built) : pdf;
+  const damaged = Buffer.concat([control.subarray(0, 80), control.subarray(-38)]);
+  assert.equal(damaged.length, 118);
+  writeFileSync(join(input, 'Damaged.pdf'), damaged);
+  writeFileSync(join(input, 'Markers.pdf'), '%PDF-1.7\n%%EOF');
+  writeFileSync(join(input, 'Field Notes.pdf'), control);
+  writeFileSync(join(input, 'Legacy.pdf'), pdf.toString().replace(/startxref\n\d+/, 'startxref\n000'));
+  const calculus = process.env.READWAN_CALCULUS_PDF;
+  if (calculus) writeFileSync(join(input, 'Calculus.pdf'), readFileSync(calculus));
+  const { publications } = await bake(input, output);
+  assert.deepEqual(publications.map(b => b.title), [...(calculus ? ['Calculus'] : []), 'Field Notes', 'Legacy']);
+  const html = readFileSync(join(output, 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /Damaged|Markers/);
+  assert.equal(html.match(/ download>/g)?.length, publications.length);
+  assert.equal(snapshot(output).filter(([file]) => String(file).endsWith('.pdf')).length, publications.length);
 });

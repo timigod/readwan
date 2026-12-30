@@ -1564,6 +1564,19 @@ export async function reader(
         e.stopImmediatePropagation();
         return;
       }
+      // Let a dialog or a zoomed page consume Escape before leaving the reader.
+      if (
+        readerKey(e) === 'Escape' &&
+        !e.defaultPrevented &&
+        !document.querySelector('dialog[open]') &&
+        !(pdf && zoom > 1) &&
+        !(comic && comic.panel === null && comic.zoom > 1)
+      ) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void back();
+        return;
+      }
       if (e.target instanceof Element && e.target.closest(ownKeys(e.code))) return;
       // Nothing turns while a panel is held.
       if (pick?.held()) return e.stopImmediatePropagation();

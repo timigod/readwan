@@ -1,6 +1,6 @@
 import { readSync } from 'node:fs';
 import { constants, inflateRawSync } from 'node:zlib';
-import { normalizeSafeRelativePath } from '../core/bake-contract.ts';
+import { isEpubContainer, normalizeSafeRelativePath } from '../core/bake-contract.ts';
 
 const order = new Intl.Collator('en', { numeric: true });
 const headerLimit = 64 * 1024;
@@ -73,7 +73,7 @@ function imageHeader(fd: number, offset: number, length: number, method: number)
   throw new Error('Invalid image header');
 }
 
-export function archivePages(fd: number, size: number) {
+export function inspectArchive(fd: number, size: number) {
   const tail = read(fd, Math.max(0, size - 65557), Math.min(size, 65557));
   let end = tail.length - 22;
   while (end >= 0 && (tail.readUInt32LE(end) !== 0x06054b50 ||
@@ -89,7 +89,8 @@ export function archivePages(fd: number, size: number) {
   }
 
   if (limit - start > 32 * 1024 * 1024) throw new Error('ZIP directory exceeds 32 MiB');
-  const pages = [];
+  const pictures = [];
+  let mimetype = '';
   const names = new Set<string>();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   for (let i = 0; i < count; i++) {
@@ -119,15 +120,25 @@ export function archivePages(fd: number, size: number) {
         ![0, 8].includes(method) || local.readUInt16LE(8) !== method) {
       throw new Error('Invalid, encrypted or unsupported ZIP entry');
     }
+    if (filename.toLowerCase() === 'mimetype' && entry.readUInt32LE(24) <= 256) {
+      if (length > headerLimit) throw new Error('Oversized ZIP mimetype');
+      const bytes = read(fd, dataOffset, length);
+      mimetype = (method === 8 ? inflateRawSync(bytes, { maxOutputLength: 256 }) : bytes).toString();
+    }
     if (/(^|\/)(\.|__MACOSX\/)/i.test(filename) || !/\.(jpe?g|png|gif|webp|avif)$/i.test(filename)) continue;
+    pictures.push({ filename, dataOffset, length, method });
+  }
+  if (pos !== limit) throw new Error('Invalid ZIP directory');
+  if (isEpubContainer([...names], mimetype)) return { epub: true, pages: [] };
+  if (!pictures.length) throw new Error('Invalid directory or no image pages');
+  const pages = pictures.map(({ filename, dataOffset, length, method }) => {
     const shape = imageHeader(fd, dataOffset, length, method);
     // When the header does not fit, the reader must measure on decode.
     // Use a normalized unit square until then, never claim pixel dimensions.
     const { width, height } = shape ?? { width: 1, height: 1 };
-    pages.push({ filename, width, height, dimensionsKnown: !!shape, isGreyscale: false,
-      isSpread: width > height, dataOffset, compressedLength: length, method });
-  }
-  if (pos !== limit || !pages.length) throw new Error('Invalid directory or no image pages');
+    return { filename, width, height, dimensionsKnown: !!shape, isGreyscale: false,
+      isSpread: width > height, dataOffset, compressedLength: length, method };
+  });
   pages.sort((a, b) => order.compare(a.filename, b.filename));
-  return pages.map((page, index) => ({ index, ...page }));
+  return { epub: false, pages: pages.map((page, index) => ({ index, ...page })) };
 }

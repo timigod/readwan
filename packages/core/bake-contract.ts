@@ -58,6 +58,13 @@ export function normalizeSafeRelativePath(rawPath: string): string | null {
   return normalized.join('/');
 }
 
+/** Inspect regular ZIP entries before treating any artwork as comic pages. */
+export function isEpubContainer(filenames: string[], mimetype: string) {
+  const paths = filenames.map(name => name.toLowerCase());
+  return mimetype.trim() === 'application/epub+zip' ||
+    (paths.includes('meta-inf/container.xml') && paths.some(path => path.endsWith('.opf')));
+}
+
 export function inferFormatFromPath(relativePath: string): { format: ReadingFormat; direction: ReadingDirection } | null {
   const safe = normalizeSafeRelativePath(relativePath);
   if (safe === null) {

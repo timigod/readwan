@@ -44,20 +44,20 @@ function Swatches() {
 }
 
 const FORMATS: [string, string, string, number][] = [
-  ['Manga', 'Turns right to left. Keeps double pages together. Night ink turns black and white pages dark.', blackjack, 472],
-  ['Comics', 'Follow it one panel at a time, or read the whole page.', nemo, 410],
-  ['Webtoons', 'One unbroken strip. The sides of the screen match the colour of the art.', potion, 434],
-  ['Books', 'EPUB with footnotes that open on the page, highlights and notes.', frankenstein, 450],
-  ['PDF', 'Sharp at any zoom, with text you can select.', calculus, 400],
+  ['Manga', 'Reads right to left. Keeps double-page spreads together. Night ink turns black and white pages dark.', blackjack, 472],
+  ['Comics', 'Read the whole page, or follow one panel at a time with Guided view.', nemo, 410],
+  ['Webtoons', 'Read one continuous strip. The sides of the screen match the colors in the art.', potion, 434],
+  ['Books', 'EPUB books with on-page footnotes, highlights, and notes.', frankenstein, 450],
+  ['PDF', 'Zoom in without losing sharpness, and select text.', calculus, 400],
 ];
 // Measured, never estimated. bench/baselines/scorecard.json keeps the run behind them.
 /** What the released program measured, straight from the file its benchmark writes. */
-const MEASURED = new Date(receipts.measuredAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const MEASURED = new Date(receipts.measuredAt).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const NUMBERS = [
-  [`${Math.round(receipts.programMB)} MB`, 'The whole server, in one file'],
-  [`${receipts.reading.firstByteP50Ms.toFixed(1)} ms`, `To start sending a page, at the median, with ${receipts.conditions.readers} people reading`],
+  [`${Math.round(receipts.programMB)} MB`, 'The entire server in one file'],
+  [`${receipts.reading.firstByteP50Ms.toFixed(1)} ms`, `Median time to start sending a page with ${receipts.conditions.readers} people reading`],
   [`${Math.ceil(receipts.reading.peakMemoryMiB)} MiB`, `Peak memory with ${receipts.conditions.readers} people reading`],
-  [`${Math.ceil(receipts.adding.peakMemoryMiB)} MiB`, `Peak memory while it also adds ${receipts.adding.books} new books`],
+  [`${Math.ceil(receipts.adding.peakMemoryMiB)} MiB`, `Peak memory while also adding ${receipts.adding.books} new books`],
 ];
 const PLACES: [string, string][] = [
   ['#find', 'Find'],
@@ -68,15 +68,15 @@ const PLACES: [string, string][] = [
 ];
 const WAYS: [IconName, string, string][] = [
   ['kindle', 'Send to Kindle', 'Choose your EPUB or PDF in Amazon’s Send to Kindle.'],
-  ['books', 'Apple Books', 'Open the same file on your iPhone, iPad or Mac.'],
-  ['kobo', 'KOReader', 'Browse your library on an e-reader and keep your place.'],
+  ['books', 'Apple Books', 'Open the same file on your iPhone, iPad, or Mac.'],
+  ['kobo', 'KOReader', 'Browse your library on an e-reader and pick up where you left off.'],
 ];
 
 // Who an answer can come from. Word meanings and notes need none of them.
 const ANSWERS: [IconName, string, string][] = [
-  ['account', 'Your own subscription', 'Sign in with a ChatGPT, Claude or Google subscription you already pay for.'],
-  ['key', 'A secret key or a local model', 'Use a secret key, or a model that runs on your own computer.'],
-  ['friends', 'Friends, if you choose', 'An owner can let friends ask through their connection. The owner sees how many questions they ask, not what they say.'],
+  ['account', 'Your own subscription', 'Sign in with a ChatGPT, Claude, or Google subscription you already pay for.'],
+  ['key', 'Your own API key or local model', 'Use your own API key, or a model that runs on your computer.'],
+  ['friends', 'Friends, if you choose', 'An owner can let friends ask questions through their connection. The owner sees how many questions they ask, not the questions.'],
 ];
 
 export function App() {
@@ -93,8 +93,8 @@ export function App() {
       <main>
         <section className="bounds opening">
           <div className="intro">
-            <h1>One reader for <em>every shelf.</em></h1>
-            <p>Read your own manga, webtoons, comics and books in any browser. Free, open source, and it works offline.</p>
+            <h1>Read your <em>library</em> anywhere.</h1>
+            <p style={{ maxWidth: '42rem' }}>Read the manga, webtoons, comics, ebooks, and PDFs you already own. Readwan is free, open source, private, and works offline.</p>
             <div className="actions">
               <a className="button try" href={TRY}>Try it live</a>
               <a className="button line" href="#install">Host it yourself</a>
@@ -105,22 +105,22 @@ export function App() {
 
         <section className="bounds" id="find">
           <div className="lead">
-            <h2>Type a title. Watch it arrive.</h2>
-            <p>One search for books, manga, webtoons and comics. What you add shows how far it is, then joins its series on your shelf.</p>
-            <p className="after">Readwan looks for copies only in the sources you connect. It comes with none.</p>
+            <h2>Find your next read.</h2>
+            <p>Search books, manga, webtoons, and comics in one place. Add what you want to your Library, watch it download, and see it join the rest of its series.</p>
+            <p className="after">Readwan comes with no sources, so it searches only the ones you connect.</p>
           </div>
           <Find />
         </section>
 
         <section className="bounds" id="ask">
           <div className="lead">
-            <h2>Ask the page.</h2>
-            <p>Hold a word for its meaning, at once and offline. Ask about a passage or a panel, and Readwan shares the book only up to your place.</p>
-            <p className="after">What you ask stays beside the text, as a private note in your Margin.</p>
+            <h2>Look up words. Ask about the page.</h2>
+            <p>Hold a word to see its meaning right away, even offline. Ask about a passage or panel, and Readwan shares the book only up to where you are.</p>
+            <p className="after">Your questions stay beside the text as private notes in your Margin.</p>
           </div>
           <Ask />
           <div className="who">
-            <p>Meanings and notes work with nothing connected. Answers come from a service you choose.</p>
+            <p>You do not need to connect anything for word meanings or notes. To get answers, choose one of these options.</p>
             <ul className="answers">
               {ANSWERS.map(([icon, name, text]) => (
                 <li key={name}>
@@ -137,17 +137,17 @@ export function App() {
 
         <section className="bounds" id="share">
           <div className="lead">
-            <h2>Share your shelf without sharing a password.</h2>
-            <p>Send a friend a link that works once. They create a passkey and start reading.</p>
-            <p className="after">You set how many devices they can use. You can end their access on all of them at any time.</p>
+            <h2>Share your library, not a password.</h2>
+            <p>Send a friend a link that works once. They create a passkey, which lets them sign in with their face, fingerprint, or device lock. No password to remember or share.</p>
+            <p className="after">You choose how many devices they can use. You can end their access on every device at any time.</p>
           </div>
           <Friends />
         </section>
 
         <section className="bounds" id="offline">
           <div className="lead">
-            <h2>Yours even without signal.</h2>
-            <p>Save a book while you are online. Later, it opens at the page you left.</p>
+            <h2>Keep reading without a connection.</h2>
+            <p>Choose Save offline while you are online. Later, the book opens at the page you left.</p>
           </div>
           <div className="beside">
             <Offline />
@@ -167,7 +167,7 @@ export function App() {
 
         <section className="bounds" id="formats">
           <div className="heading-row">
-            <h2>What it reads</h2>
+            <h2>What you can read</h2>
             <Try>Open these five books</Try>
           </div>
           <ul className="kinds">
@@ -182,7 +182,7 @@ export function App() {
         </section>
 
         <section className="bounds" id="install">
-          <h2>Install it on your own machine</h2>
+          <h2>Install Readwan on your own machine</h2>
           <Install />
           <div className="receipt" id="measured">
             <h3>What the server needs</h3>
@@ -192,7 +192,7 @@ export function App() {
               ))}
             </dl>
             <p className="quiet">
-              Measured on {MEASURED} on a shared Linux machine, with the server held to {receipts.conditions.cpus} processors and {receipts.conditions.memoryLimitMiB / 1024} GB of memory. <a href={`${REPO}/blob/main/bench/rust/server-receipts.mjs`}>See how</a>.
+              Measured on {MEASURED} using a shared Linux machine. The server was limited to {receipts.conditions.cpus} processors and {receipts.conditions.memoryLimitMiB / 1024} GB of memory. <a href={`${REPO}/blob/main/bench/rust/server-receipts.mjs`}>See how</a>.
             </p>
           </div>
         </section>
@@ -217,19 +217,19 @@ export function App() {
               {manifest.books.map((book) => (
                 <li key={book.name}>
                   <a href={book.sourceUrl}>{book.title}</a> by {book.creator}. {book.credit}{' '}
-                  <a href={book.licenseUrl}>Licence</a>. {book.changes !== 'None.' && `Changes: ${book.changes}`}
+                  <a href={book.licenseUrl}>License</a>. {book.changes !== 'None.' && `Changes: ${book.changes}`}
                 </li>
               ))}
               {manifest.pictured.map((book) => (
                 <li key={book.name}>
-                  <a href={book.sourceUrl}>{book.title}</a> by {book.creator}. {book.credit} <a href={book.licenseUrl}>Licence</a>.
+                  <a href={book.sourceUrl}>{book.title}</a> by {book.creator}. {book.credit} <a href={book.licenseUrl}>License</a>.
                 </li>
               ))}
             </ul>
           </details>
           <p className="legal">
             <span>MIT or Apache 2.0</span>
-            <a href="/licenses.txt">Licences for fonts and code used here</a>
+            <a href="/licenses.txt">Licenses for fonts and code used here</a>
           </p>
         </div>
       </footer>

@@ -129,7 +129,7 @@ export function Find() {
       pointer={{ wide: { x: 800, y: 210 }, compact: { x: 220, y: 260 } }}
       speed={1.1}
       story={story}
-      summary="A title is typed in Find, and one cover answers: The Hound of the Baskervilles, by Arthur Conan Doyle. Added to the library, it keeps a place on the shelf and shows how far it is. When it arrives it joins the Sherlock Holmes series, which now holds four books."
+      summary="A title is typed in Find, and one cover appears: The Hound of the Baskervilles, by Arthur Conan Doyle. After it is added to the library, its place is saved on the shelf and its download progress is shown. When it arrives, it joins the Sherlock Holmes series, which now contains four books."
     >
       {(s, _rect, layout) => {
         const phone = layout === 'compact';

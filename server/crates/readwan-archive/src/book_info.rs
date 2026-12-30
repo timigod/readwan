@@ -25,13 +25,16 @@ static BY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) +by +").unwrap()
 static PREFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^the project gutenberg ebook (?:#\d+:|of) ").unwrap());
 
-/// Collapse control characters, spacing and blank or placeholder fields.
-pub fn clean(text: &str) -> Option<String> {
-    let text = text
-        .split(|c: char| c.is_whitespace() || c.is_control())
+fn normalized(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+/// Collapse control characters, spacing and blank or placeholder fields.
+pub fn clean(text: &str) -> Option<String> {
+    let text = normalized(text);
     let text = PREFIX.replace(&text, "");
     match text.to_ascii_lowercase().as_str() {
         "" | "unknown" | "unknown author" | "untitled" => None,
@@ -53,7 +56,7 @@ static PDF_LEFTOVERS: LazyLock<Regex> = LazyLock::new(|| {
 /// A filename copied into metadata should leave room for a better title.
 pub fn pdf_title(text: &str, stem: &str) -> Option<String> {
     clean(text).filter(|title| {
-        !title.eq_ignore_ascii_case(stem)
+        title.to_lowercase() != normalized(stem).to_lowercase()
             && !PDF_LEFTOVERS.is_match(title)
             && title.chars().any(char::is_alphanumeric)
     })
@@ -105,6 +108,9 @@ mod tests {
         for text in ["1984", "猫", "The Unknown", "A.pdf story", "My Microsoft Word - Notes"] {
             assert_eq!(pdf_title(text, "River").as_deref(), Some(text));
         }
+        assert_eq!(pdf_title("Rivière Bleue", " RIVIÈRE  Bleue "), None);
+        assert_eq!(pdf_title("The Project Gutenberg eBook of Untitled", "River"), None);
+        assert_eq!(pdf_title("The Project Gutenberg eBook of 1984", "River").as_deref(), Some("1984"));
         assert_eq!(clean("Document").as_deref(), Some("Document"));
     }
 

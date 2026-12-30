@@ -5,7 +5,7 @@ use crate::{
     device_auth::Access,
     prompt::Prompt,
     providers::{Delta, Deltas},
-    rules::ModelInfo,
+    rules::{ModelInfo, ThinkingControl},
 };
 use nanocode_backend_antigravity_client as google;
 use nanocode_backend_claude_client as claude;
@@ -23,7 +23,7 @@ pub(crate) struct Turn<'a> {
     text: &'a str,
     image: Option<&'a str>,
     level: &'a str,
-    automatic_depth: bool,
+    control: ThinkingControl,
     probe: bool,
     prompt: Option<&'a Prompt>,
 }
@@ -32,7 +32,7 @@ impl<'a> Turn<'a> {
     pub fn new(
         model: &'a ModelInfo,
         level: &'a str,
-        automatic_depth: bool,
+        control: ThinkingControl,
         prompt: Option<&'a Prompt>,
     ) -> Result<Self> {
         let image = prompt.and_then(|p| p.image.as_deref());
@@ -45,7 +45,7 @@ impl<'a> Turn<'a> {
             text: prompt.map_or("Ready?", |p| p.text.as_str()),
             image,
             level: level.trim(),
-            automatic_depth,
+            control,
             probe: prompt.is_none(),
             prompt,
         })
@@ -61,13 +61,8 @@ impl<'a> Turn<'a> {
         })
     }
 
-    // Only inferred defaults need translation to a boolean or token budget.
-    // A saved choice is independent of what the latest catalog advertises.
     fn native_level(&self) -> bool {
-        !self.level.is_empty()
-            && (!self.automatic_depth
-                || (self.model.advertised_thinking_levels
-                    && self.model.thinking_levels.iter().any(|v| v == self.level)))
+        self.control == ThinkingControl::Levels && !self.level.is_empty()
     }
 
     fn thinking_off(&self) -> bool {
@@ -93,8 +88,7 @@ impl<'a> Turn<'a> {
             "messages": messages,
             "options": {"num_predict": if self.probe { 5 } else { 1024 }}
         });
-        if !self.probe && (self.native_level() || self.model.supports_thinking_depth) {
-            let off = self.thinking_off();
+        if !self.probe && (self.native_level() || self.control == ThinkingControl::Boolean) {
             let budget = match self.level.to_ascii_lowercase().as_str() {
                 "off" | "none" | "disabled" => 512,
                 "low" | "minimal" => 512,
@@ -104,7 +98,7 @@ impl<'a> Turn<'a> {
             body["think"] = if self.native_level() {
                 json!(self.level)
             } else {
-                json!(!off)
+                json!(self.level == "on")
             };
             body["options"]["num_predict"] = json!(budget);
         }
@@ -148,7 +142,7 @@ impl<'a> Turn<'a> {
         if self.probe && kind != Kind::DeviceOpenai {
             body["max_output_tokens"] = json!(if kind == Kind::Local { 5 } else { 256 });
         }
-        if !self.level.is_empty() {
+        if self.native_level() {
             body["reasoning"] = json!({"effort": self.level});
         }
         Ok(req.json(&body))
@@ -163,7 +157,7 @@ impl<'a> Turn<'a> {
                 extra: Default::default(),
             });
         }
-        let thinking = !self.probe && !self.thinking_off();
+        let thinking = !self.probe && self.native_level() && !self.thinking_off();
         let effort = match self.level.to_ascii_lowercase().as_str() {
             "low" | "minimal" => claude::Effort::Low,
             "high" => claude::Effort::High,
@@ -283,20 +277,6 @@ impl<'a> Turn<'a> {
         }
         if !self.probe && self.native_level() {
             body["generationConfig"]["thinkingConfig"] = json!({"thinkingLevel": self.level});
-        } else if self.model.supports_thinking_depth && !self.probe && !self.thinking_off() {
-            let lower = self.level.to_ascii_lowercase();
-            let config = if model.starts_with("gemini-2") {
-                let budget = match lower.as_str() {
-                    "low" | "minimal" => 1024,
-                    "high" | "xhigh" | "max" | "ultra" => 8192,
-                    _ => 4096,
-                };
-                json!({"thinkingBudget": budget})
-            } else {
-                let level = self.level.to_ascii_uppercase();
-                json!({"thinkingLevel": level})
-            };
-            body["generationConfig"]["thinkingConfig"] = config;
         }
         let endpoint = match access {
             Access::Google(credentials) => {
@@ -490,9 +470,13 @@ mod tests {
                 "max",
                 "",
                 "Native.v2",
+                "plan",
+                "ponder",
+                "off",
+                "on",
             ] {
                 let parts = service
-                    .stream(model, level, false, Some(&prompt))
+                    .stream(model, level, ThinkingControl::Levels, Some(&prompt))
                     .await
                     .unwrap()
                     .try_collect::<Vec<_>>()
@@ -507,7 +491,7 @@ mod tests {
                     body["output_config"]["effort"].as_str(),
                     (!level.is_empty()).then_some(level)
                 );
-                let reference = Turn::new(model, level, false, Some(&prompt))
+                let reference = Turn::new(model, level, ThinkingControl::Levels, Some(&prompt))
                     .unwrap()
                     .messages(client.post(&url), &Access::Key("fixture".into()))
                     .unwrap()
@@ -565,7 +549,7 @@ mod tests {
                 text: "hi",
                 image: None,
                 level,
-                automatic_depth: false,
+                control: ThinkingControl::Levels,
                 probe: false,
                 prompt: None,
             };
@@ -585,60 +569,63 @@ mod tests {
     }
 
     #[test]
-    fn ollama_passes_advertised_string_thinking_level_and_keeps_bool_for_boolean_models() {
-        let string_model = ModelInfo {
-            id: "qwen3:latest".into(),
-            label: "qwen3".into(),
-            tier_note: None,
-            supports_vision: false,
-            supports_thinking_depth: true,
-            advertised_thinking_levels: true,
-            thinking_levels: vec!["low".into(), "medium".into(), "high".into()],
-            default_thinking_level: Some("medium".into()),
-        };
-        let make = |model: &ModelInfo, level: &str| {
-            Turn {
-                model,
-                system: "sys",
-                text: "hi",
-                image: None,
-                level,
-                automatic_depth: true,
-                probe: false,
-                prompt: None,
+    fn ollama_dispatches_the_saved_type_even_for_identical_labels() {
+        let base = "http://localhost/api";
+        for (details, control) in [
+            (
+                json!({"capabilities":["completion","thinking"]}),
+                ThinkingControl::Boolean,
+            ),
+            (
+                json!({"thinking":{"values":[true,false]}}),
+                ThinkingControl::Boolean,
+            ),
+            (
+                json!({"thinking":{"values":["off","on"]}}),
+                ThinkingControl::Levels,
+            ),
+            (
+                json!({"thinkingLevels":["plan","ponder"]}),
+                ThinkingControl::Levels,
+            ),
+            (json!({}), ThinkingControl::None),
+        ] {
+            let model = crate::providers::model_info("qwen3:8b", Kind::Local, base, &details);
+            assert_eq!(model.thinking_control, control);
+            let model: ModelInfo = serde_json::from_value(json!(model)).unwrap();
+            let send = |level: &str, control| {
+                Turn {
+                    model: &model,
+                    system: "sys",
+                    text: "hi",
+                    image: None,
+                    level,
+                    control,
+                    probe: false,
+                    prompt: None,
+                }
+                .ollama()
+                .unwrap()["think"]
+                    .clone()
+            };
+            for level in ["off", "on", "plan", "ponder", "short", "long", "none"] {
+                let choice = model.thinking_control.selection(level);
+                let expected = if choice == ThinkingControl::Boolean {
+                    json!(level == "on")
+                } else {
+                    json!(level)
+                };
+                assert_eq!(send(level, choice), expected);
+                assert_eq!(send(level, ThinkingControl::Levels), level);
             }
-            .ollama()
-            .unwrap()
-        };
-        assert_eq!(make(&string_model, "low")["think"], json!("low"));
-        assert_eq!(make(&string_model, "high")["think"], json!("high"));
-        assert_eq!(make(&string_model, "off")["think"], json!(false));
-        assert_eq!(make(&string_model, "")["think"], json!(false));
-
-        let bool_model = ModelInfo {
-            id: "deepseek-r1:latest".into(),
-            label: "deepseek-r1".into(),
-            tier_note: None,
-            supports_vision: false,
-            supports_thinking_depth: true,
-            advertised_thinking_levels: false,
-            thinking_levels: vec![],
-            default_thinking_level: None,
-        };
-        assert_eq!(make(&bool_model, "high")["think"], json!(true));
-        assert_eq!(make(&bool_model, "off")["think"], json!(false));
-
-        let capability_model = ModelInfo {
-            id: "qwen3:8b".into(),
-            label: "qwen3:8b".into(),
-            tier_note: None,
-            supports_vision: false,
-            supports_thinking_depth: true,
-            advertised_thinking_levels: false,
-            thinking_levels: vec!["off".into(), "on".into()],
-            default_thinking_level: Some("off".into()),
-        };
-        assert_eq!(make(&capability_model, "on")["think"], json!(true));
-        assert_eq!(make(&capability_model, "off")["think"], json!(false));
+            assert_eq!(
+                send("", control),
+                if control == ThinkingControl::Boolean {
+                    json!(false)
+                } else {
+                    Value::Null
+                }
+            );
+        }
     }
 }

@@ -39,6 +39,16 @@ import {
   unsay,
 } from './ui';
 
+type ThinkingControl = 'none' | 'boolean' | 'levels';
+type SettingsStatus = CompanionAccountStatus & {
+  personal: { thinkingControl?: ThinkingControl };
+  ownerSharing?: { friendsThinkingControl?: ThinkingControl };
+};
+type Model = CompanionModelInfo & {
+  thinkingControl?: ThinkingControl;
+  advertisedThinkingLevels?: boolean;
+};
+
 export const SERVICES: Record<CompanionProviderKind, string> = {
   device_openai: 'ChatGPT',
   device_anthropic: 'Claude',
@@ -108,7 +118,7 @@ export async function askingScreens(
   owner: boolean,
   friends?: () => unknown,
 ) {
-  const status = () => known.status!;
+  const status = (): SettingsStatus => known.status!;
   await refreshAsking().catch((e) => {
     if (!known.status) throw e;
   });
@@ -360,16 +370,19 @@ export async function askingScreens(
     const theirs = audience === 'friends';
     const now = theirs ? (shared?.friendsModelId ?? '') : (mine.modelId ?? '');
     const savedLevel = theirs ? shared?.friendsThinkingDepth : mine.thinkingDepth;
-    const models = (theirs ? shared?.friendsModels : status().models) ?? [];
-    const levelsOf = (info?: CompanionModelInfo): string[] => {
-      if (!info) return [];
-      if (info.thinkingLevels?.length) return info.thinkingLevels;
-      return info.supportsThinkingDepth ? ['low', 'medium', 'high'] : [];
+    const savedControl = theirs ? shared?.friendsThinkingControl : mine.thinkingControl;
+    const models: Model[] = (theirs ? shared?.friendsModels : status().models) ?? [];
+    const levelsOf = (info: Model): string[] => {
+      if (info.thinkingControl === 'boolean') return ['off', 'on'];
+      if (info.thinkingControl === 'none' || info.advertisedThinkingLevels === false) return [];
+      return info.thinkingLevels ?? [];
     };
-    // A refreshed catalog may list the name but lack the saved level.
+    // A typed string can also be spelled "off" or "on".
     const listed = models.find((one) => one.id === now);
-    const typed =
-      !models.length || (!!now && (!listed || (!!savedLevel && !levelsOf(listed).includes(savedLevel))));
+    const customLevelSaved =
+      listed && savedLevel && (!levelsOf(listed).includes(savedLevel) ||
+        (savedControl === 'levels' && listed.thinkingControl === 'boolean'));
+    const typed = !models.length || (!!now && (!listed || !!customLevelSaved));
     const choice = (id: string, name: string, words: string, on: boolean) =>
       `<label class="choice"><input type="radio" name="model" value="${esc(id)}" ${on ? 'checked' : ''} required><span><b>${esc(name)}</b>${words && `<span class="quiet">${esc(words)}</span>`}</span></label>`;
     const managed = theirs ? shared?.managed : mine.managed;
@@ -389,7 +402,7 @@ export async function askingScreens(
         )
         .join(
           '',
-        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', 'id="custom-model"')}</div><fieldset id="time"><legend>Thinking level</legend><div class="seg" id="levels"></div><div id="custom-level" hidden>${field('level', 'Level (optional)', 'placeholder="e.g. low, medium, high, xhigh"')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
+        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', 'id="custom-model"')}</div><fieldset id="time"><legend>Thinking level</legend><div class="seg" id="levels"></div><div id="custom-level" hidden>${field('level', 'Level (optional)', '')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
       from,
       back,
     );
@@ -435,7 +448,7 @@ export async function askingScreens(
       }
       customLevel.hidden = true;
       const info = models.find((one) => one.id === chosen());
-      const levels = levelsOf(info);
+      const levels = info ? levelsOf(info) : [];
       time.hidden = !levels.length;
       levelsBox.hidden = !levels.length;
       if (info && levels.length) drawLevels(levels, info);
@@ -451,9 +464,14 @@ export async function askingScreens(
         : levelsBox.hidden
           ? ''
           : (levelsBox.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.value ?? '');
+      const modelId = chosen() || customModel.value.trim();
+      const control = models.find((one) => one.id === modelId)?.thinkingControl;
+      // Tag typed strings even if discovery only finds the model during this save.
+      const kind = other && (control || savedControl) ? 'levels' : control;
       const work = updateCompanionModel({
         audience,
-        modelId: chosen() || customModel.value.trim(),
+        modelId,
+        ...(kind && level ? { thinkingControl: kind } : {}),
         thinkingDepth: level,
       });
       if (!(await explained(work))) return;

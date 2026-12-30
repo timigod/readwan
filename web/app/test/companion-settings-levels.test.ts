@@ -115,3 +115,78 @@ for (const audience of ['personal', 'friends'] as const) {
     await save('new', '');
   });
 }
+
+for (const audience of ['personal', 'friends'] as const) {
+  test(`${audience} distinguishes switches, advertised strings and unadvertised models`, async (t) => {
+    const { window } = new JSDOM('<main></main>');
+    t.after(() => window.close());
+    Object.assign(globalThis, { document: window.document, FormData: window.FormData });
+    const root = window.document.querySelector('main')!;
+    const models = [
+      { id: 'qwen3:8b', thinkingControl: 'boolean', advertisedThinkingLevels: false },
+      { id: 'literal', thinkingControl: 'levels', thinkingLevels: ['off', 'on'] },
+      { id: 'reader-pro', thinkingControl: 'levels', thinkingLevels: ['plan', 'ponder'] },
+      { id: 'reader-basic', thinkingControl: 'none' },
+      { id: 'legacy', supportsThinkingDepth: true },
+      { id: 'old-cache', advertisedThinkingLevels: false, thinkingLevels: ['low', 'high'] },
+    ];
+    type Choice = { modelId: string; thinkingDepth: string; thinkingControl?: string };
+    const status = ({ modelId, thinkingDepth, thinkingControl }: Choice) => ({
+      models,
+      personal: audience === 'personal' ? { modelId, thinkingDepth, thinkingControl } : {},
+      ownerSharing: audience === 'friends' ? {
+        friendsModels: models, friendsModelId: modelId, friendsThinkingDepth: thinkingDepth,
+        friendsThinkingControl: thinkingControl,
+      } : undefined,
+    });
+    known.status = status({ modelId: 'qwen3:8b', thinkingDepth: 'off', thinkingControl: 'boolean' });
+    const calls: Choice[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      assert.equal(url, '/api/account/companion/model');
+      assert.equal(init.method, 'PUT');
+      const choice = JSON.parse(String(init.body));
+      calls.push(choice);
+      return Response.json(status(choice));
+    });
+    const screens = await askingScreens(root, (_, html) => (root.innerHTML = html), () => {}, true);
+    assert.ok(screens);
+    const open = () => screens.model(audience, 'Account', () => {});
+    const input = (selector: string) => root.querySelector<HTMLInputElement>(selector)!;
+    const choose = (id: string) => input(`[name=model][value="${id}"]`).click();
+    const save = async (choice: Choice) => {
+      root.querySelector<HTMLFormElement>('#choose')!.requestSubmit();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(calls.pop(), { audience, ...choice });
+      await open();
+    };
+    await open();
+    for (const [modelId, thinkingControl, options] of [
+      ['qwen3:8b', 'boolean', ['on', 'off']],
+      ['literal', 'levels', ['on', 'off']],
+      ['reader-pro', 'levels', ['ponder', 'plan']],
+    ] as const) {
+      choose(modelId);
+      assert.deepEqual(Array.from(root.querySelectorAll('#levels button'), b => b.textContent), [...options].reverse());
+      for (const thinkingDepth of options) {
+        input(`#levels [value="${thinkingDepth}"]`).click();
+        await save({ modelId, thinkingDepth, thinkingControl });
+        assert.equal(input('#levels [aria-pressed=true]').value, thinkingDepth);
+      }
+    }
+    for (const id of ['legacy', 'old-cache', 'reader-basic']) {
+      choose(id);
+      assert.ok(input('#time').hidden);
+      await save({ modelId: id, thinkingDepth: '' });
+      assert.ok(input('#time').hidden);
+    }
+    for (const [modelId, thinkingDepth] of [['reader-basic', 'Native.v2'], ['unlisted', 'on'], ['qwen3:8b', 'off']]) {
+      choose('');
+      input('#custom-model').value = modelId;
+      input('#custom-level input').value = thinkingDepth;
+      await save({ modelId, thinkingDepth, thinkingControl: 'levels' });
+      assert.equal(input('#custom-model').value, modelId);
+      assert.equal(input('#custom-level input').value, thinkingDepth);
+      assert.ok(input('[name=model][value=""]').checked);
+    }
+  });
+}

@@ -21,6 +21,7 @@ use std::sync::{
 #[derive(Default)]
 struct Server {
     reply: Mutex<String>,
+    message_efforts: Mutex<Vec<Value>>,
     polls: AtomicUsize,
     rotations: AtomicUsize,
     browser_challenge: Mutex<String>,
@@ -103,7 +104,7 @@ async fn mock() -> (Endpoints, Arc<Server>) {
         }))
         .route("/v1internal:fetchAvailableModels",post(|headers:HeaderMap,Json(input):Json<Value>|async move {
             assert!(headers["authorization"]=="Bearer fixture-google-new" && input["project"]=="test-project");
-            Json(json!({"models":{"unrelated":{},"gemini-hidden":{"hidden":true},"gemini-3-flash":{"displayName":"Test model","supportsVision":true}}}))
+            Json(json!({"models":{"unrelated":{},"gemini-hidden":{"hidden":true},"gemini-3-flash":{"displayName":"Test model","supportsVision":true,"thinkingLevels":["LOW","MEDIUM","HIGH"]}}}))
         }))
         .route("/v1internal:streamGenerateContent",post(|headers:HeaderMap,Json(body):Json<Value>|async move {
             assert!(headers["authorization"]=="Bearer fixture-google-new" && !headers.contains_key("x-goog-api-key"));
@@ -133,7 +134,7 @@ async fn mock() -> (Endpoints, Arc<Server>) {
             let data=json!({"type":"response.output_text.delta","delta":note()});
             format!("data: {data}\n\ndata: {}\n\n",json!({"type":"response.completed"}))
         }))
-        .route("/v1/messages",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
+        .route("/v1/messages",post(|State(s):State<Arc<Server>>,headers:HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["authorization"]=="Bearer fixture-updated" && !headers.contains_key("x-api-key"));
             assert_eq!(body["stream"],true);
             assert!(headers["anthropic-beta"].to_str().unwrap().contains("oauth-"));
@@ -141,7 +142,7 @@ async fn mock() -> (Endpoints, Arc<Server>) {
             assert!(body["metadata"]["user_id"].is_string());
             assert!(body["system"].to_string().contains("READER CURRENT PLACE"));
             assert!(!body.to_string().contains("future-plot"));
-            assert_eq!(body["output_config"]["effort"],"medium");
+            s.message_efforts.lock().unwrap().push(body["output_config"]["effort"].clone());
             assert_eq!(body["messages"][0]["content"][0]["cache_control"]["type"],"ephemeral");
             assert_eq!(body["output_config"]["format"]["type"],"json_schema");
             let data=json!({"type":"content_block_delta","delta":{"type":"text_delta","text":note()}});
@@ -327,7 +328,7 @@ async fn pending_slow_down_expiry_and_denial_do_not_connect() {
 
 #[tokio::test]
 async fn browser_code_checks_state_and_proves_possession_before_messages() {
-    let (_dir, service, reader, mock) = setup().await;
+    let (dir, service, reader, mock) = setup().await;
     let start = service
         .start(&reader, ProviderKind::DeviceAnthropic)
         .await
@@ -389,6 +390,22 @@ async fn browser_code_checks_state_and_proves_possession_before_messages() {
         assert_eq!(events.last().unwrap()["answer"], "A clue");
     }
     assert_eq!(mock.rotations.load(Ordering::SeqCst), 1);
+    assert_eq!(*mock.message_efforts.lock().unwrap(), [json!("medium"), json!("medium")]);
+    let mut service = service;
+    for level in ["xhigh", "none", "short", "long", "Native.v2"] {
+        let choice = json!({"audience":"personal", "modelId":"test-model", "thinkingDepth":level});
+        service.choose(&reader, serde_json::from_value(choice).unwrap()).await.unwrap();
+        drop(service);
+        service = Companion::open(dir.path(), Presets {
+            endpoints: endpoints(mock.origin.get().unwrap().clone()),
+            ..Default::default()
+        }).await.unwrap();
+        let status = service.status(&reader).await.unwrap();
+        assert_eq!(status["personal"]["thinkingDepth"], level);
+        assert_eq!(status["personal"]["thinkingControl"], "levels");
+        assert_eq!(ask(&service, &reader).await.last().unwrap()["answer"], "A clue");
+        assert_eq!(mock.message_efforts.lock().unwrap().last().unwrap(), level);
+    }
     service.disconnect(&reader).await.unwrap();
     assert_eq!(service.status(&reader).await.unwrap()["canAsk"], false);
 }
@@ -477,7 +494,7 @@ async fn google_consent_is_bound_to_one_reader_and_revoked_with_the_account() {
                 .await
                 .is_err()
         );
-        assert!(sqlx::query("INSERT INTO companion_connections SELECT 'invalid',account_id,'friends',?,base_url,secret_ciphertext_or_blob,NULL,NULL,model_id,thinking_depth,supports_vision,supports_thinking_depth,catalog_json,managed,updated_at,preset_json,model_chosen,automatic_depth FROM companion_connections").bind(kind).execute(&db).await.is_err());
+        assert!(sqlx::query("INSERT INTO companion_connections SELECT 'invalid',account_id,'friends',?,base_url,secret_ciphertext_or_blob,NULL,NULL,model_id,thinking_depth,supports_vision,supports_thinking_depth,catalog_json,managed,updated_at,preset_json,model_chosen,thinking_control,automatic_depth FROM companion_connections").bind(kind).execute(&db).await.is_err());
     }
     let pending = service
         .start(&reader, ProviderKind::DeviceGoogle)

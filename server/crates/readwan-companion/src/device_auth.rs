@@ -546,6 +546,7 @@ impl Companion {
                 models: &models,
                 chosen,
                 depth: &depth,
+                control: chosen.thinking_control,
                 automatic_depth: true,
                 audience: Audience::Personal,
                 preset: None,

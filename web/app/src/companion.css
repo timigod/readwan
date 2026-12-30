@@ -807,13 +807,19 @@ ol.senses.one {
   width: 100%;
   max-width: none;
 }
-.fields .seg {
-  margin-top: 6px;
+.fields #levels {
+  display: flex;
   flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 4px 5px;
 }
-.fields .seg button {
-  flex: 1 1 auto;
-  min-width: 68px;
+.fields #levels button {
+  flex: 1 0 auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding-inline: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .fields legend {
   padding: 0;

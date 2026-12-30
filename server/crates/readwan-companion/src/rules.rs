@@ -18,6 +18,27 @@ pub struct HistoryPair {
     pub evidence_fraction: f64,
 }
 
+/// The type of the provider's control is independent of the spelling of its levels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum ThinkingControl {
+    #[default]
+    None,
+    Boolean,
+    Levels,
+}
+
+impl ThinkingControl {
+    pub(crate) fn selection(self, depth: &str) -> Self {
+        match (self, depth) {
+            (Self::Boolean, "off" | "on" | "") => Self::Boolean,
+            (_, "") => Self::None,
+            _ => Self::Levels,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
@@ -25,10 +46,11 @@ pub struct ModelInfo {
     pub label: String,
     pub supports_vision: bool,
     pub supports_thinking_depth: bool,
+    #[serde(default)]
+    pub thinking_control: ThinkingControl,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thinking_levels: Vec<String>,
-    // Persist whether the catalog supplied strings or we supplied UI choices
-    // for a boolean switch or numeric budget.
+    // Compatibility with saved catalogs and clients predating thinkingControl.
     #[serde(default)]
     pub advertised_thinking_levels: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -86,7 +86,8 @@ export function pdfOpeningPage(
     }
   }
   const first = outline.find(({ href }) => !notices.has(href));
-  if (first) return Number(first.href) + 1;
+  // A bookmark on Page 1 can point at the distribution notice even when labelled Cover.
+  if (first && Number(first.href) !== 0) return Number(first.href) + 1;
   // Some editions bookmark only their notices. Keep the first unmarked page.
   let page = 1;
   while (page < count && notices.has(String(page - 1))) page++;

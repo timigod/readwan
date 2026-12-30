@@ -90,24 +90,34 @@ const LEFTOVERS = [
   /\.(?:docx?|pdf|indd|qx[dp]|rtf|odt|tex|dvi|ps|html?|txt|epub|cb[zr])$/i,
   /^www\.|^\S*(?:_|\\|:\/\/)\S*$/i,
   /^[\d-]{10,}$/,
-  /^[^\p{L}\d]*$/u,
+  /^[^\p{L}\p{N}]*$/u,
 ];
-function stated(value: unknown) {
-  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+function normalized(value: unknown) {
+  return typeof value === 'string' ? value.replace(/[\p{White_Space}\p{Cc}]+/gu, ' ').trim() : '';
+}
+function stated(text: string) {
   return LEFTOVERS.some((leftover) => leftover.test(text)) ? undefined : text;
 }
-/** A generated Info title must not hide the title in the XMP packet. */
+function statedTitle(value: unknown) {
+  return stated(normalized(value).replace(/^The Project Gutenberg eBook (?:#\d+:|of) /i, ''));
+}
+/** Match book_info::pdf_title before choosing between Info, XMP and the filename. */
 export function pdfTitle(
   { infoTitle, xmpTitle }: { infoTitle: unknown; xmpTitle: unknown },
   fallback: string,
 ) {
-  return stated(infoTitle) ?? stated(xmpTitle) ?? fallback;
+  const stem = normalized(fallback).toLowerCase();
+  for (const value of [infoTitle, xmpTitle]) {
+    const title = statedTitle(value);
+    if (title && title.toLowerCase() !== stem) return title;
+  }
+  return fallback;
 }
 /** What a file says about itself wins over its name, wherever it says something of use. */
 export function bookDetails(known: Named, title: unknown, creator: unknown): Named {
-  const by = stated(creator);
+  const by = stated(normalized(creator));
   return {
-    title: stated(title)?.replace(/^The Project Gutenberg eBook (?:#\d+:|of) /i, '') ?? known.title,
+    title: statedTitle(title) ?? known.title,
     // One word in small letters is how someone signs in to a computer.
     creator: by && !/^[a-z\d.@-]+$/.test(by) ? by : known.creator,
   };

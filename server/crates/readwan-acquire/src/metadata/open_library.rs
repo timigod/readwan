@@ -19,8 +19,8 @@ use crate::{
 
 const PROVIDER: Provider = Provider::OpenLibrary;
 const SITE: &str = "https://openlibrary.org";
-const FIELDS: &str =
-    "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,edition_count,language,subject";
+const FIELDS: &str = "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,edition_count,language,subject,\
+     editions,editions.title,editions.author_name,editions.cover_i,editions.language";
 /// Merged works point to the one they became. Two in a row is already rare.
 const MAX_MERGES: u32 = 3;
 
@@ -45,6 +45,7 @@ struct Doc {
     author_name: Vec<String>,
     first_publish_year: Option<i64>,
     cover_i: Option<i64>,
+    editions: Option<MatchingEditions>,
     #[serde(default)]
     isbn: Vec<String>,
     edition_count: Option<usize>,
@@ -52,6 +53,21 @@ struct Doc {
     language: Vec<String>,
     #[serde(default)]
     subject: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct MatchingEditions {
+    docs: Vec<MatchingEdition>,
+}
+
+#[derive(Deserialize)]
+struct MatchingEdition {
+    title: Option<String>,
+    cover_i: Option<i64>,
+    #[serde(default)]
+    language: Vec<String>,
+    #[serde(default)]
+    author_name: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -105,10 +121,39 @@ fn work_id(key: &str) -> Option<&str> {
 }
 
 impl Doc {
-    fn record(self) -> Option<WorkRecord> {
+    fn record(self, lang: &str) -> Option<WorkRecord> {
         let id = work_id(&self.key)?;
         let title = text(self.title)?;
         let full = text(self.subtitle).map(|subtitle| format!("{title}: {subtitle}"));
+        // A work-level image can belong to a translation or adaptation. The
+        // search index also supplies the best edition in the requested language.
+        use crate::rules::title::{same_person, words};
+        let cover = self
+            .editions
+            .as_ref()
+            .and_then(|editions| {
+                editions.docs.iter().find_map(|edition| {
+                    let same_title =
+                        words(edition.title.as_deref()?).concat() == words(&title).concat();
+                    let local = edition
+                        .language
+                        .iter()
+                        .any(|code| language(code).unwrap_or(code) == lang);
+                    let same_lead = edition
+                        .author_name
+                        .first()
+                        .zip(self.author_name.first())
+                        .is_some_and(|(a, b)| same_person(&words(a), &words(b)));
+                    (same_title && local && same_lead)
+                        .then_some(edition.cover_i?)
+                        .filter(|id| *id > 0)
+                })
+            })
+            .or_else(|| {
+                // Only use a work image when there is no competing edition
+                // evidence. A conflicting lead is unsafe even in one language.
+                self.editions.is_none().then_some(self.cover_i?)
+            });
         Some(WorkRecord {
             evidence: crate::rules::discover::Evidence {
                 isbns: self.isbn,
@@ -135,8 +180,7 @@ impl Doc {
             unit_count: None,
             latest_unit: None,
             publisher: None,
-            cover_url: self
-                .cover_i
+            cover_url: cover
                 .filter(|id| *id > 0)
                 .map(|id| format!("https://covers.openlibrary.org/b/id/{id}-L.jpg")),
             description: None,
@@ -181,12 +225,15 @@ impl OpenLibrary {
     }
 
     async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
-        super::paginate(
+        let start = tokio::time::Instant::now();
+        let (mut rows, partial) = super::paginate(
             PROVIDER,
             budget,
             |rows| rows.len() >= q.limit as usize,
             |page: super::PageNumber| async move {
+                let lang = q.language.as_deref().unwrap_or("en");
                 let mut request = self.0.get(&["search.json"])?.query(&[
+                    ("lang", lang),
                     ("q", q.text.as_str()),
                     ("fields", FIELDS),
                     ("limit", &q.limit.to_string()),
@@ -204,12 +251,43 @@ impl OpenLibrary {
                     .or(answer.num_found_legacy)
                     .is_some_and(|count| count > page.offset + n);
                 Ok((
-                    answer.docs.into_iter().filter_map(Doc::record).collect(),
+                    answer
+                        .docs
+                        .into_iter()
+                        .filter_map(|doc| doc.record(lang))
+                        .collect(),
                     page.next(n, more),
                 ))
             },
         )
-        .await
+        .await?;
+        // The edition returned for a work varies with the search text.
+        // An author suffix can select an adaptation even with the original
+        // author credited first. Recheck the leading work by ID, as in details.
+        if let Some(row) = rows.first_mut()
+            && row.cover_url.is_some()
+            && crate::rules::discover::presentation::matches_byline(&q.text, row)
+        {
+            let lang = q.language.as_deref().unwrap_or("en");
+            let request = self.0.get(&["search.json"])?.query(&[
+                ("lang", lang),
+                ("q", &format!("key:\"/works/{}\"", row.external_id)),
+                ("fields", FIELDS),
+                ("limit", "1"),
+            ]);
+            let answer = tokio::time::timeout(
+                budget.saturating_sub(start.elapsed()),
+                self.0.json_once::<SearchAnswer>("search", request),
+            )
+            .await;
+            row.cover_url = answer
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|page| page.docs.into_iter().find_map(|doc| doc.record(lang)))
+                .filter(|work| work.external_id == row.external_id)
+                .and_then(|work| work.cover_url);
+        }
+        Ok((rows, partial))
     }
 
     async fn details(&self, id: &str) -> Result<WorkDetails> {

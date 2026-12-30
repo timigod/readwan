@@ -257,6 +257,67 @@ const checks = {
     assert.equal(await p.locator('dialog .partial, dialog [data-key=ask]').count(), 0);
   },
 
+  async 'Find keeps readable covers through slow images and missing artwork'({ visit }) {
+    const world = library({ works: [
+      work('one', 'Absolute Batman Incorporated', 'comic', { art: 'low-orbit', creators: ['Grant Morrison'] }),
+      work('two', "Hitchhiker's Guide", 'book', { art: 'missing', creators: ['Douglas Adams'] }),
+      work('three', 'Moby Dick', 'book', { creators: ['Herman Melville'] }),
+    ] });
+    const p = await visit('phone', world);
+    await p.setViewportSize({ width: 393, height: 852 });
+    const gate = Promise.withResolvers();
+    await p.route('**/discover/cover/*', async (route) => {
+      await gate.promise;
+      if (route.request().url().endsWith('/missing')) await route.fulfill({ status: 404 });
+      else await route.fallback();
+    });
+    const shot = async (stage) => {
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        await p.screenshot({ path: join(shots, p.context().browser().browserType().name() + '-' + stage + '.png') });
+      }
+    };
+    const checkPlates = async (scope, count) => {
+      const plates = p.locator(scope + ' .plate strong');
+      assert.equal(await plates.count(), count);
+      const problems = await plates.evaluateAll((titles) => titles.flatMap((title) => {
+        const errors = [];
+        if (title.scrollWidth > title.clientWidth || title.scrollHeight > title.clientHeight + 1)
+          errors.push('overflow: ' + title.textContent);
+        for (const match of title.textContent.matchAll(/\S+/g)) {
+          const range = new Range();
+          range.setStart(title.firstChild, match.index);
+          range.setEnd(title.firstChild, match.index + match[0].length);
+          if (range.getClientRects().length !== 1) errors.push(match[0]);
+        }
+        return errors;
+      }));
+      assert.deepEqual(problems, []);
+      assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    };
+    await tab(p, 'Find');
+    await p.locator('.finder input').fill('books');
+    await p.locator('#found .plate').first().waitFor();
+    await p.evaluate(() => document.fonts.ready);
+    await checkPlates('#found', 3);
+    assert.deepEqual(await p.locator('#found img').evaluateAll((imgs) =>
+      imgs.map((img) => getComputedStyle(img).opacity)), ['0', '0']);
+    await shot('cold');
+    await p.locator('#found h3 button').nth(1).click();
+    await p.locator('dialog .plate').waitFor();
+    await checkPlates('dialog', 1);
+    await shot('sheet');
+    gate.resolve();
+    await p.locator('dialog .cover img').waitFor({ state: 'detached' });
+    await checkPlates('dialog', 1);
+    await p.keyboard.press('Escape');
+    await p.locator('#found img.ready').waitFor();
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('#found img.ready')).opacity === '1');
+    assert.equal(await p.locator('#found img').count(), 1);
+    await checkPlates('#found', 3);
+    await shot('settled');
+  },
+
   async 'catalogues that are silent are named calmly'({ visit }) {
     const world = library();
     let partial = true;
@@ -271,7 +332,7 @@ const checks = {
     await tab(p, 'Find');
     await p.locator('.finder input').fill('sea');
     const said = p.locator('.partial');
-    await said.getByText('Comics catalogues did not answer.', { exact: true }).waitFor();
+    await said.getByText('Comic catalogues did not answer.', { exact: true }).waitFor();
     await check(p);
     await p.locator('.filters button[value=comic]').click();
     await p.getByText('Could not look up comics', { exact: true }).waitFor();

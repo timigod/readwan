@@ -249,3 +249,71 @@ async fn covered_exact_alias_promotes_illustrated_alternatives_over_missing_art(
     let order: Vec<_> = cards.iter().map(|c| c["externalId"].as_str().unwrap()).collect();
     assert_eq!(order, ["1", "3", "2"], "{cards:?}");
 }
+
+#[tokio::test]
+async fn keyless_find_is_available_on_a_clean_install_and_can_be_disabled() {
+    for (args, enabled) in [(&[][..], true), (&["--acquire-enabled=false"][..], false)] {
+        let app = Instance::local(args).await;
+        let caps = app.json("/api/capabilities", &[]).await;
+        assert_eq!(caps["discoverEnabled"], enabled);
+        assert_eq!(caps["acquireEnabled"], false);
+        assert_eq!(app.dir.path().join("data/acquire.db").exists(), enabled);
+    }
+}
+
+#[tokio::test]
+async fn catalogue_spelling_recovers_the_run_without_showing_the_hint_page() {
+    let mirror = Router::new()
+        .route("/search.json", get(|Query(params): Query<HashMap<String, String>>| async move {
+            let docs = match params["q"].as_str() {
+                "Spider-Man" | "ultimate spiderman" | "Ultimate Spider-Man" => json!([
+                    {"key":"/works/OL3W","title":"Ultimate Spider-Man Vol. 1","first_publish_year":2001,
+                     "author_name":["Brian Michael Bendis"],"cover_i":5},
+                    {"key":"/works/OL4W","title":"Spider-Man","author_name":["Other"]}
+                ]),
+                _ => json!([]),
+            };
+            Json(json!({"docs":docs}))
+        }))
+        .route("/series/search", post(|| async { Json(json!({"results":[
+            {"record":{"series_id":5,"title":"Happy Spider","type":"Manga"}}
+        ]})) }))
+        .route("/series/name/{name}/", get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
+            Json(match name.as_str() {
+                "Ultimate Spider-Man" => json!([{"id":7,"name":"Ultimate Spider-Man","language":"en",
+                    "year_began":2000,"country":"us","issue_descriptors":["1","2","3"]}]),
+                "ultimate spiderman" => json!([{"id":8,"name":"Ultimate Spiderman","language":"es"}]),
+                _ => json!([]),
+            })
+        }));
+    let app = catalogue(mirror, None).await;
+    for query in ["Ultimte+Spider-Man", "ultimate+spiderman", "Ultimate+Spider-Man"] {
+        let result = app.json(&format!("/api/discover?q={query}"), &[]).await;
+        let cards = result["works"].as_array().unwrap();
+        assert_eq!(cards.len(), 1, "{query}: {result}");
+        assert_eq!(cards[0]["formatFamily"], "comic");
+        assert_eq!(cards[0]["firstYear"], 2000);
+    }
+    assert_eq!(app.json("/api/discover?q=Absent+Words", &[]).await["works"], json!([]));
+}
+
+#[tokio::test]
+async fn an_exact_work_with_reprints_survives_a_missing_cover() {
+    let mirror = Router::new().route("/search.json", get(|| async {
+        Json(json!({"docs":[
+            {"key":"/works/OL1W","title":"The Stand","author_name":["Stephen King"],
+                "first_publish_year":1978,"edition_count":50},
+            {"key":"/works/OL2W","title":"The Stand","author_name":["Stephen King"],
+                "first_publish_year":1980,"edition_count":2},
+            {"key":"/works/OL3W","title":"The Stand","author_name":["Other"],"cover_i":7},
+            {"key":"/works/OL4W","title":"The Stand-In","author_name":["Other"],"cover_i":8}
+        ]}))
+    }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=The+Stand&format=book", &[]).await;
+    let works = result["works"].as_array().unwrap();
+    assert_eq!(works.len(), 2);
+    assert_eq!(works[0]["firstYear"], 1978);
+    assert_eq!(works[0]["coverPresent"], false);
+    assert_eq!(works[1]["coverPresent"], true);
+}

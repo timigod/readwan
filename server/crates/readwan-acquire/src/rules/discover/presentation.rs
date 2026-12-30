@@ -81,10 +81,6 @@ fn edition_base(title: &str) -> &str {
 
 fn print_key(title: &str) -> String {
     let mut parts = words(edition_base(title));
-    parts.retain(|s| s != "and");
-    if parts.len() > 1 && parts.last().is_some_and(|w| w == "special") {
-        parts.pop();
-    }
     // A dated single issue can put the year before or after its label.
     if title.ends_with("#1") && parts.len() >= 4 {
         let n = parts.len();
@@ -93,7 +89,27 @@ fn print_key(title: &str) -> String {
             parts.swap(n - 3, n - 2);
         }
     }
-    crate::rules::title::key_of(&parts)
+    parts.concat()
+}
+
+// A collected print may omit an interior word or append an issue
+// qualifier. Only accept that difference with independent date evidence.
+fn print_title(run: &WorkRecord, print: &WorkRecord) -> bool {
+    if print_key(&run.title) == print_key(&print.title) {
+        return true;
+    }
+    let Some((a, b)) = run.first_year.zip(print.first_year) else {
+        return false;
+    };
+    let (left, right) = (words(&run.title), words(&print.title));
+    if left.len().min(right.len()) < 4 || a.abs_diff(b) > 1 {
+        return false;
+    }
+    if a == b && run.unit_count == Some(1) && right.len() == left.len() + 1 {
+        return right.starts_with(&left);
+    }
+    left.len() == right.len() + 1
+        && (1..left.len() - 1).any(|i| left[..i] == right[..i] && left[i + 1..] == right[i..])
 }
 
 fn reprint(a: &WorkRecord, b: &WorkRecord) -> bool {
@@ -408,52 +424,27 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
     )
 }
 
-/// Search across all tracks, including alternate spellings and reordered credits.
-/// Preserve fuzzy catalogue results when none of the cards covers the query.
-pub fn focus(cards: &mut Vec<Card>, query: &str) {
-    let mut terms = words(query);
-    if terms.len() > 1 {
-        terms.retain(|t| !matches!(t.as_str(), "a" | "an" | "the" | "of" | "and" | "by"));
-    }
-    if terms.is_empty() {
-        return;
-    }
-    let q = key(query);
-    let complete = |card: &Card| {
-        let fields = card.iter().flatten().flat_map(|r| {
-            std::iter::once(&r.title)
-                .chain(&r.aliases)
-                .chain(&r.creators)
-        });
-        if fields.clone().any(|s| key(s) == q) {
-            return true;
-        }
-        // A compound can be split on either side, but never join two fields.
-        let mut tokens = Vec::new();
-        for field in fields {
-            let parts = words(field);
-            tokens.extend(parts.windows(2).map(|pair| pair.concat()));
-            tokens.extend(parts);
-        }
-        let matches = |term: &str| tokens.iter().any(|w| w.starts_with(term));
-        terms.iter().enumerate().all(|(i, t)| {
-            matches(t) || i > 0 && matches(&format!("{}{t}", terms[i - 1]))
-        })
-    };
-    if cards.iter().any(&complete) {
-        cards.retain(complete);
-    }
-}
+mod query;
+pub use query::{focus, matches_byline, spelling};
 
 /// Artwork can reorder peers without moving a derivative or a looser
 /// title/year match above the work the reader searched for.
 pub fn match_tier(r: &WorkRecord, normalized_query: &str, year: Option<i64>) -> (bool, u8, bool) {
-    let title = key(&r.title);
+    let parts = words(&r.title);
+    let title = parts.concat();
     let relevance = if title == normalized_query {
         0
-    } else if r.aliases.iter().any(|s| key(s) == normalized_query) {
+    } else if r
+        .aliases
+        .iter()
+        .any(|s| words(s).concat() == normalized_query)
+    {
         1
-    } else if title.starts_with(normalized_query) {
+    } else if parts
+        .windows(2)
+        .any(|pair| pair.concat() == normalized_query)
+        || (1..parts.len()).any(|end| parts[..end].concat() == normalized_query)
+    {
         2
     } else {
         3
@@ -505,6 +496,126 @@ fn series_credits(rows: &[WorkRecord]) -> HashMap<String, HashSet<String>> {
     series_credits
 }
 
+// Display-only suppression. Never merge acquisition IDs, counts or art
+// through a byline, a collected edition or a regional printing.
+fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
+    if !matches!(other.family, Book | Comic)
+        || lead.creators.is_empty()
+        || other.creators.is_empty()
+        || lead.evidence.doujinshi != other.evidence.doujinshi
+    {
+        return false;
+    }
+    if other.family == Book && lead.family == Comic && other.provider != Provider::OpenLibrary {
+        return false;
+    }
+    let title = words(&lead.title);
+    let full = title.concat();
+    if full.is_empty() || !same_author(lead, other) {
+        return false;
+    }
+    if other.family == Comic {
+        return lead.family == Comic
+            && full == words(&other.title).concat()
+            && lead
+                .evidence
+                .country
+                .as_ref()
+                .zip(other.evidence.country.as_ref())
+                .is_some_and(|(a, b)| a != b)
+            && lead.first_year <= other.first_year
+            && depth(lead) > depth(other);
+    }
+    let other_title = words(&other.title);
+    if query::byline(&query::tokens(&other.title), &lead.title, &other.creators) {
+        return true;
+    }
+    if let Some((base, label)) = other
+        .title
+        .strip_suffix(')')
+        .and_then(|t| t.rsplit_once('('))
+        && words(base).concat() == full
+        && full.ends_with(&words(label).concat())
+    {
+        return true;
+    }
+    if lead.family == Comic {
+        let issue_title = other_title.concat();
+        if issue_title.contains(query)
+            && issue_title.len() > query.len()
+            && full.ends_with(&issue_title)
+            && other_title.len() >= 3
+            && lead
+                .first_year
+                .zip(other.first_year)
+                .is_some_and(|(a, b)| a.abs_diff(b) <= 1)
+        {
+            return true;
+        }
+        if prose_fiction(other) && !illustrated(other) {
+            return false;
+        }
+        return (full == other_title.concat()
+            || numbered_series_stem(&other.title)
+                .is_some_and(|(stem, _)| stem == key(&lead.title)))
+            && !other
+                .first_year
+                .zip(lead.first_year)
+                .is_some_and(|(b, a)| b < a);
+    }
+    if lead.family != Book || title.len() < 3 {
+        return false;
+    }
+    // The book catalogue can answer when the serial catalogue is down.
+    // Keep the unnumbered listing over its same-author collected volumes.
+    if other.provider == Provider::OpenLibrary
+        && numbered_series_stem(&other.title)
+            .is_some_and(|(stem, explicit)| explicit && stem == key(&lead.title) && stem == query)
+    {
+        return true;
+    }
+    // Repeated full title in a compilation, or one extra imprint before
+    // an otherwise identical title. Preserve independently named sequels.
+    let compact = other_title.concat();
+    let stem = key(&lead.title);
+    if full == compact {
+        return lead.first_year < other.first_year
+            && (illustrated(lead) == illustrated(other)
+                || lead.provider == Provider::OpenLibrary
+                    && other.provider == lead.provider
+                    && !prose_fiction(lead)
+                    && illustrated(other)
+                    && lead.creators == other.creators);
+    }
+    (other.title.contains('/') && compact.contains(&stem))
+        || (title.len() >= 4
+            && compact.contains(&stem)
+            && other_title.len() > title.len()
+            && depth(lead) > depth(other)
+            && !compact.starts_with(&full))
+        || (compact.ends_with(&stem)
+            && full.contains(query)
+            && other_title.len() > title.len()
+            && other_title.len() <= title.len() + 2)
+}
+
+fn collapse_editions(cards: &mut Vec<Card>, query: &str, year: Option<i64>) {
+    let redundant: Vec<_> = cards
+        .iter()
+        .enumerate()
+        .map(|(i, card)| {
+            let row = &card[0][0];
+            year.is_none_or(|y| row.first_year != Some(y))
+                && cards
+                    .iter()
+                    .enumerate()
+                    .any(|(j, prior)| i != j && duplicate(&prior[0][0], row, query))
+        })
+        .collect();
+    let mut redundant = redundant.into_iter();
+    cards.retain(|_| !redundant.next().unwrap());
+}
+
 pub fn present(
     mut rows: Vec<WorkRecord>,
     query: &str,
@@ -514,6 +625,7 @@ pub fn present(
     unit: Option<UnitKind>,
 ) -> Vec<Card> {
     let q = key(query);
+    let full_query = words(query).concat();
     if let Some(lang) = lang {
         let local: HashSet<_> = rows
             .iter()
@@ -603,6 +715,18 @@ pub fn present(
                 {
                     return true;
                 }
+                if strip(a)
+                    && let [base @ .., _, n] = words(&r.title).as_slice()
+                    && n.len() <= 3
+                    && n.parse::<u16>().is_ok()
+                    && !prose_fiction(r)
+                    && card_has_title(a, &base.concat())
+                    && series_credits
+                        .get(&base.concat())
+                        .is_some_and(|names| r.creators.iter().any(|c| names.contains(&key(c))))
+                {
+                    return true;
+                }
                 if let Some((stem, explicit)) = &numbered
                     && a.family != Book
                     && card_has_title(a, stem)
@@ -621,9 +745,7 @@ pub fn present(
                 {
                     return true;
                 }
-                if !card_has_title(a, &key(&r.title))
-                    && !(a.family == Comic && print_key(&a.title) == print_key(&r.title))
-                {
+                if !card_has_title(a, &key(&r.title)) && !(a.family == Comic && print_title(a, r)) {
                     return false;
                 }
                 match a.family {
@@ -675,8 +797,20 @@ pub fn present(
         let r = &c[0][0];
         let title = key(&r.title);
         let rows = || c.iter().flatten();
+        let mut tier = match_tier(r, &full_query, year);
+        // A covered title with one extra leading word can stand ahead of
+        // an uncredited, bare listing during presentation. Final server
+        // ranking still awards exact status only to full titles and aliases.
+        if art(r)
+            && !r.creators.is_empty()
+            && words(&r.title)
+                .get(1..)
+                .is_some_and(|rest| rest.len() >= 2 && rest.concat() == full_query)
+        {
+            tier.1 = 0;
+        }
         (
-            match_tier(r, &q, year),
+            tier,
             !rows().any(|row| row.cover_url.is_some()),
             // Among otherwise bare peers, keep the existing print evidence tie-break.
             !rows().any(art),
@@ -690,6 +824,7 @@ pub fn present(
             title,
         )
     });
+    collapse_editions(&mut cards, &full_query, year);
     // Keep identity and edition grouping intact. Collapse only empty display cards,
     // after ranking, so the best matching run represents the stub.
     let mut covered = HashSet::new();

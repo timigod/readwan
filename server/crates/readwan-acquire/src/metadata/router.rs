@@ -153,7 +153,7 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        let asked = format!("v7|{}|{asked}", query.language.as_deref().unwrap_or("*"));
+        let asked = format!("v8|{}|{asked}", query.language.as_deref().unwrap_or("*"));
         let flight = {
             let mut shared = self.shared.lock().unwrap();
             shared.retain(|_, v| v.strong_count() > 0);

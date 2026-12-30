@@ -10,8 +10,9 @@ use readwan_acquire::{
     metadata::{SearchQuery, WorkDetails, WorkRecord},
     rules::{
         containment::{Span, satisfied},
+        discover::presentation,
         release::{Names, read_as},
-        title::{Identity, same_work},
+        title::{Identity, same_work, words},
     },
     types::{EditionKind, FormatFamily, Provider, UnitKind},
 };
@@ -363,12 +364,13 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let mut unanswered_families = vec![];
     let asked = families.clone();
     let fresh = input.fresh == Some(1);
-    let searches = families.into_iter().map(|family| async move {
+    let budget = Duration::from_secs(9);
+    let searches = families.iter().copied().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
         let query = SearchQuery { family, language: lang.map(str::to_owned), text: title.to_owned(), year, limit: 25 };
         service
             .metadata
-            .search_page(&query, Duration::from_millis(if all { 6500 } else { 7500 }), fresh)
+            .search_page(&query, budget, fresh)
             .await
             .map_err(ApiError::from)
     });
@@ -394,21 +396,56 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     if !answered && let Some(error) = failed {
         return Err(error);
     }
+    // One bounded recovery pass. A compound is useful as a catalogue hint
+    // when the rest was misspelled. Only a complete, attested spelling can
+    // trigger a second fan-out, and the original query still filters every row.
+    let retry = |family, text: String| async move {
+        let query = SearchQuery { family, language: lang.map(str::to_owned), text, year, limit: 25 };
+        service.metadata.search_page(&query, budget, fresh).await
+    };
+    let mut spelling = presentation::spelling(&records, series.title, lang);
+    if spelling.is_none() && all && words(series.title).len() > 1
+        && !records.iter().any(|r| words(&r.title).concat() == words(series.title).concat())
+        && let Some(compound) = series.title.split_whitespace().find(|part| words(part).len() > 1 && *part != series.title)
+        && let Ok(hints) = retry(FormatFamily::Book, compound.to_owned()).await
+    {
+        spelling = presentation::spelling(&hints.works, series.title, lang);
+        records.extend(hints.works.into_iter().filter(|r| {
+            presentation::matches_byline(series.title, r)
+        }));
+    }
+    if let Some(spelling) = &spelling {
+        let retries = families.iter().map(|&family| retry(family, spelling.clone()));
+        for (family, result) in families.iter().zip(join_all(retries).await) {
+            if let Ok(page) = result {
+                if !page.works.is_empty() {
+                    unanswered_families.retain(|f| f != family);
+                    if !page.partial {
+                        failed_families.retain(|f| f != family);
+                    }
+                }
+                records.extend(page.works);
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    records.retain(|r| seen.insert((r.provider, r.external_id.clone())));
     let shelf = local(&app).await?;
     let mut works = vec![];
     let mut providers = std::collections::BTreeMap::new();
-    let mut groups = readwan_acquire::rules::discover::presentation::present(
+    let ranked_title = spelling.as_deref().unwrap_or(series.title);
+    let mut groups = presentation::present(
         records,
-        series.title,
+        ranked_title,
         lang,
         year.map(i64::from),
         requested,
         series.unit,
     );
-    readwan_acquire::rules::discover::presentation::focus(&mut groups, series.title);
+    presentation::focus(&mut groups, series.title);
     let (mut cards, conflicts) = service.remember_batch(&groups).await?;
     let partial = conflicts || !failed_families.is_empty();
-    let q = readwan_acquire::rules::title::key(series.title);
+    let q = words(ranked_title).concat();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     const INLINE_COVERS: usize = 20;
     cards.truncate(INLINE_COVERS);
@@ -450,28 +487,35 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         card["firstYear"] = json!(run.first_year);
         super::canonical::enrich(&mut card, &key, &group, art);
         card["sources"] = super::canonical::sources(std::iter::once(record).chain(&group));
-        let tier = readwan_acquire::rules::discover::presentation::match_tier(run, &q, year.map(i64::from));
+        let tier = presentation::match_tier(run, &q, year.map(i64::from));
         let bare = !owned && !saved.active && group.iter().all(|r| r.creators.is_empty());
-        works.push((tier, art, bare, card));
+        // A failed image request cannot demote a confirmed run or a book
+        // corroborated by its own reprints below an isolated namesake.
+        let established = !run.creators.is_empty() && match run.family {
+            FormatFamily::Comic => run.unit_kind == Some(UnitKind::Issue)
+                && group.iter().any(|r| r.unit_kind == Some(UnitKind::Volume)),
+            FormatFamily::Book => group.len() > 1 && group.iter().any(|r| r.evidence.popularity > 1),
+            _ => false,
+        };
+        works.push((tier, art, bare, established, card));
     }
     use super::covers::Artwork;
     // A title or alias must also match the requested year to displace a bare exact hit.
     let exact = |tier: &(bool, u8, bool)| !tier.0 && tier.1 <= 1 && !tier.2;
-    let covered_exact = works.iter().any(|(tier, art, _, _)| exact(tier) && *art != Artwork::Missing);
-    if works.iter().filter(|(_, art, _, _)| *art != Artwork::Missing).count() >= 3 {
-        works.retain(|(tier, art, bare, _)| {
+    let covered_exact = works.iter().any(|(tier, art, _, _, _)| exact(tier) && *art != Artwork::Missing);
+    if works.iter().filter(|(_, art, _, _, _)| *art != Artwork::Missing).count() >= 3 {
+        works.retain(|(tier, art, bare, _, _)| {
             !bare || *art != Artwork::Missing || (!covered_exact && exact(tier))
         });
     }
-    if covered_exact {
-        works.sort_by_key(|(tier, art, _, _)| (*art == Artwork::Missing, *tier));
-    } else {
-        works.sort_by_key(|(tier, art, _, _)| (*tier, *art == Artwork::Missing));
-    }
+    works.sort_by_key(|(tier, art, _, established, _)| {
+        let missing = *art == Artwork::Missing;
+        (!(*established && exact(tier)), covered_exact && missing, *tier, missing)
+    });
     if all {
         works.truncate(12);
     }
-    let works: Vec<_> = works.into_iter().map(|(_, _, _, card)| card).collect();
+    let works: Vec<_> = works.into_iter().map(|(_, _, _, _, card)| card).collect();
     let partial_families: Vec<_> = failed_families
         .iter()
         .filter(|family| works.iter().any(|card| card["formatFamily"] == family.as_str()))

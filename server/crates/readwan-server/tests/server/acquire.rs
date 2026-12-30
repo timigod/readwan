@@ -2503,7 +2503,7 @@ async fn popular_searches_with_more_hits_than_the_window_have_no_failure_banner(
                     let rows = (1..=50)
                         .map(|id| {
                             json!({"record":{
-                                "series_id":id, "title":format!("Example {id}"),
+                                "series_id":id, "title":format!("{} {id}", body["search"].as_str().unwrap()),
                                 "type":if id <= 25 {"Manga"} else {"Webtoon"}
                             }})
                         })
@@ -2904,4 +2904,74 @@ async fn uncached_comic_details_use_the_print_cover_without_adopting_book_editio
     let cover = app.get(detail["coverUrl"].as_str().unwrap(), &[]).await;
     assert_eq!(cover.status, StatusCode::OK);
     assert_eq!(cover.header("content-type"), "image/jpeg");
+}
+
+#[tokio::test]
+async fn a_corrected_edition_replaces_the_old_cached_work_image() {
+    let generation = Arc::new(AtomicUsize::new(0));
+    let current = generation.clone();
+    let mirror = Router::new()
+        .route("/search.json", get(move || async move {
+            let id = current.fetch_add(1, Ordering::SeqCst) + 1;
+            Json(json!({"docs":[{
+                "key":"/works/OL1W","title":"Island","author_name":["Ada"],"cover_i":1,
+                "language":["eng","fre"],"editions":{"docs":[
+                    {"title":"Island","author_name":["Ada"],"language":["eng"],"cover_i":id}
+                ]}
+            }]}))
+        }))
+        .route("/b/id/{image}", get(|axum::extract::Path(image): axum::extract::Path<String>| async move {
+            let width = if image == "1-L.jpg" { 64 } else { 72 };
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                .encode_image(&image::RgbImage::new(width, 96)).unwrap();
+            ([("content-type","image/jpeg")], bytes)
+        }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"open_library_url":base, "itunes_url":format!("{base}/search")}));
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let url = "/api/discover?q=Island&format=book&fresh=1";
+    let mut previous = None;
+    for width in [64, 72] {
+        let result = app.json(url, &[]).await;
+        let cover = result["works"][0]["coverUrl"].as_str().unwrap();
+        if let Some(old) = previous {
+            assert_eq!(cover, old);
+        }
+        previous = Some(cover.to_string());
+        let response = app.get(cover, &[]).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(image::load_from_memory(&response.body).unwrap().width(), width);
+    }
+}
+
+#[tokio::test]
+async fn a_missing_novel_cover_does_not_borrow_a_display_tracks_illustration() {
+    let mirror = Router::new()
+        .route("/search.json", get(|| async {
+            Json(json!({"docs":[
+                {"key":"/works/OL1W","title":"Island","author_name":["Ada"],
+                    "first_publish_year":1900,"edition_count":50,"cover_i":1},
+                {"key":"/works/OL2W","title":"Island","author_name":["Artist","Ada"],
+                    "first_publish_year":2025,"cover_i":2}
+            ]}))
+        }))
+        .route("/search", get(|| async { Json(json!({"results":[]})) }))
+        .route("/b/id/2-L.jpg", get(|| async {
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                .encode_image(&image::RgbImage::new(72, 96)).unwrap();
+            ([("content-type","image/jpeg")], bytes)
+        }));
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"open_library_url":base, "itunes_url":format!("{base}/search")}));
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let result = app.json("/api/discover?q=Island&format=book", &[]).await;
+    let card = &result["works"][0];
+    assert_eq!(card["externalId"], "OL1W");
+    assert_eq!(card["coverPresent"], false);
+    let url = format!("/api/discover/cover/{}", card["workKey"].as_str().unwrap());
+    assert_eq!(app.get(&url, &[]).await.status, StatusCode::NOT_FOUND);
 }

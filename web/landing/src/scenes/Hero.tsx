@@ -338,7 +338,7 @@ export function Hero() {
         speed={1.15}
         story={story}
         bare
-        summary="The reader opens five kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one unbroken strip, with sides that match its colour. In Frankenstein, a line is highlighted and a footnote opens on the page. In Calculus Made Easy, a figure is brought close and stays sharp, and a line of its words is chosen."
+        summary="The reader opens five kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one continuous strip, with sides that match its colors. In Frankenstein, a line is highlighted and a footnote opens on the page. In Calculus Made Easy, a figure is enlarged and stays sharp, and a line of text is selected."
       >
         {(s, rect, layout) => {
           const phone = layout === 'compact';

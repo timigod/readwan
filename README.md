@@ -1,4 +1,4 @@
-<p align="center"><a href="https://readwan.org"><img src="web/landing/public/og.png" alt="Readwan. One reader for every shelf. A manga, a comic, a webtoon, a novel and a PDF on dark green book cloth." width="840"></a></p>
+<p align="center"><a href="https://readwan.org"><img src="web/landing/public/og.png" alt="Readwan. Read your library anywhere. Manga, a comic, a webtoon, a novel, and a PDF on dark green book cloth." width="840"></a></p>
 
 # Readwan
 

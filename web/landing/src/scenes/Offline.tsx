@@ -77,7 +77,7 @@ export function Offline() {
       pointer={{ wide: { x: 560, y: 380 }, compact: { x: 250, y: 400 } }}
       speed={1.1}
       story={story}
-      summary="Frankenstein is saved offline from its contents. The connection drops, and books that were not saved turn grey. Frankenstein still opens at page 87, where it was left."
+      summary="Frankenstein is saved with Save offline in its contents. The connection drops, and books that were not saved turn gray. Frankenstein still opens at page 87, where it was left."
       live="Try it live"
     >
       {(s, _rect, layout) => (

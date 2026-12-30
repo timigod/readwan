@@ -1,8 +1,8 @@
 # Readwan
 
-> A free, open-source reader for your own manga, webtoons, comics and books. It runs in any browser, works offline, and can be hosted for one person or for friends and family.
+> A free, open-source reader for your own manga, webtoons, comics, ebooks, and PDFs. It runs in any browser, works offline, and can be hosted for one person or for friends and family.
 
-Readwan reads CBZ, EPUB and PDF files. Solo mode runs on one machine. Friends & Family mode uses HTTPS and passkeys, with device limits and access that can be revoked. It can also make a static web page of book downloads.
+Readwan reads CBZ, EPUB, and PDF files. Solo mode runs on one machine. Friends & Family mode uses HTTPS and passkeys, so people can sign in with their face, fingerprint, or device lock instead of a password. Owners can set device limits and revoke access. Readwan can also create a static web page for downloading books.
 
 ## Install
 

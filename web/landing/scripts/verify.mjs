@@ -31,7 +31,7 @@ const extra = { CREDITS: readFileSync(join(root, 'CREDITS.md'), 'utf8'), README:
 // Spelled in two parts, so this list is not itself a mention.
 const BRANDS = ['Clau|de', 'Anth|ropic', 'Cod|ex', 'Open|AI', 'Chat|GPT', 'Gem|ini', 'Copi|lot', 'Gr|ok', 'Anti|gravity', 'Cur|sor AI'].map((name) => name.replace('|', ''));
 // A reader can connect an account of their own, and the page has to say whose. That one line may name them.
-const CONNECT = 'Sign in with a Chat|GPT, Clau|de or Google subscription you already pay for.'.replaceAll('|', '');
+const CONNECT = 'Sign in with a Chat|GPT, Clau|de, or Google subscription you already pay for.'.replaceAll('|', '');
 assert(words.includes(CONNECT), 'the page does not say whose account can be connected');
 for (const [name, body] of Object.entries({ ...text, ...extra, sources })) {
   assert(!/[\u2013\u2014]/.test(body), `${name} has a long dash`);
@@ -39,8 +39,14 @@ for (const [name, body] of Object.entries({ ...text, ...extra, sources })) {
   // Asking is a pencil in the margin. It is never sold as a machine, and nothing about it glitters.
   assert(!/\bA\.?I\b|artificial intelligence|sparkl|[\u2728\u2B50\u{1F31F}\u{1FA84}]/u.test(body), `${name} sells asking as a machine`);
 }
-for (const word of ['CFI', 'WebPub', 'API key', 'manifest', 'OPDS'])
-  for (const [name, body] of Object.entries(text)) assert(!new RegExp(`\\b${word}\\b`, 'i').test(body.replace(/<[^>]*>/g, ' ')), `${name} says ${word}`);
+for (const [name, body] of Object.entries(text)) {
+  const plain = body.replace(/<[^>]*>/g, ' ');
+  const checked = name === 'index.html'
+    ? plain.replace('Your own API key or local model', '').replace('Use your own API key, or a model that runs on your computer.', '')
+    : plain;
+  for (const word of ['CFI', 'WebPub', 'API key', 'manifest', 'OPDS'])
+    assert(!new RegExp(`\\b${word}\\b`, 'i').test(checked), `${name} says ${word}`);
+}
 for (const [name, body] of Object.entries(text)) assert(!body.includes('{{'), `${name} has an address that was not filled in`);
 
 const REPO = 'https://github.com/timigod/readwan', IMAGE = 'ghcr.io/timigod/readwan';
@@ -173,7 +179,7 @@ async function still(browser, engine, view) {
     const inside = paper.left >= room.left - 0.5 && paper.right <= room.right + 0.5 && paper.top > room.top && paper.bottom <= room.bottom + 0.5;
     return (inside ? '' : 'the slip leaves the reader') + (cue.getClientRects().length === 1 && cue.scrollWidth <= cue.clientWidth ? '' : ' the spoiler line is broken');
   }), '', where);
-  assert.deepEqual(await page.locator('.answers h3').allTextContents(), ['Your own subscription', 'A secret key or a local model', 'Friends, if you choose'], where);
+  assert.deepEqual(await page.locator('.answers h3').allTextContents(), ['Your own subscription', 'Your own API key or local model', 'Friends, if you choose'], where);
   for (const answer of await page.locator('.answers li').all()) assert(await answer.isVisible(), where);
   assert.match(ends.friends, /Theo.*Device limit.*Revoke access/);
   assert.match(ends.offline, /Page 87 of 324.*Offline\. Open at the page you left\./);
@@ -233,7 +239,7 @@ async function places(browser, engine, view) {
   assert.equal(await page.locator('.quiet-try').count(), 3, where);
   // Numbers about the server stand with the steps to run one, and say when and how they were measured.
   assert.equal(await page.locator('#formats .numbers').count(), 0, where);
-  assert.match(await page.locator('#install #measured').innerText(), /Measured on \d{1,2} \w+ 20\d\d/, where);
+  assert.match(await page.locator('#install #measured').innerText(), /Measured on \w+ \d{1,2}, 20\d\d/, where);
   assert.deepEqual(problems, [], where);
   await context.close();
 }

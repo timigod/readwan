@@ -116,7 +116,7 @@ export function Friends() {
       pointer={{ wide: { x: 640, y: 470 }, compact: { x: 210, y: 470 } }}
       speed={1.1}
       story={story}
-      summary="The owner presses Invite a friend and copies a link that works once. Theo opens it on his phone, creates a passkey with his face and lands in the library. The owner now sees Theo on the list, with his phone, his device limit, and a button that revokes access."
+      summary="The owner presses Invite a friend and copies a link that works once. Theo opens it on his phone and creates a passkey with his face. His library opens. The owner now sees Theo, his phone, his device limit, and a Revoke access button."
     >
       {(s, _rect, layout) => (
         <div className="f-stage" data-phone={layout === 'compact' || undefined} data-sent={s.sent || undefined} data-front={s.front}>

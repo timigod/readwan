@@ -35,7 +35,7 @@ figure img { position: absolute; display: block; }
 .fill img { inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 .board::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, rgb(0 0 0 / 0.28) 0, rgb(255 255 255 / 0.16) 7px, transparent 14px); }
 </style>
-<header><h1>Readwan</h1><p>One reader<br>for <i>every shelf.</i></p></header>
+<header><h1>Readwan</h1><p>Read your <i>library</i><br>anywhere.</p></header>
 <figure class="fill" style="left:905px;top:78px;width:222px;height:303px"><img src="${art('nemo')}"></figure>
 <figure class="fill" style="left:612px;top:78px;width:275px;height:205px"><img src="${art('black-jack-01')}"></figure>
 <figure class="fill board" style="left:630px;top:219px;width:220px;height:330px"><img src="${art('cover-frankenstein')}"></figure>

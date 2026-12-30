@@ -234,7 +234,7 @@ export function Ask() {
       pointer={{ wide: { x: 700, y: 540 }, compact: { x: 220, y: 470 } }}
       speed={1.05}
       story={story}
-      summary="In Frankenstein, a word is held and its meaning appears at once, from the dictionary on the device. A passage is chosen and a question is asked about it. The answer uses the book only as far as page 87, and offers to allow spoilers. Put away, the conversation stays as a brace in the margin. In Little Nemo, a panel is held, and a question about it is answered beside the page."
+      summary="In Frankenstein, a word is held and its meaning appears right away, from the dictionary on the device. A passage is selected and a question is asked about it. The answer uses the book only through page 87 and offers Allow spoilers. When the conversation is closed, a bracket remains in the margin. In Little Nemo, a panel is held, and a question about it is answered beside the page."
       live="Look up a word live"
     >
       {(s, rect, layout) => {

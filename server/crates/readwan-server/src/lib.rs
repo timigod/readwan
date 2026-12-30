@@ -90,6 +90,7 @@ pub struct Inner {
 struct Health {
     incoming: incoming::ScanHealth,
     library: incoming::ScanHealth,
+    publication: incoming::ScanHealth,
     workers: Mutex<Vec<(&'static str, AbortHandle)>>,
 }
 
@@ -107,6 +108,9 @@ impl Health {
         }
         if self.library.failing() {
             return Some("library scan failing");
+        }
+        if self.publication.failing() {
+            return Some("acquisition publication failing");
         }
         None
     }

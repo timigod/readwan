@@ -209,3 +209,226 @@ async fn a_postponed_import_keeps_health_red_until_the_destination_recovers() {
         job.abort();
     }
 }
+
+async fn wait_for_health(app: &Instance, expected: StatusCode) {
+    tokio::time::timeout(Duration::from_secs(45), async {
+        while health(app).await != expected {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn acquisition_database(app: &Instance) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(app.dir.path().join("data/acquire.db")),
+    )
+    .await
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publication_reports_unwritable_library_and_recovers_once_without_a_new_download() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use serde_json::json;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    const REQUESTS: &str = "/api/acquire/requests";
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let count = downloads.clone();
+    let source = Router::new()
+        .route(
+            "/series/7",
+            get(|| async {
+                Json(json!({"series_id":7,"title":"Harbour Cat","type":"Manga","authors":[{"name":"Ada"}],
+                "year":"2021","status":"3 Volumes (Ongoing)"}))
+            }),
+        )
+        .route(
+            "/v1/search",
+            post(|| async {
+                Json(json!([{"id":"v1","name":"Harbour Cat v01","token":"fixture","format_hint":"cbz",
+                "quality_hints":["digital"]}]))
+            }),
+        )
+        .route(
+            "/v1/fetch",
+            post(move || async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                fixtures::comic(2, 65, None)
+            }),
+        );
+    let supplier = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", supplier.local_addr().unwrap());
+    let supplier = tokio::spawn(async move { axum::serve(supplier, source).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("settings.json");
+    fs::write(dir.path().join("key"), "fixture").unwrap();
+    fs::write(
+        &config,
+        json!({
+            "local_catalogue":true, "mangaupdates_url":base, "anilist_url":base,
+            "open_library_url":base, "gcd_url":base,
+            "source_providers":[{"id":"fixture","url":base,"key_file":"key"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let app = Instance::new(dir, &["--acquire-config", config.to_str().unwrap()]).await;
+    let library = app.library();
+    fs::set_permissions(&library, fs::Permissions::from_mode(0o555)).unwrap();
+    // A privileged process may bypass Unix mode bits. This fault needs a real refusal.
+    if fs::write(library.join(".probe"), []).is_ok() {
+        fs::set_permissions(&library, fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("Skipping permission test because this process can write through mode 0555");
+        return;
+    }
+    let jobs = app.server.start_background();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = app.web.clone().into_make_service_with_connect_info::<SocketAddr>();
+    let http = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let check = |expected| {
+        let result = Command::new(env!("CARGO_BIN_EXE_readwan"))
+            .args(["healthcheck", "--bind", &address.to_string()])
+            .env("TOKIO_WORKER_THREADS", "2")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(expected), "{result:?}");
+        if expected != 0 {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("a background job is unhealthy"));
+        }
+    };
+    assert_eq!(health(&app).await, StatusCode::OK);
+    check(0);
+    let work = app.json("/api/discover/work/mangaupdates/7", &[]).await;
+    let ask = app.send("POST", REQUESTS, &[], Some(json!({"workId":work["workId"],"number":1}))).await;
+    assert_eq!(ask.status, StatusCode::CREATED, "{}", ask.text());
+    let request_id = ask.json()["id"].clone();
+    let wait = async |stage: &str| {
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let list = app.json(REQUESTS, &[]).await;
+                let item = &list["requests"][0];
+                assert_eq!(item["id"], request_id);
+                if item["stage"] == stage {
+                    break item.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let waiting = wait("Waiting to add to your library").await;
+    assert_eq!(waiting["reason"], "Readwan couldn’t save the book. It will try again automatically.");
+    assert_eq!(waiting["phase"], "needs_attention");
+    assert_eq!(waiting["canRetry"], false);
+    assert!(waiting["editionId"].is_null());
+    assert!(!waiting.to_string().contains(app.dir.path().to_str().unwrap()));
+    assert_eq!(health(&app).await, StatusCode::OK, "first failure has a grace period");
+    wait_for_health(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    check(1);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(health(&app).await, StatusCode::SERVICE_UNAVAILABLE, "still waiting between attempts");
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    assert_eq!(app.json(REQUESTS, &[]).await["requests"][0]["reason"], waiting["reason"]);
+
+    fs::set_permissions(&library, fs::Permissions::from_mode(0o755)).unwrap();
+    let ready = wait("Ready to read").await;
+    assert!(ready["reason"].is_null());
+    assert_eq!(ready["phase"], "ready");
+    wait_for_health(&app, StatusCode::OK).await;
+    check(0);
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert_eq!(health(&app).await, StatusCode::OK);
+    let shelf = app.json("/api/library", &[]).await;
+    assert_eq!(shelf["total"], 1);
+    assert_eq!(shelf["items"][0]["editionId"], ready["editionId"]);
+    assert_eq!(shelf["items"][0]["pageCount"], 2);
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+    let db = acquisition_database(&app).await;
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM pending_publications), (SELECT count(*) FROM server_imports)",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 1));
+    for task in jobs {
+        task.abort();
+    }
+    http.abort();
+    supplier.abort();
+}
+
+#[tokio::test]
+async fn a_saved_publication_retry_survives_idle_polls_and_an_unrelated_success() {
+    use readwan_acquire::{
+        Store, SystemClock,
+        db::NewWork,
+        state::Move,
+        types::State,
+        verifier::Stage,
+        worker::{Sources, Worker},
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const REQUESTS: &str = "/api/acquire/requests";
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let path = app.dir.path().join("data/acquire.db");
+    let engine = Store::open(&path, Arc::new(SystemClock::default())).await.unwrap();
+    let db = acquisition_database(&app).await;
+    let root = app.dir.path().join("data/acquisition");
+    let work = engine.add_work(&NewWork::new(FormatFamily::Manga, "Harbour")).await.unwrap();
+    let (worker, _) = Worker::start(engine.clone(), &root, Sources::default()).await.unwrap();
+    for number in [1, 2] {
+        let request = app.send("POST", REQUESTS, &[], Some(json!({"workId":work.id,"number":number}))).await.json();
+        let id = request["id"].as_str().unwrap();
+        let mut intent = engine.intent(id).await.unwrap();
+        for state in [State::Searching, State::Queued, State::Downloading] {
+            intent = engine.transition(id, intent.generation, &Move::to(state)).await.unwrap();
+        }
+        let job = &engine.jobs_of(id).await.unwrap()[0];
+        let stage = Stage::new(&root, &job.id).unwrap();
+        fs::write(stage.file(), fixtures::comic(2, number, None)).unwrap();
+        assert_eq!(worker.run(intent).await.unwrap().state, State::Imported);
+        if number == 1 {
+            // Simulate a restart during a five-minute retry saved by an older server.
+            sqlx::query("UPDATE pending_publications SET reason='/private/path', retry_at=? WHERE intent_id=?")
+                .bind(engine.now() + 300_000)
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    }
+    let jobs = app.server.start_background();
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(health(&app).await, StatusCode::OK, "polls are not failed attempts");
+    wait_for_health(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    let list = app.json(REQUESTS, &[]).await;
+    assert!(!list.to_string().contains("/private/path"));
+    assert_eq!(app.json("/api/library", &[]).await["total"], 1);
+    // Only a manual conflict remains. It must not keep the service unhealthy.
+    sqlx::query("UPDATE pending_publications SET retry_at=NULL").execute(&db).await.unwrap();
+    wait_for_health(&app, StatusCode::OK).await;
+    let list = app.json(REQUESTS, &[]).await;
+    assert!(!list.to_string().contains("/private/path"));
+    assert!(list["requests"].as_array().unwrap().iter().any(|item| item["canRetry"] == true));
+    for task in jobs {
+        task.abort();
+    }
+}

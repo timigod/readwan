@@ -133,12 +133,14 @@ impl Acquisition {
             "SELECT i.id, i.account_id, i.work_id, w.canonical_title, w.format_family,
                     i.unit_kind, i.number_start, i.number_end, i.state, i.note, i.created_at, i.updated_at, s.shelf_id,i.language,
                     EXISTS(SELECT 1 FROM server_imports a JOIN server_missing m USING(shelf_id) WHERE a.intent_id=i.id) offline,
-                    (SELECT reason FROM pending_publications WHERE intent_id=i.id AND retry_at IS NULL) conflict,
+                    pub.reason IS NOT NULL AND pub.retry_at IS NULL AS conflict,
+                    pub.reason IS NOT NULL AND pub.retry_at IS NOT NULL AS retrying_publication,
                     (SELECT work_key FROM canonical_members WHERE work_id=i.work_id LIMIT 1) work_key,
                     (SELECT quality_tier FROM editions WHERE owned_library_edition_id=s.shelf_id LIMIT 1) quality_tier,
                     p.sample,p.sampled_at,p.advanced_at
              FROM acquisition_intents i JOIN works w ON w.id=i.work_id
              LEFT JOIN server_imports s ON s.intent_id=i.id AND EXISTS(SELECT 1 FROM editions e WHERE e.owned_library_edition_id=s.shelf_id)
+             LEFT JOIN pending_publications pub ON pub.intent_id=i.id
              LEFT JOIN acquisition_jobs j ON j.intent_id=i.id AND j.finished_at IS NULL
              LEFT JOIN transfer_progress p ON p.intent_id=i.id AND p.job_id=j.id
              WHERE NOT EXISTS(SELECT 1 FROM retired_imports WHERE intent_id=i.id) AND (?1 IS NULL OR i.account_id=?1) AND (?2 IS NULL OR i.id=?2)
@@ -172,7 +174,8 @@ struct RequestRow {
     updated_at: i64,
     shelf_id: Option<String>,
     offline: bool,
-    conflict: Option<String>,
+    conflict: bool,
+    retrying_publication: bool,
     language: Option<String>,
     work_key: Option<String>,
     quality_tier: Option<String>,
@@ -189,7 +192,7 @@ impl RequestRow {
         let ready = self.state == Stage::Imported && self.shelf_id.is_some();
         let code = if self.offline {
             "offline"
-        } else if self.conflict.is_some() {
+        } else if self.conflict || self.retrying_publication {
             "needs_attention"
         } else if self.state == Stage::Requested {
             "queued"
@@ -198,8 +201,10 @@ impl RequestRow {
         };
         let display = if self.offline {
             "Offline"
-        } else if self.conflict.is_some() {
+        } else if self.conflict {
             "Needs attention"
+        } else if self.retrying_publication {
+            "Waiting to add to your library"
         } else {
             label(stage)
         };
@@ -226,11 +231,15 @@ impl RequestRow {
             && (sample["stalled"] == true
                 || now - self.sampled_at.unwrap_or(self.updated_at) > 6000
                 || now - self.advanced_at.unwrap_or(self.updated_at) > 60000);
-        row["reason"] = json!(readwan_acquire::rules::stages::reason(stage, self.note.as_deref()));
-        if self.conflict.is_some() {
-            row["reason"] = json!(self.conflict);
-        }
-        row["phase"] = json!(if self.offline || self.conflict.is_some() { code } else { phase });
+        // Only fixed reader messages cross the boundary, never a stored diagnostic.
+        row["reason"] = json!(if self.conflict {
+            Some(super::worker::PUBLICATION_CONFLICT)
+        } else if self.retrying_publication {
+            Some("Readwan couldn’t save the book. It will try again automatically.")
+        } else {
+            readwan_acquire::rules::stages::reason(stage, self.note.as_deref())
+        });
+        row["phase"] = json!(if self.offline || self.conflict || self.retrying_publication { code } else { phase });
         row["language"] = json!(self.language);
         row["workKey"] = json!(self.work_key);
         row["coverUrl"] = json!(self.work_key.map(|k| format!("/api/discover/cover/{k}")));
@@ -250,7 +259,7 @@ impl RequestRow {
         }
         if admin {
             let pending = self.state == Stage::Requested;
-            let failed = retryable(self.state) || self.conflict.is_some();
+            let failed = retryable(self.state) || self.conflict;
             row["accountId"] = json!(self.account_id);
             row["canApprove"] = json!(pending);
             row["canDecline"] = json!(pending);

@@ -20,6 +20,10 @@ use crate::{
 };
 
 const RETRY_AFTER_MS: i64 = 5 * 60 * 1000;
+// Retry local storage on the same cadence as incoming imports, without
+// re-running the download or changing the backoff for remote services.
+const PUBLICATION_RETRY_MS: i64 = 5_000;
+pub(super) const PUBLICATION_CONFLICT: &str = "The file conflicts with an existing library entry.";
 
 #[derive(FromRow)]
 struct Published {
@@ -59,6 +63,7 @@ impl Acquisition {
         let mut publisher = Box::pin(async {
             loop {
                 if self.publish(&app).await.is_err() {
+                    app.health.publication.tick(false);
                     tracing::warn!("Publication will be retried.");
                 }
                 tokio::select! {
@@ -198,6 +203,9 @@ impl Acquisition {
         ).bind(self.store.now())
         .fetch_all(&self.db)
         .await?;
+        if files.is_empty() {
+            return self.refresh_publication_health(app).await;
+        }
         for file in files {
             let id = file.intent_id.clone();
             if let Err(error) = self.index(app, file).await {
@@ -206,20 +214,39 @@ impl Acquisition {
                         error.downcast_ref::<crate::library::AddError>(),
                         Some(crate::library::AddError::Unusable(_))
                     );
-                let reason = if permanent {
-                    "The file conflicts with an existing library entry."
-                } else {
-                    "Storage is temporarily unavailable."
-                };
+                let reason = if permanent { PUBLICATION_CONFLICT } else { "Storage is temporarily unavailable." };
                 sqlx::query("UPDATE pending_publications SET reason=?,retry_at=? WHERE intent_id=?")
                     .bind(reason)
-                    .bind((!permanent).then(|| self.store.now() + RETRY_AFTER_MS))
+                    .bind((!permanent).then(|| self.store.now() + PUBLICATION_RETRY_MS))
                     .bind(id)
                     .execute(&self.db)
                     .await?;
                 tracing::warn!(reason);
                 self.store.notify_phase_change();
+                if !permanent {
+                    app.health.publication.tick(false);
+                    continue;
+                }
             }
+            self.refresh_publication_health(app).await?;
+        }
+        Ok(())
+    }
+
+    // An empty due batch or a different book landing cannot clear a storage
+    // failure. Permanent conflicts wait for the owner, not a scheduled retry.
+    async fn refresh_publication_health(&self, app: &App) -> Result<(), StartError> {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pending_publications p JOIN acquisition_intents i ON i.id=p.intent_id
+             WHERE i.state='imported' AND p.reason IS NOT NULL AND p.retry_at IS NOT NULL
+             AND i.id NOT IN (SELECT intent_id FROM retired_imports))",
+        )
+        .fetch_one(&self.db)
+        .await?;
+        if waiting {
+            app.health.publication.waiting_for_retry();
+        } else {
+            app.health.publication.tick(true);
         }
         Ok(())
     }

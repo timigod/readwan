@@ -39,7 +39,7 @@ struct ScanState {
 }
 
 impl ScanHealth {
-    fn tick(&self, healthy: bool) {
+    pub(crate) fn tick(&self, healthy: bool) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if healthy {
             *state = ScanState { last_healthy: Some(Instant::now()), ..Default::default() };
@@ -47,6 +47,13 @@ impl ScanHealth {
             state.first_failure.get_or_insert_with(Instant::now);
             state.consecutive_errors = state.consecutive_errors.saturating_add(1);
         }
+    }
+
+    // A persisted retry can outlive the worker. Observing it starts the grace
+    // period on restart, but polling during backoff is not another attempt.
+    pub(crate) fn waiting_for_retry(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.first_failure.get_or_insert_with(Instant::now);
     }
 
     pub(crate) fn failing(&self) -> bool {

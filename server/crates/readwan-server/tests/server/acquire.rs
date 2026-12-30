@@ -2820,3 +2820,88 @@ async fn print_search_across_four_catalogues_keeps_one_covered_run() {
     }
     assert_eq!(app.json(url, &[]).await, result);
 }
+
+#[tokio::test]
+async fn uncached_comic_details_use_the_print_cover_without_adopting_book_editions() {
+    let run = || {
+        json!({
+            "id":216143,"name":"Absolute Batman","year_began":2024,"language":"en",
+            "publisher":"/api/publisher/54/","issue_descriptors":["1","2"]
+        })
+    };
+    let mirror = Router::new()
+        .route(
+            "/series/name/Absolute%20Batman/",
+            get(move || async move { Json(json!([run()])) }),
+        )
+        .route("/series/216143/", get(move || async move { Json(run()) }))
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/", post(|| async { Json(json!({"data":{"Page":{"media":[]}}})) }))
+        .route(
+            "/search.json",
+            get(|| async {
+                Json(json!({"docs":[{
+                    "key":"/works/OL1W","title":"Absolute Batman #1","first_publish_year":2024,
+                    "author_name":["Scott Snyder","Nick Dragotta"],"cover_i":123
+                }]}))
+            }),
+        )
+        .route(
+            "/b/id/123-L.jpg",
+            get(|| async {
+                let mut bytes = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                    .encode_image(&image::RgbImage::new(64, 96))
+                    .unwrap();
+                ([("content-type", "image/jpeg")], bytes)
+            }),
+        );
+    let base = listen(mirror).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({
+            "open_library_url":base,"gcd_url":base,"mangaupdates_url":base,"itunes_url":format!("{base}/search")
+        }),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let search = app.json("/api/discover?q=Absolute+Batman", &[]).await;
+    assert_eq!(search["partial"], false, "{search}");
+    assert_eq!(search["works"].as_array().unwrap().len(), 1, "{search}");
+    let card = &search["works"][0];
+    assert_eq!(card["provider"], "gcd");
+    assert_eq!(card["coverPresent"], true);
+    let key = card["workKey"].as_str().unwrap();
+    // Evict the search probe so a warm file cannot mask a lost display track.
+    let cache = app.dir.path().join(format!("data/covers/discover/{key}.jpg"));
+    fs::remove_file(&cache).unwrap();
+    let detail = app.json(&format!("/api/discover/work/{key}"), &[]).await;
+    assert!(!cache.exists());
+    assert_eq!(detail["coverPresent"], true, "{detail}");
+    assert_eq!(detail["coverUrl"], format!("/api/discover/cover/{key}"));
+    assert_eq!(detail["creators"], json!(["Scott Snyder", "Nick Dragotta"]));
+    assert_eq!(detail["partial"], false);
+    let sources: Vec<_> = detail["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["provider"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, ["gcd", "open_library"]);
+    assert_eq!(detail["sections"], json!(["issue"]));
+    assert_eq!(detail["counts"], json!({"issues":2}));
+    let editions = detail["editions"].as_array().unwrap();
+    assert_eq!(editions.len(), 2);
+    assert!(editions.iter().all(|e| e["unitKind"] == "issue"));
+    let db = database(&app).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM works")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        1
+    );
+    let cover = app.get(detail["coverUrl"].as_str().unwrap(), &[]).await;
+    assert_eq!(cover.status, StatusCode::OK);
+    assert_eq!(cover.header("content-type"), "image/jpeg");
+}

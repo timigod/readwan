@@ -418,10 +418,12 @@ pub(super) async fn details(
     .bind(&key)
     .fetch_one(&service.db)
     .await?;
-    let mut rows = service.display_members(&key).await?;
-    let family = rows[0].family;
-    let sources = sources(rows.iter());
-    rows.retain(|r| family == FormatFamily::Book || r.family != FormatFamily::Book);
+    let members = service.display_members(&key).await?;
+    let family = members[0].family;
+    let sources = sources(members.iter());
+    // Prints can supply artwork and credits without contributing editions to a series.
+    let (rows, display_only): (Vec<_>, Vec<_>) =
+        members.into_iter().partition(|r| family == FormatFamily::Book || r.family != FormatFamily::Book);
     let mut tracks = Vec::new();
     let mut collected = Vec::new();
     let mut choices = Vec::new();
@@ -599,6 +601,7 @@ pub(super) async fn details(
         drop(lookups);
         records.extend(rows);
     }
+    records.extend(display_only);
     let artwork = super::covers::artwork(&app, &key, &records, None).await;
     enrich(&mut result, &key, &records, artwork);
     if family == FormatFamily::Comic

@@ -413,9 +413,7 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 pub fn focus(cards: &mut Vec<Card>, query: &str) {
     let mut terms = words(query);
     if terms.len() > 1 {
-        terms.retain(|t| {
-            t.chars().count() > 1 && !matches!(t.as_str(), "of" | "the" | "an" | "and")
-        });
+        terms.retain(|t| !matches!(t.as_str(), "a" | "an" | "the" | "of" | "and" | "by"));
     }
     if terms.is_empty() {
         return;
@@ -430,10 +428,17 @@ pub fn focus(cards: &mut Vec<Card>, query: &str) {
         if fields.clone().any(|s| key(s) == q) {
             return true;
         }
-        let tokens: Vec<_> = fields.flat_map(|s| words(s)).collect();
-        terms
-            .iter()
-            .all(|t| tokens.iter().any(|w| w.starts_with(t)))
+        // A compound can be split on either side, but never join two fields.
+        let mut tokens = Vec::new();
+        for field in fields {
+            let parts = words(field);
+            tokens.extend(parts.windows(2).map(|pair| pair.concat()));
+            tokens.extend(parts);
+        }
+        let matches = |term: &str| tokens.iter().any(|w| w.starts_with(term));
+        terms.iter().enumerate().all(|(i, t)| {
+            matches(t) || i > 0 && matches(&format!("{}{t}", terms[i - 1]))
+        })
     };
     if cards.iter().any(&complete) {
         cards.retain(complete);

@@ -2,7 +2,12 @@
 #[path = "server/common.rs"]
 mod common;
 
-use axum::{Json, Router, extract::Query, http::StatusCode, routing::get};
+use axum::{
+    Json, Router,
+    extract::Query,
+    http::StatusCode,
+    routing::{get, post},
+};
 use common::Instance;
 use serde_json::{Value, json};
 use std::{
@@ -14,16 +19,16 @@ use std::{
     },
 };
 
-async fn catalogue(mirror: Router, metron: bool) -> Instance {
+async fn catalogue(mirror: Router, extra_provider: Option<&str>) -> Instance {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, mirror).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("catalogue.json");
-    let mut config = json!({"local_catalogue":true, "gcd_url":base, "open_library_url":base});
-    if metron {
+    let mut config = json!({"local_catalogue":true, "gcd_url":base, "open_library_url":base, "mangaupdates_url":base});
+    if let Some(provider) = extra_provider {
         fs::write(dir.path().join("key"), "test").unwrap();
-        config["metron"] = json!({"url":base,"password_file":"key"});
+        config[provider] = json!({"url":base,"key_file":"key"});
     }
     fs::write(&path, config.to_string()).unwrap();
     Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await
@@ -45,7 +50,7 @@ async fn exact_book_titles_lead_and_other_authors_keep_their_cards() {
         };
         Json(json!({"docs":docs}))
     }));
-    let app = catalogue(mirror, false).await;
+    let app = catalogue(mirror, None).await;
     for (query, author, other) in [
         (
             "A Summary of the Law of Contracts",
@@ -97,7 +102,7 @@ async fn empty_cursor_pages_complete_and_cache_but_failed_continuations_retry() 
             } else {
                 Router::new().route(gcd, pages)
             };
-            let app = catalogue(mirror, metron).await;
+            let app = catalogue(mirror, metron.then_some("metron")).await;
             for attempt in 1..=2 {
                 let result = app.json("/api/discover?q=Wave&format=comic", &[]).await;
                 assert_eq!(result["partial"], interrupted, "{result}");
@@ -132,7 +137,7 @@ async fn covered_alternatives_lead_missing_art_only_with_a_covered_exact_title()
             }
             Json(json!({"docs":docs}))
         }));
-        let app = catalogue(mirror, false).await;
+        let app = catalogue(mirror, None).await;
         let url = "/api/discover?q=Wave&format=book";
         let result = app.json(url, &[]).await;
         let order: Vec<_> = result["works"].as_array().unwrap().iter()
@@ -147,4 +152,100 @@ async fn covered_alternatives_lead_missing_art_only_with_a_covered_exact_title()
         }
         assert_eq!(app.json(url, &[]).await, result);
     }
+}
+
+fn manga(id: u64, title: &str, covered: bool) -> Value {
+    let mut record = json!({"series_id":id, "title":title, "type":"Manga"});
+    if covered {
+        record["image"] = json!({"url":{"original":format!("https://cdn.mangaupdates.com/image/{id}.jpg")}});
+    }
+    json!({"record":record})
+}
+
+async fn manga_search(query: &str, results: Vec<Value>) -> Vec<Value> {
+    let mirror = Router::new().route(
+        "/series/search",
+        post(move || async move { Json(json!({"results":results})) }),
+    );
+    let app = catalogue(mirror, None).await;
+    let result = app.json(&format!("/api/discover?q={query}&format=manga"), &[]).await;
+    assert_eq!(result["partial"], false, "{result}");
+    result["works"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn bare_exact_manga_survives_three_covered_prefix_matches() {
+    let cards = manga_search(
+        "Moonwake",
+        vec![
+            manga(1, "Moonwake", false),
+            manga(2, "Moonwake Returns", true),
+            manga(3, "Moonwake Nights", true),
+            manga(4, "Moonwake Dawn", true),
+            manga(5, "Moonwake Annual", false),
+        ],
+    )
+    .await;
+    assert_eq!(cards.len(), 4, "{cards:?}");
+    assert_eq!(cards[0]["title"], "Moonwake");
+    assert_eq!(cards[0]["creators"], json!([]));
+    assert_eq!(cards[0]["coverPresent"], false);
+    assert!(cards[1..].iter().all(|c| c["coverPresent"] == true));
+}
+
+#[tokio::test]
+async fn bare_exact_year_leads_three_covered_runs_from_other_years() {
+    let mirror = Router::new()
+        .route(
+            "/series/name/Ultimate%20Spider-Man/year/2002/",
+            get(|| async {
+                Json(json!([{
+                    "id":1,"name":"Ultimate Spider-Man","year_began":2002,"issue_descriptors":["1","2"]
+                }]))
+            }),
+        )
+        .route(
+            "/search/",
+            get(|| async {
+                let runs = [2000, 2009, 2024].map(|year| {
+                    json!({
+                        "id":year,"name":"Ultimate Spider-Man","start_year":year.to_string(),"count_of_issues":12,
+                        "image":{"super_url":format!("https://comicvine.gamespot.com/{year}.jpg")}
+                    })
+                });
+                Json(json!({"status_code":1,"results":runs}))
+            }),
+        );
+    let app = catalogue(mirror, Some("comicvine")).await;
+    let result = app
+        .json("/api/discover?q=Ultimate+Spider-Man+2002&format=comic", &[])
+        .await;
+    assert_eq!(result["partial"], false, "{result}");
+    let cards = result["works"].as_array().unwrap();
+    assert_eq!(cards.len(), 4, "{result}");
+    assert_eq!(cards[0]["firstYear"], 2002);
+    assert_eq!(cards[0]["creators"], json!([]));
+    assert_eq!(cards[0]["coverPresent"], false);
+    assert!(
+        cards[1..]
+            .iter()
+            .all(|c| c["coverPresent"] == true && c["firstYear"] != 2002)
+    );
+}
+
+#[tokio::test]
+async fn covered_exact_alias_promotes_illustrated_alternatives_over_missing_art() {
+    let mut alias = manga(1, "Attack on Titan", true);
+    alias["record"]["associated"] = json!([{"title":"Shingeki no Kyojin"}]);
+    let cards = manga_search(
+        "Shingeki+no+Kyojin",
+        vec![
+            alias,
+            manga(2, "Shingeki no Kyojin", false),
+            manga(3, "Shingeki no Kyojin Junior High", true),
+        ],
+    )
+    .await;
+    let order: Vec<_> = cards.iter().map(|c| c["externalId"].as_str().unwrap()).collect();
+    assert_eq!(order, ["1", "3", "2"], "{cards:?}");
 }

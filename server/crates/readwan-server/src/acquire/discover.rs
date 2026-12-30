@@ -455,12 +455,15 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         works.push((tier, art, bare, card));
     }
     use super::covers::Artwork;
+    // A title or alias must also match the requested year to displace a bare exact hit.
+    let exact = |tier: &(bool, u8, bool)| !tier.0 && tier.1 <= 1 && !tier.2;
+    let covered_exact = works.iter().any(|(tier, art, _, _)| exact(tier) && *art != Artwork::Missing);
     if works.iter().filter(|(_, art, _, _)| *art != Artwork::Missing).count() >= 3 {
-        works.retain(|(_, art, bare, _)| !bare || *art != Artwork::Missing);
+        works.retain(|(tier, art, bare, _)| {
+            !bare || *art != Artwork::Missing || (!covered_exact && exact(tier))
+        });
     }
-    // Keep an obscure exact title ahead of illustrated alternatives until
-    // there is an exact title with art to lead the list.
-    if works.iter().any(|(tier, art, _, _)| *tier == (false, 0, false) && *art != Artwork::Missing) {
+    if covered_exact {
         works.sort_by_key(|(tier, art, _, _)| (*art == Artwork::Missing, *tier));
     } else {
         works.sort_by_key(|(tier, art, _, _)| (*tier, *art == Artwork::Missing));

@@ -1252,3 +1252,86 @@ fn an_alias_alone_does_not_identify_a_print() {
     comic.first_year = None;
     assert_eq!(cards(vec![comic]).len(), 1);
 }
+
+#[test]
+fn focus_keeps_the_original_when_a_listing_includes_the_byline() {
+    let mut original = named(1, Book, "Moby Dick");
+    original.first_year = Some(1851);
+    original.creators = vec!["Herman Melville".into()];
+    let byline = named(2, Book, "Moby Dick by Herman Melville");
+    let other = named(3, Book, "Moby Dick");
+    let mut results = vec![
+        vec![vec![original.clone()]],
+        vec![vec![byline.clone()]],
+        vec![vec![other]],
+    ];
+    focus(&mut results, "Moby-Dick by Herman Melville");
+    assert_eq!(results, vec![vec![vec![original]], vec![vec![byline]]]);
+}
+
+#[test]
+fn focus_matches_compounds_in_either_direction_with_other_terms() {
+    for (query, title) in [
+        ("Spiderman", "Ultimate Spider-Man"),
+        ("Spiderma", "Ultimate Spider-Man"),
+        ("Spider Ma", "Ultimate Spiderman"),
+        ("Ultimate Spiderman", "Ultimate Spider-Man Annual"),
+        ("Bendis Ultimate Spiderman", "Ultimate Spider-Man"),
+        ("Spider Man", "Spiderman"),
+        ("Spider Man", "Ultimate Spiderman"),
+        ("Bendis Ultimate Spider Man", "Ultimate Spiderman"),
+        ("XMen", "X-Men"),
+        ("XMen", "X-Men Annual"),
+        ("X Men", "X-Men"),
+    ] {
+        let mut hit = named(1, Comic, title);
+        hit.creators = vec!["Brian Michael Bendis".into()];
+        let noise = named(2, Comic, "Ultimate Spider");
+        let mut results = vec![vec![vec![hit.clone()]], vec![vec![noise]]];
+        focus(&mut results, query);
+        assert_eq!(results, vec![vec![vec![hit]]], "{query} against {title}");
+    }
+}
+
+#[test]
+fn focus_joins_only_adjacent_words_within_one_field() {
+    let mut alias = named(1, Comic, "Webs");
+    alias.aliases = vec!["Spider-Man Returns".into()];
+    let mut creator = named(2, Comic, "Sketchbook");
+    creator.creators = vec!["Spider Man".into()];
+    let mut split = named(3, Comic, "Spider");
+    split.creators = vec!["Man".into()];
+    let mut split_alias = named(4, Comic, "Spider");
+    split_alias.aliases = vec!["Man".into()];
+    let mut results = vec![
+        vec![vec![alias.clone()]],
+        vec![vec![creator.clone()]],
+        vec![vec![split]],
+        vec![vec![split_alias]],
+        vec![vec![named(5, Comic, "Spider and Man")]],
+    ];
+    focus(&mut results, "Spiderman");
+    assert_eq!(results, vec![vec![vec![alias]], vec![vec![creator]]]);
+}
+
+#[test]
+fn focus_requires_single_letters_and_korean_syllables() {
+    for (query, noise) in [
+        ("신의 탑", "신의 물방울"),
+        ("X-Men", "Of Mice and Men"),
+        ("K-On!", "On the Road"),
+        ("World War Z", "World War II"),
+        ("Absolute Batman", "Zettai"),
+        ("Absolute Batman", "Absolute"),
+        ("Absolute Batman", "Batman"),
+        ("By", "Elsewhere"),
+        ("A", "Elsewhere"),
+    ] {
+        let hit = named(1, Comic, query);
+        let mut other = named(2, Comic, noise);
+        other.creators.clear();
+        let mut results = vec![vec![vec![hit.clone()]], vec![vec![other]]];
+        focus(&mut results, query);
+        assert_eq!(results, vec![vec![vec![hit]]], "{query} against {noise}");
+    }
+}

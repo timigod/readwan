@@ -106,8 +106,8 @@ export function App() {
         <section className="bounds" id="find">
           <div className="lead">
             <h2>Find your next read.</h2>
-            <p>Search books, manga, webtoons, and comics in one place. Add what you want to your Library, watch it download, and see it join the rest of its series.</p>
-            <p className="after">Readwan comes with no sources, so it searches only the ones you connect.</p>
+            <p>Search public catalogues for books, manga, webtoons, and comics in one place. No setup or key needed.</p>
+            <p className="after">Connect your own download sources and Readwan can fetch the books you choose and group them by series in your Library.</p>
           </div>
           <Find />
         </section>

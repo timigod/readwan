@@ -212,7 +212,7 @@ const checks = {
         all.map((el) => el.offsetHeight / parseFloat(getComputedStyle(el.firstChild).lineHeight)),
       );
     assert(Math.max(...lines) < 2.2, lines.join());
-    // One line under each title, and nothing too small to read.
+    // One line under each title. Measure labels separately from the typeset jackets.
     const second = await p
       .locator('#found .by')
       .evaluateAll((all) => all.map((el) => [el.getClientRects().length, el.getBoundingClientRect().height]));
@@ -221,12 +221,21 @@ const checks = {
       .locator('#found')
       .evaluate((root) =>
         Math.min(
-          ...[...root.querySelectorAll('*')]
+          ...[...root.querySelectorAll('*:not(.plate, .plate *)')]
             .filter((el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim()))
             .map((el) => parseFloat(getComputedStyle(el).fontSize)),
         ),
       );
-    assert(least >= 11, `${least}px`);
+    assert(Number.isFinite(least) && least >= 11, `${least}px`);
+    const jackets = await p.locator('#found .plate').evaluateAll((plates) =>
+      plates.map((plate) => {
+        const { width, height } = plate.getBoundingClientRect();
+        return { width, height };
+      }),
+    );
+    assert.equal(jackets.length, titles.length);
+    for (const { width, height } of jackets)
+      assert(width > 0 && Math.abs(height - width * 1.5) < 1, `fallback cover ${width} x ${height}`);
     for (const [family, many] of [
       ['', 11],
       ['book', 4],
@@ -1042,10 +1051,12 @@ const checks = {
     await p.locator('.hud .title').click();
     await p.locator('.toc button').getByText('Chapter 2', { exact: true }).click();
     await p.locator('.panel').waitFor({ state: 'hidden' });
-    await p.keyboard.press('ArrowRight');
-    await p.waitForTimeout(250);
-    await p.keyboard.press('ArrowRight');
-    await p.waitForTimeout(250);
+    await until(async () => (await pageOf(p)) > 1, 'the jump to chapter two');
+    for (let i = 0; i < 2; i++) {
+      const before = await pageOf(p);
+      await p.keyboard.press('ArrowRight');
+      await until(async () => (await pageOf(p)) === before + 1, 'the next page');
+    }
     await controls(p);
     await p.locator('.aa').click();
     await p.locator('.panel').getByRole('button', { name: 'Larger' }).click();

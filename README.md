@@ -86,7 +86,7 @@ docker start readwan
 
 Stop the server first, as here, so the copy is complete. Keep the backup private: it holds keys and sign-in records. [Restoring, and the steps for friends mode](web/landing/public/install.md#back-up-and-restore), are in the installation guide.
 
-Readwan has no tracking and calls no service of its own. It contacts a book catalogue, a download service or an answering service only if you connect one.
+Readwan has no tracking and calls no service of its own. Find sends searches to public catalogues by default. Downloads and answers use services you connect.
 
 ## What it reads
 
@@ -104,7 +104,9 @@ It also works with KOReader and with apps that read OPDS catalogues. That part i
 
 ## Find books, and ask about them
 
-**Find more** searches book, manga and comic catalogues, asks for what you choose, and puts it on the shelf with its series. `READWAN_ACQUIRE_ENABLED=true` turns on the four catalogues that need no key: Open Library, MangaUpdates, AniList, and the Grand Comics Database, plus conditional Apple Books cover artwork lookup when a catalogue record lacks a cover. Readwan comes with no source of files. A download needs an indexer or a source that you connect. See [how to connect them](server/crates/readwan-server/README.md#discover-and-acquire-books).
+**Find** searches for books, manga, webtoons and comics by default. Open Library, MangaUpdates, AniList and the Grand Comics Database work without a key. If a cover is missing, Readwan can look it up on Apple Books. Set `READWAN_ACQUIRE_ENABLED=false` to turn off Find.
+
+To download files into your library, [connect a signed source or an indexer with a transfer service](server/crates/readwan-server/README.md#discover-and-acquire-books).
 
 **Ask** answers questions about a word, a passage or a panel.
 

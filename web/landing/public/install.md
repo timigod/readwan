@@ -195,7 +195,7 @@ Make a backup before each update, and try restoring one before you depend on it.
 
 This makes a web page that lists the books in a folder for people to download. It needs no server program, and it does not include the reader. The live demo at `https://try.readwan.org` is made another way: it is the reader itself with five sample books. Anyone with the address can download every file, so only include books the person may publish.
 
-It needs the source code, Node 22.18 or later, and nothing else.
+It needs the source code, Node 22.23 or later, and nothing else.
 
 ```sh
 git clone {{REPO}}.git

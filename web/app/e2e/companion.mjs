@@ -26,7 +26,19 @@ const WAIT = Number(process.env.READWAN_E2E_WAIT ?? 24000);
 const SIZES = { 390: 844, 768: 1024, 1280: 820 };
 const PHRASE = 'Whenever I find myself growing grim about the mouth';
 
+// The stand-in serves MODELS directly. Named levels must be advertised by the service.
+for (const model of MODELS) {
+  if (model.supportsThinkingDepth) model.thinkingLevels = ['low', 'medium', 'high', 'xhigh'];
+}
+
 /* ---------- moving around ---------- */
+
+async function chooseLevel(page, level) {
+  const option = page.locator(`#time button[value="${level}"]`);
+  // Pressing an already selected level clears it.
+  if ((await option.getAttribute('aria-pressed')) === 'false') await option.click();
+  assert.equal(await option.getAttribute('aria-pressed'), 'true');
+}
 
 const book = (p) => p.frames().find((f) => f.url() === 'about:srcdoc');
 const slip = (p) => p.locator('.slip');
@@ -108,8 +120,11 @@ async function ask(p, words) {
 async function hold(p, x, y) {
   await p.mouse.move(x, y);
   await p.mouse.down();
-  await p.waitForTimeout(600);
-  await p.mouse.up();
+  try {
+    await pop(p).waitFor();
+  } finally {
+    await p.mouse.up();
+  }
   await pop(p).waitFor();
 }
 /** What every screen here holds to, on top of what every screen everywhere does. */
@@ -219,7 +234,7 @@ async function account(p) {
   await p.locator('#devices .setting').first().waitFor();
 }
 
-const restartNote = 'Managed by this server. Changes last until the server restarts.';
+const managedNote = 'Managed by this server.';
 const walks = {
   async sheets({ p, server }) {
     await signIn(p, server.url);
@@ -266,9 +281,9 @@ const walks = {
       const save = p.locator('#choose button.button');
       await save.waitFor();
       if (managed) {
-        assert.equal(await save.evaluate((el) => el.previousElementSibling.textContent), restartNote);
+        assert.equal(await save.evaluate((el) => el.previousElementSibling.textContent), managedNote);
         await clean(p, engine + '-managed-' + key);
-      } else assert.equal(await p.getByText(restartNote).count(), 0);
+      } else assert.equal(await p.getByText(managedNote).count(), 0);
       await p.locator('#choose label').filter({ hasText: MODELS[index].display_name }).click();
       await save.click();
       await p
@@ -282,7 +297,7 @@ const walks = {
     for (const [key, index] of choices)
       await p
         .locator('[data-key=' + key + ']')
-        .getByText(new RegExp(MODELS[managed ? 0 : index].display_name))
+        .getByText(new RegExp(MODELS[index].display_name))
         .waitFor();
   },
   async presets(args) {
@@ -368,7 +383,7 @@ const walks = {
     await controls(p);
     await p.locator('.hud .title').click();
     await p.locator('.toc button').getByText('Epilogue', { exact: true }).click();
-    await p.waitForTimeout(350);
+    await book(p).waitForFunction(() => window.readwanRenderer.current.view.lastLocation.section.current === 3);
     await select(p, 'The drama is done');
     await p.locator('#ask').click();
     const jumped = answer(p, 'companion/ask', 'POST');
@@ -386,7 +401,7 @@ const walks = {
     await controls(p);
     await p.locator('.hud .title').click();
     await p.locator('.toc button').first().click();
-    await p.waitForTimeout(350);
+    await book(p).waitForFunction(() => window.readwanRenderer.current.view.lastLocation.section.current === 0);
     await controls(p);
     await p.locator('.hud .ask-page').click();
     await slip(p).waitFor();
@@ -437,7 +452,7 @@ const walks = {
     const save = async (key, label, high = false) => {
       await p.locator('[data-key=' + key + ']').click();
       await p.locator('#choose').getByText(label, { exact: true }).click();
-      if (high) await p.locator('#time [value=xhigh]').click();
+      if (high) await chooseLevel(p, 'xhigh');
       await p.locator('#choose button.button').click();
       await p
         .locator('[data-key=' + key + ']')
@@ -515,7 +530,7 @@ const walks = {
       .getByText(MODELS[0].display_name + ' · medium')
       .click();
     await p.locator('#time [value=medium][aria-pressed=true]').waitFor();
-    await p.locator('#time [value=xhigh]').click();
+    await chooseLevel(p, 'xhigh');
     await p.locator('#choose button.button').click();
     const mine = p.locator('[data-key=model]').getByText(MODELS[0].display_name + ' · xhigh');
     await mine.waitFor();
@@ -759,7 +774,10 @@ const walks = {
     await inSight();
     up.held = true;
     await p.locator('.suggest').first().click();
-    await p.locator('.live .a').waitFor();
+    // The answer stays provisional until the service confirms the reading limit.
+    await until(() => up.asked.length, 'the first question');
+    await p.locator('.live [role=status]', { hasText: 'Reading back' }).waitFor();
+    assert.equal(await p.locator('.live .a').count(), 0);
     assert.equal(await p.locator('.live').count(), 1);
     await slip(p).getByText('Stop', { exact: true }).waitFor();
     await clean(p, '3-streaming');
@@ -863,6 +881,8 @@ const walks = {
     // Stopping keeps what had come. Closing stops as well.
     await select(p, 'spleen');
     await p.locator('#ask').click();
+    // With explicit permission the answer streams immediately, so Stop can keep a fragment.
+    await limit(p).getByText('Allow spoilers', { exact: true }).click();
     up.held = true;
     await ask(p, 'Is that an organ?');
     await p.locator('.live .a').waitFor();
@@ -1158,7 +1178,8 @@ const walks = {
 
     await open(p, PDF);
     await p.locator('.textLayer span').first().waitFor();
-    // Between the lines, where there are no words to choose.
+    // The PDF moves as the toolbar hides. Measure the gap between lines after it settles.
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('#pdf')).transform === 'none');
     const between = await p.evaluate(() => {
       const [above, below] = ['Field Notes', 'pond'].map((words) =>
         [...document.querySelectorAll('.textLayer span')]
@@ -1330,12 +1351,13 @@ const walks = {
     await p.getByText('Harbour Small', { exact: true }).click();
     await time.waitFor({ state: 'hidden' });
     await p.getByText('Harbour Vision', { exact: true }).click();
-    await time.getByText('high', { exact: true }).click();
+    await chooseLevel(p, 'high');
     let saved = answer(p, 'account/companion/model', 'PUT');
     await p.getByRole('button', { name: 'Save', exact: true }).click();
     assert.deepEqual((await saved).request().postDataJSON(), {
       audience: 'personal',
       modelId: MODELS[0].id,
+      thinkingControl: 'levels',
       thinkingDepth: 'high',
     });
     assert.equal((await saved).status(), 200);
@@ -1547,7 +1569,7 @@ async function modelSwitches(owner, friend, up, body, engine) {
   const save = async (label, depth, expected) => {
     await friends.click();
     await owner.locator('#choose').getByText(label, { exact: true }).click();
-    if (depth) await owner.locator('#time [value=' + depth + ']').click();
+    if (depth) await chooseLevel(owner, depth);
     else assert.equal(await owner.locator('#time').isVisible(), false);
     await owner.locator('#choose button.button').click();
     assert.equal(await friends.locator('small').textContent(), expected);
@@ -1635,7 +1657,7 @@ async function localDepth(owner, friend, up) {
       ['on', true, 1024],
     ]) {
       await owner.locator('[data-key=' + key + ']').click();
-      await owner.locator('#time [value=' + depth + ']').click();
+      await chooseLevel(owner, depth);
       await owner.locator('#choose button.button').click();
       await owner
         .locator('[data-key=' + key + ']')
@@ -1993,6 +2015,7 @@ async function run(browser, width, name) {
       throw e;
     }
   } finally {
+    up.held = false;
     await launched?.close();
     if (server) await stop(server.child);
     up.close();

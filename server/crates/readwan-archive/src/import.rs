@@ -84,16 +84,17 @@ pub fn import_file(
 ) -> Result<ImportOutcome, ImportError> {
     let mut file = File::open(path).map_err(ArchiveError::from)?;
     let stamp = FileStamp::of(&file).map_err(ArchiveError::from)?;
+    // Validate the container before reusing any pre-existing comic link.
+    let index = index_zip(path, &options.limits)?;
+    if index.stamp != stamp {
+        return Err(ArchiveError::FileChanged.into());
+    }
     if let Some(edition) = runtime.block_on(store.edition_for_file(path, stamp))? {
         return Ok(ImportOutcome::Unchanged { edition });
     }
     let content_hash = hash_file(&mut file)?;
     if let Some(edition) = runtime.block_on(store.link_file(path, stamp, &content_hash))? {
         return Ok(ImportOutcome::AlreadyKnown { edition });
-    }
-    let index = index_zip(path, &options.limits)?;
-    if index.stamp != stamp {
-        return Err(ArchiveError::FileChanged.into());
     }
     save_indexed(runtime, store, path, options, &content_hash, &index)
 }
@@ -107,6 +108,9 @@ pub fn import_indexed(
     content_hash: &str,
     index: &crate::ZipIndex,
 ) -> Result<ImportOutcome, ImportError> {
+    if index.pages.is_empty() {
+        return Err(ArchiveError::NoPages.into());
+    }
     if FileStamp::of(&File::open(path).map_err(ArchiveError::from)?).map_err(ArchiveError::from)? != index.stamp {
         return Err(ArchiveError::FileChanged.into());
     }

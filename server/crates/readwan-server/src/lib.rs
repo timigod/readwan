@@ -1,8 +1,9 @@
 //! The Readwan server: one binary that keeps a library, serves it to signed-in readers, and keeps
 //! their place across devices and e-readers.
 //!
-//! Every route is behind [`readwan_auth::Auth::guard`]. A handler that an app password can reach
-//! also checks [`readwan_auth::Principal::may`], with the book's format as the library id.
+//! Apart from the loopback health probe, every route is behind [`readwan_auth::Auth::guard`].
+//! Handlers reachable with an app password also check [`readwan_auth::Principal::may`]
+//! with the book's format as the library id.
 
 mod acquire;
 mod alerts;
@@ -25,6 +26,7 @@ pub mod web;
 
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -32,9 +34,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
-    http::header::CACHE_CONTROL,
-    middleware::{Next, from_fn},
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
+    http::{Method, StatusCode, header::{CACHE_CONTROL, HOST}},
+    middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
 };
@@ -43,7 +45,7 @@ use readwan_auth::{Auth, AuthConfig, AuthMode, HttpPushTransport, Principal, Pus
 use serde::Serialize;
 use tokio::{
     sync::{Notify, Semaphore},
-    task::JoinHandle,
+    task::{AbortHandle, JoinHandle},
 };
 
 use alerts::Alerts;
@@ -76,9 +78,56 @@ pub struct Inner {
     resizing: Semaphore,
     importing: tokio::sync::Mutex<()>,
     rescan: Notify,
+    health: Health,
     shutdown: tokio::sync::watch::Sender<bool>,
     /// Files in the library folder that cannot be read, so each is reported once and not retried.
     refused: Mutex<HashMap<PathBuf, FileStamp>>,
+}
+
+/// Shared by the HTTP probe and all workers through App's Arc. Task handles
+/// detect cancellation, panic and early return even before the first scan.
+#[derive(Default)]
+struct Health {
+    incoming: incoming::ScanHealth,
+    library: incoming::ScanHealth,
+    workers: Mutex<Vec<(&'static str, AbortHandle)>>,
+}
+
+impl Health {
+    fn problem(&self) -> Option<&'static str> {
+        let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        if workers.is_empty() {
+            return Some("background workers not started");
+        }
+        if let Some((reason, _)) = workers.iter().find(|(_, handle)| handle.is_finished()) {
+            return Some(reason);
+        }
+        if self.incoming.failing() {
+            return Some("incoming scan failing");
+        }
+        if self.library.failing() {
+            return Some("library scan failing");
+        }
+        None
+    }
+}
+
+// Only a direct probe on this machine gets worker status. All other requests,
+// including a reverse proxy using the public host, take the usual sign-in path.
+async fn health_probe(State(app): State<App>, req: Request, next: Next) -> Response {
+    if req.method() == Method::GET && req.uri().path() == "/healthz"
+        && req.headers().get(HOST).is_some_and(|host| host == "localhost")
+        && req.extensions().get::<ConnectInfo<SocketAddr>>().is_some_and(|peer| peer.0.ip().to_canonical().is_loopback())
+    {
+        let status = if let Some(reason) = app.health.problem() {
+            tracing::error!("{reason}");
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
+        return (status, [(CACHE_CONTROL, "no-store")]).into_response();
+    }
+    next.run(req).await
 }
 
 impl App {
@@ -152,7 +201,15 @@ pub async fn open_library(settings: &Settings) -> Result<Library, StartError> {
     std::fs::create_dir_all(&covers)?;
     let path = settings.data_dir.join("library.db");
     let archive = Store::open(&path).await?;
-    Ok(Library::new(Db::open(&path).await?, archive, covers))
+    let db = Db::open(&path).await?;
+    // Older imports accepted PDF markers alone. Do not expose these files
+    // before a scan can prove readability. Keep reading history for recovery.
+    let mut write = db.begin().await?;
+    sqlx::query("UPDATE server_files SET missing=1 WHERE missing=0 AND edition_id IN
+        (SELECT id FROM server_editions WHERE format='pdf' AND coalesce(page_count,0)<=0)")
+        .execute(&mut *write).await?;
+    write.commit().await?;
+    Ok(Library::new(db, archive, covers))
 }
 
 async fn push_key(auth: &Auth, wanted: Option<&str>) -> Result<Option<String>, StartError> {
@@ -263,6 +320,7 @@ impl Server {
             resizing: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 4)),
             importing: Default::default(),
             rescan: Notify::new(),
+            health: Health::default(),
             shutdown: tokio::sync::watch::channel(false).0,
             refused: Default::default(),
         }));
@@ -270,27 +328,34 @@ impl Server {
         Ok(Self { auth, app })
     }
 
-    /// Everything, behind sign-in. Serve it with `into_make_service_with_connect_info`.
+    /// Serve with `into_make_service_with_connect_info` so the probe can verify its peer.
     pub fn router(&self) -> Router {
-        self.auth.guard(self.app.routes()).layer(from_fn(reject_app_passwords))
+        self.auth.guard(self.app.routes())
+            .layer(from_fn(reject_app_passwords))
+            .layer(from_fn_with_state(self.app.clone(), health_probe))
     }
 
     /// Watch the folders and send queued requests until the returned tasks are aborted.
     pub fn start_background(&self) -> Vec<JoinHandle<()>> {
         let app = &self.app;
-        let mut tasks = vec![tokio::spawn(app.clone().watch_incoming()), tokio::spawn(app.clone().watch_library())];
+        let mut tasks = vec![
+            ("incoming scan stopped", tokio::spawn(app.clone().watch_incoming())),
+            ("library scan stopped", tokio::spawn(app.clone().watch_library())),
+        ];
         if let Some(service) = &app.acquisition {
-            tasks.push(tokio::spawn(service.clone().run(app.clone())));
+            tasks.push(("acquisition stopped", tokio::spawn(service.clone().run(app.clone()))));
         }
         if app.webhook.is_some() {
             let app = app.clone();
-            tasks.push(tokio::spawn(async move {
+            tasks.push(("webhook delivery stopped", tokio::spawn(async move {
                 if let Some(webhook) = &app.webhook {
                     webhook.run(&app.library.db).await;
                 }
-            }));
+            })));
         }
-        tasks
+        *app.health.workers.lock().unwrap_or_else(|e| e.into_inner()) =
+            tasks.iter().map(|(reason, task)| (*reason, task.abort_handle())).collect();
+        tasks.into_iter().map(|(_, task)| task).collect()
     }
 
     pub async fn import_incoming_once(&self) -> std::io::Result<ImportReport> {
@@ -375,4 +440,22 @@ pub async fn import_path(library: &Library, path: &Path) -> Result<(usize, Vec<(
         }
     }
     Ok((added, refused))
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn panic_and_normal_exit_both_stop_a_required_worker() {
+        for panic in [true, false] {
+            let health = Health::default();
+            let job = tokio::spawn(async move {
+                assert!(!panic, "test worker panic");
+            });
+            health.workers.lock().unwrap().push(("incoming scan stopped", job.abort_handle()));
+            assert_eq!(job.await.is_err(), panic);
+            assert_eq!(health.problem(), Some("incoming scan stopped"));
+        }
+    }
 }

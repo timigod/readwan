@@ -130,7 +130,7 @@ async fn healthcheck(bind: SocketAddr) -> Result<(), StartError> {
     let check = async {
         let mut stream = tokio::net::TcpStream::connect(address).await?;
         stream
-            .write_all(b"GET /api/auth/capabilities HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .await?;
         let mut start = [0u8; 12];
         stream.read_exact(&mut start).await?;
@@ -138,6 +138,7 @@ async fn healthcheck(bind: SocketAddr) -> Result<(), StartError> {
     };
     match tokio::time::timeout(Duration::from_secs(4), check).await? {
         Ok(start) if &start == b"HTTP/1.1 200" => Ok(()),
+        Ok(start) if &start == b"HTTP/1.1 503" => Err("a background job is unhealthy. Check the server log".into()),
         Ok(_) => Err("the server answered with an error".into()),
         Err(error) => Err(error.into()),
     }

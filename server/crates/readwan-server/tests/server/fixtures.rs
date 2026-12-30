@@ -72,8 +72,24 @@ pub fn epub(title: &str, language: &str, progression: &str) -> Vec<u8> {
 }
 
 pub fn pdf() -> Vec<u8> {
-    let mut pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n".to_vec();
-    pdf.extend((0..200_000u32).map(|i| b'a' + (i % 23) as u8));
-    pdf.extend(b"\ntrailer<</Root 1 0 R>>\nstartxref\n0\n%%EOF\n");
-    pdf
+    pdf_page(0, 200_000)
+}
+
+pub fn pdf_page(shade: u8, padding: usize) -> Vec<u8> {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let mut content = format!("{} g 0 0 100 100 re f\n", f32::from(shade) / 255.).into_bytes();
+    content.extend(std::iter::repeat_n(b' ', padding));
+    let stream = doc.add_object(Stream::new(dictionary! {}, content));
+    let page = doc.add_object(dictionary! {
+        "Type"=>"Page", "Parent"=>pages, "Contents"=>stream,
+        "MediaBox"=>vec![0.into(),0.into(),200.into(),300.into()]
+    });
+    doc.set_object(pages, dictionary! {"Type"=>"Pages","Kids"=>vec![Object::Reference(page)],"Count"=>1});
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages});
+    doc.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
 }

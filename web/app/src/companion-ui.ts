@@ -220,12 +220,14 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const change = (words: string) => `<button type="button" class="limit" data-do="limit">${words}</button>`;
     return allowed ? `Spoilers allowed · ${change(limit)}` : `${limit} · ${change('Allow spoilers')}`;
   }
+  let shownCue = '';
   function drawHead() {
     const { thread, highlight } = now!;
     const { anchor } = thread,
       subject = subjectOf(anchor);
     const shut = `<button type="button" class="icon-button" data-do="close" aria-label="Close">${icon('close')}</button>`;
-    const under = `<p class="quiet num">${cue()}</p>`;
+    shownCue = cue();
+    const under = `<p class="quiet num">${shownCue}</p>`;
     slip.ariaLabel = anchor.quote ?? (subject === 'book' ? book.title : pageName(anchor));
     if (subject === 'book') {
       head.className = 'about-book';
@@ -932,6 +934,9 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
 
   return {
     about,
+    readingChanged() {
+      if (now && shownCue !== cue()) drawHead();
+    },
     /** Asks at once. */
     ask(anchor: CompanionAnchor, id: string | undefined, question: string) {
       about(anchor, id);

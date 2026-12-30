@@ -1,6 +1,7 @@
 import { TurnMotion } from '../foliate-fork/turn-motion.ts';
 import {
   AnnotationMode,
+  OPS,
   getDocument,
   GlobalWorkerOptions,
   PDFDataRangeTransport,
@@ -36,6 +37,35 @@ export interface PdfSource {
 export function pdfTitles({ info, metadata }: Awaited<ReturnType<PDFDocumentProxy['getMetadata']>>) {
   const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   return { infoTitle: text((info as { Title?: unknown }).Title), xmpTitle: text(metadata?.get('dc:title')) };
+}
+
+// Match the server's visible_page test. A corrupt Flate stream can turn into
+// an empty list even with stopAtErrors. Annotations are not page contents.
+const paint = new Set<number>([
+  OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText,
+  OPS.paintXObject, OPS.paintFormXObjectBegin, OPS.shadingFill,
+  OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject,
+  OPS.paintImageMaskXObjectGroup, OPS.paintInlineImageXObjectGroup,
+  OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectRepeat, OPS.paintSolidColorImageMask,
+  OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke,
+  OPS.closeFillStroke, OPS.closeEOFillStroke, OPS.rawFillPath,
+]);
+
+export async function readablePages(file: PDFDocumentProxy) {
+  for (let number = 1; number <= file.numPages; number++) {
+    let page: PDFPageProxy | undefined;
+    try {
+      page = await file.getPage(number);
+      const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
+      if (fnArray.some((op, i) => paint.has(op === OPS.constructPath ? argsArray[i][0] : op)))
+        return file.numPages;
+    } catch {
+      // Another leaf may still be readable, as with a blank first page.
+    } finally {
+      page?.cleanup();
+    }
+  }
+  throw Error('No readable PDF page');
 }
 
 export async function pdfPageText(document: PDFDocumentProxy, number: number) {

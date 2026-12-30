@@ -10,13 +10,13 @@ import {
 import type { PdfPiece } from './companion/slice.ts';
 import { PDF_FRONT_PAGES, pdfDistributionNotice, pdfNoticePages } from './positions';
 import { pdfTitle } from './publication';
-import { pdfPageText, pdfTitles, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
+import { readablePages as countReadablePages, pdfPageText, pdfTitles, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 export { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
 
 const FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
 
 /** Opens a file to read from, apart from the one on the screen. Only the parts that are asked for are read. */
-function openFile({ size, read }: PdfSource, port: Worker, asset: (path: string) => Promise<Uint8Array>) {
+function openFile({ size, read }: PdfSource, port: Worker, asset: (path: string) => Promise<Uint8Array>, stopAtErrors = false) {
   const failed = Promise.withResolvers<never>();
   failed.promise.catch(() => {});
   const range = new (class extends PDFDataRangeTransport {
@@ -27,6 +27,7 @@ function openFile({ size, read }: PdfSource, port: Worker, asset: (path: string)
   const worker = PDFWorker.create({ port });
   const task = getDocument({
     range,
+    stopAtErrors,
     worker,
     rangeChunkSize: 1 << 18,
     disableAutoFetch: true,
@@ -53,14 +54,10 @@ export async function readablePages(
   port: Worker,
   asset: (path: string) => Promise<Uint8Array>,
 ) {
-  const { task, failed } = openFile(source, port, asset);
+  const { task, failed } = openFile(source, port, asset, true);
   const late = setTimeout(failed.reject, 30_000);
   try {
-    const file = await Promise.race([task.promise, failed.promise]);
-    if (!(file.numPages >= 1)) throw Error();
-    const first = await Promise.race([file.getPage(1), failed.promise]);
-    first.cleanup();
-    return file.numPages;
+    return await Promise.race([task.promise.then(countReadablePages), failed.promise]);
   } finally {
     clearTimeout(late);
     void task.destroy().catch(() => {});
@@ -83,13 +80,12 @@ export async function pdfFrontMatter(
   title: unknown,
   count: number,
   pageText: (page: number) => Promise<string>,
-  notices: ReadonlySet<string> = new Set(),
 ) {
   const read = (number: number) => pageText(number).catch(() => '');
   if (!pdfDistributionNotice(await read(1))) return;
   const later = [];
   for (let number = 2; number <= Math.min(count, PDF_FRONT_PAGES); number++) later.push(await read(number));
-  return pdfNoticePages(title, later, notices);
+  return pdfNoticePages(title, later);
 }
 
 /** The title, writer and cover of a PDF, read from only the parts of it that hold them. */

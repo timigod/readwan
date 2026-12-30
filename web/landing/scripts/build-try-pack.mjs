@@ -257,7 +257,7 @@ function assemble(demo) {
   // The address on its own opens the samples. A device's own shelf stays at /?local=1.
   writeFileSync(
     join(out, 'assets/try.js'),
-    "if (location.pathname === '/' && !/[?&](demo|local)=/.test(location.search)) location.replace('/?demo=1')\n",
+    "if (location.pathname === '/' && !/[?&](demo|local)=/.test(location.search)) history.replaceState(history.state, '', '/?demo=1' + location.hash)\n",
   );
   for (const file of ['index.html', 'assets/offline.txt']) {
     const html = readFileSync(join(out, file), 'utf8');

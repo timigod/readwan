@@ -49,12 +49,12 @@ export function pdfTitleKey(title: unknown) {
 
 /** Only after a distribution notice. Prefer a full title to the last matching half-title.
  * Without a match, keep the original cover but read from the first non-notice page. */
-export function pdfNoticePages(title: unknown, later: readonly string[], notices: ReadonlySet<string>) {
+export function pdfNoticePages(title: unknown, later: readonly string[]) {
   const name = pdfTitleKey(title);
   let cover = 1;
   let reading: number | undefined;
   for (const [i, text] of later.slice(0, PDF_FRONT_PAGES - 1).entries()) {
-    if (!text.trim() || pdfDistributionNotice(text) || notices.has(String(i + 1))) continue;
+    if (!text.trim() || pdfDistributionNotice(text)) continue;
     reading ??= i + 2;
     const [heading, ...subtitle] = text.split(':');
     if (name && titleKey(heading) === name) {
@@ -65,33 +65,26 @@ export function pdfNoticePages(title: unknown, later: readonly string[], notices
   return { cover, opening: cover === 1 ? reading : cover };
 }
 
-/** PDF outlines use zero-based destinations. A heading and its notice can share one page. */
-export function pdfOpeningPage(
-  outline: readonly { label: string; href: string }[],
+/** A bookmark is a destination, never evidence about the words on a page.
+ * Only a verified distribution notice and title page allow a nearby outline
+ * entry after the title (e.g. a preface) to replace that opening. */
+export async function pdfOpeningPage(
+  outline: readonly { href: string }[],
   count: number,
   openingPage = 0,
-  fallback?: (page: number, notices: ReadonlySet<string>) => Promise<number>,
+  inspect: () => Promise<ReturnType<typeof pdfNoticePages> | undefined>,
 ) {
   if (Number.isInteger(openingPage) && openingPage >= 1 && openingPage <= count) return openingPage;
-  const notices = new Set<string>();
-  for (const { label, href } of outline) {
-    switch (label.trim().toLowerCase()) {
-      case 'boilerplate':
-      case 'license':
-      case 'licence':
-      case 'project gutenberg license':
-      case "transcriber's note":
-      case 'transcriber’s note':
-        notices.add(href);
-    }
+  const front = await inspect();
+  if (!front?.opening) return 1;
+  if (front.cover === 1) return front.opening;
+  const last = Math.min(count, front.cover + PDF_FRONT_PAGES);
+  let next = Infinity;
+  for (const { href } of outline) {
+    const page = Number(href) + 1;
+    if (page > front.cover && page <= last) next = Math.min(next, page);
   }
-  const first = outline.find(({ href }) => !notices.has(href));
-  // A bookmark on Page 1 can point at the distribution notice even when labelled Cover.
-  if (first && Number(first.href) !== 0) return Number(first.href) + 1;
-  // Some editions bookmark only their notices. Keep the first unmarked page.
-  let page = 1;
-  while (page < count && notices.has(String(page - 1))) page++;
-  return fallback ? fallback(page, notices) : page;
+  return Number.isFinite(next) ? next : front.cover;
 }
 
 export function visualPage(page: PageManifest, file: string, second = false): VisualPage {

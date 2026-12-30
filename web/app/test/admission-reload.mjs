@@ -5,7 +5,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import sharp from 'sharp';
-import { host } from '../e2e/stand-in.mjs';
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { answer, host, library } from '../e2e/stand-in.mjs';
+import { serve } from '../../landing/scripts/serve.mjs';
+import { lostContent } from './pdf-fixtures.mjs';
 
 const demo = 'dist/assets/demo/';
 const epub = readFileSync(demo + 'moby-dick.epub');
@@ -114,15 +117,14 @@ async function repair(p) {
 async function papers(p) {
   await local(p);
   assert.equal(damaged.length, 118);
-  await add(p, 'Damaged.pdf', damaged);
-  await p.locator('.notice').filter({ hasText: 'Could not read Damaged.pdf' }).waitFor();
-  for (let i = 0; i < 2; i++) {
+  for (const [name, bytes] of [['Damaged.pdf', damaged], ['LostContent.pdf', lostContent(pdf)]]) {
+    await add(p, name, bytes);
+    await p.locator('.notice').filter({ hasText: 'Could not read ' + name }).waitFor();
+    assert.deepEqual(await records(p), { rows: [], stored: [] });
+    await p.reload();
+    await p.locator(shelf).waitFor();
     assert.deepEqual(await records(p), { rows: [], stored: [] });
     assert.equal(await p.locator('[data-book]').count(), 0);
-    if (!i) {
-      await p.reload();
-      await p.locator(shelf).waitFor();
-    }
   }
   await add(p, 'Control.pdf', pdf);
   await p
@@ -141,6 +143,93 @@ async function papers(p) {
     .waitFor();
   await leave(p);
 }
+async function opening(p) {
+  await local(p);
+  const blank = await PDFDocument.create();
+  blank.addPage();
+  blank.addPage().drawText('The first words');
+  await add(p, 'Blank first.pdf', Buffer.from(await blank.save()));
+  await p.locator(stage + '[data-page="0"] .pdf-sheet canvas').first().waitFor();
+  assert.match(await p.locator('.scrub-label').textContent(), /Page 1 of 2/);
+  await leave(p);
+
+  const doc = await PDFDocument.create();
+  const c = doc.context;
+  const pages = Array.from({ length: 24 }, (_, i) => {
+    const page = doc.addPage([400, 600]);
+    page.drawText(i < 18 ? 'Chapter one: The license grant' : 'Chapter two: Assignment',
+      { x: 30, y: 510, size: 16 });
+    page.drawText('Substantive text, page ' + (i + 1), { x: 30, y: 450, size: 12 });
+    return page;
+  });
+  const root = c.nextRef(), first = c.nextRef(), last = c.nextRef();
+  c.assign(root, c.obj({ Type: 'Outlines', First: first, Last: last, Count: 2 }));
+  for (const [ref, name, num, link] of [
+    [first, 'License', 0, { Next: last }], [last, 'Assignment', 18, { Prev: first }],
+  ]) c.assign(ref, c.obj({
+    Title: PDFString.of(name), Parent: root, Dest: [pages[num].ref, PDFName.of('Fit')], ...link,
+  }));
+  doc.catalog.set(PDFName.of('Outlines'), root);
+  await add(p, 'Contract.pdf', Buffer.from(await doc.save()));
+  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+  assert.match(await p.locator('.scrub-label').textContent(), /Page 1 of 24/);
+  await leave(p);
+
+  const calculus = '../landing/dist-try/assets/demo/calculus-made-easy.pdf';
+  if (existsSync(calculus)) {
+    await add(p, 'Calculus.pdf', readFileSync(calculus));
+    await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+    assert.match(await p.locator('.scrub-label').textContent(), /Page 8 of 292/);
+    await leave(p);
+  }
+}
+
+const tab = (p, id) => p.locator('nav [href="#' + id + '"][aria-current=page]').waitFor();
+const hash = (p, id) => p.evaluate((id) => { location.hash = id; }, id);
+
+async function routes(p) {
+  await answer(p.context(), library());
+  await p.goto(site.origin + '/#reading');
+  await tab(p, 'reading');
+  for (const id of ['library', 'find', 'account', 'reading']) {
+    await hash(p, id);
+    await tab(p, id);
+  }
+  await p.goBack();
+  await tab(p, 'account');
+  await p.goForward();
+  await tab(p, 'reading');
+  await p.goto(site.origin + '/?demo=1#library');
+  await tab(p, 'library');
+  await hash(p, 'read/demo-moby-dick');
+  await p.locator(stage + ' iframe').waitFor();
+  await p.reload();
+  await p.locator(stage + ' iframe').waitFor();
+  await leave(p);
+  await p.goForward();
+  await p.locator(stage + ' iframe').waitFor();
+  await hash(p, 'account');
+  await tab(p, 'account');
+  await p.goBack();
+  await p.locator(stage + ' iframe').waitFor();
+  await p.keyboard.press('Escape');
+  await tab(p, 'library');
+}
+
+async function tryRoutes(p) {
+  const demoSite = await serve('../landing/dist-try');
+  try {
+    await p.goto(demoSite.url + '/#library');
+    await tab(p, 'library');
+    assert.equal(p.url(), demoSite.url + '/?demo=1#library');
+    await p.goto(demoSite.url + '/');
+    await tab(p, 'reading');
+    assert.equal(p.url(), demoSite.url + '/?demo=1#reading');
+  } finally {
+    await demoSite.close();
+  }
+}
+
 async function drawn(p) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const image = await p.screenshot({ clip: { x: 90, y: 260, width: 210, height: 300 } });
@@ -344,6 +433,9 @@ try {
       await check('direct URL and sheet', direct);
       await check('interrupted write, restart and Escape precedence', interrupted);
       await check('PDF', papers);
+      await check('PDF blank opening, License and Calculus', opening);
+      await check('hash routes and reader history', routes);
+      if (existsSync('../landing/dist-try/assets/try.js')) await check('try pack hash routes', tryRoutes);
       for (const ext of ['zip', 'cbz']) await check('comic ' + ext, (p) => pictures(p, ext));
       await check('legacy repair', repair);
       for (const order of [

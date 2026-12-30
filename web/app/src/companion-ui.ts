@@ -132,11 +132,11 @@ export const brace = (look = '') =>
 /** What is kept free at the edge of the screen, and between the slip and what it is about. */
 const EDGE = 24,
   BESIDE = 18;
-function markdown(text: string) {
+export function markdown(text: string) {
   const inline = (line: string) =>
-    esc(line)
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    esc(line).replace(/`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g, (_, code, bold, italic) =>
+      code ? `<code>${code}</code>` : bold ? `<strong>${bold}</strong>` : `<em>${italic}</em>`,
+    );
   const blocks: string[] = [];
   let list = false;
   for (const raw of askProse(text).split('\n')) {
@@ -144,7 +144,14 @@ function markdown(text: string) {
     const item = /^[-*]\s+(.+)$/.exec(line);
     if (!!item !== list) blocks.push(item ? '<ul>' : '</ul>');
     list = !!item;
-    if (line) blocks.push(item ? `<li>${inline(item[1])}</li>` : `<p>${inline(line)}</p>`);
+    const heading = /^(#{1,4})(?:[ \t]+(.*)|$)/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      const title = (heading[2] ?? '').replace(/(?:^|[ \t]+)#+$/, '');
+      blocks.push(`<h${level}>${inline(title)}</h${level}>`);
+    } else if (item) blocks.push(`<li>${inline(item[1])}</li>`);
+    else if (line.startsWith('>')) blocks.push(`<blockquote>${inline(line.slice(1).trim())}</blockquote>`);
+    else if (line) blocks.push(`<p>${inline(line)}</p>`);
   }
   if (list) blocks.push('</ul>');
   return blocks.join('');

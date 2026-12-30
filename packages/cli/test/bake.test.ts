@@ -7,9 +7,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
+import { lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
 
 function setup(t: TestContext) {
@@ -62,11 +63,18 @@ const pages: [string, Buffer][] = [
   ['__MACOSX/cover.jpg', png], ['ComicInfo.xml', Buffer.from('<ComicInfo/>')],
 ];
 // A real page tree with a classic cross-reference table, independent of the web build.
-function makePdf() {
+function makePdf(contents = '7 0 R', damaged = false, wrapped = false) {
+  const filter = wrapped ? '/ASCII85Decode /FlateDecode' : '/FlateDecode';
+  const bytes = wrapped ? Buffer.from('GapQd0MjG,US:_A1]S2>!se~>') : deflateSync('0 0 50 50 re f');
+  if (damaged) bytes.fill(0);
+  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >>';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>',
-    ...Array(4).fill('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> >>'),
+    page + ' >>', page + ' /Contents ' + contents + ' >>', page + ' >>', page + ' >>',
+    `<< /Filter [${filter}] /Length ${bytes.length} >>\nstream\n${bytes.toString('latin1')}\nendstream`,
+    '[9 0 R 7 0 R]',
+    '<< /Length 14 >>\nstream\n0 0 50 50 re f\nendstream',
   ];
   let data = '%PDF-1.7\n';
   const offsets = objects.map((body, i) => {
@@ -75,8 +83,8 @@ function makePdf() {
     return String(offset).padStart(10, '0') + ' 00000 n \n';
   });
   const start = data.length;
-  data += 'xref\n0 7\n0000000000 65535 f \n' + offsets.join('');
-  return Buffer.from(data + `trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${start}\n%%EOF`);
+  data += 'xref\n0 10\n0000000000 65535 f \n' + offsets.join('');
+  return Buffer.from(data + `trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n${start}\n%%EOF`, 'latin1');
 }
 const pdf = makePdf();
 const cli = join(import.meta.dirname, '..', 'readwan-bake.mjs');
@@ -267,16 +275,18 @@ test('ZIP inspection checks deflated MIME data and the package even without a MI
   }
 });
 
-test('a PDF needs a readable first page before any asset, manifest or link is published', async t => {
+test('a PDF needs a readable page before any asset, manifest or link is published', async t => {
   const { input, output } = setup(t);
   const built = join(import.meta.dirname, '../../../web/app/dist/assets/demo/walden.pdf');
   const control = existsSync(built) ? readFileSync(built) : pdf;
   const damaged = Buffer.concat([control.subarray(0, 80), control.subarray(-38)]);
   assert.equal(damaged.length, 118);
   writeFileSync(join(input, 'Damaged.pdf'), damaged);
+  if (existsSync(built)) writeFileSync(join(input, 'LostContent.pdf'), lostContent(control));
+  writeFileSync(join(input, 'LostArray.pdf'), makePdf('8 0 R', true));
   writeFileSync(join(input, 'Markers.pdf'), '%PDF-1.7\n%%EOF');
   writeFileSync(join(input, 'Field Notes.pdf'), control);
-  writeFileSync(join(input, 'Legacy.pdf'), pdf.toString().replace(/startxref\n\d+/, 'startxref\n000'));
+  writeFileSync(join(input, 'Legacy.pdf'), pdf.toString('latin1').replace(/startxref\n\d+/, 'startxref\n000'), 'latin1');
   const calculus = process.env.READWAN_CALCULUS_PDF;
   if (calculus) writeFileSync(join(input, 'Calculus.pdf'), readFileSync(calculus));
   const { publications } = await bake(input, output);
@@ -312,20 +322,44 @@ test('Node alone reads classic and compressed page trees and recovers a broken s
   const broken = Buffer.from(walden.toString('latin1').replace(/startxref\s+\d+/, 'startxref\n0'), 'latin1');
   const damaged = Buffer.concat([walden.subarray(0, 80), walden.subarray(-38)]);
   assert.equal(damaged.length, 118);
+  if (existsSync(built)) writeFileSync(join(input, 'LostContent.pdf'), lostContent(walden));
   writeFileSync(join(input, 'Walden.pdf'), walden);
   writeFileSync(join(input, 'Recovered.pdf'), broken);
-  writeFileSync(join(input, 'Classic.pdf'), pdf.toString().replace('1.7', '1.4'));
+  writeFileSync(join(input, 'Classic.pdf'), pdf.toString('latin1').replace('1.7', '1.4'), 'latin1');
   writeFileSync(join(input, 'Damaged.pdf'), damaged);
   writeFileSync(join(input, 'Header.pdf'), walden.subarray(0, 80));
-  writeFileSync(join(input, 'Empty.pdf'), pdf.toString().replace('/Count 4', '/Count 0'));
-  writeFileSync(join(input, 'Missing.pdf'), pdf.toString().replace('/Kids [3', '/Kids [9'));
-  writeFileSync(join(input, 'Detached.pdf'), pdf.toString().replace('/Root 1', '/Root 2'));
-  writeFileSync(join(input, 'Fake.pdf'), pdf.toString().replaceAll('/Type /Page ', '/Title (/Type /Page) '));
+  writeFileSync(join(input, 'Empty.pdf'), pdf.toString('latin1').replace('/Count 4', '/Count 0'), 'latin1');
+  writeFileSync(join(input, 'Missing.pdf'), pdf.toString('latin1').replace('/Kids [3', '/Kids [9'), 'latin1');
+  writeFileSync(join(input, 'Detached.pdf'), pdf.toString('latin1').replace('/Root 1', '/Root 2'), 'latin1');
+  writeFileSync(join(input, 'Fake.pdf'), pdf.toString('latin1').replaceAll('/Type /Page ', '/Title (/Type /Page) '), 'latin1');
   writeFileSync(join(input, 'Garbage.pdf'), '%PDF-1.7\n/Type /Pages /Count 1 /Type /Page\nstartxref\n0\n%%EOF');
   assert.deepEqual(run(), ['Classic.pdf', 'Recovered.pdf', 'Walden.pdf']);
   // A system parser that cannot recover the index must not rule out a valid page tree.
   writeFileSync(join(root, 'pdfinfo'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   assert.deepEqual(run(), ['Recovered.pdf']);
+});
+
+test('blank opening, direct and indirect arrays require decodable page contents with or without pdfinfo', t => {
+  const { root, input, run } = standalone(t);
+  writeFileSync(join(input, 'Blank first.pdf'), pdf);
+  writeFileSync(join(input, 'Indirect.pdf'), makePdf('8 0 R'));
+  writeFileSync(join(input, 'Wrapped.pdf'), makePdf('7 0 R', false, true));
+  writeFileSync(join(input, 'LostWrapped.pdf'), makePdf('7 0 R', true, true));
+  writeFileSync(join(input, 'Array.pdf'), makePdf('[9 0 R 7 0 R]'));
+  writeFileSync(join(input, 'Lost.pdf'), makePdf('7 0 R', true));
+  writeFileSync(join(input, 'LostArray.pdf'), makePdf('[9 0 R 7 0 R]', true));
+  writeFileSync(join(input, 'LostIndirect.pdf'), makePdf('8 0 R', true));
+  writeFileSync(join(input, 'Dangling.pdf'), makePdf('[9 0 R 99 0 R]'));
+  writeFileSync(join(input, 'Empty.pdf'), makePdf('[]'));
+  const expected = ['Array.pdf', 'Blank first.pdf', 'Indirect.pdf', 'Wrapped.pdf'];
+  const calculus = process.env.READWAN_CALCULUS_PDF;
+  if (calculus) {
+    copyFileSync(calculus, join(input, 'Calculus.pdf'));
+    expected.splice(2, 0, 'Calculus.pdf');
+  }
+  assert.deepEqual(run(), expected);
+  writeFileSync(join(root, 'pdfinfo'), '#!/bin/sh\necho "Pages: 4"\necho "Page 1 size: 300 x 400"\n', { mode: 0o755 });
+  assert.deepEqual(run(), expected);
 });
 
 test('pdfinfo timeout and output overflow skip that PDF and finish baking other books', t => {

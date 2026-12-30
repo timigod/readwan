@@ -3,34 +3,29 @@ import test from 'node:test';
 import { pdfNoticePages, pdfOpeningPage } from '../src/positions.ts';
 import { bookDetails, pdfTitle } from '../src/publication.ts';
 
-const cover = { label: 'Cover', href: '0' };
-const chapter = { label: 'Chapter I', href: '7' };
 const later = ['Notes', 'Sea', 'Imprint', 'Sea: Poems', 'Chapter I'];
 
-test('a first-page bookmark still inspects Page 1, even before a chapter', async () => {
-  for (const outline of [[cover], [cover, chapter], [{ label: 'Title', href: '0' }, chapter]]) {
-    const first = await pdfOpeningPage(outline, 12, 0, async (page, notices) => {
-      assert.equal(page, 1);
-      assert.equal(notices.size, 0);
-      return pdfNoticePages('Sea', later, notices).opening ?? page;
-    });
-    assert.equal(first, 5);
-    assert.equal(await pdfOpeningPage(outline, 12, 0, async (page) => page), 1);
-    assert.equal(pdfOpeningPage(outline, 12), 1);
+test('an outline cannot establish that any page is a notice', async () => {
+  for (const label of ['License', 'Licensing', 'Boilerplate', 'Project Gutenberg License', '']) {
+    const outline = [{ label, href: '0' }, { label: 'Assignment', href: '18' }];
+    assert.equal(await pdfOpeningPage(outline, 24, undefined, async () => undefined), 1);
+    assert.equal(await pdfOpeningPage(outline.slice(1), 24, 0, async () => undefined), 1);
   }
-  const unexpected = async () => assert.fail('explicit destinations skip inspection');
-  assert.equal(pdfOpeningPage([chapter], 12, 0, unexpected), 8);
-  assert.equal(pdfOpeningPage([cover, chapter], 12, 12, unexpected), 12);
-  assert.equal(pdfOpeningPage([cover], 12, 1, unexpected), 1);
 });
 
-test('a first-page bookmark keeps other notice destinations out of the title scan', async () => {
-  const outline = [cover, { label: 'Licence', href: '4' }, chapter];
-  const first = await pdfOpeningPage(outline, 12, 0, async (page, notices) => {
-    assert.deepEqual([...notices], ['4']);
-    return pdfNoticePages('Sea', later, notices).opening ?? page;
-  });
-  assert.equal(first, 3);
+test('only a nearby destination after a verified title may advance a fresh opening', async () => {
+  const open = (destinations: number[], count = 24, pages = later) =>
+    pdfOpeningPage(destinations.map((href) => ({ href: String(href) })), count, 0,
+      async () => pdfNoticePages('Sea', pages));
+  assert.equal(await open([0, 1, 7, 10, 11]), 8);
+  assert.equal(await open([10, 7, 8, 4]), 8);
+  assert.equal(await open([4, 5, 7]), 6);
+  assert.equal(await open([0, 4, 11, 18]), 5);
+  assert.equal(await open([10]), 11);
+  assert.equal(await open([7], 7), 5);
+  assert.equal(await open([7], 8), 8);
+  assert.equal(await open([7], 24, [' ', 'Chapter I']), 3);
+  assert.equal(await open([7], 24, []), 1);
 });
 
 test('each PDF candidate is cleaned and checked against the stem before selection', () => {
@@ -52,7 +47,7 @@ test('each PDF candidate is cleaned and checked against the stem before selectio
   ]) {
     const title = pdfTitle({ infoTitle, xmpTitle: ' Sea ' }, 'River');
     assert.equal(title, 'Sea', String(infoTitle));
-    assert.deepEqual(pdfNoticePages(title, later, new Set()), { cover: 5, opening: 5 });
+    assert.deepEqual(pdfNoticePages(title, later), { cover: 5, opening: 5 });
     assert.equal(
       pdfTitle({ infoTitle, xmpTitle: 'The Project Gutenberg eBook of Unknown' }, 'River'),
       'River',

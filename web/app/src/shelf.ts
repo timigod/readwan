@@ -172,12 +172,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     account: state ? 'Account' : 'Settings',
   };
   type Tab = keyof typeof tabNames;
-  const initial = location.hash.slice(1);
-  const requested = initial.startsWith('read/')
-    ? books.find((b) => initial === 'read/' + encodeURIComponent(b.editionId))
-    : undefined;
-  const startTab = initial.startsWith('read/') ? history.state?.fromTab ?? 'library' : initial;
-  let tab: Tab = Object.hasOwn(tabNames, startTab) ? (startTab as Tab) : 'reading',
+  const tabOf = (id: string): Tab => Object.hasOwn(tabNames, id) ? (id as Tab) : 'reading';
+  let tab: Tab = 'reading',
     filter = 'all',
     query = '',
     sort: SortKey = SORTS.find(([key]) => key === localStorage.getItem('readwan-sort'))?.[0] ?? 'recent',
@@ -1203,8 +1199,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const token = ++generation;
     came.clear();
     await leave();
-    tab = next;
     if (locked || token !== generation) return;
+    tab = next;
     if (tab === 'find' && !searches()) tab = 'library';
     history.replaceState(null, '', '#' + tab);
     const library = tab === 'library',
@@ -1347,14 +1343,39 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     history.back();
     await shown;
   }
-  addEventListener('popstate', () => {
+  // Both fragment navigation and Back/Forward change the hash. Sheet-only
+  // history entries keep the same hash and are handled by ui.ts.
+  async function route(initial = false) {
+    if (locked) return;
+    const id = location.hash.slice(1);
+    if (id.startsWith('read/')) {
+      const book = books.find((b) => id === 'read/' + encodeURIComponent(b.editionId));
+      if (!book || away(book)) return show('library');
+      if (initial) {
+        tab = tabOf(history.state?.fromTab ?? 'library');
+        // A pasted URL has no shelf behind it. A restored reader already does.
+        if (!reading()) {
+          history.replaceState(null, '', '#' + tab);
+          return open(book);
+        }
+      }
+      return open(book, true);
+    }
+    const next = tabOf(id);
+    if (tab !== next) {
+      query = '';
+      filter = 'all';
+      status = 'all';
+      spot = undefined;
+    }
+    return show(next);
+  }
+  addEventListener('hashchange', () => {
     const done = returned;
     returned = undefined;
-    const book = reading() && byId(history.state.editionId);
-    if (locked || (!book && document.body.classList.contains('shell'))) done?.();
-    else void (book ? open(book) : show()).finally(done);
+    void route().finally(done);
   });
-  async function open(asked: Book) {
+  async function open(asked: Book, replace = false) {
     // The reader can name the next book without knowing all that this shelf does.
     const b = byId(asked.editionId) ?? asked;
     const scroll = maybe('.shell > .scroll');
@@ -1362,7 +1383,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     await closeSheets();
     const entry = { readwanView: 'reader', editionId: b.editionId, fromTab: tab };
     const url = '#read/' + encodeURIComponent(b.editionId);
-    if (reading()) history.replaceState(entry, '', url);
+    if (replace || reading()) history.replaceState(entry, '', url);
     else history.pushState(entry, '', url);
     const token = ++generation;
     await leave();
@@ -1567,11 +1588,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   if (ui.showAcquire && state) addEventListener('arrivals', () => void arrived().catch(() => {}));
   // Discard transient dialogs, but retain the reader entry and the shelf behind it.
   await closeSheets();
-  if (requested && !away(requested)) {
-    // A pasted URL or restored tab may have no history. Give Back a shelf to return to.
-    if (!reading()) history.replaceState(null, '', '#' + tab);
-    await open(requested);
-  } else await show();
+  await route(true);
   ready();
   describe();
   if (state && !demo && !offline && !locked) maybePromptInstall(ui.showPushNotifications);

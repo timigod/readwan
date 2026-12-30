@@ -1,4 +1,5 @@
 import './app.css';
+import './styles.css';
 import { paint, notice } from './ui';
 import { gate, capabilities } from './gate';
 import { init, get, put, openStore, purge, type Account, type Snapshot, type Book } from './storage';

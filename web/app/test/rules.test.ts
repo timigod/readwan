@@ -111,32 +111,16 @@ test('PDF cover and opening use the first usable Info, XMP or book title', () =>
   for (const infoTitle of [undefined, '', 'Untitled', 'Unknown', 'Document', 'Microsoft Word - Sea.docx', 'Sea.pdf']) {
     const title = pdfTitle({ infoTitle, xmpTitle: ' Sea ' }, 'River');
     assert.equal(title, 'Sea');
-    assert.deepEqual(pdfNoticePages(title, pages, new Set()), { cover: 5, opening: 5 });
+    assert.deepEqual(pdfNoticePages(title, pages), { cover: 5, opening: 5 });
     assert.equal(pdfTitle({ infoTitle, xmpTitle: 'Document' }, 'Sea'), 'Sea');
   }
   assert.equal(pdfTitle({ infoTitle: ' Sea ', xmpTitle: 'River' }, 'Lake'), 'Sea');
 });
-test('PDF openings skip notice destinations, including a shared front matter heading', () => {
-  const title = { label: 'Title Page', href: '4' };
-  const outline = [
-    { label: 'Front Matter', href: '0' },
-    { label: '  BOILERPLATE ', href: '0' },
-    { label: "Transcriber's Note", href: '1' },
-    { label: 'Preface', href: '7' },
-  ];
-  assert.equal(pdfOpeningPage(outline, 292), 8);
-  for (const label of ['License', 'Licence', 'Project Gutenberg License', 'Transcriber’s Note'])
-    assert.equal(pdfOpeningPage([{ label, href: '0' }, title], 9), 5);
-  for (const label of ['License to travel', 'Introduction', ''])
-    assert.equal(pdfOpeningPage([{ label, href: '2' }, title], 9), 3);
-  assert.equal(pdfOpeningPage([], 9), 1);
-  assert.equal(pdfOpeningPage([{ label: 'Boilerplate', href: '3' }], 9), 1);
-  assert.equal(pdfOpeningPage(outline.slice(0, 3), 9), 3);
-  assert.equal(pdfOpeningPage(outline.slice(0, 2), 1), 1);
-  assert.equal(pdfOpeningPage(outline, 292, 12), 12);
-  assert.equal(pdfOpeningPage([title], 9, 1), 1);
-  assert.equal(pdfOpeningPage([], 9, 9), 9);
-  for (const invalid of [0, -1, 2.5, 10]) assert.equal(pdfOpeningPage([title], 9, invalid), 5);
+test('PDF opening overrides are page numbers within this book', async () => {
+  const unexpected = async () => assert.fail('explicit openings do not inspect text');
+  for (const page of [1, 8, 9]) assert.equal(await pdfOpeningPage([], 9, page, unexpected), page);
+  for (const page of [undefined, 0, -1, 2.5, 10])
+    assert.equal(await pdfOpeningPage([], 9, page, async () => ({ cover: 3, opening: 3 })), 3);
 });
 test('PDF notice signatures survive text run boundaries but mentions in prose do not count', () => {
   for (const text of [
@@ -159,8 +143,8 @@ test('PDF notice signatures survive text run boundaries but mentions in prose do
 });
 
 test('PDF covers and fresh openings prefer the typeset title within the first six pages', () => {
-  const check = (title: unknown, pages: string[], cover: number, opening = cover, notices: string[] = []) =>
-    assert.deepEqual(pdfNoticePages(title, pages, new Set(notices)), { cover, opening });
+  const check = (title: unknown, pages: string[], cover: number, opening = cover) =>
+    assert.deepEqual(pdfNoticePages(title, pages), { cover, opening });
   check(
     'The Project Gutenberg eBook #33283: Calculus Made Easy, 2nd Edition',
     ['Note', 'CALCULUS MADE EASY', 'Imprint', 'CALCULUS MADE EASY:\nIntroduction', 'Calculus Made Easy'],
@@ -177,31 +161,18 @@ test('PDF covers and fresh openings prefer the typeset title within the first si
   check('Sea', ['S e a: Poems'], 2);
   check('Sea', ['Sea', 'SEA:  ', 'Sea'], 4);
   check('Sea', ['Note', 'Sea: Title', 'Sea'], 3);
-  check('Sea', ['Note', 'Sea: Poems'], 3, 3, ['1']);
+  check('Sea', ['Note', 'Sea: Poems'], 3);
   check('The', ['Other', 'The'], 3);
   check('Sea', ['The Sea'], 2);
-  check('Sea', ['Sea of stories', 'Sea: Notes'], 1, 2, ['2']);
+  check('Sea', ['Sea of stories', 'Sea: Notes'], 3);
   check('River', ['  ', 'Project Gutenberg License', 'Sea', 'Chapter 1'], 1, 4);
-  check('Sea', ['Note', 'Sea', 'Imprint', 'Sea: Poems'], 3, 3, ['4']);
+  check('Sea', ['Note', 'Sea', 'Imprint', 'Sea: Poems'], 5);
   check(undefined, [': Unnamed', 'Chapter 1'], 1, 2);
   assert.equal(pdfTitleKey(undefined), '');
   assert.equal(pdfTitleKey('The Project Gutenberg eBook #123: Sea, second edition'), 'sea');
   check('Unknown', ['Unknown: Poems', 'Sea'], 1, 2);
   for (const pages of [[], ['   ', 'Project Gutenberg License']])
-    assert.deepEqual(pdfNoticePages('Sea', pages, new Set()), { cover: 1, opening: undefined });
-});
-
-test('PDF text is consulted only when there is no opening override or usable bookmark', async () => {
-  const notice = { label: 'Boilerplate', href: '0' };
-  const inspect = async (page: number, notices: ReadonlySet<string>) => {
-    assert.equal(page, 2);
-    assert.deepEqual([...notices], ['0']);
-    return 5;
-  };
-  assert.equal(await pdfOpeningPage([notice], 9, undefined, inspect), 5);
-  assert.equal(await pdfOpeningPage([], 9, undefined, async (page) => page + 2), 3);
-  assert.equal(await pdfOpeningPage([], 9, 1, inspect), 1);
-  assert.equal(await pdfOpeningPage([notice, { label: 'Preface', href: '7' }], 9, 0, inspect), 8);
+    assert.deepEqual(pdfNoticePages('Sea', pages), { cover: 1, opening: undefined });
 });
 
 test('panel order, confidence and spread halves survive the server adapter', () => {

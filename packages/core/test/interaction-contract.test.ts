@@ -123,6 +123,7 @@ test('Paged modes ignore vertical swipes, inert edge gutters, zoomed turns, and 
 
 test('EPUB footnotes, links, and illustrations take priority over page turns; dismissing footnote never turns page', () => {
   const epub = baseCtx({ format: 'epub', mode: 'paged', direction: 'ltr' });
+  assert.equal(resolveGesture(epub, { kind: 'key', key: 'Escape' }), 'escape');
   assert.equal(resolveGesture(epub, { kind: 'tap', zone: 'right', hitFootnote: true }), 'open_footnote');
   assert.equal(resolveGesture(epub, { kind: 'tap', zone: 'right', hitLink: true }), 'follow_link');
   assert.equal(resolveGesture(epub, { kind: 'tap', zone: 'right', hitIllustration: true }), 'open_image_viewer');

@@ -180,6 +180,70 @@ async function direct(p) {
   assert.equal(new URL(p.url()).hash, '#library');
 }
 
+async function interrupted(p) {
+  await p.goto(site.origin + '/?demo=1#read/demo-moby-dick');
+  const frame = p.locator(stage + ' iframe');
+  await frame.click();
+  const controller = p.frames().find((f) => f.url() === 'about:srcdoc');
+  await controller.evaluate(() =>
+    window.readwanRenderer.current.view.renderer.getContents()[0].doc.querySelector('a').click(),
+  );
+  await controller.locator('#note.shown').waitFor();
+  await p.keyboard.press('Escape');
+  await controller.locator('#note-scrim').waitFor({ state: 'hidden' });
+  await p.locator('.hud .title').evaluate((button) => button.click());
+  await p.locator('.panel:visible').waitFor();
+  assert.equal(await p.evaluate(() => document.activeElement.tagName), 'IFRAME');
+  await p.keyboard.press('Escape');
+  await p.locator('.panel:visible').waitFor({ state: 'hidden' });
+  assert.equal(new URL(p.url()).hash, '#read/demo-moby-dick');
+
+  // Force the old page to remain in IndexedDB even on a fast machine.
+  await p.evaluate(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (stores, mode, ...rest) {
+      if (mode === 'readwrite' && stores.includes('progress')) throw Error('Interrupted progress write');
+      return transaction.call(this, stores, mode, ...rest);
+    };
+  });
+  await p.keyboard.press('ArrowRight');
+  await p.locator('.folio').filter({ hasText: /^2 of / }).waitFor({ state: 'attached' });
+  const key = 'readwan-pending:' + JSON.stringify(['demo', 'demo-moby-dick']);
+  const pending = await p.evaluate((key) => localStorage.getItem(key), key);
+  assert.ok(pending);
+  // A first chapter fetch can also fail during WebKit reload. The next attempt
+  // must still open the saved location, even though the book has a valid start.
+  await p.addInitScript(() => {
+    if (location.href !== 'about:srcdoc') return;
+    const fetch = window.fetch;
+    window.fetch = async (...args) => {
+      if (String(args[0]).startsWith('blob:')) {
+        window.fetch = fetch;
+        throw new TypeError('Interrupted chapter fetch');
+      }
+      return fetch(...args);
+    };
+  });
+  await p.reload();
+  await frame.waitFor();
+  await p.waitForFunction((key) => localStorage.getItem(key) === null, key);
+  assert.match(await p.locator('.folio').textContent(), /^2 of /);
+
+  // Even a leftover snapshot with a later wall clock cannot undo Start over.
+  await p.locator('.hud .title').evaluate((button) => button.click());
+  await p.locator('#restart').click();
+  await p.locator('.folio').filter({ hasText: /^1 of / }).waitFor({ state: 'attached' });
+  await leave(p);
+  await p.evaluate(({ key, pending }) => {
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(pending), updatedAt: Date.now() + 1000 }));
+  }, { key, pending });
+  await p.locator('[data-book="demo-moby-dick"]').first().click();
+  await frame.waitFor();
+  // A fresh layout can be saving its own page-one locator after the old epoch was discarded.
+  await p.waitForFunction((key) => localStorage.getItem(key) === null, key);
+  assert.match(await p.locator('.folio').textContent(), /^1 of /);
+}
+
 async function lifecycle(p, width) {
   if (pack)
     await p.route('**/assets/demo/*', async (route) => {
@@ -224,8 +288,11 @@ async function lifecycle(p, width) {
   for (const method of ['Escape', 'Back']) {
     await card.click();
     await p.locator(stage).waitFor();
-    if (method === 'Escape') await p.keyboard.press(method);
-    else await p.goBack();
+    if (method === 'Escape') {
+      await p.locator(stage + ' iframe').click();
+      assert.equal(await p.evaluate(() => document.activeElement.tagName), 'IFRAME');
+      await p.keyboard.press(method);
+    } else await p.goBack();
     await p.locator(shelf).waitFor();
     assert.equal(new URL(p.url()).hash, '#library');
   }
@@ -275,6 +342,7 @@ try {
       ])
         await check('reload ' + width, (p) => lifecycle(p, width), { width, height });
       await check('direct URL and sheet', direct);
+      await check('interrupted write, restart and Escape precedence', interrupted);
       await check('PDF', papers);
       for (const ext of ['zip', 'cbz']) await check('comic ' + ext, (p) => pictures(p, ext));
       await check('legacy repair', repair);

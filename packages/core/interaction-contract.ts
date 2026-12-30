@@ -38,6 +38,7 @@ export type InteractionAction =
   | 'turn_prev'
   | 'panel_next'
   | 'panel_prev'
+  | 'escape'
   | 'toggle_chrome'
   | 'toggle_zoom'
   | 'zoom_reset'
@@ -127,6 +128,7 @@ export function resolveGesture(ctx: InteractionContext, gesture: GestureInput): 
 
   if (gesture.kind === 'key') {
     if (gesture.key === 'Escape') {
+      if (ctx.format === 'epub') return 'escape';
       return ctx.isZoomed ? 'zoom_reset' : 'toggle_chrome';
     }
     if (gesture.key === 'Home') return 'first_page';

@@ -110,6 +110,94 @@ export async function openStore(id: string) {
   store = await OfflineStore.open({ account: id });
   if (localStorage.getItem('readwan-files')) filesReader();
 }
+
+const pendingPrefix = 'readwan-pending:';
+const pendingKey = (edition: string) => pendingPrefix + JSON.stringify([store.account, edition]);
+type Pending = {
+  locator: ProgressLocator;
+  epoch: number;
+  updatedAt: number;
+  completed: boolean;
+  kind?: 'restart' | 'explicit_resume';
+};
+
+function readPending(raw: string): Pending | undefined {
+  try {
+    const move = JSON.parse(raw) as Pending;
+    const { locator, completed, kind, updatedAt } = move;
+    if (
+      typeof locator.canonical === 'string' &&
+      Number.isFinite(locator.fraction) &&
+      locator.fraction >= 0 &&
+      locator.fraction <= 1 &&
+      Number.isSafeInteger(updatedAt) &&
+      typeof completed === 'boolean' &&
+      (kind === undefined || kind === 'explicit_resume' || kind === 'restart')
+    ) return move;
+  } catch {
+    // A damaged snapshot must never prevent opening the book.
+  }
+}
+
+// A page can disappear before an IndexedDB transaction even starts. Keep just the
+// unsaved move here. The offline store still owns ordering, completion and sync.
+export async function readingProgress({ editionId: id, progress: remote }: Book) {
+  const accountStore = store;
+  const key = pendingKey(id);
+  const time = 'time:' + id;
+  let saved = await accountStore.getProgress(id);
+  let epoch = saved?.epoch ?? 1;
+  function clear(raw: string) {
+    try {
+      // Another turn may have arrived while this write was in flight.
+      if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+    } catch {}
+  }
+  async function commit(move: Pending) {
+    const { locator, completed, kind, updatedAt } = move;
+    const change = await accountStore.recordProgress(id, locator, { kind, completed });
+    if (change.entity === 'progress') epoch = change.op.epoch;
+    clear(JSON.stringify(move));
+    await put(time, updatedAt);
+  }
+
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(key);
+  } catch {}
+  if (raw) {
+    const pending = readPending(raw);
+    // A negative shelf time means the user marked this book unread.
+    const last = Math.max(Math.abs((await get<number>(time)) ?? 0), remote?.updatedAt ?? 0);
+    if (pending && pending.epoch === epoch && pending.updatedAt > last) {
+      // A transaction can commit just before unload, without its callback running.
+      const { locator, kind, completed } = pending;
+      if (
+        kind === 'restart' ||
+        locator.canonical !== saved?.resumeLocator.canonical ||
+        locator.fraction !== saved.resumeLocator.fraction ||
+        (completed && !saved.completed)
+      ) {
+        await commit(pending);
+        saved = await accountStore.getProgress(id);
+      }
+    }
+    clear(raw);
+  }
+
+  function stage(here: ProgressLocator, completed: boolean, kind?: Pending['kind']) {
+    const locator = { canonical: here.canonical, fraction: here.fraction };
+    const move = { locator, completed: completed && here.fraction >= 1, kind, epoch, updatedAt: Date.now() };
+    try {
+      localStorage.setItem(key, JSON.stringify(move));
+    } catch {
+      // Storage quota or private mode. IndexedDB may still work.
+    }
+    return move;
+  }
+  return { progress: saved ?? remote, stage, commit };
+}
+
 export async function get<T>(key: string): Promise<T | undefined> {
   return result(db.transaction('files').objectStore('files').get(key));
 }
@@ -225,6 +313,7 @@ const absent = (e: unknown) =>
  * saved from the library, and then it stays for the other. `rest` is every other book on the shelf.
  */
 export async function removeFile({ editionId, contentHash: hash }: Book, rest: Book[]) {
+  localStorage.removeItem(pendingKey(editionId));
   const files = db.transaction('files').objectStore('files');
   const range = IDBKeyRange.bound('saved:', 'saved;', false, true);
   const [keys, saved] = await Promise.all([result(files.getAllKeys(range)), result(files.getAll(range))]);
@@ -255,6 +344,7 @@ export function close() {
 }
 export async function purge() {
   close();
+  for (const key of Object.keys(localStorage)) if (key.startsWith(pendingPrefix)) localStorage.removeItem(key);
   const user = localStorage.getItem('readwan-user');
   const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
   for (const worker of [registration?.active, registration?.waiting, registration?.installing])

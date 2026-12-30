@@ -132,9 +132,22 @@ export function startRenderer(options: Presenter = {}) {
     const view: any = document.createElement('foliate-view');
     archive.readAhead(pickFirstReads(command.entries));
     try {
+      const io = options.io;
       const book: any = await new (EPUB as any)({
-        ...makeEpubLoader(archive, command.entries, options.io?.makeBlob),
-        io: options.io,
+        ...makeEpubLoader(archive, command.entries, io?.makeBlob),
+        io: io && {
+          ...io,
+          async resolveChapter(url: string) {
+            try {
+              return await io.resolveChapter(url);
+            } catch (error) {
+              // WebKit can reject the first fetch of a fresh blob during reload.
+              // Retry the same sanitized chapter before navigation falls back to page one.
+              if (!(error instanceof TypeError) || !url.startsWith('blob:') || current?.view !== view) throw error;
+              return io.resolveChapter(url);
+            }
+          },
+        },
       }).init();
       const highlights = new HighlightLayer((spineHref) => {
         const index = book.sections.findIndex((section: any) => section.id === spineHref);
@@ -347,6 +360,13 @@ export function startRenderer(options: Presenter = {}) {
         return true;
       case 'turn_prev':
         turn(-1).catch(reportTurnFailure);
+        return true;
+      case 'escape':
+        cancelMouseTurn();
+        parent.postMessage(
+          { type: 'escape' },
+          document.querySelector<HTMLMetaElement>('meta[name="readwan-app-origin"]')!.content,
+        );
         return true;
       case 'toggle_chrome':
         send({ type: 'toggle-chrome' });

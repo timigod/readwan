@@ -1,6 +1,6 @@
 # Bake a static library
 
-Run from the repository with Node 22.18 or newer. No install or server is required.
+Run from the repository with Node 22.23 or newer. No install or server is required.
 
 ```sh
 PATH="$PWD/packages/cli:$PATH" readwan bake ./books ./dist --title "My Library" --base-url /
@@ -9,6 +9,8 @@ PATH="$PWD/packages/cli:$PATH" readwan bake ./books ./dist --title "My Library" 
 The temporary PATH selects the bake command for this invocation only. The Rust binary handles server commands. You can also run `node packages/cli/readwan-bake.mjs ./books ./dist`.
 
 Use separate input and output folders. Start with an empty destination or update a previous bake. A successful bake replaces that output, including any publications you removed. A malformed archive stops the bake before replacement.
+
+Baking skips unreadable PDFs. With Node alone, it checks the page tree of unencrypted PDFs up to 128 MiB. If installed, the web reader’s PDF parser or the system `pdfinfo` tool can check larger files.
 
 Publish the contents of `dist` to a static host. For a site at `https://example.org/shelf/`, pass `--base-url /shelf/`. Anyone with access can download the original files and see their relative paths. Publish only material you have permission to share.
 

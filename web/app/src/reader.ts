@@ -55,7 +55,7 @@ import { cfiOf, paperPages, picturePages, type PdfWords } from './evidence';
 import { paper } from './paper';
 import { ensureEnglishPack, loadPack, type Lexicon } from './dictionary/index.ts';
 import { api, locked, request, send, sync } from './network';
-import { store, fileFor, saveFile, get, put, type Book } from './storage';
+import { store, readingProgress, fileFor, saveFile, get, put, type Book } from './storage';
 import { sheetHistory, $, action, edge, esc, icon, label, maybe, notice, paint, theme, UNSAVED } from './ui';
 import { names } from './shelf';
 
@@ -261,7 +261,7 @@ export async function reader(
       host.addEventListener(kind, scrolling, { signal: events.signal, passive: true });
     addEventListener('resize', () => (userScroll = false), { signal: events.signal });
   }
-  const progress = (await store.getProgress(id)) ?? b.progress;
+  const { progress, stage, commit } = await readingProgress(b);
   const resume = progress?.resumeLocator;
   if (resume) here = resume;
   // Everything up to here was read on this screen, or is already on offer.
@@ -411,13 +411,8 @@ export async function reader(
     clearTimeout(timer);
     timer = 0;
     if (locked) return;
-    const loc = { canonical: here.canonical, fraction: here.fraction };
-    await store.recordProgress(id, loc, {
-      kind,
-      // Looking at the last page is not reading up to it.
-      completed: completedHere && loc.fraction >= 1,
-    });
-    await put('time:' + id, Date.now());
+    // Stage synchronously, including when pagehide flushes the timer.
+    await commit(stage(here, completedHere, kind));
     send();
   }
   /** What comes after the last page: the way on, and the way back. */
@@ -530,6 +525,7 @@ export async function reader(
       (comic?.panel == null || comic.panel === panelsOn(index) - 1)
     )
       finish();
+    stage(here, completedHere);
     draw();
     clearTimeout(timer);
     timer = window.setTimeout(() => void record().catch(() => {}), strip || pdf ? 180 : 40);
@@ -973,8 +969,7 @@ export async function reader(
       furthestView = [];
       draw();
       completedHere = false;
-      await put('ahead:' + id, 0);
-      await record('restart');
+      await Promise.all([record('restart'), put('ahead:' + id, 0)]);
     });
     panel.querySelectorAll<HTMLButtonElement>('.toc button').forEach(
       (button) =>
@@ -1535,46 +1530,59 @@ export async function reader(
     }
     if (a === 'first_page' || a === 'last_page') pdf?.goToFraction(a === 'first_page' ? 0 : 1);
   }
+  function escape() {
+    if (viewing) {
+      book?.frame.send({ type: 'close-illustration' });
+      return true;
+    }
+    if (side?.close()) return true;
+    if (!panel.hidden) {
+      hidePanel();
+      return true;
+    }
+    if (leaveEnd() || pick?.drop() || pop?.dismiss()) return true;
+    const dialog = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1);
+    if (dialog) dialog.requestClose();
+    else if ((pdf && zoom > 1) || (comic && comic.panel === null && comic.zoom > 1)) return false;
+    else void back();
+    return true;
+  }
+  addEventListener(
+    'message',
+    (event) => {
+      if (
+        book &&
+        event.source === book.frame.element.contentWindow &&
+        event.origin === location.origin &&
+        event.data?.type === 'escape' &&
+        !locked &&
+        host.isConnected
+      )
+        escape();
+    },
+    { signal: events.signal },
+  );
   addEventListener(
     'keydown',
     (e) => {
-      if (viewing && ['Escape', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+      if (!e.defaultPrevented && readerKey(e) === 'Escape' && escape()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (viewing && ['ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         // The picture has its own keys. These arrive when the focus stayed out here.
         e.preventDefault();
         e.stopPropagation();
-        if (e.code === 'Escape') book?.frame.send({ type: 'close-illustration' });
         return;
       }
       if (side?.key(e)) return e.stopImmediatePropagation();
       if (!end.hidden && panel.hidden) {
         if (e.target instanceof Element && e.target.closest('button')) return;
-        if (!['Escape', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) return;
+        if (!['ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (e.code === 'Escape' || e.code === (rtl ? 'ArrowRight' : 'ArrowLeft')) leaveEnd();
-        return;
-      }
-      if (e.key === 'Escape' && !panel.hidden) {
-        e.preventDefault();
-        hidePanel();
-        return;
-      }
-      if (e.key === 'Escape' && (pick?.drop() || pop?.dismiss())) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        return;
-      }
-      // Let a dialog or a zoomed page consume Escape before leaving the reader.
-      if (
-        readerKey(e) === 'Escape' &&
-        !e.defaultPrevented &&
-        !document.querySelector('dialog[open]') &&
-        !(pdf && zoom > 1) &&
-        !(comic && comic.panel === null && comic.zoom > 1)
-      ) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        void back();
+        if (e.code === (rtl ? 'ArrowRight' : 'ArrowLeft')) leaveEnd();
         return;
       }
       if (e.target instanceof Element && e.target.closest(ownKeys(e.code))) return;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -285,4 +285,62 @@ test('a PDF needs a readable first page before any asset, manifest or link is pu
   assert.doesNotMatch(html, /Damaged|Markers/);
   assert.equal(html.match(/ download>/g)?.length, publications.length);
   assert.equal(snapshot(output).filter(([file]) => String(file).endsWith('.pdf')).length, publications.length);
+});
+
+// A real source-only checkout, even when the viewer dependencies are installed here.
+function standalone(t: TestContext) {
+  const { root, input, output } = setup(t);
+  const packages = join(root, 'packages');
+  for (const dir of ['cli', 'core']) mkdirSync(join(packages, dir), { recursive: true });
+  for (const file of ['cli/readwan-bake.mjs', 'cli/bake.ts', 'cli/archive.ts', 'cli/pdf.ts',
+    'core/bake-contract.ts', 'core/capabilities-contract.ts'])
+    copyFileSync(join(import.meta.dirname, '../..', file), join(packages, file));
+  function run(...options: string[]) {
+    const child = spawnSync(process.execPath, [...options, join(packages, 'cli/readwan-bake.mjs'), 'bake', input, output],
+      { encoding: 'utf8', env: { ...process.env, PATH: root } });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(readFileSync(join(output, 'library.json'), 'utf8')).publications
+      .map((item: { sourceRelativePath: string }) => item.sourceRelativePath).sort();
+  }
+  return { root, input, run };
+}
+
+test('Node alone reads classic and compressed page trees and recovers a broken startxref', t => {
+  const { root, input, run } = standalone(t);
+  const built = join(import.meta.dirname, '../../../web/app/dist/assets/demo/walden.pdf');
+  const walden = existsSync(built) ? readFileSync(built) : pdf;
+  const broken = Buffer.from(walden.toString('latin1').replace(/startxref\s+\d+/, 'startxref\n0'), 'latin1');
+  const damaged = Buffer.concat([walden.subarray(0, 80), walden.subarray(-38)]);
+  assert.equal(damaged.length, 118);
+  writeFileSync(join(input, 'Walden.pdf'), walden);
+  writeFileSync(join(input, 'Recovered.pdf'), broken);
+  writeFileSync(join(input, 'Classic.pdf'), pdf.toString().replace('1.7', '1.4'));
+  writeFileSync(join(input, 'Damaged.pdf'), damaged);
+  writeFileSync(join(input, 'Header.pdf'), walden.subarray(0, 80));
+  writeFileSync(join(input, 'Empty.pdf'), pdf.toString().replace('/Count 4', '/Count 0'));
+  writeFileSync(join(input, 'Missing.pdf'), pdf.toString().replace('/Kids [3', '/Kids [9'));
+  writeFileSync(join(input, 'Detached.pdf'), pdf.toString().replace('/Root 1', '/Root 2'));
+  writeFileSync(join(input, 'Fake.pdf'), pdf.toString().replaceAll('/Type /Page ', '/Title (/Type /Page) '));
+  writeFileSync(join(input, 'Garbage.pdf'), '%PDF-1.7\n/Type /Pages /Count 1 /Type /Page\nstartxref\n0\n%%EOF');
+  assert.deepEqual(run(), ['Classic.pdf', 'Recovered.pdf', 'Walden.pdf']);
+  // A system parser that cannot recover the index must not rule out a valid page tree.
+  writeFileSync(join(root, 'pdfinfo'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  assert.deepEqual(run(), ['Recovered.pdf']);
+});
+
+test('pdfinfo timeout and output overflow skip that PDF and finish baking other books', t => {
+  const { root, input, run } = standalone(t);
+  writeFileSync(join(input, 'Slow.pdf'), pdf);
+  writeFileSync(join(input, 'Strips.cbz'), zip(pages));
+  // Simulate the spawnSync result without waiting for the actual 30 second deadline.
+  for (const code of ['ETIMEDOUT', 'ENOBUFS']) {
+    const preload = join(root, 'spawn.mjs');
+    writeFileSync(preload, `
+      import child from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      child.spawnSync = () => ({ error: Object.assign(new Error(), { code: '${code}' }) });
+      syncBuiltinESMExports();
+    `);
+    assert.deepEqual(run('--import', preload), ['Strips.cbz']);
+  }
 });

@@ -354,8 +354,8 @@ const walks = {
       const request = (await sent).request().postDataJSON();
       await answered(p);
       const allowed = question === 'Tell me the ending.';
-      assert.equal(up.asked[previous + index].question, question);
-      assert.equal(up.asked[previous + index].nextScope, allowed ? 'spoilers_allowed' : 'through_here', question);
+      assert.equal(up.asked.at(-1).question, question);
+      assert.equal(up.asked.at(-1).nextScope, allowed ? 'spoilers_allowed' : 'through_here', question);
       assert.equal(request.later, undefined, question);
       const shown = await p.locator('.talk .turn .a').last().innerText();
       assert.equal(shown.includes('The ship is lost'), allowed, question);

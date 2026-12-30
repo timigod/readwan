@@ -1,5 +1,9 @@
 //! HTTP adapters share discovery, request limits and a cancellation-safe streaming decoder.
-use crate::{Error, ProviderKind as Kind, Result, prompt::Prompt, rules::ModelInfo};
+use crate::{
+    Error, ProviderKind as Kind, Result,
+    prompt::Prompt,
+    rules::{ModelInfo, ThinkingControl},
+};
 use crate::{device_auth::Access, wire::Turn};
 use futures_util::{StreamExt, stream::BoxStream};
 use nanocode_backend_antigravity_client as google;
@@ -27,7 +31,7 @@ pub(crate) trait CompanionProvider {
         &self,
         model: &ModelInfo,
         depth: &str,
-        automatic_depth: bool,
+        control: ThinkingControl,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas>;
 }
@@ -201,8 +205,6 @@ fn vision_support(info: &Value) -> Option<bool> {
 }
 
 pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> ModelInfo {
-    let name = id.to_ascii_lowercase();
-    let has = |tokens: &[&str]| tokens.iter().any(|s| name.contains(s));
     let capability = |key: &str| {
         let value = &info["capabilities"][key];
         value.as_bool().or_else(|| value["supported"].as_bool())
@@ -269,78 +271,33 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
         .or_else(|| info["default_thinking_level"].as_str())
         .and_then(|s| crate::validate_thinking_level(s).ok())
         .filter(|s| !s.is_empty());
-    let thinking = if !advertised_levels.is_empty() {
-        true
-    } else {
-        info["supportsThinkingDepth"]
-            .as_bool()
-            .or(info["supports_thinking_depth"].as_bool())
-            .or_else(|| {
-                info["thinking"]["values"].as_array().map(|values| {
-                    values
-                        .iter()
-                        .any(|value| value == true || value.is_string())
-                })
-            })
+    let thinking_control = if !advertised_levels.is_empty() {
+        ThinkingControl::Levels
+    } else if kind == Kind::Local
+        && base.ends_with("/api")
+        && info["thinking"]["values"]
+            .as_array()
+            .map(|items| items.iter().any(|value| value == true))
+            .or_else(|| info["supportsThinkingDepth"].as_bool())
+            .or_else(|| info["supports_thinking_depth"].as_bool())
             .or_else(|| capability("thinking").or_else(|| capability("reasoning")))
             .or_else(|| info["thinking"].as_bool())
             .or_else(|| info["reasoning"].as_bool())
             .or_else(|| {
-                info["capabilities"].as_array().and_then(|items| {
-                    items
-                        .iter()
-                        .any(|v| v == "thinking" || v == "reasoning")
-                        .then_some(true)
-                })
+                info["capabilities"]
+                    .as_array()
+                    .map(|items| items.iter().any(|v| v == "thinking" || v == "reasoning"))
             })
-            .unwrap_or_else(|| match kind {
-                Kind::Local if base.ends_with("/api") => false,
-                Kind::ResponsesApi
-                    if Some(base.trim_end_matches('/'))
-                        != crate::connections::default_base(kind).ok() =>
-                {
-                    true
-                }
-                Kind::DeviceGoogle | Kind::GeminiApi => {
-                    has(&["gemini-2.5", "gemini-3", "gemini-4"])
-                }
-                Kind::DeviceAnthropic | Kind::MessagesApi => has(&[
-                    "opus-4-6",
-                    "opus-4-7",
-                    "sonnet-4-6",
-                    "opus-5",
-                    "sonnet-5",
-                    "fable-5",
-                ]),
-                _ => has(&["gpt-5", "gpt-6", "o3", "o4"]),
-            })
-    };
-    let advertised_thinking_levels = !advertised_levels.is_empty();
-    let thinking_levels = if advertised_thinking_levels {
-        advertised_levels
-    } else if thinking {
-        match kind {
-            Kind::Local if base.ends_with("/api") => vec!["off".into(), "on".into()],
-            Kind::DeviceAnthropic | Kind::MessagesApi => vec![
-                "low".into(),
-                "medium".into(),
-                "high".into(),
-                "xhigh".into(),
-                "max".into(),
-            ],
-            Kind::DeviceGoogle | Kind::GeminiApi => {
-                if name.starts_with("gemini-2") {
-                    vec!["low".into(), "medium".into(), "high".into()]
-                } else if name.starts_with("gemini-3-pro") {
-                    vec!["LOW".into(), "HIGH".into()]
-                } else {
-                    vec!["LOW".into(), "MEDIUM".into(), "HIGH".into()]
-                }
-            }
-            _ => vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
-        }
+            .unwrap_or(false)
+    {
+        ThinkingControl::Boolean
     } else {
-        Vec::new()
+        ThinkingControl::None
+    };
+    // Keep the two switch labels for older clients. They are never native string levels.
+    let thinking_levels = match thinking_control {
+        ThinkingControl::Boolean => vec!["off".into(), "on".into()],
+        _ => advertised_levels,
     };
     ModelInfo {
         id: id.into(),
@@ -350,10 +307,12 @@ pub(crate) fn model_info(id: &str, kind: Kind, base: &str, info: &Value) -> Mode
             .unwrap_or(id)
             .into(),
         supports_vision: vision,
-        supports_thinking_depth: !thinking_levels.is_empty(),
+        supports_thinking_depth: thinking_control != ThinkingControl::None,
+        thinking_control,
+        advertised_thinking_levels: thinking_control == ThinkingControl::Levels,
+        default_thinking_level: default_thinking_level
+            .filter(|level| thinking_levels.contains(level)),
         thinking_levels,
-        advertised_thinking_levels,
-        default_thinking_level,
         tier_note: None,
     }
 }
@@ -516,7 +475,9 @@ impl HttpProvider {
     }
 
     pub async fn check(&self, model: &ModelInfo, depth: &str) -> Result<()> {
-        let mut stream = self.stream(model, depth, false, None).await?;
+        let mut stream = self
+            .stream(model, depth, model.thinking_control.selection(depth), None)
+            .await?;
         let mut received = false;
         while let Some(chunk) = stream.next().await {
             match chunk? {
@@ -610,36 +571,45 @@ impl CompanionProvider for HttpProvider {
             {
                 continue;
             }
-            if self.ollama() && vision_support(row).is_none() {
+            let model = model_info(id, self.kind, &self.base, row);
+            if self.ollama()
+                && (vision_support(row).is_none()
+                    || model.thinking_control != ThinkingControl::Levels)
+            {
                 details.push((
                     models.len(),
+                    vision_support(row),
                     id.to_owned(),
                     row["digest"].as_str().unwrap_or_default().to_owned(),
                 ));
             }
-            models.push(model_info(id, self.kind, &self.base, row));
+            models.push(model);
         }
-        details.sort_by_key(|(_, id, _)| Some(id.as_str()) != selected);
+        details.sort_by_key(|(_, _, id, _)| Some(id.as_str()) != selected);
         details.truncate(32);
-        let mut lookups = futures_util::stream::iter(details)
-            .map(|(i, id, digest)| async move { (i, self.detail(&id, &digest).await) })
-            .buffer_unordered(4);
+        let mut lookups =
+            futures_util::stream::iter(details)
+                .map(|(i, vision, id, digest)| async move {
+                    (i, vision, self.detail(&id, &digest).await)
+                })
+                .buffer_unordered(4);
         let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-        while let Ok(Some((i, detail))) = tokio::time::timeout_at(deadline, lookups.next()).await {
+        while let Ok(Some((i, vision, detail))) =
+            tokio::time::timeout_at(deadline, lookups.next()).await
+        {
             if let Some(detail) = detail {
-                let mut model = detail;
-                model.label.clone_from(&models[i].label);
-                if models[i].advertised_thinking_levels
-                    || (!model.advertised_thinking_levels && models[i].supports_thinking_depth)
+                let model = &mut models[i];
+                model.supports_vision = vision.unwrap_or(detail.supports_vision);
+                if model.thinking_control == ThinkingControl::None
+                    || (model.thinking_control == ThinkingControl::Boolean
+                        && detail.thinking_control == ThinkingControl::Levels)
                 {
-                    model.advertised_thinking_levels = models[i].advertised_thinking_levels;
-                    model.supports_thinking_depth = true;
-                    model.thinking_levels.clone_from(&models[i].thinking_levels);
-                    model
-                        .default_thinking_level
-                        .clone_from(&models[i].default_thinking_level);
+                    model.thinking_control = detail.thinking_control;
+                    model.supports_thinking_depth = detail.supports_thinking_depth;
+                    model.advertised_thinking_levels = detail.advertised_thinking_levels;
+                    model.thinking_levels = detail.thinking_levels;
+                    model.default_thinking_level = detail.default_thinking_level;
                 }
-                models[i] = model;
             }
         }
         Ok(models)
@@ -649,10 +619,10 @@ impl CompanionProvider for HttpProvider {
         &self,
         model: &ModelInfo,
         depth: &str,
-        automatic_depth: bool,
+        control: ThinkingControl,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas> {
-        let turn = Turn::new(model, depth, automatic_depth, prompt)?;
+        let turn = Turn::new(model, depth, control, prompt)?;
         let post = |path: &str| self.authorized(self.client.post(format!("{}{path}", self.base)));
         let request = match self.kind {
             Kind::DeviceGoogle | Kind::GeminiApi => {
@@ -999,7 +969,7 @@ mod tests {
             assert!(model.supports_vision);
             service.check(model, "low").await.unwrap();
             let deltas = service
-                .stream(model, "xhigh", false, Some(&prompt))
+                .stream(model, "xhigh", ThinkingControl::Levels, Some(&prompt))
                 .await
                 .unwrap();
             let parts = deltas.try_collect::<Vec<_>>().await.unwrap();
@@ -1079,9 +1049,9 @@ mod cancellation {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gemini-3-flash");
         assert_eq!(models[0].label, "Flash");
-        assert!(models[0].supports_vision && models[0].supports_thinking_depth);
+        assert!(models[0].supports_vision && !models[0].supports_thinking_depth);
         let mut response = http
-            .stream(&models[0], "MEDIUM", false, None)
+            .stream(&models[0], "MEDIUM", ThinkingControl::Levels, None)
             .await
             .unwrap();
         let timeout = Duration::from_secs(5);
@@ -1107,7 +1077,8 @@ mod cancellation {
         ] {
             let invalid = model_info(id, http.kind, &http.base, &Value::Null);
             assert!(matches!(
-                http.stream(&invalid, "LOW", false, None).await,
+                http.stream(&invalid, "LOW", ThinkingControl::Levels, None)
+                    .await,
                 Err(Error::Invalid)
             ));
         }
@@ -1132,7 +1103,10 @@ mod cancellation {
             .await
             .unwrap();
         let model = model_info("m", http.kind, &http.base, &Value::Null);
-        let mut response = http.stream(&model, "medium", false, None).await.unwrap();
+        let mut response = http
+            .stream(&model, "medium", ThinkingControl::Levels, None)
+            .await
+            .unwrap();
         assert_eq!(
             response.next().await.unwrap().unwrap(),
             Delta::Text("first".into())

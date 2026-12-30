@@ -25,6 +25,7 @@ fn reader_policy_matches_typescript() {
                     label: "test".into(),
                     supports_vision: mask & (1 << i) != 0,
                     supports_thinking_depth: false,
+                    thinking_control: ThinkingControl::None,
                     thinking_levels: vec![],
                     advertised_thinking_levels: false,
                     default_thinking_level: None,

@@ -175,7 +175,7 @@ type Requests = Arc<Mutex<Vec<Value>>>;
 async fn mock() -> (String, Requests) {
     catalog_service(Arc::new(Mutex::new(json!({"data":[
         {"id":"flagship","supportsVision":true,"supportsThinkingDepth":true},{"id":"tiny"},
-        {"id":"middle","supportsVision":true,"supportsThinkingDepth":true}
+        {"id":"middle","supportsVision":true,"thinkingLevels":["low","medium","high"]}
     ]})))).await
 }
 
@@ -840,7 +840,7 @@ async fn a_custom_model_does_not_replace_the_catalog_default_for_friends() {
 
 #[tokio::test]
 async fn router_catalogs_follow_the_selected_connection_and_refresh_on_a_miss() {
-    let initial = json!({"data":[{"id":"harbour-vision","supports_vision":true}]});
+    let initial = json!({"data":[{"id":"harbour-vision","supports_vision":true,"thinkingLevels":["plan","ponder"]}]});
     let mine = Arc::new(Mutex::new(initial.clone()));
     let theirs = Arc::new(Mutex::new(initial));
     let (personal, own_log) = catalog_service(mine.clone()).await;
@@ -865,7 +865,7 @@ async fn router_catalogs_follow_the_selected_connection_and_refresh_on_a_miss() 
         ("friends", theirs, friend_log, &friend),
     ] {
         *catalog.lock().unwrap() = json!({"data":[
-            {"id":"harbour-vision-pro","capabilities":{"vision":true,"reasoning":{"supported":true}}},
+            {"id":"harbour-vision-pro","capabilities":{"vision":true,"reasoning":{"supported":true}},"thinkingLevels":["plan","ponder"]},
             {"id":"harbour-small","supports_vision":false,"supports_thinking_depth":false},
             {"id":"silent-vision","capabilities":{"image_input":{"supported":false},"thinking":false}}
         ]});
@@ -980,7 +980,7 @@ async fn operator_messages_and_gemini_keys_stay_on_their_own_routes() {
         }))
         .route("/v1beta/models/gemini-2.5-flash:streamGenerateContent",post(|headers:axum::http::HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["x-goog-api-key"]=="test-gemini" && !headers.contains_key("authorization"));
-            assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingBudget"],1024);
+            assert!(body["generationConfig"].get("thinkingConfig").is_none());
             let last_content = body["contents"].as_array().unwrap().last().unwrap();
             assert_eq!(last_content["parts"][1]["inlineData"]["mimeType"],"image/png");
             assert!(!body.to_string().contains("future-plot"));
@@ -1426,10 +1426,10 @@ async fn listed_models_without_effort_lists_keep_saved_levels_on_every_protocol(
     let key = temp.path().join("key");
     std::fs::write(&key, "fixture").unwrap();
     for (kind, path, model, field, default) in [
-        ("responses_api", "/v1", "reader", "/reasoning/effort", json!("medium")),
+        ("responses_api", "/v1", "reader", "/reasoning/effort", Value::Null),
         ("messages_api", "/v1", "reader", "/output_config/effort", Value::Null),
         ("gemini_api", "/v1beta", "gemini-2.5-flash", "/generationConfig/thinkingConfig/thinkingLevel", Value::Null),
-        ("gemini_api", "/v1beta", "gemini-3-flash", "/generationConfig/thinkingConfig/thinkingLevel", json!("MEDIUM")),
+        ("gemini_api", "/v1beta", "gemini-3-flash", "/generationConfig/thinkingConfig/thinkingLevel", Value::Null),
         ("local", "/api", "reader", "/think", json!(false)),
     ] {
         let url = format!("{base}{path}");
@@ -1438,14 +1438,11 @@ async fn listed_models_without_effort_lists_keep_saved_levels_on_every_protocol(
         let status = app.json(STATUS, &[]).await;
         let listed = status["models"].as_array().unwrap().iter().find(|m| m["id"] == model).unwrap();
         assert_eq!(listed["advertisedThinkingLevels"], false);
-        for level in [None, Some("none"), Some("short"), Some("long"), Some("deliberate"), Some("medium"), Some("off"), Some("")] {
+        for level in [None, Some("none"), Some("short"), Some("long"), Some("deliberate"), Some("medium"), Some("off"), Some("on"), Some("")] {
             if let Some(level) = level {
                 let choice = json!({"audience":"personal","modelId":model,"thinkingDepth":level});
                 assert_eq!(app.send("PUT", MODEL, &[], Some(choice)).await.status, 200);
-                // A typed value that matches the inferred default is still a string after restart.
-                if level == "medium" {
-                    app = Instance::new(app.dir, &args).await;
-                }
+                app = Instance::new(app.dir, &args).await;
                 let saved = app.json(STATUS, &[]).await;
                 assert_eq!(saved["personal"]["thinkingDepth"], level);
                 assert_eq!(saved["models"], status["models"]);
@@ -1458,17 +1455,186 @@ async fn listed_models_without_effort_lists_keep_saved_levels_on_every_protocol(
             let sent = log.lock().unwrap().pop().unwrap();
             let expected = match level {
                 None => default.clone(),
-                Some("") if kind == "local" => json!(false),
+                Some("" | "off") if kind == "local" => json!(false),
+                Some("on") if kind == "local" => json!(true),
                 Some("") => Value::Null,
                 Some(value) => json!(value),
             };
             assert_eq!(sent.pointer(field).unwrap_or(&Value::Null), &expected, "{kind} {model} {level:?}");
-            let budget = &sent["generationConfig"]["thinkingConfig"]["thinkingBudget"];
-            if model == "gemini-2.5-flash" && level.is_none() {
-                assert_eq!(budget, 4096);
+            assert!(sent["generationConfig"]["thinkingConfig"]["thinkingBudget"].is_null());
+        }
+    }
+}
+
+#[tokio::test]
+async fn thinking_controls_survive_personal_and_friends_saves_and_restart() {
+    let log = Requests::default();
+    let router = Router::new()
+        .route("/api/tags", get(|| async { Json(json!({"models":[
+            {"name":"qwen3:8b"}, {"name":"named","supportsVision":false},
+            {"name":"literal","thinkingLevels":["off","on"]}
+        ]})) }))
+        .route("/api/show", post(|Json(body): Json<Value>| async move {
+            if body["model"] == "named" {
+                Json(json!({"thinking":{"values":["low","medium","high","xhigh","max","none","short","long","plan","ponder"]}}))
             } else {
-                assert!(budget.is_null());
+                Json(json!({"capabilities":["completion","thinking"]}))
+            }
+        }))
+        .route("/api/chat", post(|State(log): State<Requests>, Json(body): Json<Value>| async move {
+            if body["model"] == "qwen3:8b" && !body["think"].is_boolean() {
+                return (StatusCode::BAD_REQUEST, "invalid think value");
+            }
+            log.lock().unwrap().push(body);
+            (StatusCode::OK, "{\"message\":{\"content\":\"OK\"},\"done\":true,\"done_reason\":\"stop\"}\n")
+        }))
+        .with_state(log.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let args = ["--mode", "friends", "--ask-provider", "local", "--ask-url", &url,
+        "--ask-model", "qwen3:8b", "--ask-friends-provider", "local", "--ask-friends-url",
+        &url, "--ask-friends-model", "qwen3:8b"];
+    let mut app = Instance::local(&args).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Test reader").await;
+    let grant = format!("{FRIENDS}/{}", friend.id);
+    assert_eq!(app.send("PUT", &grant, &owner.who(), Some(json!({"enabled":true}))).await.status, 200);
+    let status = app.json(STATUS, &owner.who()).await;
+    assert_eq!(status["models"][0]["thinkingControl"], "boolean");
+    assert_eq!(status["models"][0]["thinkingLevels"], json!(["off","on"]));
+    assert_eq!(status["models"][1]["thinkingControl"], "levels");
+    assert_eq!(status["models"][2]["thinkingControl"], "levels");
+    assert_eq!(status["models"], status["ownerSharing"]["friendsModels"]);
+    for (model, mine, theirs) in [
+        ("qwen3:8b", "on", "off"), ("qwen3:8b", "off", "on"), ("literal", "off", "on"),
+        ("named", "plan", "ponder"), ("named", "none", "short"), ("named", "long", "max"),
+        ("named", "low", "medium"), ("named", "high", "xhigh"), ("named", "Native.v2", "custom"),
+    ] {
+        for (audience, value) in [("personal", mine), ("friends", theirs)] {
+            let choice = json!({"audience":audience,"modelId":model,"thinkingDepth":value});
+            assert_eq!(app.send("PUT", MODEL, &owner.who(), Some(choice)).await.status, 200);
+        }
+        app = Instance::new(app.dir, &args).await;
+        let status = app.json(STATUS, &owner.who()).await;
+        let boolean = model == "qwen3:8b";
+        let control = if boolean { "boolean" } else { "levels" };
+        assert_eq!(status["personal"]["thinkingControl"], control);
+        assert_eq!(status["ownerSharing"]["friendsThinkingControl"], control);
+        assert_eq!(status["personal"]["thinkingDepth"], mine);
+        assert_eq!(status["ownerSharing"]["friendsThinkingDepth"], theirs);
+        for (reader, value) in [(&owner, mine), (&friend, theirs)] {
+            let stream = events(&app.send("POST", ASK, &reader.who(), Some(ask())).await);
+            assert_eq!(stream.last().unwrap()["type"], "complete", "{stream:?}");
+            let sent = log.lock().unwrap().pop().unwrap();
+            assert_eq!(sent["model"], model);
+            assert_eq!(sent["think"], if boolean { json!(value == "on") } else { json!(value) });
+        }
+    }
+}
+
+#[tokio::test]
+async fn unadvertised_models_send_no_effort_until_a_reader_selects_one() {
+    let catalog = json!({"data":[{"id":"reader-basic"},{"id":"reader-pro","thinkingLevels":["plan","ponder"]},
+        {"id":"simple","supportsThinkingDepth":false},{"id":"gpt-6","supportsThinkingDepth":true}]});
+    let (url, log) = catalog_service(Arc::new(Mutex::new(catalog))).await;
+    let args = ["--mode","friends","--ask-url",&url,"--ask-model","reader-basic",
+        "--ask-friends-url",&url,"--ask-friends-model","reader-basic"];
+    let mut app = Instance::local(&args).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Test reader").await;
+    let grant = format!("{FRIENDS}/{}", friend.id);
+    assert_eq!(app.send("PUT", &grant, &owner.who(), Some(json!({"enabled":true}))).await.status, 200);
+    let status = app.json(STATUS, &owner.who()).await;
+    assert_eq!(status["models"], status["ownerSharing"]["friendsModels"]);
+    for i in [0,2,3] {
+        assert_eq!(status["models"][i]["thinkingControl"], "none");
+        assert!(status["models"][i].get("thinkingLevels").is_none());
+    }
+    assert_eq!(status["models"][1]["thinkingLevels"], json!(["plan","ponder"]));
+    for (model, mine, theirs) in [("reader-basic","",""), ("reader-pro","plan","ponder"),
+        ("reader-basic","short","long"), ("reader-basic","off","on")] {
+        for (who, value) in [("personal",mine),("friends",theirs)] {
+            let choice = json!({"audience":who,"modelId":model,"thinkingDepth":value});
+            assert_eq!(app.send("PUT", MODEL, &owner.who(), Some(choice)).await.status, 200);
+        }
+        app = Instance::new(app.dir, &args).await;
+        for (reader, value) in [(&owner, mine), (&friend, theirs)] {
+            let stream = events(&app.send("POST", ASK, &reader.who(), Some(ask())).await);
+            assert_eq!(stream.last().unwrap()["type"], "complete");
+            let sent = log.lock().unwrap().pop().unwrap();
+            assert_eq!(sent["model"], model);
+            if value.is_empty() {
+                assert!(sent.get("reasoning").is_none());
+            } else {
+                assert_eq!(sent["reasoning"]["effort"], value);
             }
         }
     }
+}
+
+#[tokio::test]
+async fn upgrading_old_catalogs_recovers_switches_and_drops_only_inferred_defaults() {
+    let (url, log) = catalog_service(Arc::new(Mutex::new(json!({"data":[{"id":"reader-basic"}]})))).await;
+    let mut app = Instance::local(&[]).await;
+    let config = json!({"provider":"local","baseUrl":url,"modelId":"reader-basic"});
+    assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
+    let db = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(app.dir.path().join("data/auth.db")))
+        .await.unwrap();
+    let old = json!([{"id":"reader-basic","label":"Reader","supportsVision":false,
+        "supportsThinkingDepth":true,"advertisedThinkingLevels":false,"thinkingLevels":["low","medium","high","xhigh"]}]);
+    sqlx::query("UPDATE companion_connections SET catalog_json=?,thinking_depth='medium',automatic_depth=1")
+        .bind(old.to_string()).execute(&db).await.unwrap();
+    sqlx::query("UPDATE companion_owner_settings SET friends_thinking_depth='long',friends_automatic_depth=0")
+        .execute(&db).await.unwrap();
+    let previous_schema = "ALTER TABLE companion_connections DROP COLUMN thinking_control;
+        ALTER TABLE companion_owner_settings DROP COLUMN friends_thinking_control;";
+    sqlx::raw_sql(previous_schema).execute(&db).await.unwrap();
+    app = Instance::new(app.dir, &[]).await;
+    let status = app.json(STATUS, &[]).await;
+    assert_eq!(status["personal"]["thinkingDepth"], "");
+    assert_eq!(status["models"][0]["thinkingControl"], "none");
+    assert!(status["models"][0].get("thinkingLevels").is_none());
+    assert_eq!(status["ownerSharing"]["friendsThinkingDepth"], "long");
+    assert_eq!(status["ownerSharing"]["friendsThinkingControl"], "levels");
+    assert_eq!(events(&app.send("POST", ASK, &[], Some(ask())).await).last().unwrap()["type"], "complete");
+    assert!(log.lock().unwrap().last().unwrap().get("reasoning").is_none());
+
+    let old = json!([{"id":"reader-basic","label":"Reader","supportsVision":false,
+        "supportsThinkingDepth":true,"advertisedThinkingLevels":false,"thinkingLevels":["off","on"]}]);
+    let router = Router::new()
+        .route("/api/tags", get(|| async { Json(json!({"models":[{"name":"reader-basic"}]})) }))
+        .route("/api/show", post(|| async { Json(json!({"capabilities":["thinking"]})) }))
+        .route("/api/chat", post(|State(log): State<Requests>, Json(body): Json<Value>| async move {
+            log.lock().unwrap().push(body);
+            "{\"message\":{\"content\":\"OK\"},\"done\":true,\"done_reason\":\"stop\"}\n"
+        })).with_state(log.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let config = json!({"provider":"local","baseUrl":url,"modelId":"reader-basic"});
+    assert_eq!(app.send("POST", CONNECT, &[], Some(config)).await.status, 200);
+    sqlx::query("UPDATE companion_connections SET catalog_json=?,thinking_depth='on',automatic_depth=0")
+        .bind(old.to_string()).execute(&db).await.unwrap();
+    sqlx::query("UPDATE companion_owner_settings SET friends_thinking_depth='off',friends_automatic_depth=0")
+        .execute(&db).await.unwrap();
+    sqlx::raw_sql(previous_schema).execute(&db).await.unwrap();
+    app = Instance::new(app.dir, &[]).await;
+    let status = app.json(STATUS, &[]).await;
+    assert_eq!(status["personal"]["thinkingControl"], "boolean");
+    assert_eq!(status["ownerSharing"]["friendsThinkingControl"], "boolean");
+    assert_eq!(status["models"][0]["thinkingControl"], "boolean");
+    assert_eq!(events(&app.send("POST", ASK, &[], Some(ask())).await).last().unwrap()["type"], "complete");
+    assert_eq!(log.lock().unwrap().last().unwrap()["think"], true);
+    for (audience, level) in [("personal", "off"), ("friends", "on")] {
+        let choice = json!({"audience":audience,"modelId":"reader-basic","thinkingDepth":level,"thinkingControl":"levels"});
+        assert_eq!(app.send("PUT", MODEL, &[], Some(choice)).await.status, 200);
+    }
+    app = Instance::new(app.dir, &[]).await;
+    let status = app.json(STATUS, &[]).await;
+    assert_eq!(status["personal"]["thinkingControl"], "levels");
+    assert_eq!(status["ownerSharing"]["friendsThinkingControl"], "levels");
+    assert_eq!(events(&app.send("POST", ASK, &[], Some(ask())).await).last().unwrap()["type"], "complete");
+    assert_eq!(log.lock().unwrap().last().unwrap()["think"], "off");
 }

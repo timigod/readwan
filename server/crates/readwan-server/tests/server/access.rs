@@ -10,6 +10,16 @@ async fn capabilities_show_only_what_is_set_up() {
     assert_eq!(
         plain,
         serde_json::json!({
+            "discoverEnabled": true, "acquireEnabled": false,
+            "acquireMessage": readwan_acquire::rules::stages::CONFIGURATION,
+            "instanceName": "Home", "authMode": "local", "requestsEnabled": false, "companionEnabled": true, "externalSearchEnabled": false,
+            "sendToKindleEnabled": false, "koboSyncEnabled": false, "opdsEnabled": false, "webPushPublicKey": null,
+        })
+    );
+    let off = Instance::local(&["--instance-name", "Home", "--acquire-enabled=false"]).await;
+    assert_eq!(
+        off.json("/api/capabilities", &[]).await,
+        serde_json::json!({
             "discoverEnabled": false, "acquireEnabled": false,
             "instanceName": "Home", "authMode": "local", "requestsEnabled": false, "companionEnabled": true, "externalSearchEnabled": false,
             "sendToKindleEnabled": false, "koboSyncEnabled": false, "opdsEnabled": false, "webPushPublicKey": null,

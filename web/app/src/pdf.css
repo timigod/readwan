@@ -1,8 +1,24 @@
+/* Slide the viewport with the toolbar. Keeping its height fixed preserves PDF
+   fractions, page offsets and fit-to-height zoom as the controls come and go. */
+.reader[data-format='pdf'] {
+  --pdf-header: calc(50px + var(--safe-t));
+}
+.reader.has-demo[data-format='pdf'] {
+  --pdf-header: 50px;
+}
+.reader[data-format='pdf'] .hud.top {
+  height: var(--pdf-header);
+}
 #pdf {
-  height: 100%;
+  position: absolute;
+  inset: 0;
+  transition: transform var(--settle) var(--ease);
   overflow: auto;
   outline: none;
   overflow-anchor: none;
+}
+.controls #pdf {
+  transform: translateY(calc(var(--demo) + var(--pdf-header)));
 }
 .pdf-pages {
   position: relative;

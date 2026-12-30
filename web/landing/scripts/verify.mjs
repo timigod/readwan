@@ -244,6 +244,40 @@ async function places(browser, engine, view) {
   await context.close();
 }
 
+/** Follow the same link a phone visitor uses, with a real mobile layout viewport. */
+async function guide(browser, engine) {
+  const page = await browser.newPage({
+    viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
+  });
+  try {
+    await page.goto(site.url);
+    const link = (name) => page.getByRole('link', { name, exact: true });
+    for (const name of ['Installation steps', 'the same instructions'])
+      assert.equal(await link(name).getAttribute('href'), '/install');
+    await page.locator('#tab-self').tap();
+    assert.equal(await link('Keep a backup').getAttribute('href'), '/install#back-up-and-restore');
+    await link('Keep a backup').tap();
+    await page.waitForURL(site.url + '/install#back-up-and-restore');
+    await page.evaluate(() => document.fonts.ready);
+    const heading = page.locator('h2#back-up-and-restore');
+    assert.equal(await heading.textContent(), 'Back up and restore');
+    await page.waitForFunction(() => scrollY > 0);
+    const { y } = await heading.boundingBox();
+    assert(y >= 0 && y < 100, `${engine}: backup heading starts at ${y}px`);
+    assert.deepEqual(await page.evaluate(() => [document.documentElement.clientWidth, document.documentElement.scrollWidth]), [393, 393]);
+    assert.equal(await link('Readwan').getAttribute('href'), '/');
+    assert.equal(await link('Raw Markdown (/install.md)').getAttribute('href'), '/install.md');
+    assert.deepEqual(await page.locator('main :is(h1, h2)').allTextContents(),
+      [...text['install.md'].matchAll(/^#{1,2} (.+)$/gm)].map(([, title]) => title));
+    assert(await page.evaluate(() => [...document.querySelectorAll('main a[href^="#"]')]
+      .every((link) => document.getElementById(link.hash.slice(1)))));
+    await page.screenshot({ path: join(screens, `install-backup-${engine}.png`) });
+    console.log(`PASS ${engine} install 393x852: no overflow, backup heading at ${y}px, scroll ${await page.evaluate(() => scrollY)}px`);
+  } finally {
+    await page.close();
+  }
+}
+
 /** The install card: opens on the agent's side, copies, and changes over. */
 async function install(browser, engine, view) {
   const where = `${engine} ${view[0]}`;
@@ -339,12 +373,14 @@ try {
     const reply = await fetch(site.url + file);
     assert.equal(reply.status, 200, file);
     assert.match(reply.headers.get('content-type'), type);
+    if (file === '/install.md') assert.equal(await reply.text(), text['install.md']);
   }
   const robots = await fetch(site.url + '/robots.txt');
   assert.equal(robots.status, 200);
   assert.match(robots.headers.get('content-type'), /^text\/plain/);
   assert.equal(await robots.text(), 'User-agent: *\nAllow: /\n');
-  assert.match(await (await fetch(site.url + '/install.md')).text(), /^# Install Readwan\n/);
+  assert.match(text['install.md'], /^# Install Readwan\n/);
+  assert(text['llms.txt'].includes('https://readwan.org/install.md'));
   const [only, size] = process.argv.slice(2); // `node scripts/verify.mjs webkit phone` runs one engine at one size
   const views = VIEWS.filter(([name]) => !size || name === size);
   assert(views.length, `No size is called ${size}`);
@@ -352,6 +388,7 @@ try {
     Object.entries({ chromium, webkit }).filter(([engine]) => !only || engine === only).map(async ([engine, type]) => {
       const browser = await type.launch();
       try {
+        await guide(browser, engine);
         for (const view of views) {
           const [{ ends, worst }] = await Promise.all([still(browser, engine, view), install(browser, engine, view), formats(browser, engine, view), places(browser, engine, view)]);
           const times = await Promise.all(SCENES.map((name) => play(browser, engine, view, name, ends[name])));

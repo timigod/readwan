@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   around,
+  cardProgress,
+  stackLine,
   clipped,
   givesAway,
   lookupFailed,
@@ -75,6 +77,25 @@ import {
 import { confidentPanels, WHOLE_PAGE } from '../../../packages/reader-visual/rules/views.ts';
 import { applyProgressOp, applyAnnotationOp } from '../../../packages/core/sync-contract.ts';
 import { label } from '../src/ui.ts';
+
+test('shelf progress keeps the full percentage until it rounds to Done', () => {
+  const book = (fraction: number, completed = false) => ({
+    editionId: 'flight', title: 'The Potion of Flight', format: 'webtoon' as const,
+    progress: { resumeLocator: { canonical: '', fraction }, completed, updatedAt: 1 },
+  });
+  assert.equal(cardProgress({}), '');
+  assert.equal(cardProgress(book(0)), '');
+  assert.equal(cardProgress(book(0.05)), '5%');
+  assert.equal(cardProgress(book(0.6)), '60%');
+  assert.equal(cardProgress(book(0.95)), '95%');
+  assert.equal(cardProgress(book(0.994)), '99%');
+  assert.equal(cardProgress(book(0.995)), 'Done');
+  assert.equal(cardProgress(book(1)), 'Done');
+  assert.equal(cardProgress(book(1.01)), 'Done');
+  assert.equal(cardProgress(book(0, true)), 'Done');
+  assert.equal(stackLine([book(1)], () => 'Part 1'), 'Part 1 · Done');
+  assert.equal(stackLine([book(0.95)], () => 'Part 1', (name, far) => [name, far].join('/')), 'Part 1/95%');
+});
 
 test('page indices take precedence, foreign places use fraction, both clamp', () => {
   assert.equal(pageIndex(undefined, 0), 0);

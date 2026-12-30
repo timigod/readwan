@@ -206,7 +206,7 @@ export function App() {
             </div>
             <nav aria-label="Readwan elsewhere">
               <a href={TRY}>Live demo</a>
-              <a href="/install.md">Installation steps</a>
+              <a href="/install">Installation steps</a>
               <a href={REPO}>Source code</a>
               <a href={`${REPO}/issues`}>Report a problem</a>
             </nav>

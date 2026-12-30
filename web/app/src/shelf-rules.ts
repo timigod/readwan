@@ -26,6 +26,14 @@ export type Shelved = {
 export type ReadState = 'unread' | 'reading' | 'finished';
 export const readState = ({ progress }: Pick<Shelved, 'progress'>): ReadState =>
   progress?.completed ? 'finished' : progress?.resumeLocator.fraction ? 'reading' : 'unread';
+/** Rounded for display only. An explicit finish still owns filtering and what opens next. */
+export function cardProgress({ progress }: Pick<Shelved, 'progress'>) {
+  if (!progress) return '';
+  const { fraction } = progress.resumeLocator;
+  const percent = Math.round(fraction * 100);
+  if (progress.completed || percent >= 100) return 'Done';
+  return fraction ? `${percent}%` : '';
+}
 /** Where someone is in a book, in the words of its own kind. */
 export function placeOf(b: Shelved) {
   if (b.progress?.completed) return 'Done';
@@ -103,12 +111,15 @@ export function upNext<T extends Shelved>(books: T[]): T | undefined {
  * The line under a series: the part someone is in the middle of, and otherwise how many there are.
  * `part` is what the open one is called.
  */
-export function stackLine<T extends Shelved>(books: T[], part: (b: T) => string) {
+export function stackLine<T extends Shelved>(
+  books: T[],
+  part: (b: T) => string,
+  line = (name: string, progress: string) => progress ? `${name} · ${progress}` : name,
+) {
   const next = upNext(books);
-  if (next && readState(next) === 'reading')
-    return `${part(next)} · ${Math.round(next.progress!.resumeLocator.fraction * 100)}%`;
+  if (next && readState(next) === 'reading') return line(part(next), cardProgress(next));
   const kind = { epub: 'books', pdf: 'files', manga: 'volumes', comic: 'comics', webtoon: 'parts' };
-  return `${books.length} ${kind[books[0].format]}${next ? '' : ' · Done'}`;
+  return line(`${books.length} ${kind[books[0].format]}`, next ? '' : 'Done');
 }
 /** The series with something that just came in, and the others. Both stay in order. */
 export function apart<T extends Shelved>(stacks: Stack<T>[], came: ReadonlySet<string>) {

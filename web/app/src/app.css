@@ -131,6 +131,45 @@ dialog.sheet > header .icon-button:focus-visible {
   font: 500 var(--text-xl)/1.15 var(--font-display);
   text-align: center;
 }
+/* Only the format or series title may shorten. A reading position moves as a whole. */
+.shelf .cap > .book-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  --separator: 0.65em;
+  column-gap: var(--separator);
+  padding-right: 18px;
+}
+.book-detail .format {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.book-detail .progress {
+  position: relative;
+  flex: none;
+}
+/* The dot sits in the gap. At the start of a new line it falls outside the caption. */
+.book-detail .format + .progress::before {
+  content: '·';
+  position: absolute;
+  right: 100%;
+  width: var(--separator);
+  text-align: center;
+}
+.shelf .book-detail .icon {
+  margin-left: 0;
+}
+@media (max-width: 699px) {
+  .shelf .manage {
+    margin-right: -14px;
+  }
+  .book-detail {
+    letter-spacing: -0.015em;
+  }
+  .book-detail:has(.progress):has(.icon) .format {
+    display: none;
+  }
+}
 /*
  * A book without a picture wears a printed jacket: matte paper in the colour of its kind, a soft fold
  * beside the spine, and its title in foil between two rules, with who made it at the foot.
@@ -285,10 +324,6 @@ body:has(#end .fin) > .notice {
   display: grid;
   place-content: center;
   background: var(--page) var(--grain);
-}
-#pdf {
-  position: absolute;
-  inset: 0;
 }
 .tools .small .icon {
   width: 17px;

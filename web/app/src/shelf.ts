@@ -50,6 +50,7 @@ import {
   SORTS,
   STATUSES,
   bookDetails,
+  cardProgress,
   following,
   hasStatus,
   isStrip,
@@ -223,26 +224,23 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   /** Copies being saved for reading offline, and how much of each is here. */
   const saving = new Map<string, number>();
   const savingWords = (b: Book) => `Saving ${Math.floor((saving.get(b.editionId) ?? 0) * 100)}%`;
+  const caption = (name: string, progress: string) =>
+    (name && `<span class="format">${name}</span>`) +
+    (progress && `<span class="num progress">${progress}</span>`);
   /** What stands under a title: what it is, and how far someone is. */
   function detail(b: Book, kind = names[b.format]) {
     if (saving.has(b.editionId))
       return `<span class="num" data-saving="${esc(b.editionId)}">${savingWords(b)}</span>`;
     if (away(b)) return 'Not saved';
-    const reading = readState(b);
-    const far = reading === 'finished' ? 'Done' : reading === 'reading' ? `${Math.round(at(b) * 100)}%` : '';
     const saved = b.storage && b.storage !== 'memory' ? icon('saved') : '';
-    // There is room for two of the three under a cover on a phone. The kind is the one to miss.
-    const what =
-      kind &&
-      `<span class="${reading === 'finished' || (far && saved) ? 'kind' : ''}">${kind}${far && ' · '}</span>`;
-    return what + (far && `<span class="num">${far}</span>`) + saved;
+    return caption(kind, cardProgress(b)) + saved;
   }
   const more = (key: string, name: string) =>
     `<button type="button" class="icon-button manage" data-manage="${esc(key)}" aria-label="Manage ${label(name)}">${icon('more')}</button>`;
   /** Titles break after a slash, so a long one never runs out of its column. */
   const broken = (title: string) => label(title).replace(/&#38;|&#47;|[/_]/g, '$&<wbr>');
   const single = (b: Book) =>
-    `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}><span class="pile">${cover(b)}</span><span class="cap"><strong>${broken(b.title)}</strong><span>${detail(b)}</span></span></a>${b.hidden ? `<button type="button" class="text-button again" data-show="${esc(b.editionId)}">Show again<span class="sr"> ${label(b.title)}</span></button>` : more(b.editionId, b.title)}</li>`;
+    `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}><span class="pile">${cover(b)}</span><span class="cap"><strong>${broken(b.title)}</strong><span class="book-detail">${detail(b)}</span></span></a>${b.hidden ? `<button type="button" class="text-button again" data-show="${esc(b.editionId)}">Show again<span class="sr"> ${label(b.title)}</span></button>` : more(b.editionId, b.title)}</li>`;
   /** A series: its cover goes on with the part someone is in, and its name opens all of them. */
   function pile(stack: Stack<Book>) {
     const { books: parts, title, key } = stack;
@@ -254,7 +252,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const inside = `${cover(front)}${unread ? `<b class="count num" title="${unread} unread">${unread}<span class="sr"> unread</span></b>` : ''}${far}`;
     const all = `href="#series" data-stack="${esc(key)}"`;
     const goes = next && !away(next);
-    return `<li class="stack ${parts.every(away) ? 'away' : ''}"><a class="pile" ${goes ? `${link(front)} aria-label="${readState(front) === 'reading' ? 'Continue' : 'Read'} ${label(title)}, ${label(partName(front))}${unread ? `, ${unread} unread` : ''}"` : `${all} data-edition="${esc(front.editionId)}" aria-label="${label(title)}"`}>${inside}</a><a class="cap" ${all}><strong>${broken(title)}</strong><span class="num">${stackLine(parts, (b) => label(partName(b)))}</span></a><button type="button" class="icon-button manage" data-stack="${esc(key)}" aria-label="Manage ${label(title)}">${icon('more')}</button></li>`;
+    return `<li class="stack ${parts.every(away) ? 'away' : ''}"><a class="pile" ${goes ? `${link(front)} aria-label="${readState(front) === 'reading' ? 'Continue' : 'Read'} ${label(title)}, ${label(partName(front))}${unread ? `, ${unread} unread` : ''}"` : `${all} data-edition="${esc(front.editionId)}" aria-label="${label(title)}"`}>${inside}</a><a class="cap" ${all}><strong>${broken(title)}</strong><span class="num book-detail">${stackLine(parts, (b) => label(partName(b)), caption)}</span></a><button type="button" class="icon-button manage" data-stack="${esc(key)}" aria-label="Manage ${label(title)}">${icon('more')}</button></li>`;
   }
   /** Books that came in while this screen was open. They stay where their place was held. */
   const came = new Set<string>();

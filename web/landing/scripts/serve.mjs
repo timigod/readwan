@@ -1,6 +1,7 @@
 /** Serves a built folder the way a static host does, for the two browser checks. */
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 
 const types = {
@@ -20,7 +21,9 @@ export async function serve(folder) {
   const headers = await everywhere(folder);
   const server = createServer(async (request, response) => {
     const path = normalize(decodeURIComponent(new URL(request.url, 'http://x').pathname));
-    const file = join(folder, path.endsWith('/') ? path + 'index.html' : path);
+    let file = join(folder, path.endsWith('/') ? path + 'index.html' : path);
+    // Static hosts resolve clean URLs after trying the literal file (including extensionless assets).
+    if (!extname(file) && !existsSync(file)) file += '.html';
     try {
       const body = await readFile(file);
       for (const [name, value] of headers) response.setHeader(name, value);

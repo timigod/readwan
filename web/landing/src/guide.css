@@ -1,0 +1,41 @@
+@import '../../design-system/tokens.css';
+@import '../../design-system/typography.css';
+@import '../../design-system/components.css';
+
+body {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 0 var(--gutter) var(--s8);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0 var(--s3);
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--text-sm);
+}
+a { text-underline-offset: 0.2em; }
+h1, h2 {
+  margin-top: var(--s7);
+  font: 400 clamp(2rem, 5vw, 2.5rem)/1.1 var(--font-display);
+  letter-spacing: -0.025em;
+  scroll-margin-top: var(--s6);
+}
+h1 { font-size: clamp(2.75rem, 7vw, 3.5rem); }
+main > * + *, li > * + * { margin-top: 1em; }
+ul, ol { padding-left: 1.4em; list-style: revert; }
+li + li, li > ul { margin-top: 0.5em; }
+code { font: 0.875rem/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+pre {
+  margin-bottom: 0;
+  padding: var(--s4);
+  border-radius: var(--radius-control);
+  background: var(--well);
+  white-space: pre-wrap;
+}

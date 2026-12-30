@@ -1453,3 +1453,99 @@ fn comic_subtitles_absorb_only_matching_same_author_prints_near_the_run() {
     print.first_year = Some(1994);
     assert!(!duplicate(&run, &print, "ultimatespiderman"));
 }
+
+#[test]
+fn split_prints_collapse_only_for_the_same_credit_and_an_unqualified_search() {
+    for (base, suffixes) in [
+        ("The Stand", vec![" [1/2]", " [2/2]"]),
+        (
+            "Tide",
+            vec![", eBook 1", ", eBook 2", ", eBook 3", ", eBook 4"],
+        ),
+    ] {
+        let mut rows = vec![named(1, Book, base)];
+        rows.extend(
+            suffixes
+                .iter()
+                .enumerate()
+                .map(|(i, suffix)| named(i as u64 + 2, Book, &format!("{base}{suffix}"))),
+        );
+        assert_eq!(group(rows.clone()).len(), rows.len());
+        let mut parts = rows[1..].to_vec();
+        parts.reverse();
+        let siblings = present(parts, base, None, None, None, None);
+        assert_eq!(siblings.len(), 1);
+        assert_eq!(siblings[0][0][0].title, rows[1].title);
+        let ordinary = present(rows.clone(), base, None, None, None, None);
+        assert_eq!(ordinary.len(), 1);
+        assert_eq!(ordinary[0][0][0].title, base);
+        let part = &rows[2].title;
+        let mut explicit = present(rows.clone(), part, None, None, None, None);
+        focus(&mut explicit, part);
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(&explicit[0][0][0].title, part);
+        rows[1].creators = vec!["Another Writer".into()];
+        rows.push(named(9, Book, &format!("{base} 2")));
+        rows.push(named(10, Book, &format!("{base}: Part 2 - The Return")));
+        assert_eq!(present(rows, base, None, None, None, None).len(), 4);
+    }
+}
+
+#[test]
+fn strip_aliases_work_in_both_directions_and_do_not_join_unrelated_series() {
+    let mut local = named(1, Manga, "Beyond the Tide");
+    local.aliases.push("Umi no Mukou".into());
+    local.evidence.popularity = 100;
+    let mut original = named(2, Manga, "Umi no Mukou");
+    original.provider = Provider::MangaUpdates;
+    original.creators.clear();
+    original.cover_url = Some("image".into());
+    for query in ["Beyond the Tide", "Umi no Mukou"] {
+        let out = present(
+            vec![original.clone(), local.clone()],
+            query,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].len(), 2);
+        assert!(out[0].iter().flatten().any(art));
+    }
+    original.first_year = Some(2015);
+    assert!(!matches(&local, &original));
+    original.first_year = local.first_year;
+    original.creators.push("Another Writer".into());
+    assert!(!matches(&original, &local));
+}
+
+#[test]
+fn a_single_swap_is_one_edit_but_a_second_change_is_not() {
+    assert!(query::one_edit("frankenstien", "frankenstein"));
+    assert!(!query::one_edit("franknestien", "frankenstein"));
+    let mut literal = named(1, Book, "Frankenstien");
+    let mut hint = named(2, Book, "Frankenstein and Friends");
+    hint.evidence.popularity = 4;
+    let rows = [literal.clone(), hint];
+    assert_eq!(
+        spelling(&rows, "Frankenstien", None).as_deref(),
+        Some("Frankenstein")
+    );
+    literal.evidence.popularity = 100;
+    assert_eq!(
+        spelling(&[literal, rows[1].clone()], "Frankenstien", None),
+        None
+    );
+    let weak = named(3, Book, "Frankenstein");
+    assert!(recovered_book(&[weak], &rows, "Frankenstien", "Frankenstein").is_none());
+}
+
+#[test]
+fn a_similar_surname_without_translation_evidence_keeps_both_authors() {
+    let mut first = named(1, Book, "A Story");
+    first.creators = vec!["John Smith".into()];
+    let mut second = named(2, Book, "A Story");
+    second.creators = vec!["John Smyth".into()];
+    assert_eq!(cards(vec![first, second]).len(), 2);
+}

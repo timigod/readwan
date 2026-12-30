@@ -153,7 +153,16 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        let asked = format!("v8|{}|{asked}", query.language.as_deref().unwrap_or("*"));
+        // Old book pages lack the matching edition and author evidence.
+        let version = if name == Provider::OpenLibrary {
+            "v9"
+        } else {
+            "v8"
+        };
+        let asked = format!(
+            "{version}|{}|{asked}",
+            query.language.as_deref().unwrap_or("*")
+        );
         let flight = {
             let mut shared = self.shared.lock().unwrap();
             shared.retain(|_, v| v.strong_count() > 0);
@@ -197,7 +206,11 @@ impl MetadataRouter {
                     .iter()
                     .map(|work| new_ref(work, None, SEARCH_TTL))
                     .collect::<Result<_>>()?;
-                self.store.cache_refs(&refs).await?;
+                // A complete zero-hit page has no records to write, but its
+                // empty ID list is a real answer and must share the search TTL.
+                if !refs.is_empty() {
+                    self.store.cache_refs(&refs).await?;
+                }
                 let ids: Vec<_> = works.iter().map(|work| work.external_id.clone()).collect();
                 self.store
                     .cache_search(name, &asked, &ids, SEARCH_TTL)

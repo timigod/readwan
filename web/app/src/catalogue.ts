@@ -152,7 +152,7 @@ export function rankedWorks(works: Work[]) {
   }
   return [...ranked.values()];
 }
-const SOUGHT = { book: 'books', manga: 'manga', webtoon: 'webtoons', comic: 'comics' };
+export const SOUGHT = { book: 'books', manga: 'manga', webtoon: 'webtoons', comic: 'comics' };
 /** What to say when nothing came back, about the format that was asked for and no other. */
 export const lookupFailed = (family: Family | '') =>
   family ? `Could not look up ${SOUGHT[family]}.` : 'Could not search right now.';

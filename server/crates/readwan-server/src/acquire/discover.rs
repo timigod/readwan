@@ -414,7 +414,20 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             presentation::matches_byline(series.title, r)
         }));
     }
-    if let Some(spelling) = &spelling {
+    let mut recovered = None;
+    if words(series.title).len() == 1 {
+        // Try just the book catalogue. The original results (including
+        // creator matches) remain authoritative for every other card.
+        if families.contains(&FormatFamily::Book)
+            && let Some(hint) = spelling.take()
+            && let Ok(page) = retry(FormatFamily::Book, hint.clone()).await
+            && let Some(book) = presentation::recovered_book(&page.works, &records, series.title, &hint)
+        {
+            spelling = Some(book.title.clone());
+            recovered = Some((book.provider, book.external_id.clone()));
+            records.insert(0, book);
+        }
+    } else if let Some(spelling) = &spelling {
         let retries = families.iter().map(|&family| retry(family, spelling.clone()));
         for (family, result) in families.iter().zip(join_all(retries).await) {
             if let Ok(page) = result {
@@ -442,7 +455,18 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         requested,
         series.unit,
     );
+    // Keep the confirmed correction separate from fuzzy filtering. It
+    // must not make literal creator matches look like partial title hits.
+    let correction = recovered.and_then(|(provider, id)| {
+        let i = groups.iter().position(|card| {
+            card.iter().flatten().any(|r| r.provider == provider && r.external_id == id)
+        })?;
+        Some(groups.remove(i))
+    });
     presentation::focus(&mut groups, series.title);
+    if let Some(card) = correction {
+        groups.insert(0, card);
+    }
     let (mut cards, conflicts) = service.remember_batch(&groups).await?;
     let partial = conflicts || !failed_families.is_empty();
     let q = words(ranked_title).concat();
@@ -494,7 +518,11 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let established = !run.creators.is_empty() && match run.family {
             FormatFamily::Comic => run.unit_kind == Some(UnitKind::Issue)
                 && group.iter().any(|r| r.unit_kind == Some(UnitKind::Volume)),
-            FormatFamily::Book => group.len() > 1 && group.iter().any(|r| r.evidence.popularity > 1),
+            // Open Library counts editions on the work itself. Splitting a
+            // namesake across two records must not give it extra priority.
+            FormatFamily::Book => group.iter().any(|r| {
+                r.evidence.popularity > 1 && (r.provider == Provider::OpenLibrary || group.len() > 1)
+            }),
             _ => false,
         };
         works.push((tier, art, bare, established, card));
@@ -521,7 +549,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         .filter(|family| works.iter().any(|card| card["formatFamily"] == family.as_str()))
         .collect();
     Ok(Json(
-        json!({"works":works,"failedFamilies":failed_families,"partialFamilies":partial_families,"unansweredFamilies":unanswered_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial}),
+        json!({"works":works,"queriedFamilies":families,"failedFamilies":failed_families,"partialFamilies":partial_families,"unansweredFamilies":unanswered_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial}),
     ))
 }
 

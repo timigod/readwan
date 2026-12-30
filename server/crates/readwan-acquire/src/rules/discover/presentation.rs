@@ -128,6 +128,30 @@ fn reprint(a: &WorkRecord, b: &WorkRecord) -> bool {
         && (a.creators.is_empty() || b.creators.is_empty() || same_author(a, b))
 }
 
+// A second authority ID sometimes differs by one romanised letter.
+// Require an attested translation, matching given names, title and debut.
+fn same_year_spelling(a: &WorkRecord, b: &WorkRecord) -> bool {
+    if a.provider != Provider::OpenLibrary
+        || b.provider != a.provider
+        || a.first_year.is_none()
+        || a.first_year != b.first_year
+        || ![a, b].iter().any(|r| {
+            r.aliases.iter().any(|alias| {
+                words(alias).concat().is_ascii() != words(&r.title).concat().is_ascii()
+            })
+        })
+    {
+        return false;
+    }
+    let Some((a, b)) = a.creators.first().zip(b.creators.first()) else {
+        return false;
+    };
+    let (a, b) = (words(a), words(b));
+    matches!((a.as_slice(), b.as_slice()), ([given @ .., x], [other @ .., y])
+        if given == other && given.iter().any(|part| part.len() > 1)
+            && query::one_edit(x, y))
+}
+
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
     let title = key(&b.title);
     if title.is_empty() || a.evidence.doujinshi != b.evidence.doujinshi {
@@ -137,8 +161,21 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
         return true;
     }
     let exact_title = key(&a.title) == title;
-    if !exact_title && !(strip(a) && a.aliases.iter().any(|s| key(s) == title)) {
-        return false;
+    if !exact_title {
+        if !strip(a)
+            || !(card_has_title(a, &title)
+                || a.family == b.family && card_has_title(b, &key(&a.title)))
+        {
+            return false;
+        }
+        // Series aliases also occur on pilots, sequels and anthologies.
+        // An extra qualifier on the same primary title is still significant.
+        if a.family == b.family {
+            let (left, right) = (words(&a.title), words(&b.title));
+            if left.starts_with(&right) || right.starts_with(&left) {
+                return false;
+            }
+        }
     }
     match (a.family, b.family) {
         (Book, Book) => {
@@ -156,6 +193,7 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
                 && a.first_year == b.first_year;
             (shares_lead(a, b)
                 || shares_lead(b, a)
+                || same_year_spelling(a, b)
                 || expanded_credit(a, b)
                 || expanded_credit(b, a)
                 || sparse_copy)
@@ -179,7 +217,15 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
         }
         (Manga | Webtoon, Manga | Webtoon) => {
             a.provider != b.provider
-                && (same_author(a, b) || a.first_year.is_some() && a.first_year == b.first_year)
+                && (exact_title || a.family == b.family)
+                && !a
+                    .series_volume
+                    .zip(b.series_volume)
+                    .is_some_and(|(x, y)| x != y)
+                && (same_author(a, b)
+                    || a.first_year.is_some()
+                        && a.first_year == b.first_year
+                        && (exact_title || a.creators.is_empty() || b.creators.is_empty()))
         }
         (Comic, Comic) => {
             a.provider != b.provider
@@ -425,7 +471,7 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 }
 
 mod query;
-pub use query::{focus, matches_byline, spelling};
+pub use query::{focus, matches_byline, recovered_book, spelling};
 
 /// Artwork can reorder peers without moving a derivative or a looser
 /// title/year match above the work the reader searched for.
@@ -496,6 +542,30 @@ fn series_credits(rows: &[WorkRecord]) -> HashMap<String, HashSet<String>> {
     series_credits
 }
 
+// Explicit split-print syntax, unlike a bare sequel number or a volume.
+fn split_print(title: &str) -> Option<(&str, u16)> {
+    let title = title.trim();
+    let (base, number) =
+        if let Some((base, ratio)) = title.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
+            let (part, total) = ratio.split_once('/')?;
+            let part = part.trim().parse::<u16>().ok()?;
+            let total = total.trim().parse::<u16>().ok()?;
+            if part > total || total < 2 {
+                return None;
+            }
+            (base, part)
+        } else {
+            let (head, part) = title.rsplit_once(char::is_whitespace)?;
+            let (base, label) = head.trim_end().rsplit_once(char::is_whitespace)?;
+            if !label.eq_ignore_ascii_case("ebook") {
+                return None;
+            }
+            (base, part.parse().ok()?)
+        };
+    let base = base.trim_end_matches([' ', ',', ':', '-']);
+    (!base.is_empty() && number > 0).then_some((base, number))
+}
+
 // Display-only suppression. Never merge acquisition IDs, counts or art
 // through a byline, a collected edition or a regional printing.
 fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
@@ -563,7 +633,18 @@ fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
                 .zip(lead.first_year)
                 .is_some_and(|(b, a)| b < a);
     }
-    if lead.family != Book || title.len() < 3 {
+    if lead.family != Book {
+        return false;
+    }
+    if let Some((base, part)) = split_print(&other.title) {
+        if query == other_title.concat() {
+            return false;
+        }
+        return words(base).concat() == full
+            || split_print(&lead.title)
+                .is_some_and(|(prior, n)| n < part && words(prior) == words(base));
+    }
+    if title.len() < 3 {
         return false;
     }
     // The book catalogue can answer when the serial catalogue is down.
@@ -672,8 +753,8 @@ pub fn present(
             !strip(r),
             r.family == Book,
             r.evidence.doujinshi,
-            // A popular strip with a matching alias must not absorb the exact title.
-            strip(r) && key(&r.title) != q,
+            // Give an official alias the same chance to lead as the primary spelling.
+            strip(r) && !card_has_title(r, &q),
             r.creators.is_empty(),
             r.family == Comic && edition_base(&r.title) != r.title,
             Reverse(depth(r)),
@@ -824,7 +905,9 @@ pub fn present(
             title,
         )
     });
-    collapse_editions(&mut cards, &full_query, year);
+    if unit != Some(UnitKind::Volume) {
+        collapse_editions(&mut cards, &full_query, year);
+    }
     // Keep identity and edition grouping intact. Collapse only empty display cards,
     // after ranking, so the best matching run represents the stub.
     let mut covered = HashSet::new();

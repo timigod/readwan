@@ -14,7 +14,7 @@ import {
   type Host,
 } from './arrivals';
 import { Refused, api } from './network';
-import { searchNotice, type SearchStatus } from './find';
+import { emptySearch, searchNotice, type SearchStatus } from './find';
 import {
   FAMILIES,
   bare,
@@ -103,7 +103,7 @@ const credits = (sources: Source[], before: string) => {
       ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`
       : `<span>${text}</span>`;
   });
-  return names.length ? `<p class="credits"><span>${before}</span> ${names.join(', ')}</p>` : '';
+  return names.length ? `<p class="credits"><span>${before}</span> ${names.join(',&nbsp;')}</p>` : '';
 };
 /** Covers that did not arrive, or were only a dot. They are not asked for again in this visit. */
 const broken = new Set<string>();
@@ -278,9 +278,11 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     box.ariaBusy = 'false';
     box.classList.remove('stale');
     count();
+    if (!list.length) {
+      const { title, detail, retry } = emptySearch(held!, filter);
+      return said(title, detail, retry);
+    }
     const gaps = searchNotice(held!, filter);
-    if (!list.length)
-      return gaps ? failed(gaps) : said('Nothing found', 'Check the spelling, or try the author’s name.');
     const most = Math.min(shown, list.length);
     let grid = box.querySelector<HTMLElement>('.catalog-grid:not(.waiting)');
     if (!grid) {
@@ -357,6 +359,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
         works: rankedWorks([...known, ...reply.works]),
         sources: reply.providers?.filter(({ name }) => name) ?? [],
         alone: new Set([...(only ? [...held.alone, only] : [])]),
+        queriedFamilies: only ? held.queriedFamilies : reply.queriedFamilies,
         partial: reply.partial,
         failedFamilies: [...retained, ...affected(reply)],
       };

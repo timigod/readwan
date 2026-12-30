@@ -1,7 +1,7 @@
 //! Open Library: books. Its catalogue is open data and needs no key. Without a contact address
 //! in the user agent it allows one request a second.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
@@ -13,14 +13,18 @@ use super::{
 };
 use crate::{
     clock::{BoxFuture, Clock},
-    rules::{containment::Span, release::language},
+    rules::{
+        containment::Span,
+        release::language,
+        title::{same_person, words},
+    },
     types::{EditionKind, FormatFamily, Provider, WorkStatus},
 };
 
 const PROVIDER: Provider = Provider::OpenLibrary;
 const SITE: &str = "https://openlibrary.org";
-const FIELDS: &str = "key,title,subtitle,author_name,first_publish_year,cover_i,isbn,edition_count,language,subject,\
-     editions,editions.title,editions.author_name,editions.cover_i,editions.language";
+const FIELDS: &str = "key,title,subtitle,author_key,author_name,first_publish_year,cover_i,isbn,edition_count,language,subject,publisher,\
+     editions,editions.title,editions.author_key,editions.author_name,editions.cover_i,editions.language";
 /// Merged works point to the one they became. Two in a row is already rare.
 const MAX_MERGES: u32 = 3;
 
@@ -43,6 +47,8 @@ struct Doc {
     subtitle: Option<String>,
     #[serde(default)]
     author_name: Vec<String>,
+    #[serde(default)]
+    author_key: Vec<String>,
     first_publish_year: Option<i64>,
     cover_i: Option<i64>,
     editions: Option<MatchingEditions>,
@@ -53,6 +59,8 @@ struct Doc {
     language: Vec<String>,
     #[serde(default)]
     subject: Vec<String>,
+    #[serde(default)]
+    publisher: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +76,8 @@ struct MatchingEdition {
     language: Vec<String>,
     #[serde(default)]
     author_name: Vec<String>,
+    #[serde(default)]
+    author_key: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -120,40 +130,145 @@ fn work_id(key: &str) -> Option<&str> {
     (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then_some(id)
 }
 
-impl Doc {
-    fn record(self, lang: &str) -> Option<WorkRecord> {
-        let id = work_id(&self.key)?;
-        let title = text(self.title)?;
-        let full = text(self.subtitle).map(|subtitle| format!("{title}: {subtitle}"));
-        // A work-level image can belong to a translation or adaptation. The
-        // search index also supplies the best edition in the requested language.
-        use crate::rules::title::{same_person, words};
-        let cover = self
-            .editions
-            .as_ref()
-            .and_then(|editions| {
-                editions.docs.iter().find_map(|edition| {
-                    let same_title =
-                        words(edition.title.as_deref()?).concat() == words(&title).concat();
-                    let local = edition
-                        .language
-                        .iter()
-                        .any(|code| language(code).unwrap_or(code) == lang);
-                    let same_lead = edition
-                        .author_name
-                        .first()
-                        .zip(self.author_name.first())
-                        .is_some_and(|(a, b)| same_person(&words(a), &words(b)));
-                    (same_title && local && same_lead)
-                        .then_some(edition.cover_i?)
-                        .filter(|id| *id > 0)
-                })
+// Open Library can return different scripts and spellings for the very
+// same author ID, even within one page. Use the most widely published
+// spelling in the reader's script, never a guessed transliteration.
+impl SearchAnswer {
+    fn records(self, lang: &str, query: &str) -> Vec<WorkRecord> {
+        let mut names = HashMap::new();
+        let mut titles = HashMap::new();
+        let terms = words(query);
+        for doc in &self.docs {
+            let Some((id, name)) = doc.author_key.first().zip(doc.author_name.first()) else {
+                continue;
+            };
+            if id.is_empty() || name.trim().is_empty() {
+                continue;
+            }
+            let latin = words(name).concat().is_ascii();
+            let score = (lang == "en" && latin, doc.edition_count.unwrap_or_default());
+            let best = names.entry(id.clone()).or_insert((score, name.clone()));
+            if score > best.0 {
+                *best = (score, name.clone());
+            }
+            if let Some(title) = &doc.title
+                && words(title) == terms
+            {
+                titles.entry(id.clone()).or_insert_with(|| title.clone());
+            }
+        }
+        self.docs
+            .into_iter()
+            .filter_map(|doc| {
+                let id = doc.author_key.first();
+                let local_title = id.and_then(|key| titles.get(key));
+                let name = id.and_then(|key| names.get(key));
+                let mut record = doc.record(lang, &terms, local_title)?;
+                if let Some((_, name)) = name
+                    && let Some(lead) = record.creators.first_mut()
+                {
+                    lead.clone_from(name);
+                }
+                Some(record)
             })
-            .or_else(|| {
-                // Only use a work image when there is no competing edition
-                // evidence. A conflicting lead is unsafe even in one language.
-                self.editions.is_none().then_some(self.cover_i?)
-            });
+            .collect()
+    }
+}
+
+impl Doc {
+    fn record(
+        self,
+        lang: &str,
+        query: &[String],
+        local_title: Option<&String>,
+    ) -> Option<WorkRecord> {
+        let id = work_id(&self.key)?;
+        let mut title = text(self.title)?;
+        let mut aliases: Vec<_> = text(self.subtitle)
+            .map(|subtitle| format!("{title}: {subtitle}"))
+            .into_iter()
+            .collect();
+        let mut cover = self.editions.is_none().then_some(self.cover_i).flatten();
+        // A matching local edition may supply the translated or short title.
+        // Word order may differ only when the same author ID also has the
+        // exact title on this page. Never use another work's image.
+        for edition in self.editions.into_iter().flat_map(|page| page.docs) {
+            let Some(local) = text(edition.title) else {
+                continue;
+            };
+            let same_lead = match self.author_key.first().zip(edition.author_key.first()) {
+                Some((a, b)) => !a.is_empty() && a == b,
+                None => self
+                    .author_name
+                    .first()
+                    .zip(edition.author_name.first())
+                    .is_some_and(|(a, b)| same_person(&words(a), &words(b))),
+            };
+            if !same_lead
+                || !edition
+                    .language
+                    .iter()
+                    .any(|code| language(code).unwrap_or(code) == lang)
+            {
+                continue;
+            }
+            let mut parts = words(&local);
+            let work = words(&title);
+            // A volume's edition can omit its number or subtitle. The same
+            // positive image ID on both records confirms the art, even then.
+            // Preserve the full work title and its volume identity.
+            if parts.len() >= 2
+                && work.starts_with(&parts)
+                && edition.cover_i == self.cover_i
+                && edition.cover_i.is_some_and(|id| id > 0)
+            {
+                cover = edition.cover_i;
+                break;
+            }
+            if parts.concat() != work.concat() {
+                // Edition names also include box sets, adaptations and new
+                // volumes. Only a script change or a dropped subtitle can
+                // replace the work title, never a mere query match.
+                let different_script = work.concat().is_ascii() != parts.concat().is_ascii();
+                let short_title = title
+                    .split_once([';', ':'])
+                    .is_some_and(|(base, _)| words(base) == parts);
+                if !different_script && !short_title {
+                    continue;
+                }
+                let translated = if parts == query {
+                    local
+                } else if let Some(attested) = local_title {
+                    parts.sort();
+                    let mut wanted = query.to_vec();
+                    wanted.sort();
+                    if parts != wanted {
+                        continue;
+                    }
+                    aliases.push(local);
+                    attested.clone()
+                } else {
+                    continue;
+                };
+                aliases.push(std::mem::replace(&mut title, translated));
+            }
+            cover = edition.cover_i.filter(|id| *id > 0);
+            if cover.is_some() {
+                break;
+            }
+        }
+        // Only discard a parenthetical imprint when the catalogue names
+        // the publisher and the same author's unqualified title is present.
+        if let Some((base, label)) = title.strip_suffix(')').and_then(|s| s.rsplit_once('('))
+            && local_title.is_some_and(|t| words(t) == words(base))
+            && self.publisher.iter().any(|name| {
+                let name = words(name);
+                !name.is_empty() && words(label).windows(name.len()).any(|part| part == name)
+            })
+        {
+            let base = base.trim_end().to_owned();
+            aliases.push(std::mem::replace(&mut title, base));
+        }
         Some(WorkRecord {
             evidence: crate::rules::discover::Evidence {
                 isbns: self.isbn,
@@ -169,7 +284,7 @@ impl Doc {
             provider: PROVIDER,
             external_id: id.to_owned(),
             family: FormatFamily::Book,
-            aliases: full.into_iter().collect(),
+            aliases,
             title,
             creators: self.author_name,
             status: WorkStatus::Completed,
@@ -250,14 +365,7 @@ impl OpenLibrary {
                     .num_found
                     .or(answer.num_found_legacy)
                     .is_some_and(|count| count > page.offset + n);
-                Ok((
-                    answer
-                        .docs
-                        .into_iter()
-                        .filter_map(|doc| doc.record(lang))
-                        .collect(),
-                    page.next(n, more),
-                ))
+                Ok((answer.records(lang, &q.text), page.next(n, more)))
             },
         )
         .await?;
@@ -265,7 +373,6 @@ impl OpenLibrary {
         // An author suffix can select an adaptation even with the original
         // author credited first. Recheck the leading work by ID, as in details.
         if let Some(row) = rows.first_mut()
-            && row.cover_url.is_some()
             && crate::rules::discover::presentation::matches_byline(&q.text, row)
         {
             let lang = q.language.as_deref().unwrap_or("en");
@@ -283,7 +390,7 @@ impl OpenLibrary {
             row.cover_url = answer
                 .ok()
                 .and_then(Result::ok)
-                .and_then(|page| page.docs.into_iter().find_map(|doc| doc.record(lang)))
+                .and_then(|page| page.records(lang, &row.title).into_iter().next())
                 .filter(|work| work.external_id == row.external_id)
                 .and_then(|work| work.cover_url);
         }

@@ -317,3 +317,84 @@ async fn an_exact_work_with_reprints_survives_a_missing_cover() {
     assert_eq!(works[0]["coverPresent"], false);
     assert_eq!(works[1]["coverPresent"], true);
 }
+
+#[tokio::test]
+async fn corrected_book_keeps_literal_creator_and_both_possessives_use_the_credit() {
+    let mirror = Router::new().route("/search.json", get(|Query(params): Query<HashMap<String,String>>| async move {
+        let docs = match params["q"].as_str() {
+            "Frankenstien" => json!([
+                {"key":"/works/OL1W","title":"Frankenstien","author_name":["Mary Shelley"],"edition_count":1},
+                {"key":"/works/OL2W","title":"Piano Music","author_name":["A. F. Frankenstien"]},
+                {"key":"/works/OL3W","title":"Frankenstein and Friends","author_name":["Another Writer"]}
+            ]),
+            "Frankenstein" => json!([
+                {"key":"/works/OL4W","title":"Frankenstein; or, The Modern Prometheus","author_name":["Mary Shelley"],
+                 "first_publish_year":1818,"edition_count":2000,"editions":{"docs":[
+                    {"title":"Frankenstein","language":["eng"],"author_name":["Mary Shelley"],"cover_i":42}]}},
+                {"key":"/works/OL5W","title":"Frankenstein for Kids","author_name":["Another Writer"]}
+            ]),
+            _ => json!([
+                {"key":"/works/OL6W","title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965,"edition_count":120,"cover_i":7},
+                {"key":"/works/OL7W","title":"Frank Herbert's Dune","author_name":["Other Writer"]}
+            ]),
+        };
+        Json(json!({"docs":docs}))
+    }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=Frankenstien&format=book", &[]).await;
+    let cards = result["works"].as_array().unwrap();
+    assert_eq!(cards[0]["title"], "Frankenstein");
+    assert_eq!(cards[0]["firstYear"], 1818);
+    assert!(cards.iter().any(|w| w["creators"][0] == "A. F. Frankenstien"));
+    assert!(!cards.iter().any(|w| w["title"] == "Frankenstein for Kids"));
+    for quote in ["%27", "%E2%80%99"] {
+        let result = app.json(&format!("/api/discover?q=Frank+Herbert{quote}s+Dune&format=book"), &[]).await;
+        assert_eq!(result["works"][0]["title"], "Dune");
+        assert_eq!(result["works"][0]["firstYear"], 1965);
+    }
+}
+
+#[tokio::test]
+async fn a_translated_edition_with_its_own_cover_leads_sparse_namesakes() {
+    let mirror = Router::new().route("/search.json", get(|| async {
+        Json(json!({"docs":[
+            {"key":"/works/OL1W","title":"The Brothers Karamazov","author_name":["Gary Carey"],"edition_count":1},
+            {"key":"/works/OL2W","title":"Братья Карамазовы","author_name":["Фёдор Достоевский"],"author_key":["OL22242A"],
+             "edition_count":397,"first_publish_year":1880,"editions":{"docs":[
+                {"title":"The Karamazov Brothers","author_key":["OL22242A"],"language":["eng"],"cover_i":15274321}]}},
+            {"key":"/works/OL3W","title":"The Brothers Karamazov","author_name":["Fiódor Dostoievski"],"author_key":["OL22242A"],"edition_count":1},
+            {"key":"/works/OL4W","title":"Brothers Karamazov","author_name":["Fyodor Dostoyevsky"],"author_key":["OL22242A"],"edition_count":27},
+            {"key":"/works/OL5W","title":"The Brothers Karamazov (The Heritage Press)","author_name":["Фёдор Михайлович Достоевский"],
+             "author_key":["OL22242A"],"publisher":["Heritage"]},
+            {"key":"/works/OL6W","title":"Brothers Karamazov","author_name":["Fyodor Dostoevsky"],"author_key":["OL2A"],"first_publish_year":1880}
+        ]}))
+    }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=The+Brothers+Karamazov&format=book", &[]).await;
+    let cards = result["works"].as_array().unwrap();
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert_eq!(cards[0]["externalId"], "OL2W");
+    assert_eq!(cards[0]["creators"][0], "Fyodor Dostoyevsky");
+    assert_eq!(cards[0]["coverPresent"], true);
+    assert_eq!(cards[1]["creators"][0], "Gary Carey");
+}
+
+#[tokio::test]
+async fn one_widely_published_work_outranks_a_namesake_split_across_records() {
+    let mirror = Router::new().route("/search.json", get(|| async {
+        Json(json!({"docs":[
+            {"key":"/works/OL1W","title":"Dune","author_name":["Brian Herbert"],"first_publish_year":2003,
+             "edition_count":11,"cover_i":1},
+            {"key":"/works/OL2W","title":"Dune","author_name":["Brian Herbert"],"first_publish_year":2001,
+             "edition_count":10},
+            {"key":"/works/OL3W","title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965,
+             "edition_count":156,"cover_i":3}
+        ]}))
+    }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=Dune&format=book", &[]).await;
+    let works = result["works"].as_array().unwrap();
+    assert_eq!(works.len(), 2);
+    assert_eq!(works[0]["firstYear"], 1965);
+    assert_eq!(works[1]["creators"][0], "Brian Herbert");
+}

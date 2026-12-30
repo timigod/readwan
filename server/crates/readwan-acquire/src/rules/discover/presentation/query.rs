@@ -20,7 +20,7 @@ pub(super) fn tokens(text: &str) -> Vec<String> {
     words(&folded)
 }
 
-fn one_edit(a: &str, b: &str) -> bool {
+pub(super) fn one_edit(a: &str, b: &str) -> bool {
     let (n, m) = (a.chars().count(), b.chars().count());
     if n.min(m) < 5 || n.abs_diff(m) > 1 {
         return false;
@@ -29,7 +29,9 @@ fn one_edit(a: &str, b: &str) -> bool {
     while let (Some(x), Some(y)) = (a.next(), b.next()) {
         if x != y {
             return match n.cmp(&m) {
-                std::cmp::Ordering::Equal => a.eq(b),
+                std::cmp::Ordering::Equal => {
+                    a.clone().eq(b.clone()) || a.next() == Some(y) && b.next() == Some(x) && a.eq(b)
+                }
                 std::cmp::Ordering::Less => std::iter::once(x).chain(a).eq(b),
                 std::cmp::Ordering::Greater => a.eq(std::iter::once(y).chain(b)),
             };
@@ -116,8 +118,37 @@ pub(super) fn byline(query: &[String], title: &str, creators: &[String]) -> bool
     })
 }
 
+// A possessive is removable only at an attested creator/title boundary.
+// Do not change ordinary title tokens, shelf keys or creator names.
+fn creator_first(query: &str, row: &WorkRecord) -> bool {
+    let terms = tokens(query);
+    let title = tokens(&row.title);
+    let Some(prefix) = terms
+        .strip_suffix(title.as_slice())
+        .filter(|p| !p.is_empty())
+    else {
+        return false;
+    };
+    let credited = |prefix: &[String]| {
+        row.creators
+            .iter()
+            .any(|name| same_person(prefix, &words(name)))
+    };
+    if credited(prefix) {
+        return true;
+    }
+    query.match_indices(['\'', '’']).any(|(i, mark)| {
+        let Some(rest) = query[i + mark.len()..].strip_prefix(['s', 'S']) else {
+            return false;
+        };
+        rest.starts_with(char::is_whitespace)
+            && tokens(rest) == title
+            && credited(&tokens(&query[..i]))
+    })
+}
+
 pub fn matches_byline(query: &str, row: &WorkRecord) -> bool {
-    byline(&tokens(query), &row.title, &row.creators)
+    byline(&tokens(query), &row.title, &row.creators) || creator_first(query, row)
 }
 
 fn covers(row: &WorkRecord, terms: &[String], fuzzy: bool, strong: bool) -> bool {
@@ -168,7 +199,35 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
     let terms = tokens(query);
     let local = |r: &&WorkRecord| !lang.is_some_and(|l| super::foreign_edition(r, l));
     let original = words(query);
-    if terms.len() < 2
+    if let [term] = terms.as_slice() {
+        // One long word can be witnessed by the start of a different listing.
+        // Do not fan out if the literal spelling is already well established.
+        if original.len() != 1
+            || term.chars().count() < 7
+            || rows
+                .iter()
+                .filter(local)
+                .any(|r| tokens(&r.title) == terms && (r.family != super::Book || depth(r) > 2))
+        {
+            return None;
+        }
+        return rows
+            .iter()
+            .filter(local)
+            .filter(|r| r.family == super::Book)
+            .filter_map(|r| {
+                let part = r
+                    .title
+                    .split_whitespace()
+                    .next()?
+                    .trim_matches(|c: char| !c.is_alphanumeric());
+                let candidate = tokens(part).concat();
+                (candidate != *term && one_edit(term, &candidate)).then_some((depth(r), part))
+            })
+            .max()
+            .map(|(_, title)| title.to_owned());
+    }
+    if terms.is_empty()
         || rows
             .iter()
             .filter(local)
@@ -215,17 +274,7 @@ pub fn focus(cards: &mut Vec<Card>, query: &str) {
         cards.clear();
         return;
     }
-    let credited = |card: &Card| {
-        card.iter().flatten().any(|r| {
-            byline(&terms, &r.title, &r.creators)
-                || r.creators.iter().any(|name| {
-                    let creator = words(name);
-                    terms
-                        .strip_suffix(tokens(&r.title).as_slice())
-                        .is_some_and(|prefix| same_person(prefix, &creator))
-                })
-        })
-    };
+    let credited = |card: &Card| card.iter().flatten().any(|r| matches_byline(query, r));
     if cards.iter().any(credited) {
         cards.retain(credited);
         return;
@@ -273,4 +322,31 @@ pub fn focus(cards: &mut Vec<Card>, query: &str) {
             cards.retain(|c| tokens(&c[0][0].title).concat().contains(&completion));
         }
     }
+}
+
+/// Keep exact creator matches and other literal results. A speculative
+/// spelling must be confirmed by an entire, substantially better attested title.
+pub fn recovered_book(
+    rows: &[WorkRecord],
+    original: &[WorkRecord],
+    query: &str,
+    hint: &str,
+) -> Option<WorkRecord> {
+    let terms = tokens(query);
+    let literal = original
+        .iter()
+        .filter(|r| tokens(&r.title) == terms)
+        .map(depth)
+        .max()
+        .unwrap_or_default();
+    let wanted = tokens(hint);
+    rows.iter()
+        .filter(|r| {
+            r.family == super::Book
+                && !r.creators.is_empty()
+                && tokens(&r.title) == wanted
+                && depth(r) >= literal.max(1).saturating_mul(10)
+        })
+        .max_by_key(|r| depth(r))
+        .cloned()
 }

@@ -19,10 +19,16 @@ use crate::{
 const PROVIDER: Provider = Provider::Gcd;
 const SITE: &str = "https://www.comics.org";
 
-#[derive(Debug)]
 pub struct Gcd {
+    details: super::Pacer,
     api: Api,
     credentials: Option<(Secret, Secret)>,
+}
+
+impl std::fmt::Debug for Gcd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gcd").finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -340,20 +346,29 @@ impl Gcd {
     }
 
     pub fn at(connection: Connection) -> Result<Self> {
+        // A cover can cost two detail requests per card. Keep their old
+        // allowance separate so they cannot drain a whole typing session.
+        let hourly = Limit {
+            requests: 100,
+            window: Duration::from_secs(3600),
+            burst: 25,
+        };
+        let details = super::Pacer::new(connection.clock.clone(), Duration::ZERO, &[hourly]);
         let limits = [
             Limit {
                 requests: 3,
                 window: Duration::from_secs(1),
                 burst: 2,
             },
+            // Still at most 100 in any hour (60 upfront + 40 refills).
             Limit {
-                requests: 100,
-                window: Duration::from_secs(3600),
-                burst: 25,
+                burst: 60,
+                ..hourly
             },
         ];
         let api = Api::new(PROVIDER, connection, Default::default(), &limits, &[])?;
         Ok(Self {
+            details,
             api,
             credentials: None,
         })
@@ -371,6 +386,13 @@ impl Gcd {
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &[&str]) -> Result<T> {
+        self.details
+            .turn()
+            .await
+            .map_err(|retry_after| MetadataError::Busy {
+                provider: PROVIDER,
+                retry_after,
+            })?;
         let mut request = self.api.get(path)?.query(&[("format", "json")]);
         if let Some((user, password)) = &self.credentials {
             request = request.basic_auth(user.expose(), Some(password.expose()));

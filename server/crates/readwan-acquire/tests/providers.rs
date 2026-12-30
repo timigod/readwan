@@ -1597,10 +1597,15 @@ async fn gcd_auth_is_optional_and_its_hourly_allowance_is_shared() {
         assert!(!printed.contains(TOKEN) && !printed.contains("reader"));
     }
     assert!(matches!(
-        client.search(&any_query(&client)).await,
+        client.fetch("26").await,
         Err(MetadataError::Busy { .. })
     ));
-    assert_eq!(server.seen().len(), 25);
+    // Details stop at the old burst. Search can use the rest of the shared allowance.
+    for _ in 25..60 {
+        assert_eq!(client.search(&any_query(&client)).await, Err(MetadataError::NotFound(Provider::Gcd)));
+    }
+    assert!(matches!(client.search(&any_query(&client)).await, Err(MetadataError::Busy { .. })));
+    assert_eq!(server.seen().len(), 60);
     assert!(server.seen().iter().all(|r| {
         r.header("authorization")
             .is_some_and(|s| s.starts_with("Basic "))
@@ -2027,4 +2032,45 @@ async fn byline_art_is_chosen_by_work_id_independently_of_the_query() {
     let rows = make(Provider::OpenLibrary, &server)
         .search(&query(FormatFamily::Book, "Dune by Frank Herbert")).await.unwrap();
     assert_eq!(rows[0].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/22-L.jpg"));
+}
+
+#[tokio::test]
+async fn gcd_sequential_misses_are_complete_cached_and_respect_retry_after() {
+    let Fixture { _folder, clock, store } = fixture().await;
+    let server = Server::start(&clock, |_, n| match n {
+        0 => Reply::status(429, "").with("retry-after", 300),
+        _ => Reply::ok(json!({"count":0,"next":null,"results":[]})),
+    }).await;
+    let router = MetadataRouter::new(store, vec![make(Provider::Gcd, &server)]);
+    let miss = |i| query(FormatFamily::Comic, &format!("Unknown {i}"));
+    for i in 0..2 {
+        assert!(matches!(router.search(&miss(i)).await, Err(MetadataError::Busy { .. })));
+    }
+    assert_eq!(server.seen().len(), 1);
+    clock.advance(300_000);
+    for _ in 0..2 {
+        for i in 0..40 {
+            let found = router.search(&miss(i)).await.unwrap();
+            assert!(found.works.is_empty() && !found.partial);
+        }
+    }
+    assert_eq!(server.seen().len(), 41);
+}
+
+#[tokio::test]
+async fn abbreviated_volume_keeps_only_its_own_confirmed_edition_art() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| {
+        let volume = |id, cover| json!({
+            "key":format!("/works/OL{id}W"), "title":format!("High Tide Vol. {id}"),
+            "author_key":["OL4A"], "cover_i":id,
+            "editions":{"docs":[{"title":"High Tide","author_key":["OL4A"],"language":["eng"],"cover_i":cover}]}
+        });
+        Reply::ok(json!({"docs":[volume(1,1),volume(2,1)]}))
+    }).await;
+    let rows = make(Provider::OpenLibrary, &server)
+        .search(&query(FormatFamily::Book, "High Tide")).await.unwrap();
+    assert_eq!(rows[0].title, "High Tide Vol. 1");
+    assert_eq!(rows[0].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/1-L.jpg"));
+    assert_eq!(rows[1].cover_url, None);
 }

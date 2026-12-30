@@ -32,18 +32,48 @@ const LICENSES = ['Public Domain', 'CC0-1.0', 'CC-BY-4.0', 'Sato Manga Works Fre
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const mb = (bytes) => (bytes / 1e6).toFixed(2) + ' MB';
 
+const USER_AGENT = 'Readwan/1.0 (https://readwan.org; https://github.com/timigod/readwan)';
+const hostQueue = new Map();
+
+function paceHost(url, gapMs = 1200) {
+  const host = new URL(url).host;
+  const prev = hostQueue.get(host) ?? Promise.resolve();
+  const next = prev.then(
+    () => new Promise((done) => setTimeout(done, gapMs)),
+    () => new Promise((done) => setTimeout(done, gapMs)),
+  );
+  hostQueue.set(host, next);
+  return prev;
+}
+
+function retryAfterMs(response, attempt) {
+  const header = response.headers.get('retry-after');
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds * 1000, 60_000);
+    const dateMs = Date.parse(header) - Date.now();
+    if (Number.isFinite(dateMs) && dateMs > 0) return Math.min(dateMs, 60_000);
+  }
+  return Math.min(attempt * attempt * 2000, 30_000);
+}
+
 async function get(url) {
   for (let attempt = 1; ; attempt++) {
+    let waitMs = Math.min(attempt * 2000, 15_000);
     try {
+      if (new URL(url).host.endsWith('wikimedia.org')) await paceHost(url);
       const response = await fetch(url, {
         signal: AbortSignal.timeout(60_000),
-        headers: { 'user-agent': 'readwan-pack-builder/1.0' },
+        headers: { 'user-agent': USER_AGENT },
       });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!response.ok) {
+        if (response.status === 429 || response.status === 503) waitMs = retryAfterMs(response, attempt);
+        throw new Error('HTTP ' + response.status);
+      }
       return Buffer.from(await response.arrayBuffer());
     } catch (error) {
-      if (attempt === 4) throw new Error(`Could not fetch ${url}`, { cause: error });
-      await new Promise((done) => setTimeout(done, attempt * 2000));
+      if (attempt === 6) throw new Error(`Could not fetch ${url}`, { cause: error });
+      await new Promise((done) => setTimeout(done, waitMs));
     }
   }
 }

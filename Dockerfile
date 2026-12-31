@@ -9,6 +9,7 @@ COPY web/spikes/visual/src web/spikes/visual/src
 COPY web/spikes/literary/src web/spikes/literary/src
 COPY packages/reader-visual packages/reader-visual
 COPY packages/reader-literary packages/reader-literary
+COPY packages/cli/pdf.ts packages/cli/pdf.ts
 COPY web/app web/app
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --prefix web/app \

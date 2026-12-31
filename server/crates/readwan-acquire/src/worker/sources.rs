@@ -400,6 +400,7 @@ mod tests {
             family: FormatFamily::Comic,
             binding: None,
             titles: vec!["Absolute Batman".into()],
+            publishers: vec![],
             edition_title: subtitle.map(str::to_owned),
             creators: vec![],
             first_year: Some(2025),

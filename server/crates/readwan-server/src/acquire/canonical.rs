@@ -609,6 +609,7 @@ pub(super) async fn details(
         records.extend(rows);
     }
     records.extend(display_only);
+    result["subtitle"] = json!(records[0].card_subtitle(&records));
     let artwork = super::covers::artwork(&app, &key, &records, None).await;
     enrich(&mut result, &key, &records, artwork);
     if family == FormatFamily::Comic

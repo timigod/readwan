@@ -804,8 +804,8 @@ pub fn parse_release(name: &str) -> Release {
 pub struct Names {
     pub titles: Vec<String>,
     pub creators: Vec<String>,
-    /// Only the publisher or imprint credited by the catalogue for this work.
-    pub publisher: Option<String>,
+    /// Only publishers or imprints credited by the catalogue for this work.
+    pub publishers: Vec<String>,
     /// Books are also named by series and position: `Dune 02 - Dune Messiah`. And a book may be
     /// named without its subtitle, as long as its author is there.
     pub is_book: bool,
@@ -890,17 +890,22 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
             Vec::new()
         };
         starts.splice(0..0, after_number);
-    } else if let Some(publisher) = &names.publisher {
-        let prefix = words(publisher);
-        if !prefix.is_empty()
-            && tokens
-                .iter()
-                .take(prefix.len())
-                .map(AsRef::as_ref)
-                .eq(prefix.iter().map(String::as_str))
-        {
-            starts.push(prefix.len());
+    } else {
+        for publisher in &names.publishers {
+            let parts = words(publisher);
+            let stem = super::discover::publisher_stem(&parts);
+            for prefix in [parts.as_slice(), stem] {
+                if tokens
+                    .iter()
+                    .take(prefix.len())
+                    .map(AsRef::as_ref)
+                    .eq(prefix.iter().map(String::as_str))
+                {
+                    starts.push(prefix.len());
+                }
+            }
         }
+        starts.dedup();
     }
     starts.into_iter().find_map(|start| {
         // The longest title first, so "Blade Runner 2049" is not read as number 2049.
@@ -1456,25 +1461,30 @@ mod tests {
             ("Image", "Image-Saga 001"),
             ("Vertical", "Vertical Saga 001"),
             ("New Press", "New.Press-Saga 001"),
+            ("DC Comics", "dc-Saga 001"),
+            ("Marvel Comics", "MARVEL-Saga 001"),
+            ("New World Comics", "New.World-Saga 001"),
         ] {
             assert_eq!(read_as(name, &comic), None);
             let credited = Names {
-                publisher: Some(publisher.into()),
+                publishers: vec![publisher.into()],
                 ..comic.clone()
             };
             assert_eq!(read_as(name, &credited).unwrap().title, "saga");
             assert!(read_as("Other-Saga 001", &credited).is_none());
+            assert!(read_as("New-Saga 001", &credited).is_none());
             assert!(read_as(name, &book(&["Saga"], &[])).is_none());
         }
         let comic = Names {
-            publisher: Some("Image Comics".into()),
+            publishers: vec!["Image Comics".into()],
             ..comic
         };
-        assert!(read_as("Image-Saga 001", &comic).is_none());
+        assert!(read_as("Image-Saga 001", &comic).is_some());
+        assert!(read_as("Images-Saga 001", &comic).is_none());
         for title in ["Marvels", "Image", "Image Saga", "Marvel Comics Saga"] {
             let names = Names {
                 titles: vec![title.into(), "Saga".into()],
-                publisher: Some("Image".into()),
+                publishers: vec!["Image".into()],
                 ..Names::default()
             };
             assert_eq!(read_as(title, &names).unwrap().title, title.to_lowercase());
@@ -1517,7 +1527,7 @@ mod tests {
         Names {
             titles: owned(titles),
             creators: owned(creators),
-            publisher: None,
+            publishers: vec![],
             is_book: true,
         }
     }

@@ -161,6 +161,13 @@ impl Acquisition {
         self.store.work(id).await?.ok_or(ApiError::NOT_FOUND)
     }
 
+    async fn linked_work(&self, app: &App, id: &str) -> Result<Work> {
+        let _guard = self.catalogue.lock().await;
+        let work = self.work(id).await?;
+        self.link_shelf(app, &work).await?;
+        Ok(work)
+    }
+
     async fn resolve(&self, app: &App, target: Target) -> Result<Work> {
         if let Some(key) = target.work_key {
             let rows = self.display_members(&key).await?;
@@ -178,7 +185,7 @@ impl Acquisition {
                 if !valid {
                     return Err(conflict());
                 }
-                return self.work(&id).await;
+                return self.linked_work(app, &id).await;
             }
             let chosen = rows
                 .iter()
@@ -198,12 +205,7 @@ impl Acquisition {
             return Ok(self.adopt(app, chosen.provider, &chosen.external_id).await?.0);
         }
         match (target.work_id, target.provider, target.external_id) {
-            (Some(id), None, None) => {
-                let _guard = self.catalogue.lock().await;
-                let work = self.work(&id).await?;
-                self.link_shelf(app, &work).await?;
-                Ok(work)
-            }
+            (Some(id), None, None) => self.linked_work(app, &id).await,
             (None, Some(provider), Some(id)) => Ok(self.adopt(app, provider, &id).await?.0),
             _ => Err(ApiError::bad("Choose a work.")),
         }

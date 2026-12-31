@@ -199,6 +199,41 @@ async fn discovery_credits_ownership_and_edition_requests() {
 }
 
 #[tokio::test]
+async fn a_request_after_manual_import_links_only_a_credited_publisher() {
+    use readwan_acquire::{db::NewEdition, types::{EditionKind, UnitKind}};
+    let base = listen(metadata()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(dir.path(), json!({"mangaupdates_url":base}));
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let previous = app.json(WORK, &[]).await;
+    let id = previous["workId"].as_str().unwrap();
+    let db = store(app.dir.path()).await;
+    let span = |n| Span::one(UnitKind::Volume, n).unwrap();
+    let edition = NewEdition {
+        publisher: Some("New Press".into()),
+        ..NewEdition::new(EditionKind::Volume, span(2.))
+    };
+    db.add_edition(id, &edition).await.unwrap();
+    for (n, prefix) in [(1, "Other"), (2, "New.Press"), (3, "New Press")] {
+        let info = format!(
+            "<ComicInfo><Title>{prefix}-Harbour v0{n}</Title><Series>Harbour</Series><Writer>Ada</Writer></ComicInfo>"
+        );
+        app.add(&format!("copy{n}.cbz"), &fixtures::comic(1, 51, Some(&info))).await;
+        if n == 1 {
+            continue;
+        }
+        let mut ask = json!({"workId":id,"number":n});
+        if n == 3 {
+            ask["workKey"] = previous["workKey"].clone();
+        }
+        let response = app.send("POST", REQUESTS, &[], Some(ask)).await;
+        assert_eq!(response.status, StatusCode::CONFLICT);
+        assert!(db.held(id).await.unwrap().contains(&span(f64::from(n))));
+    }
+    assert!(!db.held(id).await.unwrap().contains(&span(1.)));
+}
+
+#[tokio::test]
 async fn only_people_can_request_and_only_managers_can_review() {
     let app = Instance::friends(&["--acquire-enabled", "--friend-active-cap", "1"]).await;
     let owner = app.owner().await;

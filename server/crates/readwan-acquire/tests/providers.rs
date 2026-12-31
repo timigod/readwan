@@ -2139,3 +2139,44 @@ async fn abbreviated_volume_keeps_only_its_own_confirmed_edition_art() {
     assert_eq!(rows[0].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/1-L.jpg"));
     assert_eq!(rows[1].cover_url, None);
 }
+
+#[tokio::test]
+async fn shortened_open_library_titles_keep_their_subtitles_after_a_cache_upgrade() {
+    let clock = ManualClock::new();
+    let root = TempDir::new().unwrap();
+    let store = store(root.path(), &clock).await;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("acquire.db")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO metadata_searches(provider,query,external_ids_json,expires_at)
+                 VALUES ('open_library','v9|en|book|0|10|batman','[]',?)",
+    )
+    .bind(common::START + DAY)
+    .execute(&db)
+    .await
+    .unwrap();
+    let server = Server::start(&clock, |r, _| {
+        assert!(r.param("fields").unwrap().split(',').any(|f| f == "editions.subtitle"));
+        let docs: Vec<_> = ["BATMAN: Hush", "Batman; Hush"].iter().enumerate().map(|(i,title)| {
+            json!({"key":format!("/works/OL{}W", i+1),"title":title,"author_name":["Jeph Loeb"],
+                   "editions":{"docs":[{"title":"Batman","author_name":["Jeph Loeb"],"language":["eng"]}]}})
+        }).collect();
+        Reply::ok(json!({"docs":docs}))
+    }).await;
+    let router = MetadataRouter::new(store, vec![make(Provider::OpenLibrary, &server)]);
+    for _ in 0..2 {
+        let found = router
+            .search(&query(FormatFamily::Book, "Batman"))
+            .await
+            .unwrap();
+        assert_eq!(found.works.len(), 2);
+        for row in found.works {
+            assert_eq!(row.title, "Batman");
+            assert_eq!(row.subtitle(), Some("Hush"));
+        }
+    }
+    assert_eq!(server.seen().len(), 1);
+}

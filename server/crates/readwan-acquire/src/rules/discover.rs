@@ -72,18 +72,26 @@ pub fn isbn(raw: &str) -> Option<String> {
 }
 
 pub fn publisher(r: &WorkRecord) -> Option<&str> {
-    let name = r.publisher.as_deref()?.split(" · ").next()?.trim();
+    publisher_name(r.publisher.as_deref()?)
+}
+
+pub(crate) fn publisher_name(credit: &str) -> Option<&str> {
+    let name = credit.split(" · ").next()?.trim();
     (!matches!(name, "Trade Paperback" | "Hardcover" | "Omnibus" | "")).then_some(name)
 }
 fn norm(s: &str) -> String {
     super::title::words(s).join(" ")
 }
-fn publisher_key(s: &str) -> String {
-    match norm(s).as_str() {
-        "dc comics" => "dc".to_owned(),
-        "marvel comics" => "marvel".to_owned(),
-        n => n.to_owned(),
+// A release may omit the final "Comics" from a credited publisher name.
+pub(super) fn publisher_stem(parts: &[String]) -> &[String] {
+    match parts {
+        [name @ .., suffix] if !name.is_empty() && suffix == "comics" => name,
+        _ => parts,
     }
+}
+
+fn publisher_key(s: &str) -> String {
+    publisher_stem(&super::title::words(s)).join(" ")
 }
 /// Only use a single named run, never an anthology or a vague title match.
 pub fn collection_note(

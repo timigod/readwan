@@ -10,7 +10,7 @@ use url::Url;
 
 use super::{
     Connection, EditionRecord, Limit, MetadataError, MetadataProvider, Result, SearchQuery, Secret,
-    WorkDetails, WorkRecord,
+    WorkDetails, WorkRecord, full_title,
     http::{Api, bearer},
     numeric_id, text, web_url,
 };
@@ -149,7 +149,7 @@ impl Document {
             slug.chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         })?;
-        let full = text(self.subtitle).map(|subtitle| format!("{title}: {subtitle}"));
+        let full = full_title(&title, self.subtitle);
         Some(WorkRecord {
             evidence: crate::rules::discover::Evidence {
                 isbns: self.isbns.unwrap_or_default(),

@@ -552,3 +552,53 @@ async fn distinct_open_library_subtitles_survive_grouping_and_cache() {
         assert!(works.iter().any(|w| w["subtitle"].is_null()));
     }
 }
+
+#[tokio::test]
+async fn hardcover_stories_with_the_same_title_and_author_keep_separate_cards() {
+    let mirror = Router::new()
+        .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+        .route("/graphql", post(|| async {
+            Json(json!({"data":{"search":{"results":{"hits":[
+                {"document":{"id":1,"slug":"halloween","title":"Batman","subtitle":"The Long Halloween",
+                 "release_year":1996,"author_names":["Jeph Loeb"]}},
+                {"document":{"id":2,"slug":"hush","title":"Batman","subtitle":"Hush",
+                 "release_year":2002,"author_names":["Jeph Loeb"]}}
+            ]}}}}))
+        }));
+    let app = catalogue(mirror, Some("hardcover")).await;
+    for _ in 0..2 {
+        let result = app.json("/api/discover?q=Batman&format=book", &[]).await;
+        let cards = result["works"].as_array().unwrap();
+        assert_eq!(cards.len(), 2, "{result}");
+        assert_ne!(cards[0]["workKey"], cards[1]["workKey"]);
+        for (year, subtitle) in [(1996, "The Long Halloween"), (2002, "Hush")] {
+            let card = cards.iter().find(|c| c["firstYear"] == year).unwrap();
+            assert_eq!(card["title"], "Batman");
+            assert_eq!(card["subtitle"], subtitle);
+        }
+    }
+}
+
+#[tokio::test]
+async fn hardcover_lead_uses_the_subtitle_from_its_open_library_member() {
+    let mirror = Router::new()
+        .route("/search.json", get(|| async {
+            Json(json!({"docs":[{"key":"/works/OL1W","title":"Batman","subtitle":"Hush",
+                "author_name":["Jeph Loeb"],"first_publish_year":2002,"isbn":["9780306406157"]}]}))
+        }))
+        .route("/graphql", post(|| async {
+            Json(json!({"data":{"search":{"results":{"hits":[{"document":{
+                "id":1,"slug":"hush","title":"Batman","author_names":["Jeph Loeb"],
+                "release_year":2002,"users_count":55,"isbns":["9780306406157"]
+            }}]}}}}))
+        }));
+    let app = catalogue(mirror, Some("hardcover")).await;
+    for _ in 0..2 {
+        let result = app.json("/api/discover?q=Batman&format=book", &[]).await;
+        let cards = result["works"].as_array().unwrap();
+        assert_eq!(cards.len(), 1, "{result}");
+        assert_eq!(cards[0]["provider"], "hardcover", "{result}");
+        assert_eq!(cards[0]["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(cards[0]["subtitle"], "Hush");
+    }
+}

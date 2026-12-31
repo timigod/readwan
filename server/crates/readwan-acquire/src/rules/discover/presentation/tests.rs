@@ -18,6 +18,27 @@ fn cards(rows: Vec<WorkRecord>) -> Vec<Card> {
 }
 
 #[test]
+fn book_subtitles_require_the_whole_base_title_and_prefer_the_lead() {
+    let mut lead = named(1, Book, "Batman");
+    lead.provider = Provider::Hardcover;
+    let mut member = named(2, Book, "BATMAN");
+    member.aliases = vec!["Batman; Hush".into()];
+    lead.aliases = vec!["Batman's World: Hush".into(), "Batman: BATMAN".into(), "Batman: ...".into()];
+    assert_eq!(lead.subtitle(), None);
+    assert_eq!(lead.card_subtitle(std::slice::from_ref(&member)), Some("Hush"));
+    lead.aliases.push("BATMAN: The Long Halloween".into());
+    assert_eq!(lead.card_subtitle(std::slice::from_ref(&member)), Some("The Long Halloween"));
+    lead.title = "Another".into();
+    assert_eq!(lead.card_subtitle(std::slice::from_ref(&member)), None);
+    lead.title = "Batman".into();
+    lead.family = Comic;
+    assert_eq!(lead.subtitle(), None);
+    assert_eq!(lead.card_subtitle(&[member]), None);
+    assert!(!WorkRecord::is_base_title(": Hush", ""));
+    assert!(WorkRecord::is_base_title("BATMAN; Hush", "batman"));
+}
+
+#[test]
 fn reprints_preserve_tracks_and_companions_stay_apart() {
     let a = named(1, Book, "Tide");
     let mut b = named(2, Book, "The Tide");

@@ -1098,6 +1098,111 @@ async fn nested_links_are_refused_even_beside_a_regular_book() {
 }
 
 #[tokio::test]
+async fn worker_checks_catalogue_publishers_on_listings_and_delivered_files() {
+    use readwan_acquire::{
+        metadata::{MetadataRouter, mangaupdates::MangaUpdates},
+        rules::scoring::Rejection,
+        types::Provider as Catalogue,
+    };
+    for (title, name, credit, accepted) in [
+        ("Saga", "Image-Saga 001.cbz", Some("Image Comics"), true),
+        ("Saga", "Image-Saga 001.cbz", None, false),
+        ("Saga", "Image-Saga 001.cbz", Some("Other"), false),
+        ("Saga", "Other-Saga 001.cbz", Some("Image Comics"), false),
+        (
+            "Solo Leveling",
+            "Yen Press - Solo Leveling Vol. 01.cbz",
+            Some("Yen Press"),
+            true,
+        ),
+    ] {
+        let root = tempdir().unwrap();
+        let clock = ManualClock::new();
+        let store = common::store(root.path(), &clock).await;
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("acquire.db")),
+        )
+        .await
+        .unwrap();
+        let (work, unit) = if title == "Saga" {
+            let work = store.add_work(&NewWork::new(Comic, title)).await.unwrap();
+            // A linked canonical member can outlive the provider cache.
+            sqlx::query("INSERT INTO canonical_works VALUES ('saga')")
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO canonical_members(provider,external_id,work_key,work_id,record)
+                         VALUES ('gcd','1','saga',?,?), ('metron','2','saga',NULL,?)",
+            )
+            .bind(&work.id)
+            .bind(json!({"publisher": credit}).to_string())
+            .bind(json!({"publisher": "Image Comics"}).to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+            (work, UnitKind::Issue)
+        } else {
+            let catalogue = Server::start(&clock, move |_, _| {
+                Reply::ok(json!({"series_id":1, "type":"Webtoon", "title":title, "status":"2 Volumes (Ongoing)",
+                    "publishers":[{"type":"English", "publisher_name":credit}]}))
+            }).await;
+            let provider = MangaUpdates::at(catalogue.connection()).unwrap();
+            let router = MetadataRouter::new(store.clone(), vec![Box::new(provider)]);
+            let work = router.adopt(Catalogue::MangaUpdates, "1").await.unwrap();
+            (work, UnitKind::Volume)
+        };
+        let folder = root.path().join("incoming/ready");
+        let server = Server::start(&clock, move |r, _| {
+            if r.path.ends_with("search") {
+                return Reply::ok(json!([{"id":"one","name":name,"token":"one"}]));
+            }
+            let dir = folder.join(r.json()["job_id"].as_str().unwrap());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(name), comic()).unwrap();
+            Reply::ok(json!({"ready_path":name})).with("content-type", "application/json")
+        })
+        .await;
+        let sources = Sources {
+            providers: vec![(
+                "example".into(),
+                Provider::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+            )],
+            ..Default::default()
+        };
+        let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+            .await
+            .unwrap();
+        let intent = request(&store, &work.id, Span::one(unit, 1.).unwrap()).await;
+        let result = worker.run(intent).await.unwrap();
+        assert_eq!(
+            result.state,
+            if accepted { Imported } else { NeedsManual },
+            "{name} {credit:?}"
+        );
+        let snapshot: String =
+            sqlx::query_scalar("SELECT snapshot FROM candidate_snapshots WHERE intent_id=?")
+                .bind(&result.id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        // After import the chosen file is current and cannot be picked again.
+        assert_eq!(snapshot["current"], accepted, "{name} {credit:?}");
+        assert_eq!(snapshot["eligible"], false);
+        if accepted {
+            assert!(snapshot["rejectReason"].is_null());
+        } else {
+            assert_eq!(snapshot["rejectReason"], Rejection::WrongTitle.to_string());
+            let jobs = store.jobs_of(&result.id).await.unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert!(jobs[0].transfer_ref.is_none());
+            assert_eq!(server.seen().len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn targeted_index_queries_find_older_volumes_behind_recent_single_issues() {
     let root = tempdir().unwrap();
     let clock = ManualClock::new();
@@ -1119,7 +1224,7 @@ async fn targeted_index_queries_find_older_volumes_behind_recent_single_issues()
             let item = |id:&str, name:&str| format!("<item><guid>{id}</guid><title>{name}</title><link>https://example.test/{id}</link></item>");
             let items = match r.param("q").unwrap() {
                 "Absolute Batman v01" | "Absolute Batman The Zoo" => item("zoo", "Absolute Batman v01-The Zoo [2025] [digital]"),
-                "Absolute Batman Vol 02" => item("abomination", "Absolute.Batman.Vol.02.Abomination.2026.HYBRID.COMIC"),
+                "Absolute Batman Vol 02" => item("abomination", "DC.Comics-Absolute.Batman.Vol.02.Abomination.2026.HYBRID.COMIC"),
                 "Absolute Batman" => (15..=25).map(|n| item(&format!("issue-{n}"),&format!("Absolute Batman {n:03} [2026] [digital]"))).collect(),
                 "Absolute Batman v02" => return Reply::status(403,""),
                 _ => String::new(),
@@ -1158,6 +1263,7 @@ async fn targeted_index_queries_find_older_volumes_behind_recent_single_issues()
                 &work.id,
                 &NewEdition {
                     title: Some(title.into()),
+                    publisher: Some("DC Comics".into()),
                     ..NewEdition::new(EditionKind::Tpb, span)
                 },
             )
@@ -1216,10 +1322,21 @@ async fn only_three_distinct_accepted_issue_hits_suppress_the_fallback() {
             .add_work(&NewWork::new(Comic, "Ultimate Spider-Man"))
             .await
             .unwrap();
+        let span = Span::one(UnitKind::Issue, 1.).unwrap();
+        store
+            .add_edition(
+                &work.id,
+                &NewEdition {
+                    publisher: Some("Marvel".into()),
+                    ..NewEdition::new(EditionKind::Issue, span)
+                },
+            )
+            .await
+            .unwrap();
         let server = Server::start(&clock, move |r, _| match r.param("q") {
             Some("Ultimate Spider-Man 001" | "Ultimate Spider-Man 1") if count > 0 => {
                 let items: String = (0..count).map(|n| format!(
-                    "<item><guid>{n}</guid><title>Ultimate.Spider-Man.001.cbz</title><link>https://example.org/{n}</link></item>"
+                    "<item><guid>{n}</guid><title>Marvel-Ultimate.Spider-Man.001.cbz</title><link>https://example.org/{n}</link></item>"
                 )).collect();
                 Reply::ok(format!("<rss><channel>{items}<item><guid>wrong</guid><title>Ultimate Spider-Man 002.cbz</title><link>https://example.org/wrong</link></item></channel></rss>"))
             }
@@ -1248,7 +1365,7 @@ async fn only_three_distinct_accepted_issue_hits_suppress_the_fallback() {
         let (worker, _) = Worker::start(store.clone(), root.path(), sources)
             .await
             .unwrap();
-        let intent = request(&store, &work.id, Span::one(UnitKind::Issue, 1.).unwrap()).await;
+        let intent = request(&store, &work.id, span).await;
         let result = worker.run(intent).await.unwrap();
         assert_eq!(
             result.state,

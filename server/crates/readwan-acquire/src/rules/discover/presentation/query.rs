@@ -150,10 +150,7 @@ fn creator_first(query: &str, terms: &[String], title: &str, creators: &[String]
 
 impl WorkRecord {
     pub(crate) fn is_base_title(full: &str, key: &str) -> bool {
-        !key.is_empty()
-            && full
-                .split_once([';', ':'])
-                .is_some_and(|(base, _)| words(base).concat() == key)
+        Self::title_suffix(full, key).is_some()
     }
 
     // Edition titles need the same credit check before a record is assembled.

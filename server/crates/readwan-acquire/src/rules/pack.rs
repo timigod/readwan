@@ -86,6 +86,7 @@ mod tests {
             family: FormatFamily::Webtoon,
             binding: None,
             titles: vec!["Tide".into()],
+            publishers: vec![],
             edition_title: None,
             creators: vec![],
             first_year: None,
@@ -127,6 +128,17 @@ mod tests {
         assert_eq!(select_pack_member(&w, &[one, two, range]), Some(0));
         assert_eq!(select_pack_member(&w, &[two, "Tide v01.txt", one]), Some(2));
         assert_eq!(select_pack_member(&w, &[one, one]), None);
+    }
+
+    #[test]
+    fn only_credited_prefixes_can_identify_pack_members() {
+        let mut w = wanted();
+        let entries = ["Other-Tide v01.cbz", "New.Press-Tide v01.cbz"];
+        assert_eq!(select_pack_member(&w, &entries), None);
+        w.publishers = vec!["Example".into(), "New Press".into()];
+        assert_eq!(select_pack_member(&w, &entries), Some(1));
+        assert!(member_conflicts(&w, entries[0]));
+        assert!(!member_conflicts(&w, entries[1]));
     }
 
     #[test]

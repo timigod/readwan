@@ -117,7 +117,7 @@ pub(super) fn public_link(value: &str) -> Option<&str> {
     Some(value)
 }
 
-fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> Value {
+fn summary(record: &WorkRecord, group: &[WorkRecord], id: Option<&str>, owned: bool, active: bool) -> Value {
     let mut names = std::collections::HashSet::new();
     let credits: Vec<_> = record
         .credits
@@ -126,7 +126,7 @@ fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> 
         .collect();
     json!({
         "provider": record.provider, "externalId": record.external_id, "workId": id,
-        "layoutUnknown": record.evidence.layout_unknown, "formatFamily": record.family, "title": record.title, "subtitle": record.subtitle(), "creators": record.creators,
+        "layoutUnknown": record.evidence.layout_unknown, "formatFamily": record.family, "title": record.title, "subtitle": record.card_subtitle(group), "creators": record.creators,
         "firstYear": record.first_year, "coverUrl": record.cover_url.as_deref().and_then(public_link), "status": record.status,
         "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "unitCount": record.unit_count, "publisher": publisher(record),
         "alreadyOwned": owned, "onTheWay": active,
@@ -149,7 +149,7 @@ impl Local {
         wanted: FormatFamily,
         binding: Option<EditionKind>,
         identity: Identity<'_>,
-        publisher: Option<&str>,
+        publishers: &[String],
     ) -> Option<(EditionKind, Span)> {
         use FormatFamily::*;
         let family = match self.format {
@@ -175,7 +175,7 @@ impl Local {
             &Names {
                 titles: vec![identity.title.to_owned()],
                 creators: identity.creators.to_owned(),
-                publisher: publisher.map(str::to_owned),
+                publishers: publishers.to_vec(),
                 is_book: false,
             },
         )?;
@@ -243,7 +243,7 @@ impl Acquisition {
             Some(work) if work.updated_at >= reference.fetched_at => work,
             _ => self.metadata.adopt(provider, &record.external_id).await?,
         };
-        self.link_shelf_with_publisher(app, &work, publisher(record)).await?;
+        self.link_shelf(app, &work).await?;
         if refreshed {
             self.replan(&work).await?;
         }
@@ -252,18 +252,15 @@ impl Acquisition {
 
     // Also check a request made from an older search after a manual import.
     pub(super) async fn link_shelf(&self, app: &App, work: &Work) -> Result<()> {
-        self.link_shelf_with_publisher(app, work, None).await
-    }
-
-    async fn link_shelf_with_publisher(&self, app: &App, work: &Work, publisher: Option<&str>) -> Result<()> {
         if work.creators.0.is_empty() {
             return Ok(());
         }
         let identity =
             Identity { title: &work.canonical_title, creators: &work.creators.0, first_year: work.first_year };
+        let publishers = self.store.publishers(&work.id).await?;
         let mut held = self.store.held(&work.id).await?;
         for book in local(app).await? {
-            if let Some((kind, span)) = book.matches(work.format_family, work.binding, identity, publisher)
+            if let Some((kind, span)) = book.matches(work.format_family, work.binding, identity, &publishers)
                 && !satisfied(&span, &held)
             {
                 self.store.add_edition(&work.id, &NewEdition::new(kind, span).owned_as(book.id)).await?;
@@ -511,9 +508,15 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
                 creators: &r.creators,
                 first_year: r.first_year,
             };
-            owned |= !r.creators.is_empty() && shelf.iter().any(|b| b.matches(r.family, r.binding, identity, publisher(r)).is_some());
+            if !owned && !r.creators.is_empty() && !shelf.is_empty() {
+                let publishers = match saved.ids.get(&(r.provider, r.external_id.clone())) {
+                    Some(id) => service.store.publishers(id).await?,
+                    None => publisher(r).map(str::to_owned).into_iter().collect(),
+                };
+                owned = shelf.iter().any(|b| b.matches(r.family, r.binding, identity, &publishers).is_some());
+            }
         }
-        let mut card = summary(record, chosen.map(String::as_str), owned, saved.active);
+        let mut card = summary(record, &group, chosen.map(String::as_str), owned, saved.active);
         let run = group
             .iter()
             .find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue))
@@ -585,9 +588,9 @@ pub(super) async fn track(
     let record = details.work;
     let held = service.store.held(&work.id).await?;
     let active = service.store.on_the_way(&work.id).await?;
-    let mut result = summary(&record, Some(&work.id), !held.is_empty(), !active.is_empty());
-    let key = service.remember(std::slice::from_ref(&record)).await?;
     let group = std::slice::from_ref(&record);
+    let mut result = summary(&record, group, Some(&work.id), !held.is_empty(), !active.is_empty());
+    let key = service.remember(group).await?;
     let artwork = super::covers::artwork(app, &key, group, None).await;
     super::canonical::enrich(&mut result, &key, group, artwork);
     result["description"] = json!(record.description);

@@ -26,7 +26,7 @@ pub use router::{MetadataRouter, Search};
 
 use crate::{
     clock::{BoxFuture, Clock},
-    rules::containment::Span,
+    rules::{containment::Span, title::words},
     types::{EditionKind, FormatFamily, Provider, UnitKind, WorkStatus},
 };
 
@@ -131,7 +131,49 @@ pub struct WorkRecord {
     pub credits: Vec<Credit>,
 }
 
+// Keep the canonical title unchanged. The full title is already part of
+// search identity and survives both the provider and canonical caches.
+fn full_title(title: &str, subtitle: Option<String>) -> Option<String> {
+    let subtitle = text(subtitle)?;
+    let suffix = words(&subtitle);
+    (!suffix.is_empty() && !words(title).ends_with(&suffix)).then(|| format!("{title}: {subtitle}"))
+}
+
 impl WorkRecord {
+    /// Book catalogues preserve the full title as an alias of the short title.
+    pub fn subtitle(&self) -> Option<&str> {
+        if self.family != FormatFamily::Book {
+            return None;
+        }
+        let title = words(&self.title);
+        let key = title.concat();
+        self.aliases.iter().find_map(|alias| {
+            let suffix = Self::title_suffix(alias, &key)?.trim();
+            let parts = words(suffix);
+            (!parts.is_empty() && !title.ends_with(&parts)).then_some(suffix)
+        })
+    }
+
+    /// A bare lead can use a matching book's subtitle, never a serial's print label.
+    pub fn card_subtitle<'a>(&'a self, members: &'a [Self]) -> Option<&'a str> {
+        if self.family != FormatFamily::Book {
+            return None;
+        }
+        self.subtitle().or_else(|| {
+            let title = words(&self.title);
+            members
+                .iter()
+                .filter(|member| words(&member.title) == title)
+                .find_map(Self::subtitle)
+        })
+    }
+
+    pub(crate) fn title_suffix<'a>(full: &'a str, key: &str) -> Option<&'a str> {
+        full.match_indices([';', ':']).find_map(|(i, _)| {
+            (!key.is_empty() && words(&full[..i]).concat() == key).then_some(&full[i + 1..])
+        })
+    }
+
     /// Apply the same display conventions to fresh listings and saved records.
     pub fn clean_display(&mut self) {
         self.title = display::title(&self.title);

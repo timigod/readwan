@@ -12,7 +12,7 @@ use url::Url;
 
 use super::{
     Connection, EditionRecord, Limit, MetadataError, MetadataProvider, Result, SearchQuery,
-    WorkDetails, WorkRecord, http::Api, text, year_in,
+    WorkDetails, WorkRecord, full_title, http::Api, text, year_in,
 };
 use crate::{
     clock::{BoxFuture, Clock},
@@ -237,27 +237,6 @@ impl SearchAnswer {
                 Some(hit)
             })
             .collect()
-    }
-}
-
-// Keep the canonical title unchanged. The full title is already part of
-// search identity and survives both the provider and canonical caches.
-fn full_title(title: &str, subtitle: Option<String>) -> Option<String> {
-    let subtitle = text(subtitle)?;
-    let suffix = words(&subtitle);
-    (!suffix.is_empty() && !words(title).ends_with(&suffix)).then(|| format!("{title}: {subtitle}"))
-}
-
-impl WorkRecord {
-    pub fn subtitle(&self) -> Option<&str> {
-        if self.provider != PROVIDER {
-            return None;
-        }
-        self.aliases.iter().find_map(|alias| {
-            let suffix = alias.strip_prefix(&self.title)?.strip_prefix(':')?.trim();
-            let parts = words(suffix);
-            (!parts.is_empty() && !words(&self.title).ends_with(&parts)).then_some(suffix)
-        })
     }
 }
 

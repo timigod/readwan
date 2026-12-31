@@ -153,9 +153,9 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        // Old book pages lack the matching edition and author evidence.
+        // Older Open Library searches did not request edition subtitles.
         let version = if name == Provider::OpenLibrary {
-            "v9"
+            "v10"
         } else {
             "v8"
         };

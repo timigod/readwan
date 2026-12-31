@@ -868,6 +868,12 @@ impl Store {
         Ok(wanted)
     }
 
+    /// The same catalogue evidence is used for shelf files and search results.
+    pub async fn publishers(&self, work_id: &str) -> Result<Vec<String>> {
+        let mut db = self.pool.acquire().await?;
+        publishers_of(&mut db, work_id).await
+    }
+
     /// What to look for: one unit of a work, with everything the catalogue knows that tells it
     /// from its namesakes.
     pub async fn wanted(
@@ -921,6 +927,7 @@ impl Store {
         Ok(Wanted {
             family: work.format_family,
             binding: work.binding,
+            publishers: publishers_of(&mut db, work_id).await?,
             edition_title: editions
                 .iter()
                 .filter(|e| e.holds.span == span)
@@ -946,6 +953,28 @@ impl Store {
             language: language.map(str::to_owned),
         })
     }
+}
+
+// References store (work, editions, partial), canonical members store the work itself.
+// A shared display card alone is not a link to this acquisition track.
+async fn publishers_of(db: &mut SqliteConnection, work_id: &str) -> Result<Vec<String>> {
+    let credits: Vec<String> = sqlx::query_scalar(
+        "WITH credits(name) AS (
+            SELECT publisher FROM editions WHERE work_id = ?1
+            UNION SELECT payload_json ->> '$[0].publisher' FROM work_external_refs
+                WHERE work_id = ?1 AND json_valid(payload_json)
+            UNION SELECT record ->> '$.publisher' FROM canonical_members
+                WHERE work_id = ?1 AND json_valid(record)
+        ) SELECT name FROM credits WHERE typeof(name) = 'text' ORDER BY name",
+    )
+    .bind(work_id)
+    .fetch_all(db)
+    .await?;
+    Ok(credits
+        .iter()
+        .filter_map(|credit| crate::rules::discover::publisher_name(credit))
+        .map(str::to_owned)
+        .collect())
 }
 
 pub(crate) async fn work_by_id(db: &mut SqliteConnection, id: &str) -> Result<Option<Work>> {

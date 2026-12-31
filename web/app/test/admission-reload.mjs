@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { answer, host, library } from '../e2e/stand-in.mjs';
 import { serve } from '../../landing/scripts/serve.mjs';
-import { damagedPages } from './pdf-fixtures.mjs';
+import { damagedPages, indirectPdf } from './pdf-fixtures.mjs';
 
 const demo = 'dist/assets/demo/';
 const epub = readFileSync(demo + 'moby-dick.epub');
@@ -183,6 +183,16 @@ async function papers(p) {
     .locator(stage + ' .pdf-sheet canvas')
     .first()
     .waitFor();
+  await leave(p);
+}
+async function openPdf(p, bytes, pages) {
+  await local(p);
+  await add(p, 'Indirect.pdf', bytes);
+  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+  await described(p);
+  assert.deepEqual((await records(p)).rows.map((b) => [b.contentHash, b.pageCount]), [[digest(bytes), pages]]);
+  await p.reload();
+  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
   await leave(p);
 }
 async function opening(p) {
@@ -485,6 +495,10 @@ try {
       await check('direct URL and sheet', direct);
       await check('interrupted write, restart and Escape precedence', interrupted);
       await check('PDF', papers);
+      await check('PDF indirect length, comments and same-line objects', (p) =>
+        openPdf(p, indirectPdf({ separator: ' ', comment: ' % comment\n' }), 1));
+      const calculus = process.env.READWAN_CALCULUS_PDF;
+      if (calculus) await check('PDF Calculus Open and reload', (p) => openPdf(p, readFileSync(calculus), 292));
       await check('PDF blank opening, License and Calculus', opening);
       await check('hash routes and reader history', routes);
       if (existsSync('../landing/dist-try/assets/try.js')) await check('try pack hash routes', tryRoutes);

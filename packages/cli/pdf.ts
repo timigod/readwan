@@ -153,7 +153,7 @@ interface PdfBytes {
   read(start: number, end: number): Promise<ArrayBuffer | null>;
 }
 
-interface StreamRange { start: number; stop: number; filter?: string }
+interface StreamRange { start: number; stop: number; length?: number | string; filter?: string }
 
 // Keep only offsets for streams. In particular a scan's large image objects
 // need neither decoding nor a second full-size copy in memory.
@@ -181,9 +181,23 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
 
   const objects = new Map<string, Map<string, string>>();
   const streams = new Map<string, StreamRange>();
+  const integers = new Map<string, number>();
+  const packed: { fields: Map<string, string>; stream: StreamRange }[] = [];
+  const positions = new Map<string, number>();
   let root: string | undefined, remaining = 32 * MiB, budget = 200_000;
-  function remember(id: string, fields: Map<string, string>, stream?: StreamRange) {
+  function remember(id: string, position: number, value: Map<string, string> | number, stream?: StreamRange) {
     if (--budget < 0) throw Error('Too many PDF objects');
+    // Deferred entries must not overwrite a later incremental update.
+    if ((positions.get(id) ?? -1) > position) return;
+    positions.set(id, position);
+    if (typeof value === 'number') {
+      integers.set(id, value);
+      objects.delete(id);
+      streams.delete(id);
+      return;
+    }
+    integers.delete(id);
+    const fields = value;
     const type = fields.get('/Type');
     if (stream) streams.set(id, stream);
     else streams.delete(id);
@@ -204,11 +218,14 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
       const start = first + index[i + 1], end = i + 2 < index.length ? first + index[i + 3] : text.length;
       if (!(start >= first && start < end && end <= text.length)) throw Error('Invalid object offset');
       const body = text.slice(start, end).trim();
-      if (body.startsWith('<<') || body.startsWith('[')) remember(index[i] + ' 0 R', dictionary(body, 0).fields);
+      const id = index[i] + ' 0 R';
+      if (body.startsWith('<<') || body.startsWith('[')) remember(id, stream.start, dictionary(body, 0).fields);
+      else if (/^\d+$/.test(body)) remember(id, stream.start, Number(body));
     }
   }
 
-  const header = /(?:^|[\r\n])[ \t]*(?:(\d{1,10})\s+(\d{1,5})\s+obj\b|trailer\b)\s*(?=<<|\[)/g;
+  const header = /%[^\r\n]*|(?:^|\s)(?:(\d{1,10})\s+(\d{1,5})\s+obj\b|trailer\b)/g;
+  const space = /^(?:\s|%[^\r\n]*)*/;
   // Overlap windows for object headers and indirect-length end markers.
   async function find(pattern: RegExp, start: number) {
     while (start < size) {
@@ -220,15 +237,59 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
       start += chunk.length - 128;
     }
   }
-  async function contents({ start, stop, filter }: StreamRange, limit: number) {
+  async function streamEnd(stop: number) {
+    if (stop <= size) return /^\s*endstream\s+endobj\b/.exec(await at(stop, 128));
+  }
+  async function streamBoundary(start: number, length?: string) {
+    // Only direct lengths are final during the scan. An indirect value
+    // could still be superseded by a later definition.
+    if (length && /^\d+$/.test(length)) {
+      const stop = start + Number(length);
+      const marker = await streamEnd(stop);
+      if (marker) return { stop, end: stop + marker[0].length, length: Number(length) };
+    }
+    const marker = await find(/endstream\s+endobj\b/g, start);
+    if (marker) return { stop: marker.start, end: marker.end, length };
+  }
+  async function contents({ start, stop, length, filter }: StreamRange, limit: number) {
+    // A marker found while scanning can itself be part of the data.
+    // Validate a forward reference at the declared offset, independently.
+    const exact = typeof length === 'string' ? integers.get(length) : length;
+    const known = exact !== undefined && (typeof length === 'number' || !!await streamEnd(start + exact));
+    if (known) stop = start + exact;
     if (stop - start > 32 * MiB) throw Error('PDF stream too large');
-    return decode(await range(start, stop), filter, limit);
+    const bytes = await range(start, stop);
+    if (known || bytes.at(-1) !== 10) return decode(bytes, filter, limit);
+    // With no usable length, CR LF can be either a delimiter or the last
+    // checksum byte followed by LF. Only retry this ambiguous boundary.
+    if (bytes.at(-2) === 13) {
+      try {
+        return await decode(bytes.subarray(0, -2), filter, limit);
+      } catch {
+        return decode(bytes.subarray(0, -1), filter, limit);
+      }
+    }
+    return decode(bytes.subarray(0, -1), filter, limit);
   }
   let cursor = 0;
   while (cursor < size) {
     const found = await find(header, cursor);
     if (!found) break;
-    const { match, end: startDict } = found;
+    const { match, end: headerEnd } = found;
+    cursor = headerEnd;
+    if (match[0].startsWith('%')) continue;
+    const body = await at(headerEnd, 64 * 1024);
+    const skip = space.exec(body)![0].length;
+    const startDict = headerEnd + skip;
+    const id = match[1] + ' ' + match[2] + ' R';
+    if (!body.startsWith('<<', skip) && !body.startsWith('[', skip)) {
+      const integer = /^(\d+)(?:\s|%[^\r\n]*[\r\n])+endobj\b/.exec(body.slice(skip));
+      if (match[1] && integer && Number.isSafeInteger(Number(integer[1]))) {
+        remember(id, headerEnd, Number(integer[1]));
+        cursor = startDict + integer[0].length;
+      }
+      continue;
+    }
     // Most dictionaries fit in the current window. Refill across a boundary.
     const available = Math.min(MiB, base + window.length - startDict);
     let parsed;
@@ -247,27 +308,26 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
     }
     cursor = end;
     if (!match[1]) continue;
-    const id = match[1] + ' ' + match[2] + ' R';
     const after = await at(end, 128);
     const stream = /^\s*stream[ \t]*\r?\n/.exec(after);
     if (stream) {
       const start = end + stream[0].length;
-      const length = Number(fields.get('/Length'));
-      const stop = Number.isSafeInteger(length) && length >= 0 ? start + length :
-        (await find(/endstream\s+endobj\b/g, start))?.start;
-      if (stop === undefined || stop > size || !/^\s*endstream\s+endobj\b/.test(await at(stop, 128))) return false;
-      // An indirect length leaves the delimiter before endstream outside the data.
-      const delimiter = !Number.isSafeInteger(length) && stop > start
-        ? /\r?\n$/.exec(await at(Math.max(start, stop - 2), Math.min(2, stop - start)))?.[0].length ?? 0 : 0;
-      const span = { start, stop: stop - delimiter, filter: fields.get('/Filter') };
-      remember(id, fields, span);
-      if (type === '/ObjStm') await unpack(fields, span);
-      cursor = stop;
+      const boundary = await streamBoundary(start, fields.get('/Length'));
+      if (!boundary) return false;
+      const span = { start, stop: boundary.stop, length: boundary.length, filter: fields.get('/Filter') };
+      remember(id, headerEnd, fields, span);
+      if (type === '/ObjStm') packed.push({ fields, stream: span });
+      cursor = boundary.end;
     } else {
-      if (!/^\s*endobj\b/.test(after)) return false;
-      remember(id, fields);
+      const marker = /^\s*endobj\b/.exec(after);
+      if (!marker) return false;
+      remember(id, headerEnd, fields);
+      cursor = end + marker[0].length;
     }
   }
+  // Object streams may refer forward to a length. Page lengths in turn may
+  // be integers stored inside one of those object streams.
+  for (const { fields, stream } of packed) await unpack(fields, stream);
   const catalog = root && objects.get(root);
   if (!catalog || catalog.get('/Type') !== '/Catalog') return false;
   function references(value = '') {

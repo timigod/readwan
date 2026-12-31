@@ -168,12 +168,15 @@ async fn acquisition(
         links += &link("next", page + 1);
     }
     let updated = found.editions.iter().map(|e| e.added_at).max().unwrap_or_else(now);
-    let entries: String = found.editions.iter().map(|e| entry(principal, e, "")).collect();
+    let mut entries = String::new();
+    for edition in &found.editions {
+        entries += &entry(app, principal, edition, "").await;
+    }
     let this = format!("{path}?{keep}page={page}");
     Ok(atom(ACQUISITION, feed(app, &this, title, ACQUISITION, updated, &links, &entries)))
 }
 
-fn entry(principal: &Principal, edition: &Edition, namespaces: &str) -> String {
+async fn entry(app: &App, principal: &Principal, edition: &Edition, namespaces: &str) -> String {
     let id = &edition.id;
     let mut xml = format!(
         "<entry{namespaces}><id>urn:readwan:edition:{id}</id><title>{}</title><updated>{}</updated>",
@@ -190,7 +193,7 @@ fn entry(principal: &Principal, edition: &Edition, namespaces: &str) -> String {
         xml += &format!("<summary type=\"text\">{}</summary>", esc(series));
     }
     xml += &format!("<link rel=\"alternate\" href=\"/opds/editions/{id}\" type=\"{ENTRY}\"/>");
-    if edition.has_cover {
+    if edition.has_cover && app.library.ensure_cover(id).await {
         for rel in ["http://opds-spec.org/image", "http://opds-spec.org/image/thumbnail"] {
             xml += &format!("<link rel=\"{rel}\" href=\"/opds/editions/{id}/cover\" type=\"image/jpeg\"/>");
         }
@@ -209,7 +212,7 @@ fn entry(principal: &Principal, edition: &Edition, namespaces: &str) -> String {
 
 pub async fn edition(State(app): State<App>, principal: Principal, Path(id): Path<String>) -> Result<Response> {
     let edition = catalog::edition(&app, &principal, Scope::Browse, &id).await?;
-    Ok(atom(ENTRY, entry(&principal, &edition, &format!(" {NAMESPACES}"))))
+    Ok(atom(ENTRY, entry(&app, &principal, &edition, &format!(" {NAMESPACES}")).await))
 }
 
 pub async fn search_description(State(app): State<App>, _: Principal) -> Response {

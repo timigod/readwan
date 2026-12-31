@@ -13,6 +13,7 @@ use readwan_acquire::{
     types::FormatFamily::Book,
     verifier::{Failure, Format, Outcome, Stage},
 };
+use readwan_auth::{Protocol, Scope};
 use std::{fs, process::Command};
 
 fn pdf(name: &str) -> Vec<u8> {
@@ -224,4 +225,53 @@ async fn missing_covers_rebuild_on_restart_listing_direct_fetch_and_scan() {
         .find(|i| i["editionId"] == plain)
         .unwrap();
     assert_eq!(item["hasCover"], false);
+}
+
+#[tokio::test]
+async fn opds_links_only_to_covers_it_can_serve() {
+    let app = Instance::friends(&["--opds-enabled"]).await;
+    let owner = app.owner().await;
+    let reader = app.grant(&owner, Protocol::Opds, &[Scope::Browse], &["epub"]).await;
+    let who = reader.who();
+    let plain = app.add("Plain.epub", &no_cover()).await;
+    let book = app.add("Letters.epub", &fixtures::epub("Letters", "en", "ltr")).await;
+    let covers = app.dir.path().join("data/covers");
+    let cached = covers.join(format!("{book}.jpg"));
+    let custom = covers.join(format!("{plain}.jpg"));
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(app.dir.path().join("data/library.db")),
+    )
+    .await
+    .unwrap();
+    fs::copy(&cached, &custom).unwrap();
+    sqlx::query("UPDATE server_editions SET has_cover=1 WHERE id=?")
+        .bind(&plain)
+        .execute(&db)
+        .await
+        .unwrap();
+    let entry = |id: &str| format!("/opds/editions/{id}");
+    let link = |id: &str| format!("href=\"{}/cover\"", entry(id));
+    let initial = app.get("/opds/new", &who).await;
+    assert_eq!(initial.status, StatusCode::OK);
+    assert!(initial.text().contains(&link(&plain)));
+    fs::remove_file(&custom).unwrap();
+    for path in ["/opds/new".to_owned(), entry(&book)] {
+        fs::remove_file(&cached).unwrap();
+        let response = app.get(&path, &who).await;
+        assert_eq!(response.status, StatusCode::OK);
+        let xml = response.text();
+        assert!(!xml.contains(&link(&plain)));
+        for rel in ["image", "image/thumbnail"] {
+            assert!(xml.contains(&format!("rel=\"http://opds-spec.org/{rel}\" {}", link(&book))));
+        }
+        let bytes = fs::read(&cached).unwrap();
+        image::load_from_memory(&bytes).unwrap();
+        let cover = app.get(&format!("{}/cover", entry(&book)), &who).await;
+        assert_eq!(cover.status, StatusCode::OK);
+        assert_eq!(cover.body, bytes);
+    }
+    let response = app.get(&entry(&plain), &who).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(!response.text().contains("http://opds-spec.org/image"));
+    assert!(!custom.exists());
 }

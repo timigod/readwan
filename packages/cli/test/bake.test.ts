@@ -10,8 +10,9 @@ import { test, type TestContext } from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
-import { damagedPages, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
+import { damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
+import { structuralPdf } from '../pdf.ts';
 
 function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'bake-'));
@@ -406,6 +407,11 @@ for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
     writeFileSync(path, control);
     writeFileSync(join(input, 'Blank.pdf'), pdf);
     const expected = ['Blank.pdf', 'Good.pdf'];
+    const calculus = process.env.READWAN_CALCULUS_PDF;
+    if (calculus) {
+      copyFileSync(calculus, join(input, 'Calculus.pdf'));
+      expected.splice(1, 0, 'Calculus.pdf');
+    }
     assert.deepEqual(run(), expected);
     const before = snapshot(output);
     for (const [name, bytes] of broken) writeFileSync(join(input, name), bytes);
@@ -431,3 +437,49 @@ for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
     assert.equal(result.status, 0, result.stderr);
   });
 }
+
+test('forward lengths preserve a final CR, with same-line objects and comments after obj', t => {
+  const { input, run } = standalone(t);
+  writeFileSync(join(input, 'Indirect.pdf'), indirectPdf());
+  writeFileSync(join(input, 'SameLine.pdf'), indirectPdf({ separator: ' ' }));
+  writeFileSync(join(input, 'Comments.pdf'), indirectPdf({ comment: ' % comment\n' }));
+  assert.deepEqual(run(), ['Comments.pdf', 'Indirect.pdf', 'SameLine.pdf']);
+});
+
+test('missing or corrupt stream lengths recover either delimiter without hiding broken data', t => {
+  const { input, run } = standalone(t);
+  writeFileSync(join(input, 'Missing.pdf'), indirectPdf({ length: '' }));
+  writeFileSync(join(input, 'Corrupt.pdf'), indirectPdf({ length: '/Length 99999', eol: '\r\n' }));
+  const broken = indirectPdf({ length: '/Length 99 0 R' });
+  broken[broken.indexOf('stream\n') + 7] ^= 1;
+  writeFileSync(join(input, 'Broken.pdf'), broken);
+  assert.deepEqual(run(), ['Corrupt.pdf', 'Missing.pdf']);
+});
+
+test('object streams resolve forward lengths before supplying compressed page length objects', async () => {
+  const ink = deflateSync('% endstream endobj\n0 0 50 50 re f', { level: 0 });
+  const packed = deflateSync('5 0 6 3 ' + String(ink.length) + ' [4 0 R]');
+  // Extra whitespace before both markers makes delimiter guessing insufficient.
+  const stream = (data: Buffer, length: string, fields = '') =>
+    '<< ' + fields + ' /Filter /FlateDecode /Length ' + length + ' >>\nstream\n' +
+    data.toString('latin1') + '\n\nendstream\nendobj\n';
+  const bytes = Buffer.from('%PDF-1.7\n' +
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n' +
+    '3 0 obj << /Type /Page /Parent 2 0 R /Contents 6 0 R >> endobj\n' +
+    '4 0 obj ' + stream(ink, '5 0 R') +
+    '7 0 obj ' + stream(packed, '8 2 R', '/Type /ObjStm /N 2 /First 8') +
+    '8 2 obj % length\n' + packed.length + ' endobj 8 0 obj 1 endobj\n' +
+    'trailer << /Root 1 0 R >>\nstartxref\n0\n%%EOF', 'latin1');
+  const reads: Buffer[] = [];
+  assert.equal(await structuralPdf({
+    size: bytes.length,
+    async read(start, end) {
+      const data = bytes.subarray(start, end);
+      reads.push(data);
+      return new Uint8Array(data).buffer;
+    },
+  }), 1);
+  assert.ok(reads.some(data => data.equals(packed)));
+  assert.ok(reads.some(data => data.equals(ink)));
+});

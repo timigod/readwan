@@ -397,7 +397,7 @@ async fn pdf_cover_uses_the_resolved_title_and_skips_the_half_title() {
     for (name, title, xmp, indirect) in [
         ("Book.pdf", Some("The Project Gutenberg eBook of Sea"), Some("River"), false),
         ("Sea.pdf", None, None, false),
-        ("Jo Park - Sea (2013).pdf", None, None, false),
+        ("Jo Park - Sea (2013).pdf", Some("Sea"), None, false),
         ("River.pdf", None, Some("Sea"), false),
         ("River.pdf", Some(""), Some("Sea"), false),
         ("River.pdf", Some("Untitled"), Some("Sea"), false),
@@ -448,8 +448,8 @@ async fn pdf_import_counts_pages_cleans_filename_and_caches_rendered_cover() {
     let id = app.add(name, &bytes).await;
     let list = app.json("/api/library?q=kimmerer", &[]).await;
     let item = &list["items"][0];
-    assert_eq!(item["title"], "Braiding Sweetgrass Indigenous Wisdom");
-    assert_eq!(item["creator"], "Robin Wall Kimmerer");
+    assert_eq!(item["title"], "Robin Wall Kimmerer - Braiding Sweetgrass Indigenous Wisdom");
+    assert!(item["creator"].is_null());
     assert_eq!(item["language"], "en");
     assert_eq!(item["pageCount"], 2);
     assert_eq!(item["hasCover"], true);
@@ -506,8 +506,8 @@ async fn svg_cover_print_page_list_and_comic_front_cover_are_respected() {
     let id = app.add("Ada Lake - Winter_Stars (2020, Books) [Retail].epub", &epub).await;
     let item = &app.json("/api/library", &[]).await["items"][0];
     assert_eq!(item["pageCount"], 3);
-    assert_eq!(item["title"], "Winter Stars");
-    assert_eq!(item["creator"], "Ada Lake");
+    assert_eq!(item["title"], "Ada Lake - Winter Stars");
+    assert!(item["creator"].is_null());
     let cover = app.get(&format!("/api/editions/{id}/cover"), &[]).await;
     let pixels = image::load_from_memory(&cover.body).unwrap().to_rgb8();
     assert!(pixels.get_pixel(10, 10)[2] > 230);

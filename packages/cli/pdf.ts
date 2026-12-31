@@ -30,7 +30,8 @@ function dictionary(source: string, start: number) {
     if (value === '>>' || value === ']') {
       if (value !== ends.pop()) throw Error('Mismatched PDF delimiters');
       if (arrayKey && ends.length === (arrayObject ? 0 : 1)) {
-        fields.set(arrayKey, items.join(','));
+        // Keep an array of streams distinct from a single dictionary value.
+        fields.set(arrayKey === '/Contents' ? '/ContentsArray' : arrayKey, items.join(','));
         arrayKey = '';
       }
       if (!ends.length) return { fields, end: start + tokens.lastIndex };
@@ -182,21 +183,24 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
   const objects = new Map<string, Map<string, string>>();
   const streams = new Map<string, StreamRange>();
   const integers = new Map<string, number>();
+  const nulls = new Set<string>();
   const packed: { fields: Map<string, string>; stream: StreamRange }[] = [];
   const positions = new Map<string, number>();
   let root: string | undefined, remaining = 32 * MiB, budget = 200_000;
-  function remember(id: string, position: number, value: Map<string, string> | number, stream?: StreamRange) {
+  function remember(id: string, position: number, value: Map<string, string> | number | null, stream?: StreamRange) {
     if (--budget < 0) throw Error('Too many PDF objects');
     // Deferred entries must not overwrite a later incremental update.
     if ((positions.get(id) ?? -1) > position) return;
     positions.set(id, position);
-    if (typeof value === 'number') {
-      integers.set(id, value);
+    nulls.delete(id);
+    integers.delete(id);
+    if (value === null || typeof value === 'number') {
+      if (value === null) nulls.add(id);
+      else integers.set(id, value);
       objects.delete(id);
       streams.delete(id);
       return;
     }
-    integers.delete(id);
     const fields = value;
     const type = fields.get('/Type');
     if (stream) streams.set(id, stream);
@@ -220,6 +224,7 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
       const body = text.slice(start, end).trim();
       const id = index[i] + ' 0 R';
       if (body.startsWith('<<') || body.startsWith('[')) remember(id, stream.start, dictionary(body, 0).fields);
+      else if (body === 'null') remember(id, stream.start, null);
       else if (/^\d+$/.test(body)) remember(id, stream.start, Number(body));
     }
   }
@@ -283,10 +288,11 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
     const startDict = headerEnd + skip;
     const id = match[1] + ' ' + match[2] + ' R';
     if (!body.startsWith('<<', skip) && !body.startsWith('[', skip)) {
-      const integer = /^(\d+)(?:\s|%[^\r\n]*[\r\n])+endobj\b/.exec(body.slice(skip));
-      if (match[1] && integer && Number.isSafeInteger(Number(integer[1]))) {
-        remember(id, headerEnd, Number(integer[1]));
-        cursor = startDict + integer[0].length;
+      const scalar = /^(null|\d+)(?:\s|%[^\r\n]*[\r\n])+endobj\b/.exec(body.slice(skip));
+      if (match[1] && scalar) {
+        const value = scalar[1] === 'null' ? null : Number(scalar[1]);
+        if (value === null || Number.isSafeInteger(value)) remember(id, headerEnd, value);
+        cursor = startDict + scalar[0].length;
       }
       continue;
     }
@@ -334,13 +340,17 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
     const list = objects.get(value)?.get('/Array') ?? value;
     return list ? list.split(',') : [];
   }
-  // Missing Contents and empty arrays are legal blanks. A failed lookup or
+  // A null dictionary value is absent (ISO 32000-1 7.3.9). Missing objects
+  // and null members of a stream array are still errors. A failed lookup or
   // decode invalidates the document even if another stream already painted.
   let visible = false;
-  async function checkPage(value?: string) {
-    if (!value) return;
+  async function checkPage(page: Map<string, string>) {
+    const value = page.get('/Contents');
+    if (!value || value === 'null' || nulls.has(value)) return;
+    const array = page.get('/ContentsArray');
+    const ids = array === undefined ? references(value) : array ? array.split(',') : [];
     let left = 16 * MiB;
-    for (const id of references(value)) {
+    for (const id of ids) {
       const stream = streams.get(id);
       if (!stream) throw Error('Missing PDF stream');
       const data = await contents(stream, left);
@@ -360,7 +370,7 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
       const child = objects.get(kid);
       if (child?.get('/Parent') !== id) throw Error('Invalid PDF parent');
       if (child.get('/Type') === '/Page') {
-        await checkPage(child.get('/Contents'));
+        await checkPage(child);
         count++;
       } else count += await visit(kid, depth + 1);
     }

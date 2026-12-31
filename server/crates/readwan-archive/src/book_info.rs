@@ -21,7 +21,6 @@ static NOISE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
-static BY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i) +by +").unwrap());
 static PREFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^the project gutenberg ebook (?:#\d+:|of) ").unwrap());
 
@@ -66,34 +65,24 @@ pub fn pdf_title(text: &str, stem: &str) -> Option<String> {
     })
 }
 
-/// The stem excludes the extension. Prefer an explicit separator over a
-/// "by" in a title. A lone word after "by" is ambiguous, as in "Stand by Me".
+/// The filename can supply a fallback title, never a credit. A separator
+/// can be part of a title even when another field has embedded metadata.
 pub fn resolve(stem: &str, title: Option<&str>, author: Option<&str>) -> BookInfo {
-    let stem = clean(&stem.replace('_', " ")).unwrap_or_default();
-    let stem = NOISE.replace(&stem, "");
-    let stem = stem.trim();
-    let title = title.and_then(clean);
-    let author = author.and_then(clean);
-    let (name, by) = if let Some((name, by)) = stem.split_once(" -- ") {
-        (name, by.split(" -- ").next().unwrap_or_default())
-    } else if let Some((left, right)) = stem.split_once(" - ") {
-        // Default to "Author - Title". A matching embedded field can
-        // disambiguate the reverse without guessing from the person's name.
-        if title.as_ref().is_some_and(|v| v.eq_ignore_ascii_case(left))
-            || author.as_ref().is_some_and(|v| v.eq_ignore_ascii_case(right))
-        {
-            (left, right)
+    let fallback = || {
+        let words = normalized(&stem.replace('_', " "));
+        let bare = NOISE.replace(&words, "");
+        let slug = stem.contains('-') && !stem.chars().any(|c| c.is_whitespace() || c.is_uppercase());
+        if slug {
+            let words = normalized(&bare.replace('-', " "));
+            let mut chars = words.chars();
+            Some(format!("{}{}", chars.next()?.to_uppercase(), chars.as_str()))
         } else {
-            (right, left)
+            clean(&bare)
         }
-    } else if let Some(separator) = BY.find_iter(stem).last().filter(|m| stem[m.end()..].contains(' ')) {
-        (&stem[..separator.start()], &stem[separator.end()..])
-    } else {
-        (stem, "")
     };
     BookInfo {
-        title: title.or_else(|| clean(name)).unwrap_or_else(|| "Untitled".into()),
-        author: author.or_else(|| clean(by)),
+        title: title.and_then(clean).or_else(fallback).unwrap_or_else(|| "Untitled".into()),
+        author: author.and_then(clean),
     }
 }
 
@@ -120,19 +109,12 @@ mod tests {
 
     #[test]
     fn clean_filenames_without_a_source_directory_or_site_list() {
-        for input in [
-            "Mary_Shelley_-_Frankenstein_(2013,_Publisher)_-_books.example",
-            "Mary Shelley - Frankenstein (Publisher, 2013) [Retail] [v2]",
-            "Frankenstein -- Mary Shelley -- 2013 -- Publisher",
-            "Frankenstein_by_Mary_Shelley [Digital] - a-lib",
-            "Frankenstein BY Mary Shelley (A-Library) [epub]",
-            "Frankenstein by Mary Shelley (2013) - files.books.example",
-        ] {
-            let info = resolve(input, None, None);
-            assert_eq!(info.title, "Frankenstein", "{input}");
-            assert_eq!(info.author.as_deref(), Some("Mary Shelley"), "{input}");
-        }
         for (input, title) in [
+            ("Mary_Shelley_-_Frankenstein_(2013,_Publisher)_-_books.example", "Mary Shelley - Frankenstein"),
+            ("Frankenstein -- Mary Shelley", "Frankenstein -- Mary Shelley"),
+            ("Frankenstein_by_Mary_Shelley [Digital] - a-lib", "Frankenstein by Mary Shelley"),
+            ("one-piece-vol-01", "One piece vol 01"),
+            ("海 - 第二巻", "海 - 第二巻"),
             ("Spider-Man_001_(Digital)_[HD]", "Spider-Man 001"),
             ("1984", "1984"),
             ("Stand_by_Me_(files.example)", "Stand by Me"),
@@ -152,14 +134,13 @@ mod tests {
     #[test]
     fn embedded_fields_win_independently_and_keep_real_punctuation() {
         let info = resolve("Stand by Me - Jo Park", Some("Stand By Me"), None);
-        assert_eq!(info.author.as_deref(), Some("Jo Park"));
+        assert_eq!(info.author, None);
         let info = resolve("Stand by Me - Jo Park", None, Some("Jo Park"));
-        assert_eq!(info.title, "Stand by Me");
-        assert_eq!(resolve("Stand by Me by Jo Park", None, None), info);
-        assert_eq!(resolve("Jo Park - Stand by Me", None, None), info);
+        assert_eq!(info.title, "Stand by Me - Jo Park");
+        assert_eq!(info.author.as_deref(), Some("Jo Park"));
         let info = resolve("Ana - Draft", Some("\tPart One - Notes [II]"), Some(" Unknown Author "));
         assert_eq!(info.title, "Part One - Notes [II]");
-        assert_eq!(info.author.as_deref(), Some("Ana"));
+        assert_eq!(info.author, None);
         let info = resolve("Draft_(2013)", Some("Untitled"), Some("坂本\0  太郎"));
         assert_eq!(info.title, "Draft");
         assert_eq!(info.author.as_deref(), Some("坂本 太郎"));

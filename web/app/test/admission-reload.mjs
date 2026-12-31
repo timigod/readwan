@@ -5,10 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import sharp from 'sharp';
+import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { answer, host, library } from '../e2e/stand-in.mjs';
 import { serve } from '../../landing/scripts/serve.mjs';
-import { damagedPages, indirectPdf } from './pdf-fixtures.mjs';
+import { blankLeaves, invalidLeaves, damagedPages, indirectPdf } from './pdf-fixtures.mjs';
 
 const demo = 'dist/assets/demo/';
 const epub = readFileSync(demo + 'moby-dick.epub');
@@ -197,7 +198,7 @@ async function papers(p) {
   c.delete(broken);
   const missing = Buffer.from(await mixed.save());
   for (const [name, bytes] of [
-    ['Damaged.pdf', damaged], ...damagedPages(pdf), ['Array.pdf', badArray], ['Missing.pdf', missing],
+    ['Damaged.pdf', damaged], ...damagedPages(pdf), ...invalidLeaves, ['Array.pdf', badArray], ['Missing.pdf', missing],
   ]) {
     await add(p, name, bytes);
     await p.locator('.notice').filter({ hasText: 'Could not read ' + name }).waitFor();
@@ -235,6 +236,65 @@ async function openPdf(p, bytes, pages) {
   await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
   await leave(p);
 }
+async function checkPublication(p, name, bytes, format, title = name.slice(0, name.lastIndexOf('.')), creator, count) {
+  await local(p);
+  await add(p, name, Buffer.from(bytes));
+  const surface = format === 'pdf' ? ' .pdf-sheet canvas' : format === 'epub' ? ' iframe' : ' canvas.paged';
+  const ready = async () => {
+    await p.locator(stage + surface).first().waitFor();
+    // WebKit cancels outstanding blob reads on navigation. Wait for the actual
+    // chapter or page artwork, including on the second open after reload.
+    if (format === 'epub') await adjacentChapter(p);
+    if (surface === ' canvas.paged') await drawn(p);
+  };
+  await ready();
+  await described(p);
+  const verify = async () => {
+    const { rows } = await records(p);
+    assert.equal(rows.length, 1);
+    const [book] = rows;
+    assert.deepEqual([book.title, book.creator, book.format], [title, creator, format], name);
+    if (count) assert.equal(book.pageCount, count);
+  };
+  await verify();
+  await p.reload();
+  await ready();
+  await verify();
+  await leave(p);
+  await p.locator('.shelf [data-book]').filter({ hasText: title }).first().waitFor();
+}
+
+async function publications(check) {
+  const raw = unzipSync(epub);
+  raw['book.opf'] = strToU8(strFromU8(raw['book.opf']).replace('<dc:title>Moby-Dick</dc:title>', '')
+    .replace('<dc:creator>Herman Melville</dc:creator>', ''));
+  const stated = zipSync({
+    ...unzipSync(comic),
+    'ComicInfo.xml': strToU8('<ComicInfo><Title>Notes</Title><Writer>Jo Park</Writer><Manga>Yes</Manga></ComicInfo>'),
+  });
+  const credited = await PDFDocument.create();
+  credited.addPage().drawText('Opening page');
+  credited.setTitle('Sea');
+  credited.setAuthor('Jo Park');
+  const original = process.env.READWAN_NULL_PDF;
+  const direct = original ? readFileSync(original) : blankLeaves.find(([name]) => name === 'Direct null.pdf')[1];
+  const cases = [
+    ['Blue Lock - Volume 2.pdf', direct, 'pdf', undefined, undefined, 2],
+    ['Star Wars - Heir to the Empire.pdf', indirectPdf(), 'pdf', undefined, undefined, 1],
+    ['Harry Potter - Chamber of Secrets.epub', zipSync(raw), 'epub'],
+    ...['One Piece - Volume 1', 'The Hobbit - An Unexpected Journey', 'History of Manga - Part 1',
+      'Webtoon - Part 1', '海 - 第二巻'].map((name) => [name + '.cbz', comic, 'comic']),
+    ['Unrelated - Name.cbz', stated, 'manga', 'Notes', 'Jo Park'],
+    ['Unrelated - Name.epub', epub, 'epub', 'Moby-Dick', 'Herman Melville'],
+    ['Unrelated - Name.pdf', Buffer.from(await credited.save()), 'pdf', 'Sea', 'Jo Park'],
+    ...blankLeaves.map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 2]),
+  ];
+  for (let i = 0; i < cases.length; i += 3) {
+    await Promise.all(cases.slice(i, i + 3).map(([name, ...args]) =>
+      check('publication ' + name, (p) => checkPublication(p, name, ...args))));
+  }
+}
+
 async function opening(p) {
   await local(p);
   const blank = await PDFDocument.create();
@@ -526,6 +586,7 @@ try {
       }
     }
     try {
+      await publications(check);
       for (const [width, height] of [
         [393, 852],
         [402, 874],

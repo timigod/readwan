@@ -396,22 +396,13 @@ test('a file says whether it is manga', () => {
   for (const nothing of ['Unknown', '', null, undefined]) assert.equal(statedFormat(nothing), undefined);
 });
 test('pictures without a hint are what this person usually reads', () => {
-  const plain = (path: string, usual: 'manga' | 'comic' = 'comic') =>
-    pictureFormat(path, false, undefined, usual);
-  assert.equal(plain('Low Orbit 01.cbz'), 'comic');
-  assert.equal(plain('Low Orbit 01.cbz', 'manga'), 'manga');
-  for (const path of ['Cat (Manga).cbz', 'manga/Cat.cbz', 'cat_mangas_1.cbz', 'MANGA'])
-    assert.equal(plain(path), 'manga', path);
-  for (const path of ['Laundry [webtoon].cbz', 'Webtoons/Laundry.cbz'])
-    assert.equal(plain(path), 'webtoon', path);
-  for (const path of ['manhwa-3.cbz','Mangalore.cbz', 'Shemanga.cbz', 'Comic Girls.cbz']) {
-    assert.equal(plain(path), 'comic', path);
-    assert.equal(plain(path, 'manga'), 'manga', path);
+  for (const usual of ['manga', 'comic'] as const) {
+    assert.equal(pictureFormat(false, undefined, usual), usual);
+    for (const stated of ['manga', 'comic'] as const) {
+      assert.equal(pictureFormat(false, stated, usual), stated);
+      assert.equal(pictureFormat(true, stated, usual), 'webtoon');
+    }
   }
-  // The pages count before what the file states, and that before its name.
-  assert.equal(pictureFormat('a manga.cbz', true, 'manga', 'manga'), 'webtoon');
-  assert.equal(pictureFormat('a manga.cbz', false, 'comic', 'manga'), 'comic');
-  assert.equal(pictureFormat('a webtoon.cbz', false, 'manga', 'comic'), 'manga');
 });
 test('each role has the powers the shared contract gives it', () => {
   assert.deepEqual((['owner', 'admin', 'friend'] as const).map(memberRole), [
@@ -509,94 +500,21 @@ test('Home Screen prompt shows right after signup, cools down for a day, and hid
   assert.equal(shouldPromptInstall('ios27', false, false, now - INSTALL_COOLDOWN_MS, now), true);
 });
 
-test('a file name reads as a title and who wrote it', () => {
-  const named = (name: string, title: string, creator?: string) =>
-    assert.deepEqual(namedFile(name, false), creator ? { title, creator } : { title }, name);
-  named(
-    'Robin Wall Kimmerer - Braiding Sweetgrass_ Indigenous Wisdom, Scientific Knowledge and the Teachings of Plants (2013, Milkweed Editions) - libgen.li',
-    'Braiding Sweetgrass: Indigenous Wisdom, Scientific Knowledge and the Teachings of Plants',
-    'Robin Wall Kimmerer',
-  );
-  // One name is enough where the site always puts it first.
-  named('Plato - Republic - libgen.rs', 'Republic', 'Plato');
-  named('Plato - Republic', 'Plato - Republic');
-  named(
-    'Braiding Sweetgrass (Robin Wall Kimmerer) (z-lib.org)',
-    'Braiding Sweetgrass',
-    'Robin Wall Kimmerer',
-  );
-  named(
-    'Braiding Sweetgrass (Robin Wall Kimmerer) (Z-Library)',
-    'Braiding Sweetgrass',
-    'Robin Wall Kimmerer',
-  );
-  named('Emma (Jane Austen) [zlibrary]', 'Emma', 'Jane Austen');
-  named('Emma (Jane Austen) (1lib.sk, z-lib.sk)', 'Emma', 'Jane Austen');
-  named('Emma - Volume 1 (z-lib.org)', 'Emma - Volume 1');
-  named(
-    'Braiding Sweetgrass_ Indigenous Wisdom -- Robin Wall Kimmerer -- First edition, 2013 -- 9781571313355 -- Anna_s Archive',
-    'Braiding Sweetgrass: Indigenous Wisdom',
-    'Robin Wall Kimmerer',
-  );
-  named("Emma -- Jane Austen -- Anna's Archive", 'Emma', 'Jane Austen');
-  named('Emma -- Jane Austen -- Annas Archive', 'Emma', 'Jane Austen');
-  named('Emma -- Anna’s Archive', 'Emma');
-  named('Emma (Jane Austen) annotated (z-lib.org)', 'Emma (Jane Austen) annotated');
-  named('Emma-libgen', 'Emma');
-});
-test('only a person is taken for the writer', () => {
-  const by = (creator: string) => namedFile(creator + ' - Essays', false).creator;
-  for (const person of [
-    'Ursula K. Le Guin',
-    'Simone de Beauvoir',
-    'Terry Pratchett & Neil Gaiman',
-    'Kimmerer, Robin Wall',
-    'Émile Zola',
-    'Ludwig van Beethoven',
-    'Vincent von der Heide',
-    'Maria da Silva',
-    'Leonardo di Caprio',
-    'Daphne du Maurier',
-    'Lope del Rey',
-    'Andrea della Robbia',
-    'Anna den Berg',
-    'Christine la Fay',
-    'John le Carré',
-    'Faisal bin Said',
-    'Ahmad ibn Hanbal',
-    'Naguib al Mahfouz',
-    'Nawal el Saadawi',
-    'Ortega y Gasset',
-    'Marx and Engels',
-  ])
-    assert.equal(by(person), person);
-  for (const other of [
-    'Sapiens',
-    'The Rest',
-    'A Life',
-    'An Hour',
-    'Part 2',
-    'Some notes',
-    'Notes of Me',
-    'Catch 22',
-    'Catch22 Notes',
-    'iPhone Notes',
-    'THE REST',
-  ])
-    assert.equal(by(other), undefined, other);
-  // The first dash parts them, and the title keeps the others.
-  assert.deepEqual(namedFile('Jane Austen - Emma - Part One', false), {
-    title: 'Emma - Part One',
-    creator: 'Jane Austen',
-  });
-  // Comics are named after the series.
-  assert.deepEqual(namedFile('Little Nemo - Volume 1', true), { title: 'Little Nemo - Volume 1' });
-  assert.deepEqual(namedFile('Little Nemo - Volume 1 - libgen.li', true), {
-    title: 'Little Nemo - Volume 1',
-  });
+test('only publication metadata can supply a creator', () => {
+  for (const stem of [
+    'Blue Lock - Volume 2', 'One Piece - Volume 1', 'Harry Potter - Chamber of Secrets',
+    'Star Wars - Heir to the Empire', 'The Hobbit - An Unexpected Journey',
+    'History of Manga - Part 1', 'Webtoon - Notes', '海 - 第二巻',
+    'Stand by Me by Jo Park', 'Jane Austen -- Emma', 'Emma (Jane Austen)',
+    'Jane Austen - Emma - Part One',
+  ]) {
+    for (const suffix of ['', ' - libgen.li', ' [Retail]', ' (z-lib.org)', ' -- Anna’s Archive', ' (Digital)', ' - files.books.example']) {
+      assert.deepEqual(namedFile(stem + suffix), { title: stem });
+    }
+  }
 });
 test('low lines, years and what follows them are not part of a title', () => {
-  const title = (name: string) => namedFile(name, true).title;
+  const title = (name: string) => namedFile(name).title;
   assert.equal(title('one__piece-v01'), 'One piece v01');
   assert.equal(title('one-piece-vol-01'), 'One piece vol 01');
   assert.equal(title('One__Piece-v01'), 'One Piece-v01');
@@ -688,10 +606,9 @@ test('what a file says about itself wins, unless a program left it there', () =>
     '¿Qué?',
   ])
     assert.equal(bookDetails(known, title, title).title, title);
-  // One word in small letters is a computer's name for someone.
   for (const [creator, wanted] of [
-    ['jsmith2', 'Someone'],
-    ['j.smith@example.com', 'Someone'],
+    ['jsmith2', 'jsmith2'],
+    ['plato', 'plato'],
     ['bell hooks', 'bell hooks'],
     ['Plato', 'Plato'],
     ['eE', 'eE'],

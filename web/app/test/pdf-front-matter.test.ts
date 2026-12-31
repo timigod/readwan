@@ -73,45 +73,14 @@ test('catalogue syntax, control characters and genuine numbered titles survive b
   }
 });
 
-test('raw filename stems with author or release details fall through to XMP consistently', () => {
-  assert.equal(
-    pdfTitle(
-      { infoTitle: 'Jane Doe - River (2020)', xmpTitle: 'Sea' },
-      'River',
-      'Jane Doe - River (2020)',
-    ),
-    'Sea',
-  );
-  assert.equal(
-    pdfTitle(
-      { infoTitle: 'River', xmpTitle: 'Sea' },
-      'River',
-      'Jane Doe - River (2020)',
-    ),
-    'Sea',
-  );
-  assert.equal(
-    pdfTitle(
-      { infoTitle: 'River', xmpTitle: 'Sea' },
-      'Sea',
-      'Jane Doe - River (2020)',
-    ),
-    'Sea',
-  );
-  assert.equal(
-    pdfTitle(
-      { infoTitle: 'Sea', xmpTitle: 'Other' },
-      'Sea',
-      'Jane Doe - River (2020)',
-    ),
-    'Sea',
-  );
-  assert.equal(
-    pdfTitle(
-      { infoTitle: 'Jane Doe - River (2020)', xmpTitle: 'Jane Doe - River (2020)' },
-      'River',
-      'Jane Doe - River (2020)',
-    ),
-    'River',
-  );
+test('only a complete raw or cleaned filename falls through to XMP', () => {
+  const stem = 'Jane Doe - River (2020)';
+  const fallback = 'Jane Doe - River';
+  const choose = (infoTitle: string, xmpTitle = 'Sea') =>
+    pdfTitle({ infoTitle, xmpTitle }, fallback, stem);
+  assert.equal(choose(stem), 'Sea');
+  assert.equal(choose(fallback), 'Sea');
+  assert.equal(choose('River'), 'River');
+  assert.equal(choose(stem, stem), fallback);
+  assert.equal(choose('Sea', 'Other'), 'Sea');
 });

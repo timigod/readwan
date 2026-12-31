@@ -10,7 +10,7 @@ import {
 import { structuralPdf } from '../../../packages/cli/pdf.ts';
 import type { PdfPiece } from './companion/slice.ts';
 import { PDF_FRONT_PAGES, pdfDistributionNotice, pdfNoticePages } from './positions';
-import { pdfTitle } from './publication';
+import { bookDetails, pdfTitle } from './publication';
 import { readablePages as countReadablePages, pdfPageText, pdfTitles, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 export { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
 
@@ -49,18 +49,31 @@ function openFile({ size, read }: PdfSource, port: Worker, asset: (path: string)
   });
   return { task, failed };
 }
+async function pdfCredits(file: PDFDocumentProxy, fallback: string, fileStem?: string) {
+  const fields = await file.getMetadata();
+  const { Author } = fields.info as { Author?: string };
+  const title = pdfTitle(pdfTitles(fields), fallback, fileStem);
+  const creator = Author || [fields.metadata?.get('dc:creator') ?? []].flat().join(', ');
+  return bookDetails({ title }, title, creator);
+}
+
 /** Use the same range reader and worker as the PDF viewer before storing any bytes. */
 export async function readablePages(
   source: PdfSource,
   port: Worker,
   asset: (path: string) => Promise<Uint8Array>,
+  fallback: string,
+  fileStem: string,
 ) {
   const { task, failed } = openFile(source, port, asset, true);
   const late = setTimeout(failed.reject, 30_000);
   try {
     const check = async (file: PDFDocumentProxy) => {
       if ((await structuralPdf(source)) !== file.numPages) throw Error('Invalid PDF contents');
-      return countReadablePages(file);
+      const pageCount = await countReadablePages(file);
+      // Keep the credit with the first saved record, even if cover rendering fails later.
+      const credits = await pdfCredits(file, fallback, fileStem).catch(() => ({ title: fallback }));
+      return { pageCount, ...credits };
     };
     return await Promise.race([task.promise.then(check), failed.promise]);
   } finally {
@@ -107,13 +120,11 @@ export async function pdfDetails(
   const late = setTimeout(failed.reject, 30_000);
   const reading = (async () => {
     const file = await task.promise;
-    const fields = await file.getMetadata();
-    const { Author } = fields.info as { Author?: string };
-    const title = pdfTitle(pdfTitles(fields), bookTitle, fileStem);
+    const { title, creator } = await pdfCredits(file, bookTitle, fileStem);
     const front = await pdfFrontMatter(title, file.numPages, (number) => pdfPageText(file, number));
     return {
       title,
-      creator: Author || [fields.metadata?.get('dc:creator') ?? []].flat().join(', '),
+      creator,
       pageCount: file.numPages,
       // The title is still worth having without it.
       page: await draw(file, front?.cover ?? 1, (size) => width / size.width).catch(() => undefined),

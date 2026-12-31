@@ -141,6 +141,7 @@ pub struct Library {
     pub db: Db,
     archive: Store,
     covers: PathBuf,
+    decoded: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<[u8; 32]>>>,
 }
 
 type HandoffGuard = Option<tokio::sync::OwnedMutexGuard<()>>;
@@ -196,21 +197,74 @@ struct Facts {
 
 impl Library {
     pub fn new(db: Db, archive: Store, covers: PathBuf) -> Self {
-        Self { db, archive, covers }
+        Self { db, archive, covers, decoded: Default::default() }
     }
 
     pub fn cover_path(&self, edition: &str) -> PathBuf {
         self.covers.join(format!("{edition}.jpg"))
     }
 
-    /// Repair only the derived image. Re-importing here would risk changing
-    /// owner edits and the edition's publication history.
-    pub(crate) async fn repair_cover(&self, id: &str) -> Option<Vec<u8>> {
+    // Cache successful decodes by content, never by path, timestamp or size.
+    // The response always uses the exact bytes that passed validation.
+    async fn cached_cover(&self, id: &str) -> Option<Vec<u8>> {
+        let path = self.cover_path(id);
+        let decoded = self.decoded.clone();
+        tokio::task::spawn_blocking(move || {
+            let meta = path.symlink_metadata().ok()?;
+            if !meta.is_file() || meta.len() > 64 << 20 {
+                return None;
+            }
+            let bytes = fs::read(path).ok()?;
+            // JPEG readers can recover a partial raster without the end marker.
+            if !bytes.ends_with(&[0xff, 0xd9]) {
+                return None;
+            }
+            let hash: [u8; 32] = Sha256::digest(&bytes).into();
+            if !decoded.lock().ok()?.contains(&hash) {
+                image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+                let mut cache = decoded.lock().ok()?;
+                if cache.len() >= 4096 {
+                    cache.clear();
+                }
+                cache.insert(hash);
+            }
+            Some(bytes)
+        }).await.ok()?
+    }
+
+    /// Repair only the derived image. Never reset owner edits or publication history.
+    pub(crate) async fn cover(&self, id: &str) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.cached_cover(id).await {
+            return Some(bytes);
+        }
         let edition: crate::catalog::Edition = sqlx::query_as(
             "SELECT * FROM server_editions WHERE id=? AND has_cover=1",
         ).bind(id).fetch_optional(&self.db.read).await.ok()??;
-        let files = self.files(id).await.ok()?;
-        let cover = self.cover_path(id);
+        let replacement = self.derive_cover(edition).await;
+        // Owner edits and retirement take this same write lock. Recheck after
+        // rendering so a newer custom jacket always wins over a repair.
+        let mut write = self.db.begin().await.ok()?;
+        let current: bool = sqlx::query_scalar("SELECT has_cover FROM server_editions WHERE id=?")
+            .bind(id).fetch_optional(&mut *write).await.ok()??;
+        if !current {
+            return None;
+        }
+        if let Some(bytes) = self.cached_cover(id).await {
+            return Some(bytes);
+        }
+        let path = self.cover_path(id);
+        if let Some(jpeg) = &replacement {
+            // A read-only or full cache must not prevent serving good bytes.
+            let _ = fs::create_dir_all(&self.covers).and_then(|_| write_whole(&path, jpeg));
+        } else {
+            let _ = fs::remove_file(path);
+        }
+        write.commit().await.ok()?;
+        replacement
+    }
+
+    async fn derive_cover(&self, edition: crate::catalog::Edition) -> Option<Vec<u8>> {
+        let files = self.files(&edition.id).await.ok()?;
         let page = match edition.archive_edition {
             Some(archive) => Some(self.archive.book_info(archive).await.ok()?.1),
             None => None,
@@ -240,19 +294,10 @@ impl Library {
                 }?;
                 let jpeg = images::jpeg_at_most(&raw, images::COVER_WIDTH)?;
                 open_unchanged(&path, stamp).ok()?;
-                // A read-only or full cache must not prevent serving the image.
-                if let Some(dir) = cover.parent() {
-                    let _ = fs::create_dir_all(dir).and_then(|_| write_whole(&cover, &jpeg));
-                }
                 return Some(jpeg);
             }
             None
         }).await.ok()?
-    }
-
-    pub(crate) async fn ensure_cover(&self, id: &str) -> bool {
-        tokio::fs::metadata(self.cover_path(id)).await.is_ok_and(|m| m.is_file() && m.len() > 0)
-            || self.repair_cover(id).await.is_some()
     }
 
     /// Add one file. `relative` is its path inside the library or incoming folder; the folders in
@@ -306,7 +351,7 @@ impl Library {
             && let Some((edition, has_cover)) = runtime.block_on(self.known_file(path, stamp))?
         {
             if has_cover {
-                runtime.block_on(self.ensure_cover(&edition));
+                runtime.block_on(self.cover(&edition));
             }
             return Ok((Outcome::Unchanged(edition), None));
         }
@@ -382,7 +427,7 @@ impl Library {
                 Ok::<_,AddError>(())
             })?;
             if matches!(place, Place::Here) {
-                runtime.block_on(self.ensure_cover(&id));
+                runtime.block_on(self.cover(&id));
             }
             return Ok((Outcome::AlreadyKnown(id), guard));
         }
@@ -445,9 +490,7 @@ impl Library {
                 facts.cover = Some(cover);
             }
         }
-        let title =
-            facts.title.as_deref().filter(|t| *t != stem && Some(*t) != relative.file_name().and_then(|f| f.to_str()));
-        let book = book_info::resolve(&stem, title, facts.creator.as_deref());
+        let book = book_info::resolve(&stem, facts.title.as_deref(), facts.creator.as_deref());
         if let (Some(doc), Some(count)) = (pdf, facts.page_count) {
             facts.cover = verifier::pdf_cover(path, doc, &book.title, count as u32).or(facts.cover);
         }
@@ -460,7 +503,7 @@ impl Library {
         if let Some(cover) = &facts.cover {
             write_whole(&self.cover_path(&id), cover)?;
         }
-        let title = clean(&book.title).unwrap_or_else(|| title_from(relative));
+        let title = clean(&book.title).unwrap_or(book.title);
         let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
         let guard = publication.map(|p| p.begin(runtime)).transpose()?;
         runtime.block_on(self.insert(&id, &content_hash, &partial_md5, &title, facts, &path, stamp, track))?;
@@ -720,9 +763,9 @@ fn pdf_facts(
         };
         facts.language = doc.catalog().ok().and_then(|c| text(c, b"Lang"));
         if let Ok(info) = doc.trailer.get_deref(b"Info", &doc).and_then(lopdf::Object::as_dict) {
-            facts.creator = text(info, b"Author");
             facts.series = text(info, b"Series");
         }
+        facts.creator = BookDetails::pdf_author(&doc);
         facts.title = verifier::pdf_embedded_title(&doc, stem);
         // A staged file had no filename. Reuse its cover only if the embedded title still agrees.
         if facts.title.is_none() || facts.title.as_deref() != verified_title {
@@ -773,6 +816,7 @@ fn classify(guess: Format, sure: bool, info: &ComicInfo, strip: bool) -> (Format
         (Format::Webtoon, _) => (Format::Webtoon, Ltr),
         (_, Some(Rtl)) => (Format::Manga, Rtl),
         _ if strip && !sure => (Format::Webtoon, Ltr),
+        (_, None) if info.manga == Some(true) => (Format::Manga, Rtl),
         (Format::Manga, None) => (Format::Manga, Rtl),
         _ => (Format::Comic, Ltr),
     }
@@ -810,12 +854,6 @@ pub fn direction_name(direction: ReadingDirection) -> &'static str {
         ReadingDirection::Rtl => "rtl",
         ReadingDirection::VerticalRl => "vertical-rl",
     }
-}
-
-/// `one_piece-v01.cbz` reads as "one piece v01".
-fn title_from(relative: &Path) -> String {
-    let stem = relative.file_stem().unwrap_or_default().to_string_lossy().replace(['_', '-'], " ");
-    clean(&stem).unwrap_or_else(|| "Untitled".to_owned())
 }
 
 /// Lowercase, with numbers padded so volume 2 comes before volume 10.
@@ -1008,8 +1046,11 @@ fn copy_across(from: &Path, parent: &Path, target: &Path) -> io::Result<()> {
 
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let partial = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
-    fs::write(&partial, bytes)?;
-    fs::rename(partial, path)
+    let result = fs::write(&partial, bytes).and_then(|_| fs::rename(&partial, path));
+    if result.is_err() {
+        let _ = fs::remove_file(partial);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1060,6 +1101,8 @@ mod tests {
     #[test]
     fn a_file_describes_itself_better_than_its_extension() {
         use ReadingDirection::{Ltr, Rtl};
+        let yes = comic_info::parse(b"<ComicInfo><Manga>Yes</Manga></ComicInfo>").unwrap();
+        assert_eq!(classify(Format::Comic, false, &yes, false), (Format::Manga, Rtl));
         let says = |direction| ComicInfo { direction, ..Default::default() };
         for (guess, sure, info, strip, expected) in [
             (Format::Manga, false, None, false, (Format::Manga, Rtl)),
@@ -1077,8 +1120,6 @@ mod tests {
 
     #[test]
     fn titles_sort_and_read_naturally() {
-        assert_eq!(title_from(Path::new("a/one_piece-v01.cbz")), "one piece v01");
-        assert_eq!(title_from(Path::new("a/__.cbz")), "Untitled");
         assert!(sort_key("Vol 2") < sort_key("Vol 10"));
         assert!(sort_key("Vol 10") < sort_key("vol 10b"));
     }

@@ -136,8 +136,10 @@ async fn stale_mutations_leave_the_shelf_cover_and_requests_untouched() {
     let id = app.add("story.epub", &fixtures::epub("Story", "en", "ltr")).await;
     let url = format!("/api/library/editions/{id}");
     let cover = app.dir.path().join(format!("data/covers/{id}.jpg"));
-    fs::create_dir_all(cover.parent().unwrap()).unwrap();
-    fs::write(&cover, b"untouched").unwrap();
+    let mut custom = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut custom)
+        .encode_image(&image::GrayImage::new(32, 48)).unwrap();
+    fs::write(&cover, &custom).unwrap();
     let current = app.send("PATCH", &url, &[("if-match", "\"1\"")], Some(json!({"title":"Edited"}))).await;
     assert_eq!(current.status, StatusCode::OK, "{}", current.text());
     let before = app.json("/api/library", &[]).await;
@@ -157,6 +159,6 @@ async fn stale_mutations_leave_the_shelf_cover_and_requests_untouched() {
     }
     assert_eq!(app.json("/api/library", &[]).await, before);
     assert_eq!(app.json("/api/acquire/requests", &[]).await["requests"], json!([]));
-    assert_eq!(fs::read(cover).unwrap(), b"untouched");
+    assert_eq!(fs::read(cover).unwrap(), custom);
     assert_eq!(app.get(&format!("/api/editions/{id}/file"), &[]).await.status, StatusCode::OK);
 }

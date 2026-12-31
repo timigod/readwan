@@ -1910,3 +1910,18 @@ fn a_store_reissue_needs_a_distinct_story_or_independent_catalogue() {
     refine(&mut results, "Blue Sky");
     assert_eq!(results, vec![vec![vec![original]], vec![vec![story]]]);
 }
+
+#[test]
+fn a_well_attested_ebook_can_lead_when_the_print_index_does_not_answer() {
+    let mut novel = named(1, Book, "Daybreak");
+    novel.provider = Provider::AppleBooks;
+    novel.evidence.popularity = 500;
+    novel.cover_url = Some("book".into());
+    let mut adaptation = named(2, Manga, "Daybreak");
+    adaptation.creators = vec!["Other".into()];
+    adaptation.evidence.chapters = Some(20);
+    adaptation.cover_url = Some("manga".into());
+    let mut results = vec![vec![vec![adaptation]], vec![vec![novel.clone()]]];
+    refine(&mut results, "Daybreak");
+    assert_eq!(results[0][0][0], novel);
+}

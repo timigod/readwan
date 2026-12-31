@@ -564,9 +564,10 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
                 }
                 // Open Library counts editions on the work itself. Splitting a
                 // namesake across two records must not give it extra priority.
-                FormatFamily::Book => group
-                    .iter()
-                    .any(|r| r.evidence.popularity > 1 && (r.provider == Provider::OpenLibrary || group.len() > 1)),
+                FormatFamily::Book => group.iter().any(|r| {
+                    r.evidence.popularity > 1 && (r.provider == Provider::OpenLibrary || group.len() > 1)
+                        || r.provider == Provider::AppleBooks && r.evidence.popularity >= 100
+                }),
                 FormatFamily::Manga | FormatFamily::Webtoon => {
                     // A later adaptation may credit the original author. Its votes
                     // cannot displace the earlier, independently published work.

@@ -501,10 +501,23 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
         let r = &c[0][0];
         supported(c) && (exact(r) || super::strip(r) && WorkRecord::is_base_title(&r.title, &full))
     });
+    // Compare store ratings only within that store. A heavily rated
+    // exact ebook can still anchor the page when the print index is down.
+    let store_ratings = |c: &Card| {
+        c.iter()
+            .flatten()
+            .filter(|r| r.provider == super::Provider::AppleBooks && super::key(&r.title) == wanted)
+            .map(|r| r.evidence.popularity)
+            .max()
+            .unwrap_or_default()
+    };
+    let strongest_store = cards.iter().map(store_ratings).max().unwrap_or_default();
     let leader = candidates.max_by_key(|c| {
         let r = &c[0][0];
         let publications = editions(c, &wanted);
-        let original = r.family == super::Book && publications >= 32;
+        let original = r.family == super::Book
+            && (publications >= 32
+                || strongest_store >= 100 && store_ratings(c) == strongest_store);
         (
             original,
             r.family != super::Book,
@@ -521,6 +534,7 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
     };
     let lead = leader[0][0].clone();
     let dominant = editions(leader, &wanted);
+    let store_lead = store_ratings(leader);
     // A store track only establishes an edition. A separate series record,
     // a second catalogue or an independently named story establishes more.
     let stories: Vec<_> = cards
@@ -557,6 +571,9 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
                     || super::illustrated(r) && !shared
                 {
                     return true;
+                }
+                if r.provider == super::Provider::AppleBooks && r.family != super::Comic {
+                    return false;
                 }
                 let parts = tokens(&r.title);
                 return WorkRecord::is_base_title(&r.title, &full)
@@ -599,6 +616,9 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
             }
             if lead.family == super::Book && dominant >= 32 && !super::illustrated(r) {
                 return !shared && editions(c, &wanted).saturating_mul(10) >= dominant;
+            }
+            if lead.family == super::Book && store_lead >= 100 && editions(c, &wanted) < 2 {
+                return !shared && store_ratings(c).saturating_mul(10) >= store_lead;
             }
             if lead.family != super::Book && editions(c, &wanted) < 2 {
                 return false;

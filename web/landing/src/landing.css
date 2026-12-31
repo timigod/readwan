@@ -1,4 +1,9 @@
-/* The page around the scenes: paper from top to bottom, and a cloth back cover at the foot. */
+/*
+ * The page around the scenes: paper from top to bottom, and a cloth back cover at the foot.
+ *
+ * One measure holds everything. Words that head a full-width picture stand in the middle above it.
+ * Words beside a picture stand at its side, level with its middle. Nothing else is placed by hand.
+ */
 
 @layer stageshow;
 
@@ -14,136 +19,93 @@
   --shadow-sheet: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 60px -24px #000;
 }
 
-:root { --between: clamp(72px, 11vw, 160px); }
+:root {
+  --gutter: clamp(16px, 4vw, 40px);
+  --between: clamp(88px, 12vw, 176px);
+  --under-words: clamp(28px, 4vw, 52px);
+}
 html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 body { font-size: 1.0625rem; line-height: 1.5; }
 .bounds { width: min(1200px, 100% - 2 * var(--gutter)); margin-inline: auto; }
-.cloth { color: var(--on-cloth); background: var(--weave), var(--cloth); }
-.cloth :focus-visible { outline-color: var(--on-cloth); }
 a { text-underline-offset: 4px; text-decoration-thickness: 1px; }
+dd { margin: 0; }
+code { font: 400 0.875em/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 
-.bar { display: flex; align-items: center; gap: var(--s5); min-height: 76px; }
-.bar .wordmark { gap: 10px; }
-.bar nav { display: flex; gap: var(--s6); margin-left: auto; }
-.bar nav a, .source { display: inline-flex; align-items: center; min-height: var(--touch); font-size: 0.9375rem; font-weight: 500; text-decoration: none; }
-.themes { display: flex; }
-.themes button { display: grid; place-items: center; width: 34px; height: var(--touch); }
-.themes button::before { content: ""; width: 20px; height: 20px; border-radius: 50%; background: var(--page); box-shadow: inset 0 0 0 1px #8f958f; transition: scale var(--quick) var(--ease); }
-.themes [aria-pressed="true"]::before { outline: 2px solid var(--ink); outline-offset: 2px; }
-@media (hover: hover) {
-  .bar nav a:hover, .source:hover { text-decoration: underline; }
-  .themes button:hover::before { scale: 1.12; }
-}
-
-h1 { font: 400 clamp(2.875rem, 7.4vw, 5.75rem)/0.96 var(--font-display); letter-spacing: -0.036em; text-wrap: balance; }
-h2 { font: 400 clamp(2.125rem, 4.2vw, 3.25rem)/1.05 var(--font-display); letter-spacing: -0.024em; text-wrap: balance; }
+h1 { font: 400 clamp(2.75rem, 7.2vw, 5.5rem)/0.98 var(--font-display); letter-spacing: -0.036em; text-wrap: balance; }
+h2 { font: 400 clamp(2rem, 3.7vw, 3rem)/1.06 var(--font-display); letter-spacing: -0.024em; text-wrap: balance; }
 h3 { font: 500 1.375rem/1.2 var(--font-display); letter-spacing: -0.005em; }
+
+/* The top of the page: the mark, and the three things a visitor can go and do. */
+.bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); min-height: 72px; }
+.bar .wordmark { gap: 10px; }
+.bar .wordmark img { border-radius: 7px; }
+.bar nav { display: flex; align-items: center; gap: clamp(14px, 3vw, 28px); }
+.bar nav a:not(.button) { display: inline-flex; align-items: center; min-height: var(--touch); font-size: 0.9375rem; font-weight: 500; text-decoration: none; }
+.bar .button { min-height: 36px; }
+@media (hover: hover) { .bar nav a:not(.button):hover { text-decoration: underline; } }
+
 section { padding-top: var(--between); }
 /* A link to a section arrives at its words, not at the space above them. */
 section[id] { scroll-margin-top: calc(var(--s6) - var(--between)); }
 
-/* The opening: the name of the thing, then the thing. */
+/* The opening: what it is, the two ways in, and the reader itself. */
 .opening { padding-top: clamp(28px, 5vw, 72px); }
-.intro { display: grid; justify-items: center; gap: var(--s5); margin-bottom: clamp(36px, 5vw, 64px); text-align: center; }
-.intro p { max-width: 34rem; font-size: clamp(1.125rem, 1.6vw, 1.3125rem); line-height: 1.45; text-wrap: balance; }
+.intro { display: grid; justify-items: center; gap: var(--s5); margin-bottom: clamp(36px, 5vw, 60px); text-align: center; }
+.intro p { max-width: 35rem; font-size: clamp(1.125rem, 1.6vw, 1.3125rem); line-height: 1.45; text-wrap: balance; }
 .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s3); margin-top: var(--s2); }
-.actions .button { min-height: 54px; padding: 0 var(--s6); border-radius: 9px; font-size: 1.0625rem; }
+.actions .button { min-width: 150px; min-height: 52px; padding: 0 var(--s6); border-radius: 9px; font-size: 1.0625rem; }
 .button.line { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 42%, transparent); }
 @media (hover: hover) { .button.line:hover { opacity: 1; background: var(--well); } }
 
-/* The five kinds of book the reader opens. */
+/* The five kinds of book the reader opens, and under the reader what it does with the one showing. */
 .formats { display: grid; grid-template-columns: repeat(5, 1fr); width: min(520px, 100%); margin: 0 auto var(--s5); padding: 4px; border-radius: 28px; background: var(--well); }
 .formats button { min-height: 44px; border-radius: 24px; color: var(--ink-2); font-size: 0.9375rem; font-weight: 600; transition: color var(--settle), background-color var(--settle); }
 .formats [aria-pressed="true"] { color: var(--page); background: var(--ink); }
 .formats button:focus-visible { outline-offset: 2px; border-radius: 24px; }
 @media (hover: hover) { .formats [aria-pressed="false"]:hover { color: var(--ink); } }
+.kind-says { max-width: 44rem; min-height: 1lh; text-align: center; text-wrap: balance; }
+/* Under the reader the words and Replay sit in the middle, like everything else in the opening. */
+.opening .scene-foot { flex-direction: column; justify-content: flex-start; gap: 0; margin-top: var(--s5); }
+.opening .again { margin-left: 0; }
 
-.lead { display: grid; gap: var(--s4); margin-bottom: clamp(28px, 3.4vw, 48px); }
-.lead p { max-width: 32rem; font-size: 1.1875rem; line-height: 1.45; text-wrap: pretty; }
-/* The heading and the first line of the words beside it stand on one line. */
-@media (min-width: 860px) {
-  .lead { grid-template-columns: 7fr 5fr; column-gap: var(--s7); row-gap: var(--s3); align-items: first baseline; }
-  .lead h2 { grid-row: span 2; }
-  .lead p { grid-column: 2; }
-}
-/* On a narrow page the scene comes right after the first words, so a link to it shows it. */
-@media (max-width: 859.98px) {
-  section:has(> .lead) { display: flex; flex-direction: column; }
-  .lead { display: contents; }
-  .lead h2 { margin-bottom: var(--s3); }
-  .lead p { margin-bottom: var(--s5); font-size: 1.0625rem; }
-  .lead .after { order: 1; margin: var(--s3) 0 0; }
-  .lead ~ .who, .beside > .ways { order: 2; }
-  .lead ~ .who > p { font-size: 1.0625rem; }
-}
-.quiet-try { display: inline-flex; align-items: center; gap: 5px; min-height: var(--touch); font-size: 0.9375rem; font-weight: 600; text-decoration-color: color-mix(in srgb, var(--ink) 45%, transparent); }
-.quiet-try .icon { width: 15px; height: 15px; }
-@media (hover: hover) { .quiet-try:hover { text-decoration-color: currentColor; } }
-.heading-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--s5); }
+/* The words of a section: what it is called, and what someone needs to know about it. */
+.words { display: grid; gap: var(--s4); }
+.words p { max-width: 33rem; color: var(--ink-2); font-size: 1.125rem; line-height: 1.5; text-wrap: pretty; }
+.words h2 + p { margin-top: var(--s1); }
 
-/* The scene, and beside it three other places a book can go. */
-.beside { display: grid; gap: var(--s5); }
-.beside > .scene { width: min(100%, 760px); margin-inline: auto; }
-.ways li, .answers li { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-content: start; gap: var(--s4); padding: var(--s5) 0; border-top: 1px solid var(--rule); }
-.ways li:last-child, .answers li:last-child { border-bottom: 1px solid var(--rule); }
-.ways .icon, .answers .icon { width: 28px; height: 28px; margin-top: 1px; }
-.ways p, .answers p { margin-top: var(--s1); text-wrap: pretty; }
-@media (min-width: 700px) and (max-width: 1099.98px) {
-  .ways { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s6); }
-  .ways li { grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding-bottom: 0; }
-  .ways li:last-child { border-bottom: 0; }
+/* Words in the middle, over a picture as wide as the page. */
+.wide > .words, #more > h2, #install > .words { justify-items: center; margin-bottom: var(--under-words); text-align: center; }
+.wide > .words p, #install > .words p { max-width: 37rem; text-wrap: balance; }
+
+/* Words beside a picture. Narrow, the words come first and the picture after. */
+.split { display: grid; gap: var(--under-words); }
+@media (min-width: 760px) {
+  .split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 6vw, 88px); align-items: center; }
+  .split.flip > .words { order: 1; }
+  /* Replay hangs under the picture. The words are level with the picture, not with the two together. */
+  .split > .words { padding-bottom: 46px; }
 }
-@media (min-width: 1100px) {
-  .beside { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: var(--s7); align-items: start; }
-  .beside > .scene { width: 100%; }
-  /* The list is as tall as the plate beside it, and sits in the middle of that. */
-  .ways { align-self: stretch; display: grid; align-content: center; padding-bottom: 46px; }
+@media (min-width: 1000px) {
+  .split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+  .split.flip { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); }
+}
+@media (max-width: 699.98px) {
+  .wide > .words, #more > h2, #install > .words { justify-items: start; text-align: left; }
+  .words p { font-size: 1.0625rem; }
 }
 
-/* Who answers: under the scene, three across when there is room. */
-.who { margin-top: var(--s5); }
-.who > p { max-width: 34rem; margin-bottom: var(--s5); font-size: 1.1875rem; line-height: 1.45; text-wrap: pretty; }
-@media (min-width: 700px) {
-  .answers { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s6); }
-  .answers li { grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding-bottom: 0; }
-  .answers li:last-child { border-bottom: 0; }
-}
+/* The rest of what it does: six plain facts, each under its own rule. */
+.more { display: grid; gap: 0 clamp(28px, 4vw, 56px); margin: 0; }
+.more > div { padding: var(--s5) 0 var(--s6); border-top: 1px solid var(--rule-strong); }
+.more dt { font: 500 1.3125rem/1.2 var(--font-display); letter-spacing: -0.005em; }
+.more dd { margin-top: var(--s2); color: var(--ink-2); text-wrap: pretty; }
+.more a { white-space: nowrap; }
+@media (min-width: 640px) { .more { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1000px) { .more { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
-/* What it reads: one book of each kind, standing on a shelf. */
-.kinds { display: grid; margin-top: var(--s6); }
-.kinds li { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: var(--s5); align-items: start; padding: var(--s4) 0; border-top: 1px solid var(--rule); }
-.kinds li:last-child { border-bottom: 1px solid var(--rule); }
-.kinds span { grid-row: span 2; }
-.kinds img { width: 100%; height: auto; border-radius: var(--radius-cover); box-shadow: var(--shadow); }
-.kinds h3 { align-self: end; }
-.kinds p { margin-top: var(--s1); color: var(--ink-2); font-size: 1rem; text-wrap: pretty; }
-@media (min-width: 860px) {
-  .kinds { grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 0; margin-top: var(--s7); }
-  .kinds li { grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; grid-row: span 3; row-gap: 0; padding: 0; border: 0; }
-  .kinds li:last-child { border: 0; }
-  /* Every cover keeps its own shape, and they all stand on the same line. */
-  .kinds span { grid-row: auto; align-self: stretch; display: flex; align-items: flex-end; padding: 0 26% 0 0; border-bottom: 1px solid var(--rule-strong); }
-  .kinds img { width: 100%; border-radius: var(--radius-cover) var(--radius-cover) 0 0; }
-  .kinds h3 { align-self: start; margin-top: var(--s4); padding-right: var(--s5); font-size: 1.5rem; }
-  .kinds p { margin-top: var(--s2); padding-right: var(--s5); font-size: 0.9375rem; }
-}
-
-/* What was measured. */
-.receipt h3 { margin-bottom: var(--s6); }
-.receipt { margin-top: clamp(28px, 3.4vw, 44px); padding: clamp(24px, 3.4vw, 44px); border-radius: 20px; background: var(--well); }
-dd { margin: 0; }
-.numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s6) var(--s5); margin: 0; }
-.numbers dt { font: 400 clamp(2.25rem, 3.6vw, 3rem)/1 var(--font-display); letter-spacing: -0.025em; font-variant-numeric: lining-nums; }
-.numbers dd { margin-top: var(--s2); color: var(--ink-2); font-size: 0.9375rem; line-height: 1.4; text-wrap: pretty; }
-.receipt .quiet { margin-top: var(--s6); padding-top: var(--s4); border-top: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); }
-@media (min-width: 860px) {
-  .numbers { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s6); }
-  .numbers > div + div { padding-left: var(--s6); border-left: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); }
-}
-
-#install { padding-bottom: clamp(88px, 11vw, 160px); }
-#install > h2 { margin-bottom: clamp(28px, 3.4vw, 44px); }
+/* Installing: the card with the two ways to do it, and under it what was measured. */
+#install { padding-bottom: var(--between); }
 .install { padding: var(--s5); border-radius: 20px; background: var(--sheet); box-shadow: inset 0 0 0 1px var(--rule), 0 30px 60px -44px rgb(40 34 20 / 0.4); }
 .toggle { display: grid; grid-template-columns: 1fr 1fr; width: min(360px, 100%); padding: 4px; border-radius: 28px; background: var(--well); }
 .toggle button { min-height: 44px; border-radius: 24px; color: var(--ink-2); font-size: 0.9375rem; font-weight: 600; transition: color var(--settle), background-color var(--settle); }
@@ -162,14 +124,32 @@ dd { margin: 0; }
 .command { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--s2); margin: var(--s3) 0; padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: 12px; background: var(--well); }
 pre { margin: 0; padding: 11px 0; overflow-x: auto; }
 .one-line { white-space: pre-wrap; overflow-wrap: anywhere; }
-code { font: 400 0.875rem/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+pre code { font-size: 0.875rem; }
 @media (min-width: 700px) { .install { padding: var(--s7); } .prompt { padding: var(--s6); } }
+/* With room, the prompt runs the width of its well and the button stands at its end. */
+@media (min-width: 1000px) {
+  .prompt { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s7); }
+  .prompt .button { justify-self: end; }
+}
 
-footer { padding: clamp(48px, 6vw, 80px) 0 calc(var(--s6) + var(--safe-b)); font-size: 0.9375rem; }
-.colophon { display: grid; gap: var(--s6); padding-bottom: var(--s6); }
+.receipt { margin-top: clamp(20px, 2.4vw, 28px); padding: clamp(24px, 3.4vw, 44px); border-radius: 20px; background: var(--well); }
+.receipt h3 { margin-bottom: var(--s6); }
+.numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s6) var(--s5); margin: 0; }
+.numbers dt { font: 400 clamp(2.25rem, 3.6vw, 3rem)/1 var(--font-display); letter-spacing: -0.025em; font-variant-numeric: lining-nums; }
+.numbers dd { margin-top: var(--s2); color: var(--ink-2); font-size: 0.9375rem; line-height: 1.4; text-wrap: pretty; }
+.receipt .quiet { margin-top: var(--s6); padding-top: var(--s4); border-top: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); }
+@media (min-width: 860px) {
+  .numbers { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s6); }
+  .numbers > div + div { padding-left: var(--s6); border-left: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); }
+}
+
+/* The back cover. */
+.cloth { color: var(--on-cloth); background: var(--weave), var(--cloth); }
+.cloth :focus-visible { outline-color: var(--on-cloth); }
+footer { padding: clamp(44px, 6vw, 72px) 0 calc(var(--s6) + var(--safe-b)); font-size: 0.9375rem; }
+.colophon { display: grid; gap: var(--s5); padding-bottom: var(--s6); }
 .colophon .wordmark { font-size: clamp(2.25rem, 4.4vw, 3.25rem); letter-spacing: -0.025em; }
-.colophon p { margin-top: var(--s3); }
-.colophon nav { display: grid; grid-template-columns: repeat(2, auto); justify-content: start; gap: 0 var(--s7); }
+.colophon nav { display: flex; flex-wrap: wrap; gap: 0 var(--s6); }
 .colophon nav a { display: flex; align-items: center; min-height: var(--touch); }
 @media (min-width: 860px) { .colophon { grid-template-columns: minmax(0, 1fr) auto; align-items: end; } }
 .legal, footer details { border-top: 1px solid color-mix(in srgb, var(--on-cloth) 26%, transparent); }
@@ -183,16 +163,16 @@ details li { max-width: 60rem; padding: var(--s2) 0; }
 .legal a, details a { display: inline-block; padding: 3px 0; }
 .legal a { padding: 10px 0; }
 
-@media (max-width: 699px) {
+@media (max-width: 699.98px) {
   .command { grid-template-columns: minmax(0, 1fr); padding: var(--s2) var(--s4) var(--s4); }
   .command .button { justify-self: start; }
   .prompt { padding: var(--s4); }
   .prompt p { font-size: 1rem; }
-  .bar { flex-wrap: wrap; gap: 0 var(--s3); padding-top: 10px; }
-  .bar nav { order: 1; flex: 1 0 100%; justify-content: space-between; gap: 0; margin: 0; }
-  .themes { margin-left: auto; }
   .formats button { font-size: 0.875rem; }
-  .themes button { width: 32px; }
   .actions { width: 100%; }
-  .actions .button { flex: 1 1 0; padding: 0 var(--s3); }
+  .actions .button { flex: 1 1 0; min-width: 0; padding: 0 var(--s3); }
+  .kind-says { min-height: 3lh; }
+}
+@media (max-width: 419.98px) {
+  .bar nav a[href="#install"] { display: none; }
 }

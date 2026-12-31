@@ -3,13 +3,9 @@ import '../../design-system/typography.css';
 import '../../design-system/components.css';
 import './landing.css';
 import './scenes/scenes.css';
+import type { ReactNode } from 'react';
 import receipts from '../../../bench/baselines/server-receipts.json';
 import manifest from '../demo-manifest.json';
-import calculus from './art/cover-calculus-made-easy.webp';
-import blackjack from './art/cover-black-jack.webp';
-import frankenstein from './art/cover-frankenstein.webp';
-import nemo from './art/cover-little-nemo.webp';
-import potion from './art/cover-potion-of-flight.webp';
 import { REPO, TRY } from './config';
 import { Install } from './Install';
 import { Ask } from './scenes/Ask';
@@ -17,172 +13,113 @@ import { Find } from './scenes/Find';
 import { Friends } from './scenes/Friends';
 import { Hero } from './scenes/Hero';
 import { Offline } from './scenes/Offline';
-import { Icon, Try, useTheme, type IconName, type Theme } from './scenes/parts';
 
-const THEMES: [Theme, string][] = [
-  ['paper', 'Paper'],
-  ['warm', 'Warm'],
-  ['sepia', 'Sepia'],
-  ['oled-dark', 'OLED Dark'],
-];
+/*
+ * The page says one thing in each place, in this order:
+ *
+ *   opening   what Readwan is, with the reader itself open at five kinds of book
+ *   find      it can look for the next thing to read, and fetch it
+ *   ask       it answers questions and never gives away what comes next
+ *   offline   a saved book opens with no connection
+ *   share     friends can read from the same library, with no password
+ *   more      the other facts someone choosing a reader checks
+ *   install   how to run it, and what the server needs
+ *
+ * A wide section has its words in the middle and its picture across the page. A split section has its
+ * words beside its picture. They take turns down the page.
+ */
 
-function Swatches() {
-  const theme = useTheme();
-  const choose = (next: Theme) => {
-    document.documentElement.dataset.theme = next;
-    try {
-      localStorage.setItem('readwan-theme', next);
-    } catch {}
-  };
-  return (
-    <div className="themes" role="group" aria-label="Page theme">
-      {THEMES.map(([id, name]) => (
-        <button key={id} type="button" data-theme={id} title={name} aria-label={name} aria-pressed={theme === id} onClick={() => choose(id)} />
-      ))}
-    </div>
-  );
-}
-
-const FORMATS: [string, string, string, number][] = [
-  ['Manga', 'Reads right to left. Keeps double-page spreads together. Night ink turns black and white pages dark.', blackjack, 472],
-  ['Comics', 'Read the whole page, or follow one panel at a time with Guided view.', nemo, 410],
-  ['Webtoons', 'Read one continuous strip. The sides of the screen match the colors in the art.', potion, 434],
-  ['Books', 'EPUB books with on-page footnotes, highlights, and notes.', frankenstein, 450],
-  ['PDF', 'Zoom in without losing sharpness, and select text.', calculus, 400],
-];
 // Measured, never estimated. bench/baselines/scorecard.json keeps the run behind them.
-/** What the released program measured, straight from the file its benchmark writes. */
 const MEASURED = new Date(receipts.measuredAt).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const NUMBERS = [
-  [`${Math.round(receipts.programMB)} MB`, 'The entire server in one file'],
-  [`${receipts.reading.firstByteP50Ms.toFixed(1)} ms`, `Median time to start sending a page with ${receipts.conditions.readers} people reading`],
+  [`${Math.round(receipts.programMB)} MB`, 'The whole server, in one file'],
+  [`${receipts.reading.firstByteP50Ms.toFixed(1)} ms`, `Median time to start sending a page, with ${receipts.conditions.readers} people reading`],
   [`${Math.ceil(receipts.reading.peakMemoryMiB)} MiB`, `Peak memory with ${receipts.conditions.readers} people reading`],
   [`${Math.ceil(receipts.adding.peakMemoryMiB)} MiB`, `Peak memory while also adding ${receipts.adding.books} new books`],
 ];
-const PLACES: [string, string][] = [
-  ['#find', 'Find'],
-  ['#ask', 'Ask'],
-  ['#share', 'Share'],
-  ['#offline', 'Offline'],
-  ['#install', 'Install'],
-];
-const WAYS: [IconName, string, string][] = [
-  ['kindle', 'Send to Kindle', 'Choose your EPUB or PDF in Amazon’s Send to Kindle.'],
-  ['books', 'Apple Books', 'Open the same file on your iPhone, iPad, or Mac.'],
-  ['kobo', 'KOReader', 'Browse your library on an e-reader and pick up where you left off.'],
-];
 
-// Who an answer can come from. Word meanings and notes need none of them.
-const ANSWERS: [IconName, string, string][] = [
-  ['account', 'Your own subscription', 'Sign in with a ChatGPT, Claude, or Google subscription you already pay for.'],
-  ['key', 'Your own API key or local model', 'Use your own API key, or a model that runs on your computer.'],
-  ['friends', 'Friends, if you choose', 'An owner can let friends ask questions through their connection. The owner sees how many questions they ask, not the questions.'],
+const MORE: [string, ReactNode][] = [
+  ['Your files', 'Reads EPUB, PDF, and CBZ files. A CBR file that Readwan downloads is converted to CBZ.'],
+  ['KOReader and OPDS', 'Keeps your place in step with KOReader. Other reading apps can browse your library over OPDS. Both are off until you turn them on.'],
+  ['A page of downloads', <><code>readwan bake</code> turns a folder of books into a web page people can download from. It needs no server.</>],
+  ['Private', 'No tracking. Readwan only contacts the catalogues Find searches and the services you connect.'],
+  ['Free and open source', <>MIT or Apache 2.0. <a href={REPO}>Read the code on GitHub</a>.</>],
+  ['Read-only if you want', 'Give Readwan your books folder read-only and it can never change a file. Your place, highlights, and notes are kept apart from your books.'],
 ];
 
 export function App() {
   return (
     <>
       <header className="bounds bar">
-        <a href="/" className="wordmark"><Icon name="reading" />Readwan</a>
-        <nav aria-label="On this page">
-          {PLACES.map(([to, name]) => <a key={to} href={to}>{name}</a>)}
+        <a href="/" className="wordmark"><img src="/icon.svg" alt="" width="30" height="30" />Readwan</a>
+        <nav aria-label="Readwan">
+          <a href="#install">Install</a>
+          <a href={REPO}>GitHub</a>
+          <a className="button small try" href={TRY}>Try it live</a>
         </nav>
-        <Swatches />
-        <a href={REPO} className="source">GitHub</a>
       </header>
       <main>
         <section className="bounds opening">
           <div className="intro">
             <h1>Read your <em>library</em> anywhere.</h1>
-            <p style={{ maxWidth: '42rem' }}>Read the manga, webtoons, comics, ebooks, and PDFs you already own. Readwan is free, open source, private, and works offline.</p>
+            <p>A free, open-source reader you host yourself, for your books, PDFs, comics, manga, and webtoons.</p>
             <div className="actions">
               <a className="button try" href={TRY}>Try it live</a>
-              <a className="button line" href="#install">Host it yourself</a>
+              <a className="button line" href="#install">Install</a>
             </div>
           </div>
           <Hero />
         </section>
 
-        <section className="bounds" id="find">
-          <div className="lead">
+        <section className="bounds split" id="find">
+          <div className="words">
             <h2>Find your next read.</h2>
-            <p>Search public catalogues for books, manga, webtoons, and comics in one place. No setup or key needed.</p>
-            <p className="after">Connect your own download sources and Readwan can fetch the books you choose and group them by series in your Library.</p>
+            <p>Search Open Library, Apple Books, AniList, MangaUpdates, MangaDex, and the Grand Comics Database at once. It works from the first run, with no account or key.</p>
+            <p>Connect a download source and Readwan fetches the titles you choose into your library.</p>
           </div>
           <Find />
         </section>
 
-        <section className="bounds" id="ask">
-          <div className="lead">
-            <h2>Look up words. Ask about the page.</h2>
-            <p>Hold a word to see its meaning right away, even offline. Ask about a passage or panel, and Readwan shares the book only up to where you are.</p>
-            <p className="after">Your questions stay beside the text as private notes in your Margin.</p>
+        <section className="bounds wide" id="ask">
+          <div className="words">
+            <h2>Ask without spoilers.</h2>
+            <p>Ask about a word, a passage, or a panel. Readwan sends the book only up to your page, so an answer cannot give away what comes next.</p>
+            <p>Answers come from a model you connect. Sign in with a ChatGPT, Claude, or Google subscription you already pay for. Or use your own API key, or a model on your computer.</p>
           </div>
           <Ask />
-          <div className="who">
-            <p>You do not need to connect anything for word meanings or notes. To get answers, choose one of these options.</p>
-            <ul className="answers">
-              {ANSWERS.map(([icon, name, text]) => (
-                <li key={name}>
-                  <Icon name={icon} />
-                  <div>
-                    <h3>{name}</h3>
-                    <p>{text}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
         </section>
 
-        <section className="bounds" id="share">
-          <div className="lead">
+        <section className="bounds split flip" id="offline">
+          <div className="words">
+            <h2>Read without a connection.</h2>
+            <p>Save a book while you are online. Later it opens with no signal, at the page you left.</p>
+          </div>
+          <Offline />
+        </section>
+
+        <section className="bounds wide" id="share">
+          <div className="words">
             <h2>Share your library, not a password.</h2>
-            <p>Send a friend a link that works once. They create a passkey, which lets them sign in with their face, fingerprint, or device lock. No password to remember or share.</p>
-            <p className="after">You choose how many devices they can use. You can end their access on every device at any time.</p>
+            <p>Send a friend a link that works once. They sign in with a passkey: their face, fingerprint, or screen lock.</p>
+            <p>You set how many devices each friend can use, and you can end their access at any time.</p>
           </div>
           <Friends />
         </section>
 
-        <section className="bounds" id="offline">
-          <div className="lead">
-            <h2>Keep reading without a connection.</h2>
-            <p>Choose Save offline while you are online. Later, the book opens at the page you left.</p>
-          </div>
-          <div className="beside">
-            <Offline />
-            <ul className="ways">
-              {WAYS.map(([icon, name, text]) => (
-                <li key={name}>
-                  <Icon name={icon} />
-                  <div>
-                    <h3>{name}</h3>
-                    <p>{text}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        <section className="bounds" id="formats">
-          <div className="heading-row">
-            <h2>What you can read</h2>
-            <Try>Open these five books</Try>
-          </div>
-          <ul className="kinds">
-            {FORMATS.map(([name, text, art, height]) => (
-              <li key={name}>
-                <span><img src={art} alt="" width="300" height={height} /></span>
-                <h3>{name}</h3>
-                <p>{text}</p>
-              </li>
+        <section className="bounds" id="more">
+          <h2>Also in Readwan</h2>
+          <dl className="more">
+            {MORE.map(([name, text]) => (
+              <div key={name}><dt>{name}</dt><dd>{text}</dd></div>
             ))}
-          </ul>
+          </dl>
         </section>
 
         <section className="bounds" id="install">
-          <h2>Install Readwan on your own machine</h2>
+          <div className="words">
+            <h2>Install Readwan</h2>
+            <p>You need Docker and a folder of books.</p>
+          </div>
           <Install />
           <div className="receipt" id="measured">
             <h3>What the server needs</h3>
@@ -192,7 +129,7 @@ export function App() {
               ))}
             </dl>
             <p className="quiet">
-              Measured on {MEASURED} using a shared Linux machine. The server was limited to {receipts.conditions.cpus} processors and {receipts.conditions.memoryLimitMiB / 1024} GB of memory. <a href={`${REPO}/blob/main/bench/rust/server-receipts.mjs`}>See how</a>.
+              Measured on {MEASURED} on a shared Linux machine, with the server held to {receipts.conditions.cpus} processors and {receipts.conditions.memoryLimitMiB / 1024} GB of memory. <a href={`${REPO}/blob/main/bench/rust/server-receipts.mjs`}>See how</a>.
             </p>
           </div>
         </section>
@@ -200,10 +137,7 @@ export function App() {
       <footer className="cloth">
         <div className="bounds">
           <div className="colophon">
-            <div>
-              <span className="wordmark">Readwan</span>
-              <p>No tracking. No account needed to read on your own device.</p>
-            </div>
+            <span className="wordmark">Readwan</span>
             <nav aria-label="Readwan elsewhere">
               <a href={TRY}>Live demo</a>
               <a href="/install">Installation steps</a>

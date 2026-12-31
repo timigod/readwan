@@ -20,6 +20,10 @@ nav {
   border-bottom: 1px solid var(--rule);
   font-size: var(--text-sm);
 }
+nav .wordmark { gap: 9px; }
+nav .wordmark img { border-radius: 6px; }
+/* The dark theme, as the front page wears it. */
+[data-theme="oled-dark"] { --sheet: #141615; --well: #1b1d1c; --rule: #272927; }
 a { text-underline-offset: 0.2em; }
 h1, h2 {
   margin-top: var(--s7);

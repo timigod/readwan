@@ -1,6 +1,9 @@
 /**
- * Opens the built page in Chromium and WebKit, on a desk and on a phone, and checks what a visitor
- * gets. Pictures go to $SCREENS, or .try-pack/screens. Run `npm run verify` to build first.
+ * Opens the built page in Chromium and WebKit, at a desk, a tablet and a phone, with the computer
+ * set light and set dark, and checks what a visitor gets. Pictures go to $SCREENS, or
+ * .try-pack/screens. Run `npm run verify` to build first.
+ *
+ * `node scripts/verify.mjs webkit phone` runs one engine at one size.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
@@ -13,20 +16,37 @@ const root = resolve(import.meta.dirname, '..');
 const dist = join(root, 'dist');
 const screens = process.env.SCREENS ?? join(root, '.try-pack/screens');
 mkdirSync(screens, { recursive: true });
-const THEMES = ['paper', 'warm', 'sepia', 'oled-dark'];
-const SCENES = ['hero', 'find', 'ask', 'friends', 'offline'];
-const VIEWS = [['desktop', 1280, 820], ['tablet', 768, 1024], ['phone', 390, 844]];
-/** Where a link at the top of the page goes, and the picture it is there to show. */
-const PLACES = [['find', '[data-scene=find]'], ['ask', '[data-scene=ask]'], ['share', '[data-scene=friends]'], ['offline', '[data-scene=offline]'], ['install', '.install']];
+const SCHEMES = { light: 'paper', dark: 'oled-dark' };
+const SCENES = ['hero', 'find', 'ask', 'offline', 'friends'];
+const VIEWS = [['desktop', 1440, 900], ['tablet', 768, 1024], ['phone', 390, 844]];
+/** The sections, in the order the page has them, and what each is called. */
+const SECTIONS = [
+  ['find', 'Find your next read.'],
+  ['ask', 'Ask without spoilers.'],
+  ['offline', 'Read without a connection.'],
+  ['share', 'Share your library, not a password.'],
+  ['more', 'Also in Readwan'],
+  ['install', 'Install Readwan'],
+];
+/** The picture each scene rests on, as the words in it. A scene rests on the screen its section is about. */
+const ENDS = {
+  hero: /Give My Regards to Black Jack.*Page 12 of 58/,
+  find: /hound of the bask.*The Hound of the Baskervilles.*In library.*Read.*Source: Open Library/,
+  ask: /Little Nemo.*Page 1.*No spoilers past page 1.*Allow spoilers.*What is happening here\?.*An Oomp, a messenger from Slumberland/,
+  offline: /Page 87 of 324.*Offline\. Open at the page you left\./,
+  friends: /Theo.*Device limit.*Revoke access/,
+};
 
 // Words. The files people and their agents read, as they are served.
 const html = readFileSync(join(dist, 'index.html'), 'utf8');
 const words = html.replace(/<(script|style)[\s\S]*?<\/\1>/g, ' ');
 const text = { 'index.html': words, 'install.md': readFileSync(join(dist, 'install.md'), 'utf8'), 'llms.txt': readFileSync(join(dist, 'llms.txt'), 'utf8') };
-const sources = readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
-  .filter((entry) => entry.isFile() && !entry.parentPath.includes('stageshow') && /\.(tsx?|css)$/.test(entry.name))
-  .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
-  .join('\n');
+const sources = [
+  ...readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && !entry.parentPath.includes('stageshow') && /\.(tsx?|css)$/.test(entry.name))
+    .map((entry) => join(entry.parentPath, entry.name)),
+  ...['index.html', 'install.html', 'public/theme.js', 'scripts/og.mjs'].map((name) => join(root, name)),
+].map((file) => readFileSync(file, 'utf8')).join('\n');
 const extra = { CREDITS: readFileSync(join(root, 'CREDITS.md'), 'utf8'), README: readFileSync(join(root, 'README.md'), 'utf8'), manifest: readFileSync(join(root, 'demo-manifest.json'), 'utf8') };
 // Spelled in two parts, so this list is not itself a mention.
 const BRANDS = ['Clau|de', 'Anth|ropic', 'Cod|ex', 'Open|AI', 'Chat|GPT', 'Gem|ini', 'Copi|lot', 'Gr|ok', 'Anti|gravity', 'Cur|sor AI'].map((name) => name.replace('|', ''));
@@ -39,21 +59,25 @@ for (const [name, body] of Object.entries({ ...text, ...extra, sources })) {
   // Asking is a pencil in the margin. It is never sold as a machine, and nothing about it glitters.
   assert(!/\bA\.?I\b|artificial intelligence|sparkl|[\u2728\u2B50\u{1F31F}\u{1FA84}]/u.test(body), `${name} sells asking as a machine`);
 }
+// Words only the people who built it use.
 for (const [name, body] of Object.entries(text)) {
   const plain = body.replace(/<[^>]*>/g, ' ');
-  const checked = name === 'index.html'
-    ? plain.replace('Your own API key or local model', '').replace('Use your own API key, or a model that runs on your computer.', '')
-    : plain;
-  for (const word of ['CFI', 'WebPub', 'API key', 'manifest', 'OPDS'])
-    assert(!new RegExp(`\\b${word}\\b`, 'i').test(checked), `${name} says ${word}`);
+  for (const word of ['CFI', 'WebPub', 'manifest']) assert(!new RegExp(`\\b${word}\\b`, 'i').test(plain), `${name} says ${word}`);
 }
 for (const [name, body] of Object.entries(text)) assert(!body.includes('{{'), `${name} has an address that was not filled in`);
+// What the page is for, in the words it opens with, and the real names of what Find searches.
+const said = words.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+assert(said.includes('Read your library anywhere.'), 'the page has lost its headline');
+for (const catalogue of ['Open Library', 'Apple Books', 'AniList', 'MangaUpdates', 'MangaDex', 'Grand Comics Database'])
+  assert(said.includes(catalogue), `the page does not name ${catalogue}`);
+for (const kind of ['books', 'PDFs', 'comics', 'manga', 'webtoons']) assert(said.includes(kind), `the page does not say it reads ${kind}`);
 
-const REPO = 'https://github.com/timigod/readwan', IMAGE = 'ghcr.io/timigod/readwan';
+const REPO = 'https://github.com/timigod/readwan', IMAGE = 'ghcr.io/timigod/readwan', TRY = 'https://try.readwan.org';
 for (const [name, body] of Object.entries(text)) {
   for (const [link] of body.matchAll(/https:\/\/github\.com\/[\w.-]+\/readwan/g)) assert.equal(link, REPO, name);
   assert(body.includes(REPO), `${name} does not link to the source code`);
 }
+for (const name of ['index.html', 'llms.txt']) assert(text[name].includes(TRY), `${name} does not link to the live demo`);
 for (const name of ['index.html', 'install.md']) {
   assert(text[name].includes(IMAGE), `${name} does not name the image`);
   assert(!/docker build -t readwan|build: \./.test(text[name]), `${name} still builds a local image`);
@@ -61,6 +85,13 @@ for (const name of ['index.html', 'install.md']) {
   assert(!/PASSWORD\s*=/.test(text[name]), `${name} puts a password in a command`);
   assert(text[name].includes('set-password'), `${name} does not say how to set a password`);
 }
+// The theme is chosen before anything is painted: the script is in the head, and nothing puts it off.
+for (const name of ['index.html', 'install.html'])
+  assert.match(readFileSync(join(dist, name), 'utf8').split('</head>')[0], /<script src="\/theme\.js"><\/script>/, `${name} chooses its theme too late`);
+// The mark is the app's own, and it is drawn, not a photograph of a drawing.
+const mark = readFileSync(join(dist, 'icon.svg'), 'utf8');
+assert.equal(mark, readFileSync(join(root, '../app/public/assets/icon.svg'), 'utf8'), 'the mark is not the app\'s own');
+assert(!/<image|data:image|base64/.test(mark), 'the mark has a picture inside it');
 
 // What a shared link shows.
 const tag = (name) => {
@@ -68,7 +99,7 @@ const tag = (name) => {
   assert(content, `index.html has no ${name}`);
   return content;
 };
-for (const name of ['og:title', 'og:description', 'og:site_name', 'og:image:alt', 'twitter:title', 'twitter:description', 'twitter:image:alt']) tag(name);
+for (const name of ['description', 'og:title', 'og:description', 'og:site_name', 'og:image:alt', 'twitter:title', 'twitter:description', 'twitter:image:alt']) tag(name);
 assert.equal(tag('og:type'), 'website');
 assert.equal(tag('og:url'), 'https://readwan.org/');
 assert.equal(tag('twitter:card'), 'summary_large_image');
@@ -77,8 +108,8 @@ const shared = await sharp(join(dist, 'og.png')).metadata();
 assert.deepEqual([shared.format, shared.width, shared.height], ['png', 1200, 630], 'og.png is not a 1200 x 630 PNG');
 assert.deepEqual([tag('og:image:type'), tag('og:image:width'), tag('og:image:height')], ['image/png', '1200', '630']);
 // Words on the left and books on the right: each half has something drawn in it.
-for (const left of [100, 620]) {
-  const { channels } = await sharp(await sharp(join(dist, 'og.png')).extract({ left, top: 60, width: 480, height: 510 }).toBuffer()).stats();
+for (const left of [60, 600]) {
+  const { channels } = await sharp(await sharp(join(dist, 'og.png')).extract({ left, top: 60, width: 520, height: 510 }).toBuffer()).stats();
   assert(Math.max(...channels.map((channel) => channel.stdev)) > 20, `og.png is blank from ${left} px`);
 }
 
@@ -117,22 +148,26 @@ function contrast() {
   return { low, checked, worst };
 }
 
-async function withPage(browser, engine, view, still, check, theme = 'paper') {
+/** One visitor: an engine, a size, and how their computer is set. */
+async function withPage(browser, engine, view, { scheme = 'light', still = true, script = true, path = '' }, check) {
   const [size, width, height] = view;
   const context = await browser.newContext({
-    viewport: { width, height }, deviceScaleFactor: size === 'phone' ? 2 : 1, hasTouch: size === 'phone', reducedMotion: still ? 'reduce' : 'no-preference',
+    viewport: { width, height }, deviceScaleFactor: size === 'phone' ? 2 : 1, hasTouch: size === 'phone', colorScheme: scheme,
+    reducedMotion: still ? 'reduce' : 'no-preference', javaScriptEnabled: script,
   });
   try {
     const page = await context.newPage();
+    page.setDefaultTimeout(60_000);
     const problems = [];
     page.on('console', (message) => ['error', 'warning'].includes(message.type()) && problems.push(message.text()));
     page.on('pageerror', (error) => problems.push(error.message));
     page.on('response', (response) => response.status() >= 400 && problems.push(response.status() + ' ' + response.url()));
-    await page.addInitScript((name) => localStorage.setItem('readwan-theme', name), theme);
-    await page.goto(site.url, { waitUntil: 'load' });
-    await page.locator('[data-scene=hero] .ss-stage').waitFor();
-    await page.evaluate(() => document.fonts.ready);
-    return await check({ page, problems, engine, view });
+    await page.goto(site.url + path, { waitUntil: 'load' });
+    if (script) {
+      if (!path) await page.locator('[data-scene=hero][data-live] .ss-stage').waitFor();
+      await page.evaluate(() => document.fonts.ready);
+    }
+    return await check({ page, problems, engine, view, scheme, where: `${engine} ${size} ${scheme}` });
   } finally {
     await context.close();
   }
@@ -141,41 +176,70 @@ const fits = async (page, where) =>
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${where} scrolls sideways`);
 const scene = (page, name) => page.locator(`[data-scene=${name}]`);
 const show = (page, name) => scene(page, name).evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-/** What a scene shows, as words, so two endings can be compared. */
+/** What a scene shows, as words, so two pictures can be compared. */
 const picture = (page, name) =>
   scene(page, name).locator('.ss-stage').evaluate((stage) => {
     const walk = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT), seen = [];
     while (walk.nextNode()) if (walk.currentNode.parentElement.checkVisibility({ opacityProperty: true, visibilityProperty: true })) seen.push(walk.currentNode.data);
     return seen.join('').replace(/\s+/g, ' ');
   });
+const loaded = (page) => page.evaluate(() => Promise.all([...document.images].map((image) => image.decode().catch(() => {}))));
 
-/** Reduced motion: finished pictures at once, every theme, and the install card. */
-async function still({ page, problems, engine, view }) {
-  const where = `${engine} ${view[0]}`;
+/**
+ * The page as its HTML alone draws it, before any script: no scene is an empty plate. Each has its
+ * opening picture, as wide as its room, with its words and pictures in it.
+ */
+async function first({ page, where }) {
+  await page.waitForTimeout(300);
+  const plates = await page.evaluate(() => [...document.querySelectorAll('.scene')].map((scene) => {
+    const stills = [...scene.querySelectorAll('.scene-still')].filter((still) => getComputedStyle(still).display !== 'none');
+    const room = scene.querySelector('.scene-fit').getBoundingClientRect();
+    const drawn = stills[0]?.getBoundingClientRect();
+    return {
+      name: scene.dataset.scene,
+      stills: stills.length,
+      room: [room.width, room.height].map(Math.round),
+      drawn: drawn ? [drawn.width, drawn.height].map(Math.round) : null,
+      words: stills[0]?.innerText.trim().length ?? 0,
+      pictures: [...(stills[0]?.querySelectorAll('img') ?? [])].every((image) => image.complete && image.naturalWidth > 0),
+    };
+  }));
+  assert.deepEqual(plates.map(({ name }) => name), SCENES, where);
+  for (const plate of plates) {
+    const at = `${where} without scripts, ${plate.name}`;
+    assert.equal(plate.stills, 1, `${at}: ${plate.stills} opening pictures are showing`);
+    assert(plate.room[0] > 200 && plate.room[1] > 200, `${at}: its room is ${plate.room}`);
+    for (const side of [0, 1]) assert(Math.abs(plate.drawn[side] - plate.room[side]) <= 2, `${at}: drawn ${plate.drawn} in a room of ${plate.room}`);
+    assert(plate.words > 20, `${at}: it has no words in it`);
+    assert(plate.pictures, `${at}: a picture in it did not load`);
+  }
+  assert.deepEqual(await page.locator('main h2').allTextContents(), SECTIONS.map(([, title]) => title), where);
+  await fits(page, `${where} without scripts`);
+  await page.screenshot({ path: join(screens, `first-paint-${where.replaceAll(' ', '-')}.png`), fullPage: true });
+}
+
+/** Reduced motion: every scene is its finished picture at once. Also the theme, the words, the contrast and the width. */
+async function still({ page, problems, engine, view, scheme, where }) {
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), SCHEMES[scheme], `${where} is not in the computer's own mode`);
+  const [bright] = await page.evaluate(() => getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number));
+  assert(scheme === 'dark' ? bright < 40 : bright > 215, `${where}: the page is painted ${bright}`);
+  assert.deepEqual(await page.locator('main h2').allTextContents(), SECTIONS.map(([, title]) => title), where);
+  assert.equal(await page.locator('h1').innerText(), 'Read your library anywhere.', where);
   const ends = {};
-  assert.equal(await page.locator('.r-view').count(), 1);
-  assert.equal(await page.locator('[data-scene=offline] img').count(), 0);
   for (const name of SCENES) {
     await show(page, name);
-    await scene(page,name).locator('.ss-stage').waitFor();
+    await scene(page, name).locator('.ss-stage').waitFor();
+    assert.equal(await scene(page, name).locator('.scene-still').count(), 0, `${where} ${name} still has its opening picture`);
     assert(await scene(page, name).getAttribute('data-done'), `${where} ${name} is not finished under reduced motion`);
     assert.equal(await scene(page, name).locator('.again').count(), 0);
-    ends[name] = await picture(page, name);
     assert.equal(await scene(page, name).locator('.ss-cursor').count(), 0, 'a still picture has no pointer');
+    ends[name] = await picture(page, name);
+    assert.match(ends[name], ENDS[name], `${where}: ${name} rests on the wrong picture`);
+    const box = await scene(page, name).locator('.ss-stage').boundingBox();
+    assert(box.width > 200 && box.height > 200, `${where} ${name} is drawn ${box.width} by ${box.height}`);
   }
-  assert.match(ends.hero, /Calculus Made Easy.*Page 22 of 292/);
-  assert.equal(await page.locator('.d-spine > span').count(), 4);
-  assert.match(ends.find, /Sherlock Holmes.*4 books/);
-  await page.getByRole('group', { name: 'Open a kind of book' }).getByRole('button', { name: 'Book', exact: true }).click();
-  // The footnote opens right under its number and stays inside the reader, whenever the fonts arrive.
-  const placed = () => page.evaluate(() => {
-    const [note, number, reader] = ['.r-note', '.r-fn', '.r-reader'].map((part) => document.querySelector(`[data-scene=hero] ${part}`).getBoundingClientRect());
-    const under = note.top - number.bottom;
-    return under > 0 && under < number.height * 1.5 && note.bottom <= reader.bottom ? '' : `the footnote is ${under.toFixed(0)} px under its number and ends ${(note.bottom - reader.bottom).toFixed(0)} px past the reader`;
-  });
-  for (let tries = 0; (await placed()) && tries < 20; tries++) await page.waitForTimeout(100);
-  assert.equal(await placed(), '', where);
-  assert.match(ends.ask, /Little Nemo.*Page 1.*No spoilers past page 1.*Allow spoilers.*What is happening here\?.*An Oomp, a messenger from Slumberland/, where);
+  // Find rests on Find: the place marked at its foot is Find, with what was found open.
+  assert.equal(await page.locator('[data-scene=find] .d-nav [data-on]').innerText(), 'Find', where);
   // The slip lies inside the reader, and the line that says where answers stop is one line.
   assert.equal(await page.evaluate(() => {
     const [slip, reader, cue] = ['.a-paper', '.a-reader', '.a-cue'].map((part) => document.querySelector(`[data-scene=ask] ${part}`));
@@ -183,105 +247,113 @@ async function still({ page, problems, engine, view }) {
     const inside = paper.left >= room.left - 0.5 && paper.right <= room.right + 0.5 && paper.top > room.top && paper.bottom <= room.bottom + 0.5;
     return (inside ? '' : 'the slip leaves the reader') + (cue.getClientRects().length === 1 && cue.scrollWidth <= cue.clientWidth ? '' : ' the spoiler line is broken');
   }), '', where);
-  assert.deepEqual(await page.locator('.answers h3').allTextContents(), ['Your own subscription', 'Your own API key or local model', 'Friends, if you choose'], where);
-  for (const answer of await page.locator('.answers li').all()) assert(await answer.isVisible(), where);
-  assert.match(ends.friends, /Theo.*Device limit.*Revoke access/);
-  assert.match(ends.offline, /Page 87 of 324.*Offline\. Open at the page you left\./);
-  // The three other ways to read are words on the page, not part of the picture.
-  assert.deepEqual(await page.locator('.ways h3').allTextContents(), ['Send to Kindle', 'Apple Books', 'KOReader'], where);
-  for (const way of await page.locator('.ways li').all()) assert(await way.isVisible(), where);
-  // The picture of each kind of book is there, and has loaded.
-  assert.equal(await page.locator('.kinds img').count(), 5, where);
-  assert(await page.locator('.kinds img').evaluateAll((images) => images.every((image) => image.complete && image.naturalWidth > 0)), `${where} is missing a cover`);
+  // Words beside a picture are level with it. Words over a picture are in the middle above it.
+  if (view[0] !== 'phone') {
+    const placed = await page.evaluate(() => [...document.querySelectorAll('main > section.split, main > section.wide')].map((section) => {
+      const words = section.querySelector('.words').getBoundingClientRect();
+      const room = section.querySelector('.scene-room').getBoundingClientRect();
+      const middle = (box) => [box.left + box.width / 2, box.top + box.height / 2];
+      return section.classList.contains('split')
+        ? { id: section.id, off: Math.abs(middle(words)[1] - 23 - middle(room)[1]), beside: words.right <= room.left || room.right <= words.left }
+        : { id: section.id, off: Math.abs(middle(words)[0] - middle(room)[0]), beside: false, above: words.bottom <= room.top };
+    }));
+    for (const { id, off, beside, above } of placed) {
+      assert(off <= 2, `${where}: the words of ${id} are ${off.toFixed(0)} px off the middle of its picture`);
+      assert(beside || above, `${where}: the words of ${id} are not clear of its picture`);
+    }
+  }
+  assert.deepEqual(await page.locator('.more dt').allTextContents(), ['Your files', 'KOReader and OPDS', 'A page of downloads', 'Private', 'Free and open source', 'Read-only if you want'], where);
+  assert.match(await page.locator('#install #measured').innerText(), /Measured on \w+ \d{1,2}, 20\d\d/, where);
   let worst = 21;
   for (const panel of ['agent', 'self']) {
     await page.locator(`#tab-${panel}`).click();
-    for (const theme of THEMES) {
-      await page.locator(`.themes [data-theme=${theme}]`).click();
-      await page.waitForFunction((name) => document.documentElement.dataset.theme === name, theme);
-      await page.waitForTimeout(500); // colours ease over
-      const result = await page.evaluate(contrast);
-      assert(result.checked > 60, `${where} found only ${result.checked} pieces of text`);
-      assert.deepEqual(result.low, [], `${where} ${theme} has text under 7:1`);
-      worst = Math.min(worst, result.worst);
-      await fits(page, `${where} ${theme} ${panel}`);
-      if (engine === 'chromium' && (theme === 'paper' || theme === 'oled-dark')) {
-        const light = theme === 'paper' ? 'light' : 'dark';
-        await page.evaluate(() => Promise.all([...document.images].map((image) => image.decode().catch(() => {}))));
-        if (panel === 'agent') await page.screenshot({ path: join(screens, `page-${view[0]}-${light}.png`), fullPage: true });
-        else await page.locator('#install').screenshot({ path: join(screens, `install-self-${view[0]}-${light}.png`) });
-        if (panel === 'agent') for (const name of SCENES) await scene(page, name).screenshot({ path: join(screens, `scene-${name}-${view[0]}-${light}.png`) });
-      }
-    }
+    const result = await page.evaluate(contrast);
+    assert(result.checked > 60, `${where} found only ${result.checked} pieces of text`);
+    assert.deepEqual(result.low, [], `${where} has text under 7:1`);
+    worst = Math.min(worst, result.worst);
+    await fits(page, `${where} ${panel}`);
+    await loaded(page);
+    if (panel === 'self') await page.locator('#install').screenshot({ path: join(screens, `install-self-${view[0]}-${scheme}-${engine}.png`) });
+  }
+  await page.locator('#tab-agent').click();
+  await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
+  await page.screenshot({ path: join(screens, `page-${view[0]}-${scheme}-${engine}.png`), fullPage: true });
+  await page.screenshot({ path: join(screens, `top-${view[0]}-${scheme}-${engine}.png`) });
+  let n = 0;
+  for (const section of await page.locator('main > section, footer').all()) {
+    const id = (await section.getAttribute('id')) ?? (n ? 'footer' : 'opening');
+    await section.screenshot({ path: join(screens, `section-${n++}-${id}-${view[0]}-${scheme}-${engine}.png`) });
   }
   assert.deepEqual(problems, [], where);
   return { ends, worst };
 }
 
-/** A link at the top goes to a section, and its picture starts on the first screen of it. The scenes also lead to the demo. */
-async function places({ page, problems, engine, view }) {
-  const where = `${engine} ${view[0]}`;
-  for (const [id, picture] of PLACES) {
-    const link = page.locator(`.bar nav a[href="#${id}"]`);
-    assert(await link.isVisible(), `${where} has no link to ${id}`);
-    assert((await link.boundingBox()).height >= 44, `${where} link to ${id} is too small to press`);
-    await link.click();
-    await page.waitForFunction((name) => location.hash === '#' + name, id);
-    await page.waitForTimeout(100);
-    const seen = await page.evaluate(([name, picture]) => ({
-      words: document.querySelector(`#${name} h2`).getBoundingClientRect().top,
-      picture: document.querySelector(`#${name} ${picture}`).getBoundingClientRect().top,
-      high: innerHeight,
-    }), [id, picture]);
-    assert(seen.words >= 0 && seen.words < seen.high / 3, `${where}: the heading of ${id} is at ${seen.words.toFixed(0)} px`);
-    assert(seen.picture < seen.high * 0.6, `${where}: the picture of ${id} starts at ${seen.picture.toFixed(0)} px of ${seen.high}`);
-    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
+/** The ways off the page, and the links at its top. */
+async function places({ page, problems, where }) {
+  for (const link of await page.locator('a.try').all()) assert.equal(await link.getAttribute('href'), TRY, where);
+  assert.equal(await page.locator('a.try').count(), 2, where);
+  for (const name of ['GitHub', 'Try it live']) {
+    const link = page.locator('.bar nav').getByRole('link', { name, exact: true });
+    assert(await link.isVisible(), `${where} has no ${name} at the top`);
+    assert((await link.evaluate((el) => Math.max(el.getBoundingClientRect().height, parseFloat(getComputedStyle(el, '::after').height) || 0))) >= 44, `${where}: ${name} is too small to press`);
   }
-  for (const link of await page.locator('.quiet-try').all()) assert.equal(await link.getAttribute('href'), 'https://try.readwan.org', where);
-  assert.equal(await page.locator('.quiet-try').count(), 3, where);
-  // Numbers about the server stand with the steps to run one, and say when and how they were measured.
-  assert.equal(await page.locator('#formats .numbers').count(), 0, where);
-  assert.match(await page.locator('#install #measured').innerText(), /Measured on \w+ \d{1,2}, 20\d\d/, where);
+  assert.equal(await page.locator('.bar nav').getByRole('link', { name: 'GitHub' }).getAttribute('href'), REPO, where);
+  await page.locator('.actions').getByRole('link', { name: 'Install', exact: true }).click();
+  await page.waitForFunction(() => location.hash === '#install');
+  await page.waitForTimeout(150);
+  const top = await page.locator('#install h2').evaluate((el) => el.getBoundingClientRect().top);
+  assert(top >= 0 && top < 300, `${where}: Install arrives with its heading at ${top.toFixed(0)} px`);
   assert.deepEqual(problems, [], where);
 }
 
 /** Follow the same link a phone visitor uses, with a real mobile layout viewport. */
 async function guide(browser, engine) {
-  const page = await browser.newPage({
-    viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
-  });
-  try {
-    await page.goto(site.url);
-    const link = (name) => page.getByRole('link', { name, exact: true });
-    for (const name of ['Installation steps', 'the same instructions'])
-      assert.equal(await link(name).getAttribute('href'), '/install');
-    await page.locator('#tab-self').tap();
-    assert.equal(await link('Keep a backup').getAttribute('href'), '/install#back-up-and-restore');
-    await link('Keep a backup').tap();
-    await page.waitForURL(site.url + '/install#back-up-and-restore');
-    await page.evaluate(() => document.fonts.ready);
-    const heading = page.locator('h2#back-up-and-restore');
-    assert.equal(await heading.textContent(), 'Back up and restore');
-    await page.waitForFunction(() => scrollY > 0);
-    const { y } = await heading.boundingBox();
-    assert(y >= 0 && y < 100, `${engine}: backup heading starts at ${y}px`);
-    assert.deepEqual(await page.evaluate(() => [document.documentElement.clientWidth, document.documentElement.scrollWidth]), [393, 393]);
-    assert.equal(await link('Readwan').getAttribute('href'), '/');
-    assert.equal(await link('Raw Markdown (/install.md)').getAttribute('href'), '/install.md');
-    assert.deepEqual(await page.locator('main :is(h1, h2)').allTextContents(),
-      [...text['install.md'].matchAll(/^#{1,2} (.+)$/gm)].map(([, title]) => title));
-    assert(await page.evaluate(() => [...document.querySelectorAll('main a[href^="#"]')]
-      .every((link) => document.getElementById(link.hash.slice(1)))));
-    await page.screenshot({ path: join(screens, `install-backup-${engine}.png`) });
-    console.log(`PASS ${engine} install 393x852: no overflow, backup heading at ${y}px, scroll ${await page.evaluate(() => scrollY)}px`);
-  } finally {
-    await page.close();
+  for (const scheme of ['light', 'dark']) {
+    const page = await browser.newPage({
+      viewport: { width: 393, height: 852 }, isMobile: engine === 'chromium', hasTouch: true, reducedMotion: 'reduce', colorScheme: scheme,
+    });
+    try {
+      await page.goto(site.url);
+      const link = (name) => page.getByRole('link', { name, exact: true });
+      for (const name of ['Installation steps', 'the same instructions'])
+        assert.equal(await link(name).getAttribute('href'), '/install');
+      await page.locator('#tab-self').tap();
+      assert.equal(await link('Keep a backup').getAttribute('href'), '/install#back-up-and-restore');
+      await link('Keep a backup').tap();
+      await page.waitForURL(site.url + '/install#back-up-and-restore');
+      await page.evaluate(() => document.fonts.ready);
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), SCHEMES[scheme], `${engine}: the guide is not in the computer's own mode`);
+      const heading = page.locator('h2#back-up-and-restore');
+      assert.equal(await heading.textContent(), 'Back up and restore');
+      await page.waitForFunction(() => scrollY > 0);
+      const { y } = await heading.boundingBox();
+      assert(y >= 0 && y < 100, `${engine}: backup heading starts at ${y}px`);
+      assert.deepEqual(await page.evaluate(() => [document.documentElement.clientWidth, document.documentElement.scrollWidth]), [393, 393]);
+      assert.equal(await link('Readwan').getAttribute('href'), '/');
+      assert.equal(await link('Raw Markdown (/install.md)').getAttribute('href'), '/install.md');
+      assert.deepEqual(await page.locator('main :is(h1, h2)').allTextContents(),
+        [...text['install.md'].matchAll(/^#{1,2} (.+)$/gm)].map(([, title]) => title));
+      assert(await page.evaluate(() => [...document.querySelectorAll('main a[href^="#"]')]
+        .every((link) => document.getElementById(link.hash.slice(1)))));
+      const result = await page.evaluate(contrast);
+      assert.deepEqual(result.low, [], `${engine} ${scheme}: the guide has text under 7:1`);
+      await page.screenshot({ path: join(screens, `guide-backup-phone-${scheme}-${engine}.png`) });
+      console.log(`PASS ${engine} install 393x852 ${scheme}: no overflow, backup heading at ${y}px, lowest contrast ${result.worst.toFixed(2)}`);
+    } finally {
+      await page.close();
+    }
   }
+}
+/** The guide from its top, at a desk and on a phone, light and dark. */
+async function guideTop({ page, problems, engine, view, scheme, where }) {
+  assert.equal(await page.locator('h1').innerText(), 'Install Readwan', where);
+  await fits(page, `${where} guide`);
+  await page.screenshot({ path: join(screens, `guide-${view[0]}-${scheme}-${engine}.png`) });
+  assert.deepEqual(problems, [], where);
 }
 
 /** The install card: opens on the agent's side, copies, and changes over. */
-async function install({ page, problems, engine, view }) {
-  const where = `${engine} ${view[0]}`;
+async function install({ page, problems, where }) {
   const agent = page.locator('#panel-agent'), self = page.locator('#panel-self');
   assert.equal(await page.locator('[role=tab][aria-selected=true]').textContent(), 'For an agent');
   assert(await agent.isVisible() && !(await self.isVisible()), where);
@@ -302,69 +374,80 @@ async function install({ page, problems, engine, view }) {
   assert.deepEqual(copied.slice(1), await self.locator('pre').allTextContents());
   await page.locator('#tab-agent').click();
   assert(await agent.isVisible(), where);
-  assert.equal(await page.locator('.try').getAttribute('href'), 'https://try.readwan.org');
   assert.deepEqual(problems, [], where);
 }
 
-/** The five kinds of book above the reader are buttons. Each opens its own book and plays its part. */
-const KINDS = [['Manga', /Give My Regards to Black Jack/], ['Comic', /Little Nemo.*Panel 3 of 13/], ['Webtoon', /The Potion of Flight/], ['Book', /Frankenstein.*Ancient Mariner/], ['PDF', /Calculus Made Easy/]];
-async function formats(check) {
-  for (const still of [true, false]) await check(async ({ page, problems, engine, view }) => {
-    const where = `${engine} ${view[0]} ${still ? 'still' : 'moving'} formats`;
-    const group = page.getByRole('group', { name: 'Open a kind of book' });
-    assert.deepEqual(await group.getByRole('button').allTextContents(), KINDS.map(([name]) => name), where);
-    // Any of them can be pressed at any time, in any order, while another is still playing.
-    for (const [name, shows] of [KINDS[2], KINDS[0], KINDS[3], KINDS[4], KINDS[1]]) {
-      const button = group.getByRole('button', { name, exact: true });
-      const box = await button.boundingBox();
-      assert(box.height >= 44, `${where}: ${name} is too small to press`);
-      await button.click();
-      assert.equal(await button.getAttribute('aria-pressed'), 'true', `${where}: ${name} is not marked`);
-      assert.equal(await group.locator('[aria-pressed=true]').count(), 1, where);
-      if (!still) {
-        await page.waitForFunction(() => !document.querySelector('[data-scene=hero]').hasAttribute('data-done'));
-        if (name === 'Webtoon') await page.waitForTimeout(1500); // pressed again part of the way through
-        else await page.waitForFunction(() => document.querySelector('[data-scene=hero][data-done]'), null, { timeout: 60_000 });
-      }
-      await page.waitForTimeout(600);
-      if (still || name !== 'Webtoon') assert.match(await picture(page, 'hero'), shows, `${where}: ${name} did not end on its own book`);
-      await fits(page, where);
+/** The five kinds of book above the reader are buttons. Each opens its own book, plays its part, and says what it does. */
+const KINDS = [
+  ['Manga', /Give My Regards to Black Jack/, /right to left/],
+  ['Comic', /Little Nemo.*Panel 3 of 13/, /Guided View/],
+  ['Webtoon', /The Potion of Flight/, /continuous strip/],
+  ['Book', /Frankenstein.*Ancient Mariner/, /footnotes/],
+  ['PDF', /Calculus Made Easy/, /Stays sharp/],
+];
+async function formats({ page, problems, where }, moving) {
+  const group = page.getByRole('group', { name: 'Open a kind of book' });
+  assert.deepEqual(await group.getByRole('button').allTextContents(), KINDS.map(([name]) => name), where);
+  // Any of them can be pressed at any time, in any order, while another is still playing.
+  for (const [name, shows, says] of [KINDS[2], KINDS[0], KINDS[3], KINDS[4], KINDS[1]]) {
+    const button = group.getByRole('button', { name, exact: true });
+    const box = await button.boundingBox();
+    assert(box.height >= 44, `${where}: ${name} is too small to press`);
+    await button.click();
+    assert.equal(await button.getAttribute('aria-pressed'), 'true', `${where}: ${name} is not marked`);
+    assert.equal(await group.locator('[aria-pressed=true]').count(), 1, where);
+    assert.match(await page.locator('.kind-says').innerText(), says, `${where}: ${name} does not say what it does`);
+    if (moving) {
+      await page.waitForFunction(() => !document.querySelector('[data-scene=hero]').hasAttribute('data-done'));
+      if (name === 'Webtoon') await page.waitForTimeout(1500); // pressed again part of the way through
+      else await page.waitForFunction(() => document.querySelector('[data-scene=hero][data-done]'), null, { timeout: 90_000 });
     }
-    assert.deepEqual(problems, [], where);
-  }, still);
+    await page.waitForTimeout(600);
+    if (!moving || name !== 'Webtoon') assert.match(await picture(page, 'hero'), shows, `${where}: ${name} did not end on its own book`);
+    await fits(page, where);
+  }
+  if (!moving) {
+    // The footnote opens right under its number and stays inside the reader, whenever the fonts arrive.
+    await group.getByRole('button', { name: 'Book', exact: true }).click();
+    const placed = () => page.evaluate(() => {
+      const [note, number, reader] = ['.r-note', '.r-fn', '.r-reader'].map((part) => document.querySelector(`[data-scene=hero] ${part}`).getBoundingClientRect());
+      const under = note.top - number.bottom;
+      return under > 0 && under < number.height * 1.5 && note.bottom <= reader.bottom ? '' : `the footnote is ${under.toFixed(0)} px under its number and ends ${(note.bottom - reader.bottom).toFixed(0)} px past the reader`;
+    });
+    for (let tries = 0; (await placed()) && tries < 20; tries++) await page.waitForTimeout(100);
+    assert.equal(await placed(), '', where);
+  }
+  assert.deepEqual(problems, [], where);
 }
 
 /** One scene, at full speed: it waits to be seen, plays, rests on its finished picture, and plays again. */
-async function play({ page, problems, engine, view }, name, end) {
-  const where = `${engine} ${view[0]} ${name}`;
+async function play({ page, problems, engine, view, where }, name, end) {
   const it = scene(page, name);
-  if (name !== 'hero') {
-    await page.waitForTimeout(600);
-    assert.equal(await it.getAttribute('data-done'), null, `${where} did not wait to be seen`);
-    if (await it.locator('.ss-stage').count()) assert.notEqual(await picture(page, name), end);
-  }
+  await page.waitForTimeout(600);
+  assert.equal(await it.getAttribute('data-done'), null, `${where} ${name} did not wait to be seen`);
+  const opening = await picture(page, name);
+  assert.notEqual(opening, end, `${where} ${name} had nothing to play`);
+  assert(opening.length > 20, `${where} ${name} opens on an empty picture`);
   await show(page, name);
   const started = performance.now();
-  const waiting = await picture(page, name);
-  await page.waitForFunction((n) => document.querySelector(`[data-scene=${n}][data-done]`), name, { timeout: 90_000 });
+  await page.waitForFunction((n) => document.querySelector(`[data-scene=${n}][data-done]`), name, { timeout: 120_000 });
   const seconds = (performance.now() - started) / 1000;
-  assert.notEqual(waiting, end, `${where} had nothing to play`);
   // The last thing on it may still be fading, and slowly on a busy machine.
   for (let tries = 0; (await picture(page, name)) !== end && tries < 30; tries++) await page.waitForTimeout(100);
   await page.waitForTimeout(300);
-  assert.equal(await picture(page, name), end, `${where} did not end on its finished picture`);
-  if (engine === 'chromium') await it.screenshot({ path: join(screens, `played-${name}-${view[0]}.png`) });
+  assert.equal(await picture(page, name), end, `${where} ${name} did not end on its finished picture`);
+  await it.screenshot({ path: join(screens, `played-${name}-${view[0]}-${engine}.png`) });
   await it.getByRole('button', { name: 'Replay' }).click();
   await page.waitForFunction((n) => !document.querySelector(`[data-scene=${n}]`).hasAttribute('data-done'), name);
-  assert.notEqual(await picture(page, name), end, `${where} did not start again`);
-  await fits(page, where);
-  assert.deepEqual(problems, [], where);
+  assert.notEqual(await picture(page, name), end, `${where} ${name} did not start again`);
+  await fits(page, `${where} ${name}`);
+  assert.deepEqual(problems, [], `${where} ${name}`);
   return seconds;
 }
 
 const started = performance.now();
 try {
-  for (const [file, type] of [['/install.md', /^text\/markdown/], ['/llms.txt', /^text\/plain/], ['/licenses.txt', /^text\/plain/], ['/og.png', /^image\/png/]]) {
+  for (const [file, type] of [['/install.md', /^text\/markdown/], ['/llms.txt', /^text\/plain/], ['/licenses.txt', /^text\/plain/], ['/og.png', /^image\/png/], ['/icon.svg', /^image\/svg/]]) {
     const reply = await fetch(site.url + file);
     assert.equal(reply.status, 200, file);
     assert.match(reply.headers.get('content-type'), type);
@@ -376,7 +459,7 @@ try {
   assert.equal(await robots.text(), 'User-agent: *\nAllow: /\n');
   assert.match(text['install.md'], /^# Install Readwan\n/);
   assert(text['llms.txt'].includes('https://readwan.org/install.md'));
-  const [only, size] = process.argv.slice(2); // `node scripts/verify.mjs webkit phone` runs one engine at one size
+  const [only, size] = process.argv.slice(2);
   const views = VIEWS.filter(([name]) => !size || name === size);
   assert(views.length, `No size is called ${size}`);
   await Promise.all(
@@ -390,17 +473,26 @@ try {
       for (const view of views) {
         const browser = await type.launch();
         try {
-          const check = (test, still = true) => withPage(browser, engine, view, still, test);
-          const [{ ends, worst }] = await Promise.all([check(still), check(install), formats(check), check(places)]);
-          // Limit simultaneous animated pages in WebKit and keep timings in scene order.
-          const limit = engine === 'webkit' ? 2 : SCENES.length;
-          const playScene = (name) => check((opened) => play(opened, name, ends[name]), false);
-          const times = [];
-          for (let i = 0; i < SCENES.length; i += limit) {
-            const batch = SCENES.slice(i, i + limit);
-            times.push(...await Promise.all(batch.map(playScene)));
+          const open = (options, test) => withPage(browser, engine, view, options, test);
+          // The same page four ways: each mode, read still. One page at a time, so a slow machine keeps up.
+          const stills = {};
+          for (const scheme of ['light', 'dark']) {
+            await open({ scheme, script: false }, first);
+            stills[scheme] = await open({ scheme }, still);
+            if (view[0] !== 'tablet') await open({ scheme, path: '/install' }, guideTop);
           }
-          console.log(`PASS ${engine} ${view[0]}: lowest contrast ${worst.toFixed(2)}, ${SCENES.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
+          assert.deepEqual(stills.dark.ends, stills.light.ends, `${engine} ${view[0]}: the two modes rest on different pictures`);
+          // WebKit gets one page at a time: several of its pages animating at once can take the browser down on a busy machine.
+          const together = engine !== 'webkit';
+          const three = [() => open({}, install), () => open({}, places), () => open({}, (opened) => formats(opened, false))];
+          if (together) await Promise.all(three.map((run) => run()));
+          else for (const run of three) await run();
+          await open({ still: false }, (opened) => formats(opened, true));
+          // The other four, played.
+          const others = SCENES.slice(1), limit = together ? others.length : 1, times = [];
+          for (let i = 0; i < others.length; i += limit)
+            times.push(...await Promise.all(others.slice(i, i + limit).map((name) => open({ still: false }, (opened) => play(opened, name, stills.light.ends[name])))));
+          console.log(`PASS ${engine} ${view[0]}: light and dark, lowest contrast ${Math.min(stills.light.worst, stills.dark.worst).toFixed(2)}, ${others.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
         } finally {
           await browser.close();
         }

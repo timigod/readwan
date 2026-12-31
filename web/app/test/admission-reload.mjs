@@ -240,9 +240,15 @@ async function checkPublication(p, name, bytes, format, title = name.slice(0, na
   await local(p);
   await add(p, name, Buffer.from(bytes));
   const surface = format === 'pdf' ? ' .pdf-sheet canvas' : format === 'epub' ? ' iframe' : ' canvas.paged';
-  await p.locator(stage + surface).first().waitFor();
+  const ready = async () => {
+    await p.locator(stage + surface).first().waitFor();
+    // WebKit cancels outstanding blob reads on navigation. Wait for the actual
+    // chapter or page artwork, including on the second open after reload.
+    if (format === 'epub') await adjacentChapter(p);
+    if (surface === ' canvas.paged') await drawn(p);
+  };
+  await ready();
   await described(p);
-  if (format === 'epub') await adjacentChapter(p);
   const verify = async () => {
     const { rows } = await records(p);
     assert.equal(rows.length, 1);
@@ -252,7 +258,7 @@ async function checkPublication(p, name, bytes, format, title = name.slice(0, na
   };
   await verify();
   await p.reload();
-  await p.locator(stage + surface).first().waitFor();
+  await ready();
   await verify();
   await leave(p);
   await p.locator('.shelf [data-book]').filter({ hasText: title }).first().waitFor();

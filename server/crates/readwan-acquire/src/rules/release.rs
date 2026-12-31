@@ -805,6 +805,18 @@ impl Group {
     }
 }
 
+/// Embedded titles are not filenames. Only strip a complete, trailing
+/// series position, using the same ordinal grammar as a release listing.
+pub(crate) fn without_series_position(title: &str) -> Option<&str> {
+    let (main, position) = title.trim_end().strip_suffix(')')?.split_once('(')?;
+    if position.contains(['(', ')', '[', ']', '{', '}']) {
+        return None;
+    }
+    Group::parse(&tokens(position))
+        .is_series_position()
+        .then_some(main.trim_end())
+}
+
 struct Name {
     outside: Vec<Token>,
     groups: Vec<Group>,

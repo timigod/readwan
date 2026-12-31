@@ -1,18 +1,22 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Stopped, type Act, type Script } from '../stageshow/act';
 import { useReducedMotion } from '../stageshow/reduced-motion';
 import { Stage, type StageProps } from '../stageshow/stage';
-import { Icon, Try } from './parts';
+import { Icon } from './parts';
 
 /*
  * One scene is one Stageshow stage. It waits until two fifths of it are in view, plays once, and rests on
  * its finished picture with a small "Replay". With reduced motion the finished picture is all there
  * is. Nothing in it can be pressed: the words for a screen reader are in `summary`.
  *
- * A scene has two drawings, one for a wide page and one for a phone. A room narrower than `below`
- * gets the phone drawing, at its own size or a little larger, in the middle of the scene's plate.
+ * A scene has two drawings, one for a wide room and one for a narrow one. A room narrower than
+ * `below` gets the narrow drawing, at its own size or a little larger.
+ *
+ * The page's own HTML already holds the opening picture of each scene, in both drawings, sized by
+ * CSS alone. So a scene is never an empty plate: not before the script arrives, and not without it.
  */
 type Size = { w: number; h: number };
+type Layout = 'wide' | 'compact';
 
 export interface SceneProps<S extends object> {
   name: string;
@@ -20,6 +24,8 @@ export interface SceneProps<S extends object> {
   phone: Size;
   /** A room narrower than this gets the phone drawing. */
   below?: number;
+  /** The scene has one drawing, a phone's, whatever the room. */
+  only?: 'phone';
   from: S;
   end: S;
   /** Where the pointer waits. Left out, the scene has none. */
@@ -32,13 +38,16 @@ export interface SceneProps<S extends object> {
   /** The scene's own object stands on the page, with no plate under it. */
   bare?: boolean;
   summary: string;
-  /** What a visitor can do about it in the live demo. Left out where the demo has no such thing. */
-  live?: string;
+  /** Words under the picture, beside Replay. */
+  caption?: ReactNode;
   children: StageProps<S>['children'];
 }
 
 /** How much of a scene, or of the screen if that is shorter, has to be showing before it plays. */
 const SHOWING = 0.4;
+/** Before anything is measured, nothing has a place. What needs one is not showing yet. */
+const NOWHERE = { x: 0, y: 0, width: 0, height: 0 };
+const nowhere = () => NOWHERE;
 
 /** Opens as soon as a visitor has scrolled to the scene. */
 function useSeen(frame: { current: HTMLElement | null }) {
@@ -63,31 +72,23 @@ function useSeen(frame: { current: HTMLElement | null }) {
     });
 }
 
-export function Scene<S extends object>({ name, wide, phone, below = 860, from, end, pointer, speed, story, take = 0, bare, summary, live: invite, children }: SceneProps<S>) {
+export function Scene<S extends object>({ name, wide, phone, below: asked = 860, only, from, end, pointer, speed, story, take = 0, bare, summary, caption, children }: SceneProps<S>) {
+  const below = only ? 100_000 : asked;
   const reduced = useReducedMotion();
   const frame = useRef<HTMLElement>(null);
   const seen = useSeen(frame);
   const [run, setRun] = useState(0);
   const [done, setDone] = useState(false);
-  // The stage measures the page, so it is only drawn once there is one.
+  // The stage measures the page, so it takes over from the still picture once there is a page.
   const [live, setLive] = useState(false);
   const [small, setSmall] = useState(false);
   useEffect(() => {
     const narrow = () => setSmall((frame.current?.clientWidth ?? below) < below);
     narrow();
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
-      setLive(true);
-      observer.disconnect();
-    }, { rootMargin: '320px' });
-    if (name === 'hero') setLive(true);
-    else observer.observe(frame.current!);
+    setLive(true);
     addEventListener('resize', narrow);
-    return () => {
-      observer.disconnect();
-      removeEventListener('resize', narrow);
-    };
-  }, [below, name]);
+    return () => removeEventListener('resize', narrow);
+  }, [below]);
 
   // Things laid over running words are placed by measuring them, and words move when their font
   // arrives. A scene marks such words with data-words. When they change size the scene is drawn
@@ -117,11 +118,16 @@ export function Scene<S extends object>({ name, wide, phone, below = 860, from, 
   }, [run, take]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const style = { '--w': wide.w, '--h': wide.h, '--pw': phone.w, '--ph': phone.h } as CSSProperties;
+  const still = (layout: Layout) => (
+    <div className="ss-stage scene-still" data-unframed="" data-layout={layout} data-still-for={layout}>
+      {children(from, nowhere, layout)}
+    </div>
+  );
   return (
-    <figure ref={frame} className="scene" data-scene={name} data-below={below} data-bare={bare || undefined} data-done={reduced || done || undefined} style={style}>
+    <figure ref={frame} className="scene" data-scene={name} data-below={only ? undefined : below} data-only={only} data-bare={bare || undefined} data-live={live || undefined} data-done={reduced || done || undefined} style={style}>
       <div className="scene-room" aria-hidden="true" inert>
         <div className="scene-fit">
-          {live && (
+          {live ? (
             <Stage<S>
               key={reduced ? `still ${take}` : `${take} ${run}`}
               width={wide.w}
@@ -138,12 +144,17 @@ export function Scene<S extends object>({ name, wide, phone, below = 860, from, 
             >
               {children}
             </Stage>
+          ) : (
+            <>
+              {still('wide')}
+              {still('compact')}
+            </>
           )}
         </div>
       </div>
       <figcaption className="sr">{summary}</figcaption>
       <div className="scene-foot">
-        {invite && <Try>{invite}</Try>}
+        {caption}
         {!reduced && (
           <button type="button" className="again" disabled={!done} onClick={() => setRun((n) => n + 1)}>
             <Icon name="replay" />

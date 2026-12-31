@@ -11,7 +11,7 @@ import { Foot, Hud, Icon, Press, useTheme, type Theme } from './parts';
 import { Scene } from './Scene';
 
 /*
- * One reader, every shelf. The scene is the reader itself, bound in cloth, and it opens five kinds
+ * The scene is the reader itself, bound in cloth, and it opens five kinds
  * of book in turn: a manga turns right to left and goes dark for the night, a comic is read panel
  * by panel, a webtoon runs as one strip, a novel takes a highlight and opens its footnote, and a
  * PDF is brought close and its words are chosen.
@@ -20,11 +20,11 @@ import { Scene } from './Scene';
  */
 
 const BOOKS = {
-  manga: ['Manga', 'Give My Regards to Black Jack'],
-  comic: ['Comic', 'Little Nemo in Slumberland'],
-  webtoon: ['Webtoon', 'The Potion of Flight'],
-  book: ['Book', 'Frankenstein'],
-  pdf: ['PDF', 'Calculus Made Easy'],
+  manga: ['Manga', 'Give My Regards to Black Jack', 'Reads right to left and keeps double pages together. Night ink turns white pages dark.'],
+  comic: ['Comic', 'Little Nemo in Slumberland', 'Guided View follows the page one panel at a time.'],
+  webtoon: ['Webtoon', 'The Potion of Flight', 'One continuous strip. The sides of the screen match the color of the art.'],
+  book: ['Book', 'Frankenstein', 'Highlights, notes, and footnotes that open on the page.'],
+  pdf: ['PDF', 'Calculus Made Easy', 'Stays sharp at any zoom, with text you can select.'],
 } as const;
 type Format = keyof typeof BOOKS;
 const ORDER = Object.keys(BOOKS) as Format[];
@@ -283,7 +283,9 @@ export function Hero() {
   // The kind a visitor asked for, and how many times they have asked. None yet: all five, in turn.
   const [asked, setAsked] = useState<{ format: Format | null; times: number }>({ format: null, times: 0 });
   const [playing, setPlaying] = useState<Format>('manga');
-  const showing = reduced ? (asked.format ?? 'pdf') : playing;
+  // With no motion there is one picture: the first kind, finished.
+  const showing = reduced ? (asked.format ?? 'manga') : playing;
+  const rest: Format = asked.format ?? (reduced ? 'manga' : 'pdf');
   // The story is told long after it is written down, so it asks for the page's theme when it gets there.
   const theme = useRef(page);
   theme.current = page;
@@ -332,19 +334,20 @@ export function Hero() {
         wide={{ w: 1190, h: 680 }}
         phone={{ w: 352, h: 628 }}
         from={first(asked.format ?? 'manga', page === 'oled-dark')}
-        end={last(asked.format ?? 'pdf', page === 'oled-dark')}
+        end={last(rest, page === 'oled-dark')}
         take={`${asked.format} ${asked.times}`}
         pointer={{ wide: { x: 700, y: 470 }, compact: { x: 200, y: 440 } }}
         speed={1.15}
         story={story}
         bare
+        caption={<p className="kind-says">{BOOKS[showing][2]}</p>}
         summary="The reader opens five kinds of book. A manga turns from right to left and goes dark for the night. A comic page is followed one panel at a time. A webtoon runs as one continuous strip, with sides that match its colors. In Frankenstein, a line is highlighted and a footnote opens on the page. In Calculus Made Easy, a figure is enlarged and stays sharp, and a line of text is selected."
       >
         {(s, rect, layout) => {
           const phone = layout === 'compact';
           const room = ROOM[layout];
           const theme: Theme = s.mode === 'night' ? 'oled-dark' : s.mode === 'page' ? page : light;
-          const [, title] = BOOKS[s.format];
+          const title = BOOKS[s.format][1];
           const [place, where] = ({
             manga: s.turned ? [0.22, 'Page 12 of 58'] : [0.19, 'Page 10 of 58'],
             comic: [0.04, s.guided ? `Page 1 · Panel ${s.panel + 1} of ${PANEL_COUNT}` : 'Page 1 of 6'],

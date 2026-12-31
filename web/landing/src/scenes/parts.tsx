@@ -1,17 +1,12 @@
 import { useEffect, useState, type CSSProperties, type HTMLAttributes } from 'react';
-import { TRY } from '../config';
 
 // The product's own icons, from web/design-system/ui.js, and a few the scenes need.
 const PATHS = {
   reading: 'M12 6.2C9.7 4.7 6.7 4.3 3.5 4.6v13.2c3.2-.3 6.2.1 8.5 1.6 2.3-1.5 5.3-1.9 8.5-1.6V4.6c-3.2-.3-6.2.1-8.5 1.6zM12 6.2v13.2',
   offline: 'M3 3l18 18M8.5 15.5a5 5 0 0 1 6-.7M5.3 12.2a9.5 9.5 0 0 1 4-2.4M13.5 9.3a9.5 9.5 0 0 1 5.2 2.9M2.5 8.7A14 14 0 0 1 6 6.5M10.5 5.2a14 14 0 0 1 11 3.5M12 19v.01',
-  online: 'M8.5 15.5a5 5 0 0 1 7 0M5.3 12.2a9.5 9.5 0 0 1 13.4 0M2.5 8.7a14 14 0 0 1 19 0M12 19v.01',
   saved: 'M12 4v10M8 10.5l4 4 4-4M5 19h14',
   back: 'M14.5 5 8 12l6.5 7',
   close: 'm6 6 12 12M18 6 6 18',
-  kindle: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 6.5h8v9H8zM10.5 18.3h3',
-  books: 'M8 3.5h8a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-9a4 4 0 0 1 4-4zM12 9c-1.5-1-3-1.2-5-1v7.5c2-.2 3.5 0 5 1 1.5-1 3-1.2 5-1V8c-2-.2-3.5 0-5 1zM12 9v7.5',
-  kobo: 'M6 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6zM9 6.5h6v11H9zM18 9.5h1.5v5H18',
   key: 'M8 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 12h9M17.5 12v3.5M21 12v2.5',
   phone: 'M9 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 18.3h2',
   tablet: 'M6.500 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 18.3h2',
@@ -27,9 +22,7 @@ const PATHS = {
   library: 'M4 4.5h4v15H4zM8 4.5h4v15H8zM13.2 5.6l3.8-1.1 4 14-3.8 1.1z',
   // The mark for asking: lines on a page, with the margin's brace beside them.
   margin: 'M8.5 3.5C5.7 3.5 6.3 6.5 6.3 8.7S5.9 11.8 3.5 12c2.4.2 2.8 1.1 2.8 3.3S5.7 20.5 8.5 20.5M12 6.8h8.5M12 12h8.5M12 17.2h5',
-  computer: 'M5.5 5h13A1.5 1.5 0 0 1 20 6.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 14.5v-8A1.5 1.5 0 0 1 5.5 5zM2 19.5h20',
   account: 'M12 4.5a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM4.8 20c.5-3.7 3.3-5.7 7.2-5.7s6.7 2 7.2 5.7',
-  friends: 'M9 5.500a3.200 3.200 0 1 0 0 6.400 3.200 3.200 0 0 0 0-6.400zM2.800 19c.4-3.100 2.800-4.800 6.200-4.800s5.800 1.700 6.200 4.800M15.500 5.700a3.200 3.200 0 0 1 0 6M17.6 14.500c2 .600 3.300 2.100 3.600 4.500',
 };
 export type IconName = keyof typeof PATHS;
 
@@ -88,11 +81,6 @@ export const Foot = ({ at, rtl, where }: { at: number; rtl?: boolean; where: str
     <Edge at={at} rtl={rtl} />
     <span><span>{where}</span><span>{Math.round(at * 100)}%</span></span>
   </div>
-);
-
-/** The way from a scene to the thing itself. */
-export const Try = ({ children = 'Try it live' }: { children?: string }) => (
-  <a className="quiet-try" href={TRY}>{children}<Icon name="forward" /></a>
 );
 
 /** A control inside a scene. It looks like the product's and is only ever pressed by the script. */

@@ -1,13 +1,17 @@
 # Readwan
 
-> A free, open-source reader for your own manga, webtoons, comics, ebooks, and PDFs. It runs in any browser, works offline, and can be hosted for one person or for friends and family.
+> Readwan is a free, open-source reader you host yourself, for books, PDFs, comics, manga, and webtoons. It runs in any browser and works offline.
 
-Readwan reads CBZ, EPUB, and PDF files. Solo mode runs on one machine. Friends & Family mode uses HTTPS and passkeys, so people can sign in with their face, fingerprint, or device lock instead of a password. Owners can set device limits and revoke access. Readwan can also create a static web page for downloading books.
+Readwan reads EPUB, PDF, CBZ, and CBR files, and converts CBR files (RAR4 and RAR5) to CBZ on import and download. Find searches public book, manga, webtoon, and comic catalogues without an account or key, and can download titles through sources the owner connects. Ask answers questions about a word, a passage, or a panel through a model the reader connects, and shares the book only as far as they have read. Solo mode runs on one computer. Friends & Family mode uses HTTPS and passkeys, so people sign in with their face, fingerprint, or screen lock instead of a password. Owners set device limits and can end access. Readwan can also make a static web page for downloading books.
+
+## Try
+
+- [Live demo](https://try.readwan.org): the reader with five books, nothing to install
 
 ## Install
 
-- [Installation steps]({{SITE}}/install.md): Docker, building from source, Friends & Family with HTTPS and passkeys, adding books, static libraries, and how to check that it works
+- [Installation steps](https://readwan.org/install.md): Docker, building from source, Friends & Family with HTTPS and passkeys, adding books, static libraries, and how to check that it works
 
 ## Source
 
-- [Source code]({{REPO}}): MIT or Apache 2.0
+- [Source code](https://github.com/timigod/readwan): MIT or Apache 2.0

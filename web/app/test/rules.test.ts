@@ -381,6 +381,14 @@ test('a comic opens on its panels wherever they are known', () => {
   assert.equal(openingView('manga', true, null), 'page');
 });
 
+test('a narrow first panel establishes the page unless the reader chose panels', () => {
+  assert.equal(openingView('comic', true, null, 1722 / 397), 'page');
+  assert.equal(openingView('comic', true, null, 4), 'page');
+  assert.equal(openingView('comic', true, null, 0.25), 'page');
+  assert.equal(openingView('comic', true, null, 3), 'panels');
+  assert.equal(openingView('comic', true, 'panels', 4), 'panels');
+});
+
 test('what someone chose decides how the next one opens, when its panels are known', () => {
   assert.equal(openingView('comic', true, 'page'), 'page');
   assert.equal(openingView('manga', true, 'panels'), 'panels');

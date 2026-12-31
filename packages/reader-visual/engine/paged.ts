@@ -1,4 +1,4 @@
-import { readerKey, backCorner } from '../../core/reader-input.ts';
+import { readerKey } from '../../core/reader-input.ts';
 import { TurnMotion } from '../../foliate-fork/turn-motion.ts';
 import {
   resolveFitPolicy,
@@ -24,7 +24,7 @@ import {
   type CameraPose,
   type DetailTier,
 } from '../rules/camera.ts';
-import { DOUBLE_TAP_MS, GestureRecogniser, commitsSwipe, type PointerSample } from '../rules/gestures.ts';
+import { GestureRecogniser, commitsSwipe, type PointerSample } from '../rules/gestures.ts';
 import { budgetFor } from '../rules/residency.ts';
 import { isAtRest, restingSpring, stepSpring, type Spring } from '../rules/spring.ts';
 import { buildViews, confidentPanels, placeView, type Placed } from '../rules/views.ts';
@@ -44,7 +44,8 @@ export interface PagedOptions extends PageSource {
   enhance: boolean;
   startPage: number;
   shifted?: boolean;
-  onBackCorner?: () => boolean;
+  pageUrl?(page: VisualPage, width?: number): string;
+  onBackCorner?: (event: PointerEvent) => boolean;
   onDrag?: () => void;
   onGuidedChange?: (guided: boolean) => void;
   onPanelTurn?: (forward: boolean) => void;
@@ -95,7 +96,6 @@ export class PagedReader {
   #turnMotion = new TurnMotion();
   #frame = 0;
   #lastFrameTime = 0;
-  #centreTap: ReturnType<typeof setTimeout> | undefined;
   #pendingInput: { time: number; turn: boolean } | null = null;
   #retried = false;
   #recovering = false;
@@ -119,6 +119,16 @@ export class PagedReader {
     this.#manifest = manifest;
     this.#options = options;
     this.#probe = probe;
+    // The controls now appear on the first tap. Using one between two
+    // center taps must not combine those page gestures into a zoom.
+    host.ownerDocument.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.target !== this.#canvas && !this.#recogniser.active)
+          this.#recogniser = new GestureRecogniser(this.#vw);
+      },
+      { capture: true, signal: this.#events.signal },
+    );
     this.#resizes = new ResizeObserver(() => {
       // The observer always reports once at the start, by which time the reader may have moved on.
       if (this.#sizeNow() !== this.#size) this.#layout(this.page);
@@ -316,7 +326,8 @@ export class PagedReader {
         const detail = this.#detail(placed, tier);
         const key = this.#key(placed.page, detail);
         if (wants.some((w) => w.key === key)) continue;
-        const url = this.#options.pageUrl?.(page) ?? page.file;
+        const width = tier === 'fit' ? Math.ceil((placed.rect.w * this.#dpr) / placed.source.w) : undefined;
+        const url = this.#options.pageUrl?.(page, width) ?? page.file;
         wants.push({ key, url, sourceW: page.w, sourceH: page.h, outW: detail.w, outH: detail.h, visible });
       }
     };
@@ -479,24 +490,17 @@ export class PagedReader {
     if (!g) return;
     switch (g.kind) {
       case 'tap':
-        if (
-          this.#view === 0 &&
-          !g.inInertEdgeGutter &&
-          backCorner(e.clientX, e.clientY) &&
-          this.#options.onBackCorner?.()
-        )
+        if (this.#options.onBackCorner?.(e)) {
+          this.#recogniser = new GestureRecogniser(this.#vw);
           return;
+        }
         this.#act(g, eventNow(e));
         return;
       case 'centre_tap_pending':
-        clearTimeout(this.#centreTap);
-        this.#centreTap = setTimeout(
-          () => this.#act({ kind: 'tap', zone: 'center' }, performance.now()),
-          DOUBLE_TAP_MS,
-        );
+        this.#act({ kind: 'tap', zone: 'center' }, eventNow(e));
         return;
       case 'double_tap':
-        clearTimeout(this.#centreTap);
+        this.#options.onToggleChrome();
         this.#act(g, eventNow(e), e);
         return;
       case 'pinch': {
@@ -694,7 +698,6 @@ export class PagedReader {
     this.#turnMotion.cancel();
     this.#events.abort();
     this.#resizes.disconnect();
-    clearTimeout(this.#centreTap);
     cancelAnimationFrame(this.#frame);
     this.#frame = 0;
     await this.#images.dispose();

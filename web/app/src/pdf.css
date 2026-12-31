@@ -17,8 +17,17 @@
   outline: none;
   overflow-anchor: none;
 }
-.controls #pdf {
+.controls #pdf:not(.fitted) {
   transform: translateY(calc(var(--demo) + var(--pdf-header)));
+}
+/* Fitted pages stay whole while the toolbar is visible. The scroll container
+   keeps its size, so revealing controls never changes the reading position. */
+.controls #pdf.fitted .pdf-page {
+  transform: translateY(var(--paper-shift)) scale(min(1, var(--paper-room) / var(--paper-height)));
+}
+/* Avoid starting a compositor animation on every empty page slot. */
+#pdf.fitted .pdf-page:has(canvas) {
+  transition: transform var(--settle) var(--ease);
 }
 .pdf-pages {
   position: relative;
@@ -101,4 +110,26 @@
   /* The page is a picture with the same words in it. Seen twice, they would not quite match. */
   color: transparent;
   background: rgb(40 110 200 / 0.3);
+}
+
+/* The frame handles EPUB gestures itself. Let the existing Show controls
+   button take the top edge, including the corner above the first line. */
+.reader:is([data-format='epub'], [data-format='webtoon']):not(.controls, .viewing) .reveal:not(:focus-visible) {
+  inset: var(--demo) 0 auto;
+  width: 100%;
+  height: calc(112px + var(--safe-t));
+  clip-path: polygon(0 0, 100% 0, 100% calc(50px + var(--safe-t)), 88px calc(50px + var(--safe-t)), 88px 100%, 0 100%);
+  pointer-events: auto;
+  transform: none;
+  opacity: 0;
+  touch-action: manipulation;
+  z-index: var(--layer-content);
+}
+/* The Library button must be actionable on the very first frame, even
+   while a long PDF is rendering. Keep the slide when dismissing controls. */
+.reader.controls :is(.hud, .demo) {
+  transition: none;
+}
+.reader .hud.top #back span {
+  display: inline;
 }

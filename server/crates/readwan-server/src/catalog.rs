@@ -591,6 +591,7 @@ pub async fn file(
 
 #[derive(Deserialize)]
 pub struct PageQuery {
+    w: Option<u32>,
     max_width: Option<u32>,
 }
 
@@ -609,7 +610,7 @@ struct PageRow {
     width: u32,
 }
 
-/// A page's own bytes, or a smaller JPEG when `max_width` is below its real width.
+/// The original page, an exact bound (`max_width`), or a display bucket (`w`).
 pub async fn page(
     State(app): State<App>,
     principal: Principal,
@@ -619,12 +620,14 @@ pub async fn page(
 ) -> Result<Response> {
     // One row for each place the file was seen, so a page turn costs a single query.
     let rows: Vec<PageRow> = sqlx::query_as(
-        "SELECT e.format, f.path, f.len, f.mtime_ns, p.media_type, p.data_offset, p.compressed_length,
+        "SELECT e.format, coalesce(a.path,f.path) AS path, coalesce(a.len,f.len) AS len,
+                coalesce(a.mtime_ns,f.mtime_ns) AS mtime_ns, p.media_type, p.data_offset, p.compressed_length,
                 p.decoded_length, p.deflated, p.crc32, p.width
          FROM server_editions e
          JOIN pages p ON p.edition_id = e.archive_edition AND p.page_index = ?2
          JOIN server_files f ON f.edition_id = e.id AND f.missing = 0
-         WHERE e.id = ?1",
+         LEFT JOIN files a ON a.edition_id=e.archive_edition AND e.id<>substr(e.content_hash,1,32)
+         WHERE e.id = ?1 AND (a.path IS NOT NULL OR e.id=substr(e.content_hash,1,32))",
     )
     .bind(&id)
     .bind(index)
@@ -634,7 +637,10 @@ pub async fn page(
     if !principal.may(Scope::Download, page.format.name()) {
         return Err(ApiError::FORBIDDEN);
     }
-    let smaller = query.max_width.map(|w| w.clamp(64, 8192)).filter(|&w| w < page.width);
+    // Round up to preserve device pixels. Legacy max_width is an exact bound.
+    let smaller = query.max_width.map(|w| w.clamp(64, 8192))
+        .or_else(|| [1200, 1800, 2400].into_iter().find(|&w| query.w.is_some_and(|requested| requested <= w)))
+        .filter(|&w| w < page.width);
     let etag = match smaller {
         Some(width) => format!("\"{id}-{index}-w{width}\""),
         None => format!("\"{id}-{index}\""),
@@ -663,16 +669,32 @@ pub async fn page(
     };
 
     if let Some(width) = smaller {
-        // Decoding is the one expensive thing a page request can do, so only a few run at once.
-        let _turn = app.resizing.acquire().await.map_err(ApiError::internal)?;
-        let small = tokio::task::spawn_blocking(move || {
-            let mut bytes = Vec::with_capacity(location.decoded_length as usize);
-            std::io::Read::read_to_end(&mut open()?, &mut bytes)?;
-            let small = images::jpeg_at_most(&bytes, width);
-            Ok(small.map(|b| (b, "image/jpeg".to_owned())).unwrap_or((bytes, media_type)))
-        })
-        .await?;
-        let (bytes, media_type) = small.map_err(files::gone)?;
+        // Check the source stamp even on a hit, but never queue a hit behind a resize.
+        let mut reader = tokio::task::spawn_blocking(open).await?.map_err(files::gone)?;
+        let cache = &app.library.display_pages;
+        let hit = || cache.get(&etag).map(|bytes| (bytes, "image/jpeg".to_owned()));
+        let (bytes, media_type) = if let Some(hit) = hit() {
+            hit
+        } else {
+            let _turn = app.resizing.acquire().await.map_err(ApiError::internal)?;
+            if let Some(hit) = hit() {
+                hit
+            } else {
+                let cache = cache.clone();
+                let key = etag.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut bytes = Vec::with_capacity(location.decoded_length as usize);
+                    std::io::Read::read_to_end(&mut reader, &mut bytes)?;
+                    if let Some(small) = images::jpeg_at_most(&bytes, width) {
+                        let small = bytes::Bytes::from(small);
+                        cache.put(key, small.clone());
+                        Ok((small, "image/jpeg".to_owned()))
+                    } else {
+                        Ok((bytes.into(), media_type))
+                    }
+                }).await?.map_err(files::gone)?
+            }
+        };
         let headers = [(CONTENT_TYPE, media_type), (ETAG, etag), (CACHE_CONTROL, PAGE_CACHE.to_owned())];
         return Ok((headers, bytes).into_response());
     }

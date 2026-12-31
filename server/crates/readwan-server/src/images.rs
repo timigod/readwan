@@ -5,6 +5,45 @@ use std::io::Cursor;
 use image::{DynamicImage, ImageReader, Limits, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use readwan_archive::page_image::MAX_ANALYSED_PIXELS;
 
+// Reuse display copies across turns without retaining decoded pages. The
+// library owns the cache so neither tenants nor independent servers share it.
+#[derive(Clone, Default)]
+pub(crate) struct PageCache(std::sync::Arc<std::sync::Mutex<RecentPages>>);
+
+#[derive(Default)]
+struct RecentPages {
+    entries: std::collections::VecDeque<(String, bytes::Bytes)>,
+    size: usize,
+}
+
+impl PageCache {
+    const BUDGET: usize = 64 << 20;
+    pub fn get(&self, key: &str) -> Option<bytes::Bytes> {
+        let mut cache = self.0.lock().ok()?;
+        let at = cache.entries.iter().position(|(k, _)| k == key)?;
+        let entry = cache.entries.remove(at)?;
+        let bytes = entry.1.clone();
+        cache.entries.push_front(entry);
+        Some(bytes)
+    }
+    pub fn put(&self, key: String, bytes: bytes::Bytes) {
+        if bytes.len() > Self::BUDGET {
+            return;
+        }
+        let Ok(mut cache) = self.0.lock() else { return };
+        if cache.entries.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        cache.size += bytes.len();
+        cache.entries.push_front((key, bytes));
+        while cache.size > Self::BUDGET || cache.entries.len() > 256 {
+            if let Some((_, old)) = cache.entries.pop_back() {
+                cache.size -= old.len();
+            }
+        }
+    }
+}
+
 pub const COVER_WIDTH: u32 = 640;
 
 /// The image as a JPEG at most `max_width` wide. `None` when it cannot be decoded safely.

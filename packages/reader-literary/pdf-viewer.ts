@@ -1,4 +1,4 @@
-import { TurnMotion } from '../foliate-fork/turn-motion.ts';
+import { tapZone } from '../reader-visual/rules/gestures.ts';
 import {
   AnnotationMode,
   OPS,
@@ -16,6 +16,7 @@ import {
 import { findInkBox, planTiles, type Box, type Tile } from './pdf-geometry.ts';
 import { MAX_ZOOM, MIN_ZOOM, DOUBLE_TAP_MS, DOUBLE_TAP_RADIUS_PX } from '../core/reader-input.ts';
 interface Display {
+  skipMetadata?: boolean;
   pageWidth?: (width: number, height: number, shape: number) => number;
   onCanvas?: (element: HTMLElement, canvas: HTMLCanvasElement) => void;
 }
@@ -161,7 +162,14 @@ export class PdfViewer {
   #pages: PageSlot[] = [];
   #zoom = 1;
   #events = new AbortController();
-  #turnMotion = new TurnMotion();
+  #animation?: Animation;
+  #idleTimer = 0;
+  #snapTimer = 0;
+  #touching = false;
+  #cancelTurn = () => {
+    this.#animation?.cancel();
+    this.#animation = undefined;
+  };
   #tapTimer = 0;
   #cropping = false;
   #isLaidOut = false;
@@ -180,9 +188,24 @@ export class PdfViewer {
     if (this.#sizeOfScroller !== this.#size) this.#layout();
   });
   #onScroll = () => {
+    if (this.#animation) return;
+    this.#snapAfterScroll();
     this.#update();
     this.#reportPosition();
   };
+
+  #snapAfterScroll() {
+    clearTimeout(this.#snapTimer);
+    if (!this.#fit || this.#touching || !this.#pages.length) return;
+    const el = this.#scroller;
+    if (el.scrollTop > this.#pages.at(-1)!.top) return;
+    const target = this.#pages[this.getPosition().page - 1]!.top;
+    if (Math.abs(target - el.scrollTop) > 0.5)
+      this.#snapTimer = window.setTimeout(() => {
+        if (!this.#animation && this.#fit && !this.#touching && el.scrollTop < this.#column.offsetHeight)
+          el.scrollTo({ top: target, behavior: 'smooth' });
+      }, SETTLE_MS);
+  }
 
   constructor(
     options: {
@@ -219,7 +242,7 @@ export class PdfViewer {
     const { signal } = this.#events;
     el.style.touchAction = 'pan-x pan-y';
     for (const type of ['pointerdown', 'wheel'])
-      el.addEventListener(type, this.#turnMotion.cancel, { signal, passive: true });
+      el.addEventListener(type, this.#cancelTurn, { signal, passive: true });
     let pinch: { span: number; x: number; y: number; zoom: number } | undefined;
     let tap: MouseEvent | undefined;
     const cancelTap = () => {
@@ -235,17 +258,19 @@ export class PdfViewer {
       // Gaps between pages keep their size. Hold the page under the fingers.
       const page = this.#pages[this.#at(el.scrollTop + y)];
       if (!page) return;
-      const offset = (el.scrollTop + y - page.top) * ratio;
+      const offset = (el.scrollTop + y - parseFloat(page.element.style.top)) * ratio;
       const left = (el.scrollLeft + x - this.#column.offsetLeft) * ratio - x;
       this.setZoom(next);
       el.scrollLeft = left + this.#column.offsetLeft;
-      el.scrollTop = page.top + offset - y;
+      el.scrollTop = this.#fit ? page.top : page.top + offset - y;
       onZoom?.(this.#zoom);
     };
     const measure = (a: Touch, b: Touch) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
     el.addEventListener(
       'touchstart',
       (event) => {
+        this.#touching = true;
+        clearTimeout(this.#snapTimer);
         const [a, b] = event.touches;
         if (!a || !b || pinch) return;
         event.preventDefault();
@@ -269,6 +294,8 @@ export class PdfViewer {
       { passive: false, signal },
     );
     const release = (event: TouchEvent) => {
+      this.#touching = event.touches.length > 0;
+      if (!this.#touching) this.#snapAfterScroll();
       if (!pinch || event.touches.length >= 2) return;
       this.#column.style.transform = '';
       if (event.type === 'touchend') zoomAt(pinch.zoom, pinch.x, pinch.y);
@@ -280,18 +307,17 @@ export class PdfViewer {
       'click',
       (event) => {
         if (event.defaultPrevented || pinch || getSelection()?.type === 'Range') return cancelTap();
+        const center = tapZone(event.clientX, el.clientWidth) === 'center';
         const twice =
-          tap && Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) <= DOUBLE_TAP_RADIUS_PX;
+          center && tap && Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) <= DOUBLE_TAP_RADIUS_PX;
         cancelTap();
+        onTap?.(event);
         if (twice) {
           const { x, y } = focus(event.clientX, event.clientY);
-          zoomAt(this.#zoom > 1 ? 1 : 2, x, y);
-        } else {
+          zoomAt(this.#fit ? 2 : 1, x, y);
+        } else if (center) {
           tap = event;
-          this.#tapTimer = window.setTimeout(() => {
-            tap = undefined;
-            onTap?.(event);
-          }, DOUBLE_TAP_MS);
+          this.#tapTimer = window.setTimeout(cancelTap, DOUBLE_TAP_MS);
         }
       },
       { signal },
@@ -364,7 +390,7 @@ export class PdfViewer {
     return pdfPageText(this.#document!, number);
   }
 
-  async open(source: PdfSource) {
+  async open(source: PdfSource, startPage = 1) {
     const failed = Promise.withResolvers<never>();
     failed.promise.catch(() => {});
     this.#transport = new ReaderTransport(source, failed.reject);
@@ -386,15 +412,18 @@ export class PdfViewer {
       verbosity: 0,
     });
     this.#document = await Promise.race([this.#task.promise, failed.promise]);
-    const first = await this.#document.getPage(1);
+    const start = Number.isInteger(startPage) && startPage >= 1 && startPage <= this.#document.numPages ? startPage : 1;
+    const first = await Promise.race([this.#document.getPage(start), failed.promise]);
     const { width, height } = first.getViewport({ scale: 1 });
     for (let number = 1; number <= this.#document.numPages; number++)
       this.#pages.push(this.#createPage(number, width, height));
-    this.#pages[0]!.proxy = first;
+    this.#pages[start - 1]!.proxy = first;
     if (this.#destroyed) throw new Error('The document was closed');
     this.#layout();
+    this.#scrollTo(start, 0);
     this.#update();
-    const titles = pdfTitles(await this.#document.getMetadata());
+    const titles = this.#options.skipMetadata ? { infoTitle: '', xmpTitle: '' }
+      : pdfTitles(await Promise.race([this.#document.getMetadata(), failed.promise]));
     this.#resizeObserver.observe(this.#scroller);
     this.#reportPosition();
     return { pages: this.#pages.length, ...titles, title: titles.infoTitle || titles.xmpTitle || null };
@@ -427,16 +456,14 @@ export class PdfViewer {
 
   // --- Layout ---------------------------------------------------------------
 
-  /** CSS pixels per PDF point. Zoom 1 fits the widest visible area. */
-  #scaleOf(page: PageSlot): number {
-    const { clientWidth, clientHeight } = this.#scroller;
+  get #fit() { return this.#zoom <= 1.01; }
+
+  /** CSS pixels per PDF point. Keep the entire cropped sheet inside a fitted slot. */
+  #scaleOf(page: PageSlot, clientWidth = this.#scroller.clientWidth, clientHeight = this.#scroller.clientHeight): number {
     const wide = page.width * page.crop.w;
-    return (
-      ((this.#options.pageWidth?.(clientWidth, clientHeight, wide / (page.height * page.crop.h)) ??
-        clientWidth) /
-        wide) *
-      this.#zoom
-    );
+    const shape = wide / (page.height * page.crop.h);
+    const width = this.#options.pageWidth?.(clientWidth, clientHeight, shape) ?? clientWidth;
+    return Math.min(width, clientWidth, clientHeight * shape) / wide * this.#zoom;
   }
 
   get #devicePixelRatio(): number {
@@ -447,22 +474,22 @@ export class PdfViewer {
     return `${this.#scroller.clientWidth}x${this.#scroller.clientHeight}`;
   }
 
-  #layout(): void {
+  #layout(anchor = this.#isLaidOut ? this.getPosition() : { page: 1, offset: 0 }, resizingPage = false): void {
     if (this.#destroyed || this.#pages.length === 0) return;
     this.#size = this.#sizeOfScroller;
-    // before the first layout every page sits at 0, so there is no place to keep yet
-    const anchor = this.#isLaidOut ? this.getPosition() : { page: 1, offset: 0 };
     this.#isLaidOut = true;
+    this.#scroller.classList.toggle('fitted', this.#fit);
+    const { clientWidth, clientHeight: viewport } = this.#scroller;
     let top = 0;
     let widest = 0;
     for (const page of this.#pages) {
-      const scale = this.#scaleOf(page);
+      const scale = this.#scaleOf(page, clientWidth, viewport);
       const { crop } = page;
       const width = page.width * crop.w * scale;
       const height = page.height * crop.h * scale;
       page.top = top;
       Object.assign(page.element.style, {
-        top: `${top}px`,
+        top: `${top + (this.#fit ? (viewport - height) / 2 : 0)}px`,
         left: '50%',
         translate: '-50%',
         width: `${width}px`,
@@ -475,14 +502,19 @@ export class PdfViewer {
         height: `${page.height * scale}px`,
       });
       // the text layer sizes itself from these, so zooming never rebuilds it
+      page.element.style.setProperty('--paper-height', String(height));
       page.sheet.style.setProperty('--total-scale-factor', String(scale));
       page.sheet.style.setProperty('--scale-round-x', '1px');
       page.sheet.style.setProperty('--scale-round-y', '1px');
-      top += height + GAP;
+      top += this.#fit ? viewport : height + GAP;
       widest = Math.max(widest, width);
     }
     Object.assign(this.#column.style, { height: `${top}px`, width: `${widest}px` });
-    this.#scrollTo(anchor.page, anchor.offset);
+    // Slot boundaries at fit do not depend on the dimensions of other pages.
+    const slot = this.#pages[anchor.page - 1]!;
+    const target = slot.top + (this.#fit ? 0 : anchor.offset * parseFloat(slot.element.style.height));
+    if (!this.#animation && !(resizingPage && this.#fit) && Math.abs(this.#scroller.scrollTop - target) > 0.5)
+      this.#scroller.scrollTop = target;
     this.#settle();
   }
 
@@ -501,13 +533,15 @@ export class PdfViewer {
   }
 
   setZoom(zoom: number): void {
-    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+    const next = zoom <= 1.01 ? 1 : Math.min(MAX_ZOOM, zoom);
     if (next === this.#zoom) return;
     // keep the middle of the screen where it is
     const { scrollLeft, clientWidth } = this.#scroller;
     const middle = (scrollLeft + clientWidth / 2 - this.#column.offsetLeft) / this.#zoom;
+    this.#cancelTurn();
+    const anchor = this.getPosition();
     this.#zoom = next;
-    this.#layout();
+    this.#layout(anchor);
     this.#scroller.scrollLeft = middle * next - clientWidth / 2 + this.#column.offsetLeft;
   }
 
@@ -527,7 +561,8 @@ export class PdfViewer {
 
   getPosition(): { page: number; offset: number } {
     const { scrollTop } = this.#scroller;
-    const page = this.#pages[this.#at(scrollTop + 1)]!;
+    const page = this.#pages[this.#at(scrollTop + (this.#fit ? this.#scroller.clientHeight / 2 : 1))]!;
+    if (this.#fit) return { page: page.number, offset: 0 };
     // not `offsetHeight`: rounding it would move the page a little on every layout
     const height = parseFloat(page.element.style.height) || 1;
     return { page: page.number, offset: Math.min(1, Math.max(0, (scrollTop - page.top) / height)) };
@@ -535,9 +570,9 @@ export class PdfViewer {
 
   // Relayout restores the anchor while tiles settle, without announcing a navigation.
   #scrollTo(number: number, offset: number): void {
-    this.#turnMotion.cancel();
+    this.#cancelTurn();
     const page = this.#pages[Math.min(this.#pages.length, Math.max(1, number)) - 1];
-    if (page) this.#scroller.scrollTop = page.top + offset * parseFloat(page.element.style.height);
+    if (page) this.#scroller.scrollTop = page.top + (this.#fit ? 0 : offset * parseFloat(page.element.style.height));
   }
 
   goTo(number: number, offset = 0): void {
@@ -547,18 +582,43 @@ export class PdfViewer {
   }
 
   goToFraction(fraction: number): void {
-    this.#turnMotion.cancel();
+    if (this.#fit) return this.goTo(1 + Math.round(fraction * (this.#pages.length - 1)));
+    this.#cancelTurn();
     this.#scroller.scrollTop = fraction * (this.#column.offsetHeight - this.#scroller.clientHeight);
     this.#onScroll();
   }
 
   scrollByScreen(direction: 1 | -1): void {
+    this.turnPage(direction);
+  }
+
+  turnPage(direction: 1 | -1): void {
     const el = this.#scroller;
-    const end = Math.min(
-      el.scrollHeight - el.clientHeight,
-      Math.max(0, el.scrollTop + direction * el.clientHeight * 0.9),
+    if (!this.#fit) return el.scrollBy({ top: direction * el.clientHeight * 0.9, behavior: 'smooth' });
+    const current = this.getPosition().page - 1;
+    const fromEnd = direction < 0 && el.scrollTop >= this.#column.offsetHeight;
+    const next = this.#pages[fromEnd ? current : current + direction];
+    if (!next) {
+      if (direction > 0) el.scrollTop = this.#column.offsetHeight;
+      return;
+    }
+    // Commit the destination once. Move the resident sheets on the compositor,
+    // without running layout, position sync or a tile pump on every frame.
+    this.#cancelTurn();
+    clearTimeout(this.#snapTimer);
+    const delta = next.top - el.scrollTop;
+    el.scrollTop = next.top;
+    this.#reportPosition();
+    if (!next.preview || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return this.#update();
+    const animation = this.#animation = this.#column.animate(
+      [{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
+      { duration: 155, easing: 'ease-out' },
     );
-    void this.#turnMotion.run(el.scrollTop, end, (y) => (el.scrollTop = y));
+    const finish = () => {
+      if (this.#animation === animation) this.#animation = undefined;
+      if (!this.#animation) this.#update();
+    };
+    void animation.finished.then(finish, finish);
   }
 
   #reportPosition(): void {
@@ -588,26 +648,40 @@ export class PdfViewer {
 
   visiblePages() {
     const { scrollTop, clientHeight } = this.#scroller;
-    return this.#pages.slice(this.#at(scrollTop), this.#at(scrollTop + clientHeight) + 1);
+    return this.#pages.slice(this.#at(scrollTop), this.#at(scrollTop + clientHeight - 1) + 1);
   }
 
   #update(): void {
-    if (this.#destroyed || !this.#pages.length) return;
+    if (this.#destroyed || this.#animation || !this.#pages.length) return;
     const { scrollTop, clientHeight } = this.#scroller;
     const first = this.#at(scrollTop),
-      last = this.#at(scrollTop + clientHeight);
+      last = this.#at(scrollTop + clientHeight - 1);
     const near = new Set(this.#pages.slice(Math.max(0, first - OVERSCAN_PAGES), last + 1 + OVERSCAN_PAGES));
     for (const page of this.#near) if (!near.has(page)) this.#release(page);
     this.#near = near;
-    for (const page of near) this.#fill(page, page.number > first && page.number <= last + 1);
+    const visible = this.#pages.slice(first, last + 1);
+    for (const page of visible) this.#fill(page, true);
+    // A fast turn can overtake queued work for the previous page.
+    const priority = (job: { page: PageSlot; key: string }) =>
+      (visible.includes(job.page) ? 0 : 2) + Number(job.key !== 'preview');
+    this.#queue.sort((a, b) => priority(a) - priority(b));
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = window.setTimeout(() => {
+      if (this.#animation || this.#destroyed) return;
+      const neighbors = [...near].filter((page) => !visible.includes(page));
+      for (const page of neighbors)
+        if (!page.preview) this.#enqueue('preview', page, 0, () => this.#renderPreview(page));
+      for (const page of neighbors) this.#fill(page, false);
+      this.#pump();
+    }, SETTLE_MS);
     this.#evictTiles();
     this.#pump();
   }
 
   #fill(page: PageSlot, isVisible: boolean): void {
     if (!page.preview) this.#enqueue('preview', page, 0, () => this.#renderPreview(page));
-    if (!isVisible) return;
-    if (!page.text) this.#enqueue('text', page, 0, () => this.#renderText(page));
+    if (!isVisible && !this.#fit) return;
+    if (isVisible && !page.text) this.#enqueue('text', page, 0, () => this.#renderText(page));
     const scale = this.#scaleOf(page);
     for (const tile of this.#visibleTiles(page, scale)) {
       const placed = page.tiles.get(tile.key);
@@ -618,6 +692,12 @@ export class PdfViewer {
 
   #visibleTiles(page: PageSlot, scale: number): Tile[] {
     const ratio = this.#devicePixelRatio * scale;
+    if (this.#fit) {
+      const w = page.width * ratio, h = page.height * ratio;
+      return planTiles({ w: Math.floor(w), h: Math.floor(h) }, {
+        x: w * page.crop.x, y: h * page.crop.y, w: w * page.crop.w, h: h * page.crop.h,
+      });
+    }
     const sheet = page.sheet.getBoundingClientRect();
     const view = this.#scroller.getBoundingClientRect();
     const dpr = this.#devicePixelRatio;
@@ -639,7 +719,7 @@ export class PdfViewer {
   }
 
   #pump(): void {
-    while (this.#running < MAX_CONCURRENT && this.#queue.length > 0 && !this.#destroyed) {
+    while (!this.#animation && this.#running < MAX_CONCURRENT && this.#queue.length > 0 && !this.#destroyed) {
       const job = this.#queue.shift()!;
       this.#running += 1;
       job
@@ -671,7 +751,7 @@ export class PdfViewer {
       if (width !== page.width || height !== page.height) {
         page.width = width;
         page.height = height;
-        this.#layout();
+        this.#layout(this.getPosition(), true);
       }
       return (page.proxy = proxy);
     });
@@ -753,7 +833,7 @@ export class PdfViewer {
 
   async #renderTile(page: PageSlot, tile: Tile, scale: number): Promise<void> {
     const proxy = await this.#load(page);
-    if (!proxy || scale !== this.#scaleOf(page)) return;
+    if (!proxy || this.#animation || scale !== this.#scaleOf(page)) return;
     const pixels = scale * this.#devicePixelRatio;
     const canvas = await this.#paint(page, proxy, pixels, scale, tile);
     if (this.#destroyed || page.proxy !== proxy || scale !== this.#scaleOf(page))
@@ -770,6 +850,7 @@ export class PdfViewer {
     const previous = page.tiles.get(tile.key);
     if (previous) this.#releaseCanvas(previous.canvas);
     page.tiles.set(tile.key, { tile, scale, canvas, usedAt: performance.now() });
+    this.#evictTiles();
     const wanted = this.#visibleTiles(page, scale);
     if (wanted.every(({ key }) => page.tiles.get(key)?.scale === scale)) {
       // the sharp page is complete: tiles from the previous zoom are now covered
@@ -811,7 +892,9 @@ export class PdfViewer {
     const all = [...this.#near].flatMap((page) =>
       [...page.tiles.values()].map((placed) => ({ page, placed })),
     );
-    all.sort((a, b) => a.placed.usedAt - b.placed.usedAt);
+    const visible = this.visiblePages();
+    all.sort((a, b) => Number(visible.includes(a.page)) - Number(visible.includes(b.page)) ||
+      a.placed.usedAt - b.placed.usedAt);
     for (const { page, placed } of all) {
       if (this.#canvasBytes <= MAX_TILE_BYTES) return;
       this.#removeTile(page, placed.tile.key);
@@ -856,8 +939,10 @@ export class PdfViewer {
     this.#destroyed = true;
     this.#clearMatch();
     this.#events.abort();
-    this.#turnMotion.cancel();
+    this.#cancelTurn();
     clearTimeout(this.#tapTimer);
+    clearTimeout(this.#snapTimer);
+    clearTimeout(this.#idleTimer);
     this.#transport?.close();
     clearTimeout(this.#settleTimer);
     this.#resizeObserver.disconnect();

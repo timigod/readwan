@@ -5,6 +5,13 @@ import type { Book } from './storage';
 import { visualPage } from './rules';
 import { pageFiles, readPage } from './archive';
 
+// The unqualified URL is always the original, including for crops and zoom.
+export function displayPage(page: VisualPage, width?: number) {
+  return width && width < page.w && page.file.startsWith(location.origin + '/api/editions/')
+    ? page.file + '?w=' + width
+    : page.file;
+}
+
 const archives = new Map<string, Blob>();
 export const archiveFor = (url: string) => archives.get(url.split('#')[0]);
 export const releaseArchive = (url: string) => archives.delete(url);

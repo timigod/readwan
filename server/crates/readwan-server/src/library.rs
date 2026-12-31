@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "comic_pdf.rs"]
+mod comic_pdf;
+
 use md5::Md5;
 use readwan_acquire::{
     types::FormatFamily,
@@ -162,6 +165,7 @@ pub enum Place {
 pub struct Library {
     pub db: Db,
     archive: Store,
+    pub(crate) display_pages: images::PageCache,
     covers: PathBuf,
     decoded: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<[u8; 32]>>>,
 }
@@ -219,7 +223,7 @@ struct Facts {
 
 impl Library {
     pub fn new(db: Db, archive: Store, covers: PathBuf) -> Self {
-        Self { db, archive, covers, decoded: Default::default() }
+        Self { db, archive, covers, display_pages: Default::default(), decoded: Default::default() }
     }
 
     pub fn cover_path(&self, edition: &str) -> PathBuf {
@@ -398,6 +402,10 @@ impl Library {
         Ok(result)
     }
 
+    fn converted_path(&self, id: &str) -> PathBuf {
+        self.covers.with_file_name("converted").join(format!("{id}.cbz"))
+    }
+
     fn add_blocking(
         &self,
         runtime: &tokio::runtime::Handle,
@@ -446,21 +454,27 @@ impl Library {
             container.check(book.family, None).map_err(|e| AddError::Unusable(e.to_string()))?;
         }
         let content_hash = sha256(&mut file)?;
-        let id = content_hash[..32].to_owned();
+        // Reimporting a downloaded conversion should find the original PDF's
+        // edition too. A native archive normally has its own hash as the ID.
+        let alias = if matches!(kind, Kind::Archive { .. }) {
+            runtime.block_on(sqlx::query_scalar::<_, String>(
+                "SELECT id FROM server_editions WHERE content_hash=?",
+            ).bind(&content_hash).fetch_optional(&self.db.read))?
+        } else {
+            None
+        };
+        let id = alias.unwrap_or_else(|| content_hash[..32].to_owned());
 
         let known = runtime.block_on(self.cached_format(&id))?;
         if let Some((version, format, pages)) = known
             && version > 0
             && match kind {
                 Kind::Epub => format == Format::Epub,
-                Kind::Pdf => format == Format::Pdf && pages.is_some_and(|n| n > 0),
+                Kind::Pdf => version >= 4 && pages.is_some_and(|n| n > 0)
+                    && (format == Format::Pdf || self.converted_path(&id).is_file()),
                 Kind::Archive { .. } => !matches!(format, Format::Epub | Format::Pdf),
             }
         {
-            if version < 3 && kind == Kind::Pdf {
-                let _permit = readwan_archive::import::heavy_import();
-                BookDetails::local_pdf(path, stamp.len).map_err(|error| AddError::Unusable(error.to_string()))?;
-            }
             if matches!(place, Place::Into(_)) && runtime.block_on(self.has_live_file(&id))? {
                 fs::remove_file(path)?;
                 return Ok((Outcome::AlreadyKnown(id), None));
@@ -475,11 +489,6 @@ impl Library {
             };
             runtime.block_on(async {
                 let mut write = self.db.begin().await?;
-                if version < 3 {
-                    // Version 3 PDFs have been checked through the last stream.
-                    sqlx::query("UPDATE server_editions SET display_version=3 WHERE id=? AND display_version<3")
-                        .bind(&id).execute(&mut *write).await?;
-                }
                 link(&mut write, &path, &id, stamp).await?;
                 if let Some((track,replaces,series))=verified {
                     reconcile(&mut write,&id,track,replaces.as_deref()).await?;
@@ -499,7 +508,7 @@ impl Library {
 
         let partial_md5 = partial_md5(&mut file)?;
         // Keep the parsed PDF under the shared memory permit through cover rendering.
-        let pdf_permit = (kind == Kind::Pdf).then(readwan_archive::import::heavy_import);
+        let mut pdf_permit = (kind == Kind::Pdf).then(readwan_archive::import::heavy_import);
         let stem = relative.file_stem().unwrap_or_default().to_string_lossy();
         let facts = match kind {
             Kind::Archive { format, sure } => {
@@ -522,17 +531,52 @@ impl Library {
                 &mut file,
                 stamp.len,
                 &stem,
-                verified.as_ref().map(|book| book.details.title.as_str()),
             ),
         };
-        let (mut facts, pdf) = match facts {
+        let (mut facts, mut pdf) = match facts {
             Err(AddError::Unusable(reason)) if kind != Kind::Pdf => {
                 Err(AddError::Unusable(not_a_zip(&mut file)?.map_or(reason, str::to_owned)))
             }
             facts => facts,
         }?;
+        // The source remains in server_files for scans, removal, and edition
+        // identity. Only the downloadable representation changes. The archive
+        // store owns the indexed CBZ path and stamp, just as for any other ZIP.
+        let mut served_hash = content_hash.clone();
+        let mut served_len = stamp.len;
+        if let Some(doc) = &pdf {
+            let family = verified.as_ref().map(|v| v.family);
+            let visual = family.is_some_and(|f| f != FormatFamily::Book);
+            let scratch = ScratchComic::new(&self.covers, Path::new("pages.pdf"))?;
+            if comic_pdf::extract(doc, &scratch.0, &content_hash, visual)? {
+                drop(pdf.take());
+                drop(pdf_permit.take());
+                let target = self.converted_path(&id);
+                fs::create_dir_all(target.parent().unwrap())?;
+                open_unchanged(path, stamp)?;
+                let hash = sha256(&mut File::open(&scratch.0)?)?;
+                if !target.is_file() || sha256(&mut File::open(&target)?)? != hash {
+                    fs::rename(&scratch.0, &target)?;
+                }
+                let index = inspect_zip(&target, &ArchiveLimits::default())?;
+                let format = match family {
+                    Some(FormatFamily::Manga) => Format::Manga,
+                    Some(FormatFamily::Webtoon) => Format::Webtoon,
+                    _ => Format::Comic,
+                };
+                let mut comic = self.picture_facts(runtime, &target, &index, &hash, format, true)?;
+                comic.title = facts.title;
+                comic.creator = facts.creator;
+                comic.series = facts.series;
+                comic.language = facts.language;
+                facts = comic;
+                served_hash = hash;
+                served_len = index.stamp.len;
+            }
+        }
         // Ordinary imports can include books a strict download verifier would decline.
         // Keep their existing reading support and use whatever metadata is available.
+        let verified_title_changed = verified.as_ref().is_none_or(|v| facts.title.as_ref() != Some(&v.details.title));
         let mut publication = None;
         let mut track = None;
         let details = verified
@@ -556,7 +600,8 @@ impl Library {
             }
         }
         let book = book_info::resolve(&stem, facts.title.as_deref(), facts.creator.as_deref());
-        if let (Some(doc), Some(count)) = (pdf, facts.page_count) {
+        if let (Some(doc), Some(count)) = (pdf, facts.page_count)
+            && (facts.cover.is_none() || verified_title_changed) {
             facts.cover = verifier::pdf_cover(path, doc, &book.title, count as u32).or(facts.cover);
         }
         drop(pdf_permit);
@@ -565,13 +610,14 @@ impl Library {
         if FileStamp::of(&File::open(path)?)? != stamp {
             return Err(ArchiveError::FileChanged.into());
         }
-        if let Some(cover) = &facts.cover {
+        let upgrade = kind == Kind::Pdf && known.is_some_and(|(v, _, pages)| v >= 2 && pages.is_some_and(|n| n > 0));
+        if let Some(cover) = &facts.cover && !(upgrade && self.cover_path(&id).is_file()) {
             write_whole(&self.cover_path(&id), cover)?;
         }
         let title = clean(&book.title).unwrap_or(book.title);
         let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
         let guard = publication.map(|p| p.begin(runtime)).transpose()?;
-        runtime.block_on(self.insert(&id, &content_hash, &partial_md5, &title, facts, &path, stamp, track))?;
+        runtime.block_on(self.insert(&id, &served_hash, served_len, &partial_md5, &title, facts, &path, stamp, track, upgrade))?;
         Ok((if known.is_some() { Outcome::AlreadyKnown(id) } else { Outcome::Added(id) }, guard))
     }
 
@@ -580,12 +626,14 @@ impl Library {
         &self,
         id: &str,
         content_hash: &str,
+        served_len: u64,
         partial_md5: &str,
         title: &str,
         facts: Facts,
         path: &Path,
         stamp: FileStamp,
         track: Option<(Track, Option<String>)>,
+        upgrade: bool,
     ) -> Result<(), AddError> {
         let Facts { format, direction, creator, series, language, sections, cover, archive, page_count, .. } = facts;
         let search_text = [Some(title), creator.as_deref(), series.as_deref()]
@@ -595,12 +643,21 @@ impl Library {
             .join("\n")
             .to_lowercase();
         let mut write = self.db.begin().await?;
-        sqlx::query(
+        if upgrade {
+            // Preserve title edits, work, track, bookmarks, progress and added_at.
+            sqlx::query("UPDATE server_editions SET display_version=4, format=?, direction=?, content_hash=?,
+                byte_length=?, archive_edition=?, has_cover=max(has_cover,?),
+                manifest_revision=manifest_revision+(archive_edition IS NOT ?)
+                WHERE id=? AND display_version>=2")
+                .bind(format).bind(direction_name(direction)).bind(content_hash).bind(served_len as i64)
+                .bind(archive).bind(cover.is_some()).bind(archive).bind(id).execute(&mut *write).await?;
+        } else {
+            sqlx::query(
             "INSERT INTO server_editions (id, work_id, content_hash, partial_md5, format, direction, title, creator,
                series, language, search_text, sort_key, byte_length, page_count, sections, has_cover,
                archive_edition, added_at, display_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3)
-             ON CONFLICT(id) DO UPDATE SET format=excluded.format, direction=excluded.direction, sections=excluded.sections,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 4)
+             ON CONFLICT(id) DO UPDATE SET content_hash=excluded.content_hash, byte_length=excluded.byte_length, format=excluded.format, direction=excluded.direction, sections=excluded.sections,
                 work_id=excluded.work_id, title=excluded.title, creator=excluded.creator,
                 series=excluded.series, language=excluded.language, page_count=excluded.page_count,
                 search_text=excluded.search_text, sort_key=excluded.sort_key, has_cover=excluded.has_cover,
@@ -608,26 +665,27 @@ impl Library {
                 manifest_revision=server_editions.manifest_revision+1 WHERE server_editions.display_version<2
                 OR (server_editions.format='pdf' AND coalesce(server_editions.page_count,0)<=0)",
         )
-        .bind(id)
-        .bind(work_id(title, creator.as_deref(), series.as_deref()))
-        .bind(content_hash)
-        .bind(partial_md5)
-        .bind(format)
-        .bind(direction_name(direction))
-        .bind(title)
-        .bind(&creator)
-        .bind(&series)
-        .bind(&language)
-        .bind(search_text)
-        .bind(sort_key(title))
-        .bind(stamp.len as i64)
-        .bind(page_count)
-        .bind(serde_json::to_string(&sections)?)
-        .bind(cover.is_some())
-        .bind(archive)
-        .bind(now())
-        .execute(&mut *write)
-        .await?;
+            .bind(id)
+            .bind(work_id(title, creator.as_deref(), series.as_deref()))
+            .bind(content_hash)
+            .bind(partial_md5)
+            .bind(format)
+            .bind(direction_name(direction))
+            .bind(title)
+            .bind(&creator)
+            .bind(&series)
+            .bind(&language)
+            .bind(search_text)
+            .bind(sort_key(title))
+            .bind(served_len as i64)
+            .bind(page_count)
+            .bind(serde_json::to_string(&sections)?)
+            .bind(cover.is_some())
+            .bind(archive)
+            .bind(now())
+            .execute(&mut *write)
+            .await?;
+        }
         link(&mut write, path, id, stamp).await?;
         if let Some((t, old)) = track {
             reconcile(&mut write, id, t, old.as_deref()).await?;
@@ -638,16 +696,19 @@ impl Library {
 
     async fn known_file(&self, path: &Path, stamp: FileStamp) -> sqlx::Result<Option<(String, bool)>> {
         // A returning mount must establish the content hash before reactivating a link.
-        sqlx::query_as(
-            "SELECT f.edition_id, e.has_cover FROM server_files f JOIN server_editions e ON f.edition_id=e.id
+        let row: Option<(String, bool, bool)> = sqlx::query_as(
+            "SELECT f.edition_id, e.has_cover, e.id<>substr(e.content_hash,1,32) FROM server_files f JOIN server_editions e ON f.edition_id=e.id
              WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND f.missing=0 AND e.display_version>=2
-               AND (e.format != 'pdf' OR (e.page_count > 0 AND e.display_version>=3))",
+               AND (e.format != 'pdf' OR (e.page_count > 0 AND e.display_version>=4))",
         )
         .bind(path.to_string_lossy())
         .bind(stamp.len as i64)
         .bind(stamp.mtime_ns)
         .fetch_optional(&self.db.read)
-        .await
+        .await?;
+        Ok(row.and_then(|(id, cover, converted)| {
+            (!converted || self.converted_path(&id).is_file()).then_some((id, cover))
+        }))
     }
 
     async fn cached_format(&self, id: &str) -> sqlx::Result<Option<(i64, Format, Option<i64>)>> {
@@ -674,7 +735,11 @@ impl Library {
     /// Every place these bytes were last seen.
     pub async fn files(&self, id: &str) -> sqlx::Result<Vec<(PathBuf, FileStamp)>> {
         let rows: Vec<(String, i64, i64)> =
-            sqlx::query_as("SELECT path, len, mtime_ns FROM server_files WHERE edition_id = ? AND missing = 0")
+            sqlx::query_as("SELECT f.path, f.len, f.mtime_ns FROM server_files f JOIN server_editions e ON e.id=f.edition_id
+                WHERE f.edition_id=?1 AND missing=0 AND e.id=substr(e.content_hash,1,32)
+                UNION ALL SELECT a.path,a.len,a.mtime_ns FROM files a JOIN server_editions e ON e.archive_edition=a.edition_id
+                WHERE e.id=?1 AND e.id<>substr(e.content_hash,1,32)
+                AND EXISTS (SELECT 1 FROM server_files WHERE edition_id=?1 AND missing=0)")
                 .bind(id)
                 .fetch_all(&self.db.read)
                 .await?;
@@ -792,7 +857,6 @@ fn pdf_facts(
     file: &mut File,
     len: u64,
     stem: &str,
-    verified_title: Option<&str>,
 ) -> Result<(Facts, Option<lopdf::Document>), AddError> {
     let mut window = |from: u64, size: u64| -> io::Result<Vec<u8>> {
         file.seek(SeekFrom::Start(from))?;
@@ -832,10 +896,7 @@ fn pdf_facts(
         }
         facts.creator = BookDetails::pdf_author(&doc);
         facts.title = verifier::pdf_embedded_title(&doc, stem);
-        // A staged file had no filename. Reuse its cover only if the embedded title still agrees.
-        if facts.title.is_none() || facts.title.as_deref() != verified_title {
-            return Ok((facts, Some(doc)));
-        }
+        return Ok((facts, Some(doc)));
     }
     Ok((facts, None))
 }

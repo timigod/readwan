@@ -24,7 +24,7 @@ import {
   type CameraPose,
   type DetailTier,
 } from '../rules/camera.ts';
-import { DOUBLE_TAP_MS, GestureRecogniser, commitsSwipe, type PointerSample } from '../rules/gestures.ts';
+import { GestureRecogniser, commitsSwipe, type PointerSample } from '../rules/gestures.ts';
 import { budgetFor } from '../rules/residency.ts';
 import { isAtRest, restingSpring, stepSpring, type Spring } from '../rules/spring.ts';
 import { buildViews, confidentPanels, placeView, type Placed } from '../rules/views.ts';
@@ -44,6 +44,7 @@ export interface PagedOptions extends PageSource {
   enhance: boolean;
   startPage: number;
   shifted?: boolean;
+  pageUrl?(page: VisualPage, width?: number): string;
   onBackCorner?: () => boolean;
   onDrag?: () => void;
   onGuidedChange?: (guided: boolean) => void;
@@ -95,7 +96,6 @@ export class PagedReader {
   #turnMotion = new TurnMotion();
   #frame = 0;
   #lastFrameTime = 0;
-  #centreTap: ReturnType<typeof setTimeout> | undefined;
   #pendingInput: { time: number; turn: boolean } | null = null;
   #retried = false;
   #recovering = false;
@@ -316,7 +316,8 @@ export class PagedReader {
         const detail = this.#detail(placed, tier);
         const key = this.#key(placed.page, detail);
         if (wants.some((w) => w.key === key)) continue;
-        const url = this.#options.pageUrl?.(page) ?? page.file;
+        const width = tier === 'fit' ? Math.ceil((placed.rect.w * this.#dpr) / placed.source.w) : undefined;
+        const url = this.#options.pageUrl?.(page, width) ?? page.file;
         wants.push({ key, url, sourceW: page.w, sourceH: page.h, outW: detail.w, outH: detail.h, visible });
       }
     };
@@ -480,23 +481,17 @@ export class PagedReader {
     switch (g.kind) {
       case 'tap':
         if (
-          this.#view === 0 &&
-          !g.inInertEdgeGutter &&
-          backCorner(e.clientX, e.clientY) &&
+          (e.clientY < 52 || backCorner(e.clientX, e.clientY)) &&
           this.#options.onBackCorner?.()
         )
           return;
         this.#act(g, eventNow(e));
         return;
       case 'centre_tap_pending':
-        clearTimeout(this.#centreTap);
-        this.#centreTap = setTimeout(
-          () => this.#act({ kind: 'tap', zone: 'center' }, performance.now()),
-          DOUBLE_TAP_MS,
-        );
+        this.#act({ kind: 'tap', zone: 'center' }, eventNow(e));
         return;
       case 'double_tap':
-        clearTimeout(this.#centreTap);
+        this.#options.onToggleChrome();
         this.#act(g, eventNow(e), e);
         return;
       case 'pinch': {
@@ -694,7 +689,6 @@ export class PagedReader {
     this.#turnMotion.cancel();
     this.#events.abort();
     this.#resizes.disconnect();
-    clearTimeout(this.#centreTap);
     cancelAnimationFrame(this.#frame);
     this.#frame = 0;
     await this.#images.dispose();

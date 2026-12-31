@@ -6,6 +6,8 @@ import controllerPage from '../controller.html?raw';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { dataURL } from '../../../packages/reader-visual/worker/data-url.ts';
 import { packed } from './archive';
+import { request } from './network';
+import type { PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 import { bytesOf } from './bytes';
 import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 
@@ -25,6 +27,61 @@ export function pdfFile(file: Blob) {
     async read(start: number, end: number) {
       page.signal.throwIfAborted();
       return bytesOf(file, start, end);
+    },
+  };
+}
+
+// Start the first read while the worker boots. A host that ignores ranges
+// supplies one reusable copy. PDF.js transfers (detaches) each returned slice.
+export async function remotePdf(path: string, length: number | undefined, lifetime: AbortSignal): Promise<PdfSource> {
+  const signal = AbortSignal.any([unloadSignal(), lifetime]);
+  const options = { credentials: 'same-origin', signal } as const;
+  let size = length;
+  let whole: ArrayBuffer | undefined;
+  if (!size) {
+    const head = await request(path, { ...options, method: 'HEAD' }).catch((error) => {
+      if (error.status !== 405 && error.status !== 501) throw error;
+    });
+    size = Number(head?.headers.get('Content-Length'));
+  }
+  async function range(start: number, end: number) {
+    const response = await request(path, { ...options, headers: { Range: `bytes=${start}-${end - 1}` } });
+    const bytes = await response.arrayBuffer();
+    if (response.status === 200) {
+      whole = bytes;
+      size = bytes.byteLength;
+      return;
+    }
+    const span = response.headers.get('Content-Range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+    if (response.status !== 206 || !span || +span[1] !== start || +span[2] !== Math.min(end, +span[3]) - 1 ||
+        bytes.byteLength !== +span[2] - start + 1 || (size && +span[3] !== size)) throw Error('Invalid PDF range');
+    size = +span[3];
+    return bytes;
+  }
+  const chunk = 1 << 18;
+  let first = await range(0, Math.min(size || Infinity, chunk));
+  if (!size || !Number.isSafeInteger(size)) throw Error('Invalid PDF length');
+  // The cross-reference table normally sits in the final chunk. Fetch it
+  // during worker initialization, once we know the host honors ranges.
+  const tail = Math.floor((size - 1) / chunk) * chunk;
+  let last = first && tail ? range(tail, size) : undefined;
+  last?.catch(() => {});
+  return {
+    size,
+    async read(start, end) {
+      signal.throwIfAborted();
+      if (!start && first?.byteLength === end) {
+        const bytes = first;
+        first = undefined;
+        return bytes;
+      }
+      if (whole) return whole.slice(start, end);
+      if (last && start === tail && end === size) {
+        const pending = last;
+        last = undefined;
+        return (await pending) ?? whole!.slice(start, end);
+      }
+      return (await range(start, end)) ?? whole!.slice(start, end);
     },
   };
 }

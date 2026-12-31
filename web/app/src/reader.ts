@@ -17,15 +17,16 @@ import { framePanel } from '../../../packages/reader-visual/rules/camera.ts';
 import { confidentPanels, placeView, WHOLE_PAGE } from '../../../packages/reader-visual/rules/views.ts';
 import type { VisualPage } from '../../../packages/reader-visual/manifest.ts';
 import type { ThemeSettings, TocEntry } from '../../../packages/reader-literary/bridge.ts';
-import type { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
+import type { PdfViewer, PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 import { device } from './device';
+import { bytesOf } from './bytes';
 import { pdfSource, searchBook } from './reader-search';
 import { epub } from './epub';
-import { holdsPdfAssets, pdfAsset, pdfFile, pdfViewer, pdfWorker, prepare } from './runtime';
+import { holdsPdfAssets, pdfAsset, pdfFile, pdfViewer, pdfWorker, prepare, remotePdf } from './runtime';
 import DecodeWorker from './decode.worker.ts?worker&inline';
 import { pageResponse, onRefused } from './archive';
 import { backCorner, readerKey, MIN_ZOOM, MAX_ZOOM } from '../../../packages/core/reader-input.ts';
-import { source, releaseArchive, archiveFor } from './visual';
+import { source, displayPage, releaseArchive, archiveFor } from './visual';
 import {
   aheadBy,
   furtherAhead,
@@ -89,6 +90,17 @@ export async function reader(
     onManage?: (b: Book) => void;
   },
 ) {
+  // A saved PDF may predate conversion of the same edition. Preserve access
+  // to that copy offline. Online, use the current archive and its page index.
+  if (b.storage && !b.local && !b.file && b.format !== 'pdf' && b.format !== 'epub') {
+    const savedPdf = b.manifest
+      ? b.manifest.format === 'pdf'
+      : new TextDecoder().decode(await bytesOf(await fileFor(b), 0, 1024)).includes('%PDF-');
+    if (savedPdf)
+      b = navigator.onLine && !document.body.dataset.offline
+        ? { ...b, manifest: undefined }
+        : { ...b, format: 'pdf' };
+  }
   const { editionId: id, format } = b;
   const series: SeriesBook = b;
   const remote = !b.local && !b.file;
@@ -205,6 +217,7 @@ export async function reader(
     display: 'inline-flex',
     width: 'auto',
     minHeight: '44px',
+    minWidth: '44px',
     alignItems: 'center',
   });
   $('.hud.top').style.gridTemplateColumns = 'auto minmax(0, 1fr) auto';
@@ -544,6 +557,7 @@ export async function reader(
   }
   // A place someone was at, down to the line. A page picked from a list has no such offset.
   function resumePdf(loc: ProgressLocator) {
+    if (zoom <= 1.01 && loc.canonical.startsWith('p:')) return pdf!.goTo(pageIndex(loc, count) + 1);
     pdf!.goToFraction(loc.fraction);
     // On a screen of another shape the same fraction can fall on a neighbouring page.
     if (!loc.canonical.startsWith('koreader:') && pdf!.getPosition().page !== pageIndex(loc, count) + 1)
@@ -658,6 +672,7 @@ export async function reader(
         {
           device: hardware.deviceClass,
           ...pageSource,
+          pageUrl: (page) => displayPage(page, Math.ceil(innerWidth * devicePixelRatio)),
           startPage: 0,
           onToggleChrome: toggle,
           onProgress(anchor, _chapter, fraction, forward) {
@@ -691,6 +706,7 @@ export async function reader(
           backend: 'auto',
           enhance: plan.memoryBudget.allowSettledEnhancement,
           ...pageSource,
+          pageUrl: displayPage,
           startPage: index,
           startPanel,
           ownsKey: (e) => e.target instanceof Element && !!e.target.closest(ownKeys(e.code)),
@@ -769,6 +785,11 @@ export async function reader(
       : await (await (b.file ? fetch(b.file) : request(path + 'file'))).blob();
     return blob;
   }
+  let pdfBytes: Promise<PdfSource> | undefined;
+  const pdfDocument = () => pdfBytes ??= b.storage || b.file
+    ? documentFile().then(pdfFile)
+    : remotePdf(path + 'file', b.byteLength, events.signal);
+
   async function save() {
     const { storage, temporary } = await saveFile(await documentFile(), b.contentHash);
     const kept = storage !== 'memory';
@@ -1099,9 +1120,9 @@ export async function reader(
   });
   const papers = paperPages(
     async () => {
-      const file = await documentFile();
+      const file = await pdfDocument();
       const [{ openPages }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
-      return openPages(pdfFile(file), worker, pdfAsset);
+      return openPages(file, worker, pdfAsset);
     },
     () => count,
   );
@@ -1521,7 +1542,7 @@ export async function reader(
     if (a === 'toggle_chrome') toggle();
     if (a === 'turn_next' || a === 'turn_prev') {
       scrolling();
-      pdf?.scrollByScreen(a === 'turn_next' ? 1 : -1);
+      pdf?.turnPage(a === 'turn_next' ? 1 : -1);
     }
     if (a === 'toggle_zoom' || a === 'zoom_reset') {
       pdf?.setZoom((zoom = zoom === 1 ? 2 : 1));
@@ -1679,7 +1700,13 @@ export async function reader(
   };
   try {
     if (paged || strip) {
-      if (remote && !b.manifest) b.manifest = await api(path + 'manifest');
+      if (remote && !b.manifest) {
+        b.manifest = await api(path + 'manifest');
+        if (b.storage && b.manifest && b.manifest.contentHash !== b.contentHash) {
+          b.storage = undefined;
+          b.contentHash = own.editionHash = b.manifest.contentHash;
+        }
+      }
       pages = await source(b, b.storage || b.file ? await documentFile() : undefined, urls);
       count = b.pageCount = pages.length;
       index = pageIndex(resume, count);
@@ -1696,15 +1723,30 @@ export async function reader(
       }
       await pictures();
     } else if (plan.engine === 'bounded-pdf-tiles') {
-      const file = await documentFile();
-      const [{ PdfViewer, pdfFrontMatter }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
+      const boot = pdfWorker();
+      const [file, { PdfViewer, pdfFrontMatter }, worker] = await Promise.all([pdfDocument(), pdfViewer(), boot])
+        .catch((error) => {
+          void boot.then((port) => port.terminate(), () => {});
+          throw error;
+        });
       // The service worker answers for these when there is no connection. Not every window has one,
       // and a disconnected WebKit does not ask it.
       const apart = holdsPdfAssets() && (!navigator.onLine || !navigator.serviceWorker?.controller);
       host.innerHTML = '<div id="pdf" tabindex="0" aria-label="Pages"></div>';
+      // Keep the entire fitted page between the bars even on a landscape
+      // tablet. Scaling only the visible sheet keeps the scroll slots fixed.
+      const fitControls = () => {
+        const top = $('.hud.top').offsetHeight + (maybe('.demo')?.offsetHeight ?? 0);
+        const bottom = $('.hud.bottom').offsetHeight;
+        host.style.setProperty('--paper-shift', (top - bottom) / 2 + 'px');
+        host.style.setProperty('--paper-room', String(Math.max(1, host.clientHeight - top - bottom)));
+      };
+      fitControls();
+      addEventListener('resize', fitControls, { signal: events.signal });
       pdf = new PdfViewer({
         scroller: $('#pdf'),
         pageWidth: paperWidth,
+        skipMetadata: remote || !!resume || !!b.described,
         onCanvas: (element, canvas) => {
           const small = document.createElement('canvas');
           small.width = small.height = 32;
@@ -1723,6 +1765,8 @@ export async function reader(
           userScroll = false;
         },
         onTap: (e) => {
+          if ((e.clientY < 52 || backCorner(e.clientX, e.clientY)) && !document.body.classList.contains('controls'))
+            return controls(true);
           const marked = sheetsOfPaper?.markAt(e.clientX, e.clientY);
           const highlight = side?.highlights.find((one) => one.id === marked);
           if (marked && getSelection()?.isCollapsed) {
@@ -1732,17 +1776,11 @@ export async function reader(
           }
           const zone = tapZone(e.clientX, innerWidth),
             inInertEdgeGutter = inEdgeGutter(e.clientX, innerWidth);
-          if (
-            !inInertEdgeGutter &&
-            backCorner(e.clientX, e.clientY) &&
-            !index &&
-            !document.body.classList.contains('controls')
-          )
-            controls(true);
-          else pdfAction({ kind: 'tap', zone, inInertEdgeGutter });
+          pdfAction({ kind: 'tap', zone, inInertEdgeGutter });
         },
       });
-      const opened = await pdf.open(pdfFile(file));
+      const startPage = resume ? pageIndex(resume, count) + 1 : b.openingPage;
+      const opened = await pdf.open(file, startPage);
       count = b.pageCount = opened.pages;
       pdf.setZoom(zoom);
       await pdf.setCropping(crop);
@@ -1752,15 +1790,29 @@ export async function reader(
         here = resume;
         index = pageIndex(resume, count);
       }
-      toc = await pdf.outline().catch(() => []);
-      outlined = toc.length > 0;
-      if (!resume) {
-        const text = pdf.pageText.bind(pdf);
-        const opening = await pdfOpeningPage(toc, count, b.openingPage, () => {
-          const title = !b.local || b.described ? b.title : pdfTitle(opened, b.title, b.fileStem);
-          return pdfFrontMatter(title, count, text);
-        });
-        pdf.goTo(opening);
+      // Page numbers work immediately. A slow outline must never delay a turn
+      // or move a reader who has already started reading.
+      const viewer = pdf;
+      const outline = viewer.outline().catch(() => []);
+      void outline.then((items) => {
+        if (disposed || !host.isConnected || !items.length) return;
+        toc = items;
+        outlined = true;
+        if (ready) draw();
+        if (!panel.hidden && panel.ariaLabel === 'Contents') contents();
+      });
+      if (!resume && !b.openingPage) {
+        const title = !b.local || b.described ? b.title : pdfTitle(opened, b.title, b.fileStem);
+        const initial = here;
+        const openingPage = pdfFrontMatter(title, count, viewer.pageText.bind(viewer)).then(async (front) => {
+          if (!front) return;
+          const opening = await pdfOpeningPage(outlined ? toc : [], count, undefined, async () => front);
+          if (!disposed && host.isConnected && !userScroll && initial.canonical === here.canonical && !index)
+            viewer.goTo(opening);
+        }).catch(() => {});
+        // A newly admitted local book has no server-provided opening page.
+        // Record the title page once, without saving a transient place on its notice.
+        if (b.local) await openingPage;
       }
     } else {
       book = await epub(

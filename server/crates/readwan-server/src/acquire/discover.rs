@@ -6,8 +6,8 @@ use axum::{
 };
 use futures_util::future::join_all;
 use readwan_acquire::{
-    db::{NewEdition, Work},
-    metadata::{SearchCategories, SearchQuery, WorkDetails, WorkRecord},
+    db::{NewEdition, NewRef, NewWork, Work},
+    metadata::{MetadataError, SearchCategories, SearchQuery, WorkDetails, WorkRecord, apple_books},
     rules::{
         containment::{Span, satisfied},
         discover::{presentation, publisher},
@@ -229,9 +229,31 @@ async fn local(app: &App) -> Result<Vec<Local>> {
     .await?)
 }
 
+fn listing(record: &WorkRecord) -> NewWork {
+    NewWork {
+        aliases: record.aliases.clone(),
+        creators: record.creators.clone(),
+        status: record.status,
+        cover_url: record.cover_url.clone(),
+        description: record.description.clone(),
+        first_year: record.first_year,
+        series_volume: record.series_volume,
+        latest_unit: record.latest_unit,
+        unit_kind: record.unit_kind,
+        // Older Apple cache entries used edition kinds as work bindings.
+        binding: record.binding.filter(|k| !matches!(k, EditionKind::SingleBook | EditionKind::Volume)),
+        ..NewWork::new(record.family, &record.title)
+    }
+}
+
 impl Acquisition {
     pub(super) async fn adopt(&self, app: &App, provider: Provider, id: &str) -> Result<(Work, WorkDetails)> {
         let details = self.metadata.fetch(provider, id).await?;
+        self.adopt_details(app, details).await
+    }
+
+    async fn adopt_details(&self, app: &App, details: WorkDetails) -> Result<(Work, WorkDetails)> {
+        let provider = details.work.provider;
         let record = &details.work;
         let _guard = self.catalogue.lock().await;
         // Freeze conflicting observations before a refresh changes a track or plans a follow.
@@ -245,6 +267,20 @@ impl Acquisition {
         let refreshed = cached.as_ref().is_some_and(|work| work.updated_at < reference.fetched_at);
         let work = match cached {
             Some(work) if work.updated_at >= reference.fetched_at => work,
+            // A store track is one exact edition. Use the fetched copy directly,
+            // including records cached before book and volume bindings were fixed.
+            _ if provider == Provider::AppleBooks => {
+                let editions: Vec<_> = details
+                    .editions
+                    .iter()
+                    .map(|e| NewEdition {
+                        title: e.title.clone(),
+                        release_date: e.release_date.clone(),
+                        ..NewEdition::new(e.kind, e.span)
+                    })
+                    .collect();
+                self.store.link_work(provider, &record.external_id, &listing(record), &editions).await?
+            }
             _ => self.metadata.adopt(provider, &record.external_id).await?,
         };
         self.link_shelf(app, &work).await?;
@@ -389,7 +425,9 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     for (family, result) in asked.into_iter().zip(join_all(searches).await) {
         match result {
             Ok(found) => {
-                if found.partial {
+                // A sibling can answer with an empty page while the provider
+                // carrying this format times out. That is not a complete zero.
+                if found.partial || (found.works.is_empty() && !found.failed.is_empty()) {
                     failed_families.push(family)
                 }
                 answered = true;
@@ -618,17 +656,94 @@ pub(super) async fn details(
     Path((name, id)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
     let provider = *Provider::ALL.iter().find(|p| p.as_str() == name).ok_or(ApiError::NOT_FOUND)?;
-    Ok(Json(track(&app, &person, provider, &id).await?.0))
+    let (work, details) = app.acquire().adopt(&app, provider, &id).await?;
+    Ok(Json(track(&app, &person, work, details, false).await?.0))
 }
 
-pub(super) async fn track(
+pub(super) async fn live_track(
     app: &App,
     person: &readwan_auth::Identity,
-    provider: Provider,
-    id: &str,
+    row: &WorkRecord,
+    deadline: tokio::time::Instant,
+) -> Result<Option<(Value, WorkRecord)>> {
+    let service = app.acquire();
+    let fetch = service.metadata.fetch(row.provider, &row.external_id);
+    let details = match tokio::time::timeout_at(deadline, fetch).await {
+        Ok(Ok(details)) => details,
+        Ok(Err(error @ MetadataError::Cache(_))) => return Err(ApiError::internal(error)),
+        _ => return Ok(None),
+    };
+    // An interrupted book listing can trigger another provider read at adoption.
+    let (work, details) = match service.adopt_details(app, details).await {
+        Err(ApiError::Refused(axum::http::StatusCode::BAD_GATEWAY, _)) => return Ok(None),
+        result => result?,
+    };
+    track(app, person, work, details, false).await.map(Some)
+}
+
+pub(super) async fn saved_track(
+    app: &App,
+    person: &readwan_auth::Identity,
+    row: &WorkRecord,
+    required: bool,
+) -> Result<Option<(Value, WorkRecord)>> {
+    let service = app.acquire();
+    let guard = service.catalogue.lock().await;
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT coalesce(m.work_id,r.work_id) FROM canonical_members m
+         LEFT JOIN work_external_refs r USING(provider,external_id)
+         WHERE m.provider=? AND m.external_id=? AND NOT EXISTS
+         (SELECT 1 FROM canonical_conflicts WHERE work_key=m.work_key)",
+    )
+    .bind(row.provider)
+    .bind(&row.external_id)
+    .fetch_optional(&service.db)
+    .await?
+    .ok_or_else(super::conflict)?;
+    let mut record = row.clone();
+    let work = if let Some(id) = id {
+        let work = service.work(&id).await?;
+        record.description = work.description.clone().or(record.description);
+        record.first_year = work.first_year.or(record.first_year);
+        record.cover_url = work.cover_url.clone().or(record.cover_url);
+        if !work.creators.0.is_empty() {
+            record.creators.clone_from(&work.creators.0);
+        }
+        work
+    } else if required {
+        // Partial search pages and expired caches may have only a canonical
+        // member. Restore its attribution without caching an empty edition list.
+        if service.store.cached_ref(row.provider, &row.external_id).await?.is_none() {
+            service
+                .store
+                .cache_refs(&[NewRef {
+                    provider: row.provider,
+                    external_id: row.external_id.clone(),
+                    attribution_url: row.attribution_url.clone(),
+                    payload_json: serde_json::to_string(&(row, None::<()>, false))?,
+                    has_editions: false,
+                    ttl: Duration::from_secs(60),
+                }])
+                .await?;
+        }
+        service.store.link_work(row.provider, &row.external_id, &listing(row), &[]).await?
+    } else {
+        return Ok(None);
+    };
+    service.link_shelf(app, &work).await?;
+    drop(guard);
+    let details = WorkDetails { work: record, editions: vec![], partial: true };
+    track(app, person, work, details, true).await.map(Some)
+}
+
+async fn track(
+    app: &App,
+    person: &readwan_auth::Identity,
+    work: Work,
+    details: WorkDetails,
+    fallback: bool,
 ) -> Result<(Value, WorkRecord)> {
     let service = app.acquire();
-    let (work, details) = service.adopt(app, provider, id).await?;
     let detail_partial = details.partial;
     let observed = details.observed_latest();
     let record = details.work;
@@ -665,6 +780,23 @@ pub(super) async fn track(
             "releaseDate": edition.release_date, "attributionUrl": public_link(link).or_else(|| public_link(&record.attribution_url)),
             "alreadyOwned": satisfied(&span, &held), "onTheWay": satisfied(&span, &active),
         })));
+    }
+    if fallback && editions.is_empty() {
+        let span = if record.provider == Provider::AppleBooks {
+            apple_books::listed_span(&record)
+        } else {
+            Span::one(unit, 1.)
+        };
+        if let Some(span) = span {
+            editions.push((
+                span.start(),
+                json!({
+                    "kind": work.binding.unwrap_or_else(|| edition_kind(unit)), "span": span,
+                    "attributionUrl": result["attributionUrl"],
+                    "alreadyOwned": satisfied(&span, &held), "onTheWay": satisfied(&span, &active),
+                }),
+            ));
+        }
     }
     // Some catalogues give just a count. Supply numbered choices without inventing release details.
     if details.editions.is_empty() && !detail_partial {

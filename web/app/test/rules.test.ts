@@ -963,7 +963,9 @@ test('requests are sorted by what they still need, and old ones leave', () => {
   const ready = { editionId: 'e', stage: 'Ready to read', canCancel: false };
   const all = [
     request('ask', { canApprove: true, stage: 'Requested', accountId: 'friend' }),
-    request('mine', { canApprove: false, accountId: 'me' }),
+    request('mine', { canApprove: false, accountId: 'me', stageCode: 'queued', phase: 'needs_attention' }),
+    request('stuck', { stageCode: 'needs_attention', phase: 'searching' }),
+    request('legacy', { phase: 'needs_attention' }),
     request('checking', { canCancel: false, stage: 'Checking file', editionId: null }),
     request('ready', { ...ready, updatedAt: now - 13 * day }),
     request('opened', { ...ready, editionId: 'read', updatedAt: now }),
@@ -972,13 +974,16 @@ test('requests are sorted by what they still need, and old ones leave', () => {
     request('own', { canApprove: true, stage: 'Requested', accountId: 'me' }),
   ];
   const ids = (list: Arrival[]) => list.map((r) => r.id);
-  const { asking, coming, earlier } = arrange(all, now);
+  const { asking, attention, coming, earlier } = arrange(all, now);
+  assert.deepEqual(ids(attention), ['stuck', 'legacy']);
   assert.deepEqual(ids(asking), ['ask', 'own']);
   assert.deepEqual(ids(coming), ['mine', 'checking']);
   assert.deepEqual(ids(earlier), ['ready', 'opened', 'cancelled']);
   assert.deepEqual(ids(expected(all, 'me', (id) => id === 'read', now)), [
     'ready',
     'own',
+    'stuck',
+    'legacy',
     'mine',
     'checking',
   ]);

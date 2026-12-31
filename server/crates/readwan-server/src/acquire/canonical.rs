@@ -404,8 +404,7 @@ impl Acquisition {
             return Err(super::conflict());
         }
         let records:Vec<String>=sqlx::query_scalar("SELECT record FROM canonical_members WHERE work_key=coalesce((SELECT work_key FROM canonical_redirects WHERE old_key=?1),?1) ORDER BY provider,external_id").bind(key).fetch_all(&self.db).await?;
-        let mut rows =
-            records.iter().map(|s| saved_record(s)).collect::<serde_json::Result<Vec<_>>>()?;
+        let mut rows = records.iter().map(|s| saved_record(s)).collect::<serde_json::Result<Vec<_>>>()?;
         rows.retain(|r| self.metadata.enabled(r.provider));
         if rows.is_empty() {
             return Err(ApiError::NOT_FOUND);
@@ -441,17 +440,26 @@ pub(super) async fn details(
 
     let requests = service.views(&person, None).await?;
     // Preserve preference order while independent providers fetch the tracks.
-    let calls: Vec<_> = rows.iter().map(|r| discover::track(&app, &person, r.provider, &r.external_id)).collect();
-    let mut lookups = stream::iter(calls).buffered(4);
-    let mut unavailable = None;
-    for r in &rows {
-        let (mut track, mut record) = match lookups.next().await.expect("one lookup per member") {
-            Ok(track) => track,
-            Err(e @ ApiError::Refused(axum::http::StatusCode::NOT_FOUND | axum::http::StatusCode::BAD_GATEWAY, _)) => {
-                unavailable = Some(e);
-                continue;
+    // A pair of Open Library records needs six calls at one per second.
+    // Share a single deadline across the card, including queued members.
+    let budget = if rows.len() > 1 { 8 } else { 5 };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(budget);
+    let calls: Vec<_> = rows.iter().map(|r| discover::live_track(&app, &person, r, deadline)).collect();
+    let lookups = stream::iter(calls).buffered(4).collect::<Vec<_>>().await;
+    let unavailable = lookups.iter().any(|res| matches!(res, Ok(None)));
+    let all_missing = lookups.iter().all(|res| matches!(res, Ok(None)));
+    for (r, lookup) in rows.iter().zip(lookups) {
+        let (mut track, mut record) = match lookup? {
+            Some(track) => track,
+            None => {
+                // Keep existing tracks, but don't invent secondary editions
+                // when another catalogue already supplied the work.
+                let Some(saved) = discover::saved_track(&app, &person, r, all_missing && tracks.is_empty()).await?
+                else {
+                    continue;
+                };
+                saved
             }
-            Err(e) => return Err(e),
         };
         let id = track["workId"].as_str().ok_or(ApiError::NOT_FOUND)?.to_owned();
         if !track["follow"].is_null() {
@@ -590,12 +598,10 @@ pub(super) async fn details(
         }
         units = unique;
     }
-    let (mut records, mut summaries): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
-    if summaries.is_empty() {
-        return Err(unavailable.unwrap_or(ApiError::NOT_FOUND));
-    }
-    let mut result = summaries.remove(0);
-    if unavailable.is_some() || summaries.iter().any(|t| t["partial"] == true) {
+    let (mut records, summaries): (Vec<_>, Vec<_>) = tracks.into_iter().unzip();
+    let mut summaries = summaries.into_iter();
+    let mut result = summaries.next().ok_or(ApiError::NOT_FOUND)?;
+    if unavailable || summaries.as_slice().iter().any(|t| t["partial"] == true) {
         result["partial"] = json!(true);
     }
     for summary in summaries {
@@ -607,7 +613,6 @@ pub(super) async fn details(
     }
     if family == FormatFamily::Book {
         // Retain ISBNs and artwork even if one detail lookup was unavailable.
-        drop(lookups);
         records.extend(rows);
     }
     records.extend(display_only);
@@ -645,6 +650,100 @@ mod tests {
     use readwan_acquire::db::NewWork;
     use std::time::Instant;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn store_tracks_can_be_added_even_when_lookup_is_down() {
+        use axum::{Router, routing::get};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let down = Arc::new(AtomicBool::new(false));
+        let offline = down.clone();
+        let records = json!({"results":[
+            {"kind":"ebook","trackId":1329472427_u64,"trackName":"Us Against You","artistName":"Fredrik Backman","releaseDate":"2018-06-05","description":"A novel."},
+            {"kind":"ebook","trackId":6751367259_u64,"trackName":"Batman","artistName":"Matt Fraction & Jorge Jimenez","genreIds":["9026"],"releaseDate":"2025-09-03"},
+            {"kind":"ebook","trackId":42,"trackName":"Night (2025-) #7","artistName":"Writer","genreIds":["9026"]}
+        ]});
+        let search = records.clone();
+        let mirror = Router::new().route("/search", get(move || async move { Json(search) })).route(
+            "/lookup",
+            get(move || async move {
+                if offline.load(Ordering::SeqCst) { Err(StatusCode::INTERNAL_SERVER_ERROR) } else { Ok(Json(records)) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, mirror).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("catalogue.json");
+        std::fs::write(
+            &config,
+            json!({"local_catalogue":true, "apple_books_url":base,
+            "open_library_url":base, "gcd_url":base, "mangaupdates_url":base})
+            .to_string(),
+        )
+        .unwrap();
+        let Command::Serve(settings) = Cli::parse_from([
+            "readwan",
+            "serve",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--acquire-enabled",
+            "--acquire-config",
+            config.to_str().unwrap(),
+        ])
+        .command
+        else {
+            unreachable!()
+        };
+        let server = crate::Server::open(&settings, "http://localhost:8080").await.unwrap();
+        let service = server.app.acquire();
+        let get_json = |path: String| {
+            let web = server.router();
+            async move {
+                let mut request = Request::get(path).header("host", "localhost:8080").body(Body::empty()).unwrap();
+                request.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 50000))));
+                let reply = web.oneshot(request).await.unwrap();
+                assert_eq!(reply.status(), StatusCode::OK);
+                serde_json::from_slice::<Value>(&axum::body::to_bytes(reply.into_body(), 1 << 20).await.unwrap())
+                    .unwrap()
+            }
+        };
+        for (query, title, kind) in [("Batman", "Batman", "volume"), ("Us+Against+You", "Us Against You", "book")] {
+            let page = get_json(format!("/api/discover?q={query}")).await;
+            let card = &page["works"][0];
+            assert_eq!(card["title"], title);
+            let path = format!("/api/discover/work/{}", card["workKey"].as_str().unwrap());
+            let detail = get_json(path.clone()).await;
+            assert_eq!(detail["partial"], false);
+            assert_eq!(detail["defaultUnit"], kind);
+            let id = detail["workId"].as_str().unwrap();
+            assert_eq!(service.work(id).await.unwrap().binding, None);
+            assert!(detail["editions"][0]["editionId"].is_string());
+            sqlx::query("DELETE FROM work_external_refs WHERE work_id=?").bind(id).execute(&service.db).await.unwrap();
+            down.store(true, Ordering::SeqCst);
+            let saved = get_json(path).await;
+            assert_eq!(saved["partial"], true);
+            assert_eq!(saved["workId"], id);
+            assert_eq!(saved["creators"], card["creators"]);
+            assert_eq!(saved["editions"][0]["editionId"], detail["editions"][0]["editionId"]);
+            if kind == "book" {
+                assert_eq!(saved["description"], "A novel.");
+            }
+            down.store(false, Ordering::SeqCst);
+        }
+        down.store(true, Ordering::SeqCst);
+        let page = get_json("/api/discover?q=Night&format=comic".into()).await;
+        let key = page["works"][0]["workKey"].as_str().unwrap();
+        let path = format!("/api/discover/work/{key}");
+        let first = get_json(path.clone()).await;
+        assert_eq!(first["partial"], true);
+        assert_eq!(first["defaultUnit"], "issue");
+        assert_eq!(first["editions"][0]["unitStart"], 7.);
+        assert!(first["workId"].is_string());
+        assert_eq!(get_json(path).await["workId"], first["workId"]);
+    }
 
     #[tokio::test]
     async fn fifty_cold_cards_and_a_concurrent_add() {

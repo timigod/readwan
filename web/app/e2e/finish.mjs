@@ -263,7 +263,43 @@ const checks = {
     const links = p.locator('dialog footer .credits a');
     assert.deepEqual(await links.allTextContents(), ['Open Library']);
     assert.equal(await links.first().getAttribute('href'), sources[0].url);
-    assert.equal(await p.locator('dialog .partial, dialog [data-key=ask]').count(), 0);
+    await p.locator('dialog .partial').getByText('Some details could not be loaded.').waitFor();
+    assert.equal(await p.locator('dialog [data-key=ask]').count(), 0);
+  },
+
+  async 'partial details keep the search credit, cover and Add action'({ visit }) {
+    const card = work('novel', 'Moby-Dick', 'book', {
+      creators: ['Herman Melville'], art: 'moby-dick', workId: null,
+    });
+    const world = library({
+      works: [card],
+      details: { 'k-novel': work('novel', card.title, 'book', { partial: true }) },
+    });
+    const p = await visit('phone', world);
+    await tab(p, 'Find');
+    await p.locator('.finder input').fill('moby');
+    await p.locator('#found h3 button').click();
+    await p.locator('dialog.work .partial').waitFor();
+    await p.locator('dialog.work .by').getByText('Herman Melville').waitFor();
+    await p.locator('dialog.work .bookplate img').waitFor();
+    await p.locator('dialog.work').getByRole('button', { name: 'Add to library' }).click();
+    await until(() => world.requests.length, 'request created');
+    assert.equal(world.requests[0].workId, 'w-novel');
+  },
+
+  async 'mobile installation is available in Account after an unobstructed launch'({ visit }) {
+    const p = await visit('phone', library());
+    await p.addInitScript(() => Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (iPhone) Version/18.1 Mobile/15E148 Safari/604.1',
+    }));
+    await p.reload();
+    await p.locator('nav').waitFor();
+    assert.equal(await p.locator('.install-gate').count(), 0);
+    await tab(p, 'Account');
+    await p.locator('[data-key=install]').click();
+    await p.locator('dialog.install-gate[open]').waitFor();
+    await p.locator('.install-later').click();
+    await p.locator('.install-gate').waitFor({ state: 'detached' });
   },
 
   async 'Find keeps readable covers through slow images and missing artwork'({ visit }) {
@@ -325,6 +361,50 @@ const checks = {
     assert.equal(await p.locator('#found img').count(), 1);
     await checkPlates('#found', 3);
     await shot('settled');
+  },
+
+  async 'Find keeps an absent format searchable without promising zero'({ visit }) {
+    const world = library();
+    world.search = (format, say) => say({ works: SEA.filter((w) => format ? w.formatFamily === format : w.formatFamily !== 'comic') });
+    const p = await visit('tablet', world);
+    await tab(p, 'Find');
+    await p.locator('.finder input').fill('sea');
+    await p.locator('#found h3').first().waitFor();
+    const comics = p.locator('.filters button[value=comic]');
+    assert.equal(await comics.textContent(), 'Comics');
+    await comics.click();
+    await p.locator('#found h3').getByText('Low Orbit').waitFor();
+    assert.equal(await comics.textContent(), 'Comics 3');
+  },
+
+  async 'Find expands a single comic in All to the full format page'({ visit }) {
+    const world = library();
+    const comics = SEA.filter((w) => w.formatFamily === 'comic');
+    world.search = (format, say) => say({ works: format ? comics : comics.slice(0, 1) });
+    const p = await visit('tablet', world);
+    await tab(p, 'Find');
+    await p.locator('.finder input').fill('sea');
+    await p.locator('#found h3').first().waitFor();
+    const control = p.locator('.filters button[value=comic]');
+    assert.equal(await control.textContent(), 'Comics 1');
+    await control.click();
+    await p.locator('#found h3').nth(2).waitFor();
+    assert.equal(await control.textContent(), 'Comics 3');
+  },
+
+  async 'Saved offline excludes the unread volume still on the server'({ visit }) {
+    const series = { series: 'Harbour Cat', art: 'harbour-cat' };
+    const p = await visit('phone', library({ books: [
+      book('one', 'Harbour Cat 1', 'manga', { ...series, storage: 'opfs',
+        progress: { completed: true, updatedAt: 1, resumeLocator: { fraction: 1, canonical: 'p:24' } } }),
+      book('two', 'Harbour Cat 2', 'manga', series),
+    ] }));
+    await tab(p, 'Library');
+    await p.locator('.stack .count').waitFor();
+    await p.locator('select[data-pick=status]').selectOption('saved');
+    await p.locator('.stack').getByText('1 of 2 saved').waitFor();
+    assert.equal(await p.locator('.stack .count').count(), 0);
+    assert.equal(await p.locator('.stack .pile[data-book=two]').count(), 0);
   },
 
   async 'catalogues that are silent are named calmly'({ visit }) {
@@ -437,7 +517,12 @@ const checks = {
       bytes: 9e7,
       ...more,
     });
+    const salt = work('salt', 'The Salt Road', 'comic', { onTheWay: true });
     const world = library({
+      works: [salt],
+      details: {
+        'k-salt': { ...salt, editions: [unit('issue', 3, { activeRequestId: 'r1' })] },
+      },
       requests: [
         {
           id: 'r1',
@@ -446,6 +531,7 @@ const checks = {
           formatFamily: 'comic',
           span: { kind: 'issue', start: 3, end: 3 },
           stage: 'Needs attention',
+          stageCode: 'needs_attention',
           reason: 'No copy in English was found yet.',
           updatedAt: Date.now(),
           canCancel: true,
@@ -465,8 +551,17 @@ const checks = {
       },
     });
     const p = await visit('phone', world);
+    await tab(p, 'Find');
+    await p.locator('.finder input').fill('salt');
+    await p.locator('#found .tag').getByText('Needs attention').waitFor();
+    await p.locator('#found h3 button').click();
+    await p.locator('dialog.work #parts .tag').getByText('Needs attention').waitFor();
+    await p.keyboard.press('Escape');
     await tab(p, 'Account');
+    await p.locator('[data-key=arrivals]').getByText('1 needs attention').waitFor();
     await p.locator('[data-key=arrivals]').click();
+    await p.locator('#requests h2').getByText('Needs attention').waitFor();
+    assert.equal(await p.locator('#requests h2').getByText('On the way').count(), 0);
     const row = p.locator('#requests .arrival');
     await row.getByText('No copy in English was found yet.').waitFor();
     await row.getByRole('button', { name: 'Try again' }).waitFor();

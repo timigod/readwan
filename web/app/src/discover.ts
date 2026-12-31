@@ -26,6 +26,7 @@ import {
   holderName,
   keyOf,
   lookupFailed,
+  needsAttention,
   onShelf,
   ownTitle,
   paragraphs,
@@ -82,9 +83,15 @@ const PAUSE = 420;
 const RECENT = 5;
 
 const COMING = 'On the way';
+const ATTENTION = 'Needs attention';
+const forWork = (work: Work) => (r: Arrival) =>
+  r.workId === work.workId || (!!r.workKey && r.workKey === work.workKey);
 /** A series that is partly here says first that more of it is coming. */
-const standing = (work: Pick<Work, 'alreadyOwned' | 'onTheWay'>) =>
-  work.onTheWay ? COMING : work.alreadyOwned ? 'In library' : '';
+function standing(work: Work) {
+  if (!work.onTheWay) return work.alreadyOwned ? 'In library' : '';
+  const match = forWork(work);
+  return arrivals.some((r) => match(r) && needsAttention(r)) ? ATTENTION : COMING;
+}
 const tag = (words: string) =>
   words ? `<b class="tag"${words === COMING ? ' data-tone="coming"' : ''}>${words}</b>` : '';
 /** The catalogues ask to be named wherever their records are shown. Once is enough. */
@@ -143,7 +150,7 @@ let held:
   | (SearchStatus & {
       query: string;
       works: Work[];
-      /** Formats that were asked for on their own, because the first answer had none of them. */
+      /** Formats already requested separately from the ranked page. */
       alone: Set<Family>;
     })
   | undefined;
@@ -180,19 +187,21 @@ export function find(root: HTMLElement, host: Host, query?: string) {
 <div class="filters" role="group" aria-label="Show">${FILTERS.map(([value, name]) => `<button type="button" value="${value}" aria-pressed="${value === filter}">${name}<b class="num"></b></button>`).join('')}</div><div id="found"></div>`;
   const box = $('#found', root);
   const works = (family = filter) => held?.works.filter((w) => !family || w.formatFamily === family) ?? [];
-  /** How many of each format there are, beside its name. */
+  /** All is a ranked sample. An absent format can still have its own results. */
   function count() {
     root.querySelectorAll<HTMLButtonElement>('.filters button').forEach((el) => {
       const many = held?.works.length ? works(el.value as Family | '').length : undefined;
-      $('b', el).textContent = many === undefined ? '' : ` ${many}`;
+      $('b', el).textContent = many ? ` ${many}` : '';
     });
   }
   mend(box);
   let pause = 0;
+  let narrowing = false;
   function rest() {
     clearTimeout(pause);
     generation++;
     asking?.abort();
+    narrowing = false;
     box.ariaBusy = 'false';
     box.classList.remove('stale');
   }
@@ -322,9 +331,8 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     });
   }
   /**
-   * Asks the catalogues for every format at once, so each tab knows how many it has. `only` asks for
-   * one format more, and adds it to what is known. The answer to an earlier question never lands on a
-   * later one.
+   * The combined page is a sample. A format query fills out that tab while
+   * the matches already found stay visible.
    */
   async function search(words: string, only?: Family, retry = false) {
     rest();
@@ -332,6 +340,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       { signal } = (asking = new AbortController());
     const fresh = !works().length;
     const before = held;
+    narrowing = !!only;
     held = { alone: new Set(), works: [], ...(before ?? {}), query: words };
     shown = SCREENFUL;
     box.ariaBusy = 'true';
@@ -347,24 +356,37 @@ export function find(root: HTMLElement, host: Host, query?: string) {
         signal,
       );
       if (token !== generation) return;
+      narrowing = false;
+      // A correction supported by a different catalogue may only appear in All.
+      if (only && !reply.works.length) reply.works = works(only);
       held = {
         query: words,
         ...mergeResults(reply, held, only),
         alone: new Set(only ? [...held.alone, only] : []),
       };
-      // An answer for everything can leave out a format that has something of its own.
-      if (!only && filter && !works().length && !searchNotice(held, filter)) return search(words, filter);
-      if (box.isConnected) fill();
+      if (!box.isConnected) return;
+      if (!only && filter) return showFormat();
+      fill();
     } catch (e) {
       if (token !== generation) return;
+      narrowing = false;
       if (!box.isConnected) held = undefined;
-      else {
+      else if (only && works(only).length) {
+        held.failedFamilies = [...new Set([...(held.failedFamilies ?? []), only])];
+        held.alone.add(only);
+        fill();
+      } else {
         if (!only) held.works = [];
         count();
         if (e instanceof Refused) failed();
         else failed('Check your connection and try again.');
       }
     }
+  }
+  function showFormat() {
+    if (!held) return;
+    if (works().length || !filter || held.alone.has(filter)) fill();
+    if (filter && !held.alone.has(filter)) void search(held.query, filter);
   }
   /** The same question twice asks the catalogues for nothing new. */
   const already = (words: string) => held?.query === words && (box.ariaBusy === 'true' || works().length > 0);
@@ -392,20 +414,16 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     filter = control.value as typeof filter;
     root.querySelectorAll('.filters button').forEach((el) => (el.ariaPressed = String(el === control)));
     shown = SCREENFUL;
-    if (!held) return;
-    if (box.ariaBusy === 'true') return;
-    // An answer for every format holds this one's too. If it holds none, that format is asked alone.
-    if (works().length || !held.works.length || !filter || held.alone.has(filter) || searchNotice(held, filter)) fill();
-    else void search(held.query, filter);
+    if (box.ariaBusy === 'true' && !narrowing) return;
+    if (narrowing) rest();
+    showFormat();
   };
   /** What came in meanwhile is marked on its cover. */
   const heard = () => {
     if (!box.isConnected) return removeEventListener('arrivals', heard);
     if (!held || box.ariaBusy === 'true' || !box.querySelector('.catalog-grid')) return;
     for (const work of held.works) {
-      const about = arrivals.filter(
-        (r) => r.workId === work.workId || (!!r.workKey && r.workKey === work.workKey),
-      );
+      const about = arrivals.filter(forWork(work));
       if (about.some((r) => r.editionId && host.book(r.editionId))) work.alreadyOwned = true;
       work.onTheWay ||= about.some((r) => !r.editionId && (r.stageCode ?? r.phase) !== 'cancelled');
     }
@@ -562,10 +580,9 @@ function details(summary: Work, host: Host, closed: () => void) {
     if (ask)
       ask.onclick = () =>
         request(ask, $('.refusal', facts), async () => {
-          // A story in one volume is asked for as that volume, and the catalogue knows which.
-          if (work.formatFamily === 'book') return {};
-          await loading.catch(() => {});
-          return body(only());
+          // The detail sheet resolves a search hit to a local ID even during an outage.
+          if (!work.workId || work.formatFamily !== 'book') await loading.catch(() => {});
+          return work.formatFamily === 'book' ? {} : body(only());
         });
     $('footer', dialog).innerHTML = credits(work.sources?.length ? work.sources : creditsOf(work), 'Source:');
     if (!host.ui.showAcquire) $('footer', dialog).insertAdjacentHTML('beforeend', '<p class="quiet">Connect a download source on the server to get books from Find.</p>');
@@ -680,10 +697,11 @@ function details(summary: Work, host: Host, closed: () => void) {
     ]
       .filter(Boolean)
       .join(' · ');
+    const pending = needsAttention(coming ?? unit) ? ATTENTION : COMING;
     const control = book
       ? `<button type="button" class="button line small" data-open="${esc(book.editionId)}">Open<span class="sr"> ${name}</span></button>`
       : state !== 'missing'
-        ? tag(state === 'owned' ? 'In library' : COMING)
+        ? tag(state === 'owned' ? 'In library' : pending)
         : host.ui.showAcquire
           ? `<button type="button" class="button line small" data-ask="${name}">${manager ? 'Add' : 'Request'}<span class="sr"> ${name}</span></button>`
           : '';
@@ -765,6 +783,15 @@ function details(summary: Work, host: Host, closed: () => void) {
   }
   async function load() {
     const latest = await api<Details>('discover/work/' + encodeURIComponent(keyOf(summary)));
+    if (latest.partial) {
+      if (!latest.creators.length) latest.creators = work.creators;
+      latest.firstYear ??= work.firstYear;
+      latest.description ??= work.description;
+      if (!latest.coverUrl) {
+        latest.coverUrl = work.coverUrl;
+        latest.coverPresent = work.coverPresent;
+      }
+    }
     const redrawn = latest.coverUrl && latest.coverUrl !== work.coverUrl;
     for (const unit of latest.editions ?? []) {
       const { unitKind, unitStart, unitEnd } = unit;
@@ -777,6 +804,7 @@ function details(summary: Work, host: Host, closed: () => void) {
     if (latest.onTheWay || latest.follow) picture(latest.workId, latest.coverUrl);
     // The cover behind the sheet says the same as the sheet.
     Object.assign(summary, {
+      workId: latest.workId,
       alreadyOwned: latest.alreadyOwned,
       onTheWay: latest.onTheWay,
       latestUnit: latest.latestUnit,
@@ -786,7 +814,8 @@ function details(summary: Work, host: Host, closed: () => void) {
     head();
     described();
     dialog.querySelector('.partial')?.remove();
-    if (latest.partial && latest.formatFamily !== 'book') about.insertAdjacentHTML('afterend', '<p class="partial" role="status">Some editions could not be loaded.</p>');
+    if (latest.partial)
+      about.insertAdjacentHTML('afterend', '<p class="partial" role="status">Some details could not be loaded.</p>');
     followed();
     units();
   }
@@ -802,7 +831,7 @@ function details(summary: Work, host: Host, closed: () => void) {
       await (loading = load());
     } catch (e) {
       if (!dialog.isConnected) return;
-      about.innerHTML = '';
+      described();
       parts.innerHTML = `<div class="trouble" role="status"><p>${esc(e instanceof Refused ? e.message : 'Could not load everything about this.')}</p>${button('again', 'Try again', 'button line small')}</div>`;
       bind(parts, 'again', start);
     }

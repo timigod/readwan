@@ -93,20 +93,24 @@ const standing = (requests: Arrival[]) =>
 /** Whether nothing happened but a bar that moved. */
 export const onlyMoved = (before: Arrival[], after: Arrival[]) => standing(before) === standing(after);
 const FORTNIGHT = 14 * 86_400_000;
+export const needsAttention = (r: { stageCode?: string | null; phase?: string | null }) =>
+  (r.stageCode ?? r.phase) === 'needs_attention';
 /** Which requests wait for an answer, which are on their way, and what came of the latest others. */
 export function arrange(requests: Arrival[], now: number) {
   const over = (r: Arrival) => !!r.editionId || (r.stageCode ?? r.phase) === 'cancelled';
+  const pending = requests.filter((r) => !r.canApprove && !over(r));
   return {
     asking: requests.filter((r) => r.canApprove),
-    coming: requests.filter((r) => !r.canApprove && !over(r)),
+    attention: pending.filter(needsAttention),
+    coming: pending.filter((r) => !needsAttention(r)),
     earlier: requests.filter((r) => over(r) && now - r.updatedAt < FORTNIGHT),
   };
 }
 /** What this person waits for, after what came in and was not opened yet. An owner sees everyone's. */
 export function expected(requests: Arrival[], me: string, opened: (id: string) => boolean, now: number) {
-  const { asking, coming, earlier } = arrange(requests, now);
+  const { asking, attention, coming, earlier } = arrange(requests, now);
   const ready = earlier.filter((r) => r.editionId && !opened(r.editionId));
-  return [...ready, ...asking, ...coming].filter((r) => (r.accountId ?? me) === me);
+  return [...ready, ...asking, ...attention, ...coming].filter((r) => (r.accountId ?? me) === me);
 }
 
 // Catalogue tier identifiers, including the three webtoon grades.

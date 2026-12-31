@@ -129,7 +129,8 @@ impl Listing {
             first_year: run_year.or(date),
             series_volume: None,
             unit_kind: Some(unit),
-            binding: Some(kind),
+            // Book and volume describe the edition, not a physical binding.
+            binding: (unit == UnitKind::Issue).then_some(EditionKind::Issue),
             latest_unit: None,
             unit_count: None,
             publisher: None,
@@ -154,6 +155,19 @@ impl Listing {
             partial: false,
         })
     }
+}
+
+/// The original track name survives in the search record even after grouping.
+pub fn listed_span(record: &WorkRecord) -> Option<Span> {
+    let unit = record.unit_kind?;
+    let name = record.aliases.first().unwrap_or(&record.title);
+    let number = match unit {
+        UnitKind::Issue => name.rsplit_once('#')?.1.trim().parse::<u16>().ok()?,
+        UnitKind::Volume => numbered_title(name).map_or(1, |(_, n)| n),
+        UnitKind::Book => 1,
+        UnitKind::Chapter => return None,
+    };
+    Span::one(unit, number.into())
 }
 
 impl AppleBooks {
@@ -232,7 +246,15 @@ impl MetadataProvider for AppleBooks {
                             || e.title.as_deref().is_some_and(|t| words(t) == query)
                     }
                 })
-                .map(|d| d.work)
+                .map(|d| {
+                    let mut row = d.work;
+                    // The search cache treats an untyped comic as a legacy issue run.
+                    // Retain the track discriminator until the edition is looked up.
+                    if row.unit_kind == Some(UnitKind::Volume) {
+                        row.binding = Some(EditionKind::Volume);
+                    }
+                    row
+                })
                 .filter(|r| {
                     let Some(lead) = r.creators.first() else {
                         return true;

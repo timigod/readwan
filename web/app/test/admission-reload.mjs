@@ -18,7 +18,8 @@ const pdf = readFileSync(demo + 'walden.pdf');
 const damaged = Buffer.concat([pdf.subarray(0, 80), pdf.subarray(-38)]);
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const phone = { width: 393, height: 852 };
-const pack = process.env.READWAN_TRY_DEMO;
+const tryDir = process.env.READWAN_TRY_DEMO;
+const pack = tryDir && (existsSync(join(tryDir, 'books.json')) ? tryDir : join(tryDir, 'assets/demo'));
 const site = await host();
 const stage = '#stage[data-ready]';
 const shelf = 'nav [href="#library"][aria-current=page]';
@@ -97,20 +98,60 @@ async function adjacentChapter(p) {
     () => document.querySelector('#stage iframe')?.contentWindow?.readwanRenderer?.current?.view?.renderer?.getContents().length === 2,
   );
 }
-async function described(p) {
-  await p.waitForFunction(async () => {
+async function described(p, index = 0) {
+  // waitForFunction treats a Promise as truthy even when the first database read resolves false.
+  await p.evaluate(async (index) => {
     const db = await new Promise((resolve, reject) => {
       const open = indexedDB.open('readwan-shelf');
       open.onsuccess = () => resolve(open.result);
       open.onerror = () => reject(open.error);
     });
-    const rows = db.transaction('files').objectStore('files').get('local');
-    db.close();
-    return new Promise((resolve, reject) => {
-      rows.onsuccess = () => resolve(rows.result?.[0]?.described);
-      rows.onerror = () => reject(rows.error);
-    });
+    try {
+      const deadline = performance.now() + 50_000;
+      while (performance.now() < deadline) {
+        const rows = db.transaction('files').objectStore('files').get('local');
+        const done = await new Promise((resolve, reject) => {
+          rows.onsuccess = () => resolve(rows.result?.[index]?.described);
+          rows.onerror = () => reject(rows.error);
+        });
+        if (done) return;
+        await new Promise(requestAnimationFrame);
+      }
+      throw Error('The shelf did not finish reading the publication');
+    } finally {
+      db.close();
+    }
+  }, index);
+}
+async function interruptedDescription(p) {
+  await local(p);
+  // The reader parses its own copy inside the frame. Fail only the shelf's first container read.
+  await p.evaluate(() => {
+    const parse = DOMParser.prototype.parseFromString;
+    DOMParser.prototype.parseFromString = function (text, type) {
+      if (type === 'text/xml' && text.includes('<rootfile ')) {
+        DOMParser.prototype.parseFromString = parse;
+        throw new DOMException('Interrupted metadata read', 'AbortError');
+      }
+      return parse.call(this, text, type);
+    };
   });
+  // The most recent book is described first. Completion of the next one fences the failed attempt.
+  await p.locator('input[type=file]').first().setInputFiles([
+    { name: 'First.epub', buffer: epub, mimeType: 'application/epub+zip' },
+    { name: 'Second.epub', buffer: Buffer.from(zipSync(unzipSync(epub))), mimeType: 'application/epub+zip' },
+  ]);
+  await p.locator(stage + ' iframe').first().waitFor();
+  await adjacentChapter(p);
+  await described(p, 1);
+  const [pending, complete] = (await records(p)).rows;
+  assert.deepEqual([pending.title, pending.described, complete.title], ['Second', false, 'Moby-Dick']);
+  await p.reload();
+  await p.locator(stage + ' iframe').first().waitFor();
+  await adjacentChapter(p);
+  await described(p);
+  const [recovered] = (await records(p)).rows;
+  assert.deepEqual([recovered.title, recovered.creator], ['Moby-Dick', 'Herman Melville']);
 }
 async function permutations(p, order) {
   await local(p);
@@ -605,6 +646,7 @@ try {
       await check('hash routes and reader history', routes);
       if (existsSync('../landing/dist-try/assets/try.js')) await check('try pack hash routes', tryRoutes);
       for (const ext of ['zip', 'cbz']) await check('comic ' + ext, (p) => pictures(p, ext));
+      await check('interrupted EPUB description', interruptedDescription);
       await check('legacy repair', repair);
       for (const order of [
         'zip cbz epub',

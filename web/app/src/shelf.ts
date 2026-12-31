@@ -44,7 +44,6 @@ import {
 } from './ui';
 import { isEpub, statedIn } from './archive';
 import { geometry } from './visual';
-import { blobsWork } from './bytes';
 import { detailsOf } from './details';
 import {
   SORTS,
@@ -470,14 +469,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   async function describeOne(b: Book) {
     // Without what it takes to read a PDF, this waits for the next visit.
     if (b.format === 'pdf') await prepare('pdf');
-    const found = await fileFor(b)
-      .then((blob) => detailsOf(b, blob))
-      .catch(() => undefined);
-    if (leaving()) return;
-    if (!found && !(await blobsWork())) return;
+    // An empty result is conclusive. A failed read stays pending for the next visit.
+    const found = await detailsOf(b, await fileFor(b));
     if (leaving() || !local.includes(b)) return;
     const key = coverKey(b);
-    if (found?.cover) {
+    if (found.cover) {
       const url = await picture(found.cover);
       if (leaving()) return;
       if (url) {
@@ -492,8 +488,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     }
     // It can be removed while its cover is being written.
     if (!local.includes(b)) return drop(key);
-    Object.assign(b, bookDetails(b, found?.title, found?.creator), { described: true });
-    b.pageCount ||= found?.pageCount ?? 0;
+    Object.assign(b, bookDetails(b, found.title, found.creator), { described: true });
+    b.pageCount ||= found.pageCount ?? 0;
     await keep();
     if (locked) return;
     if (reading() && history.state.editionId === b.editionId) {

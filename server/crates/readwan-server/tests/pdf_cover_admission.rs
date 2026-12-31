@@ -36,6 +36,11 @@ fn pdf(name: &str) -> Vec<u8> {
         let id = doc.add_object(ink);
         match (name, n) {
             ("Blank", 0) => (),
+            ("Null", 1) | ("AllBlank", _) => page.set("Contents", Object::Null),
+            ("IndirectNull", 1) => page.set("Contents", doc.add_object(Object::Null)),
+            ("EmptyArray", 1) => page.set("Contents", Object::Array(vec![])),
+            ("NullMember", 1) => page.set("Contents", vec![Object::Reference(doc.add_object(Object::Null))]),
+            ("BrokenReference", 1) => page.set("Contents", Object::Reference((999, 0))),
             ("Blank", 2 | 3) => {
                 let blank = if n == 2 { Vec::new() } else { b" \n\t".to_vec() };
                 page.set("Contents", doc.add_object(Stream::new(dictionary! {}, blank)));
@@ -86,9 +91,15 @@ async fn every_stream_must_decode_before_import_or_acquisition_publication() {
         "Missing",
         "Blank",
         "ValidArray",
+        "Null",
+        "IndirectNull",
+        "EmptyArray",
+        "AllBlank",
+        "NullMember",
+        "BrokenReference",
     ] {
         let bytes = pdf(name);
-        let valid = matches!(name, "Good" | "Blank" | "ValidArray");
+        let valid = matches!(name, "Good" | "Blank" | "ValidArray" | "Null" | "IndirectNull" | "EmptyArray");
         let stage = Stage::new(staging.path(), name).unwrap();
         fs::write(stage.file(), &bytes).unwrap();
         let verdict = stage.finish(name, Book, Some(Format::Pdf)).unwrap();
@@ -274,4 +285,169 @@ async fn opds_links_only_to_covers_it_can_serve() {
     assert_eq!(response.status, StatusCode::OK);
     assert!(!response.text().contains("http://opds-spec.org/image"));
     assert!(!custom.exists());
+    // An owner-supplied cover may have no equivalent inside the book.
+    // Even a file with both JPEG markers must be decoded before serving.
+    for broken in [&[][..], &b"unrelated data"[..], &b"\xff\xd8\xff\xe0broken\xff\xd9"[..]] {
+        fs::write(&custom, broken).unwrap();
+        let shelf = app.json("/api/library", &owner.who()).await;
+        let row = shelf["items"].as_array().unwrap().iter().find(|i| i["editionId"] == plain).unwrap();
+        assert_eq!(row["hasCover"], false);
+        assert!(!custom.exists());
+        for path in ["/opds/new".to_owned(), entry(&plain)] {
+            fs::write(&custom, broken).unwrap();
+            let reply = app.get(&path, &who).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            assert!(!reply.text().contains(&link(&plain)));
+            assert!(!custom.exists());
+        }
+        for (base, auth) in [("/api", owner.who()), ("/opds", who)] {
+            fs::write(&custom, broken).unwrap();
+            let response = app.get(&format!("{base}/editions/{plain}/cover"), &auth).await;
+            assert_eq!(response.status, StatusCode::NOT_FOUND);
+            assert!(!custom.exists());
+        }
+        fs::write(&custom, broken).unwrap();
+        app.server.app.scan_library().await.unwrap();
+        assert!(!custom.exists());
+    }
+}
+
+#[tokio::test]
+async fn filenames_supply_only_the_title_on_import_and_rescan() {
+    use readwan_acquire::{types::FormatFamily, verifier::inspect_book};
+    let app = Instance::local(&[]).await;
+    let epub = fixtures::zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+        ("book.opf", br#"<package><metadata/><manifest><item id="p" href="text.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p"/></spine></package>"#),
+        ("text.xhtml", b"<html><body><p>The moon was shining over the lake.</p></body></html>"),
+    ]);
+    let mut expected = Vec::new();
+    for (name, data, format) in [
+        ("Blue Lock - Volume 2.pdf", fixtures::pdf(), "pdf"),
+        ("Star Wars - Heir to the Empire.pdf", fixtures::pdf_page(30, 50), "pdf"),
+        ("Harry Potter - Chamber of Secrets.epub", epub, "epub"),
+        ("One Piece - Volume 1.cbz", fixtures::comic(1, 1, None), "manga"),
+        ("The Hobbit - An Unexpected Journey.cbz", fixtures::comic(1, 2, None), "manga"),
+        ("History of Manga - Part 1.cbz", fixtures::comic(1, 3, None), "manga"),
+        ("History of Webtoon - Part 2.cbz", fixtures::comic(1, 4, None), "manga"),
+        ("海 - 第二巻.zip", fixtures::comic(1, 5, None), "comic"),
+        ("History of Manga - Part 2.zip", fixtures::comic(1, 6, None), "comic"),
+    ] {
+        let id = app.add(name, &data).await;
+        let title = name.rsplit_once('.').unwrap().0;
+        let family = if matches!(format, "pdf" | "epub") { Book } else { FormatFamily::Comic };
+        let (_, details) = inspect_book(&app.library().join(name), family, None).unwrap();
+        assert_eq!(details.title, title);
+        assert_eq!(details.author, None);
+        expected.push((id, title, format));
+    }
+    app.server.app.scan_library().await.unwrap();
+    let shelf = app.json("/api/library", &[]).await;
+    for (id, title, format) in expected {
+        let item = shelf["items"].as_array().unwrap().iter().find(|i| i["editionId"] == id).unwrap();
+        assert_eq!(item["title"], title);
+        assert!(item["creator"].is_null());
+        assert_eq!(item["format"], format);
+    }
+}
+
+#[tokio::test]
+async fn original_null_leaf_counts_in_both_pdf_readers() {
+    let Some(path) = std::env::var_os("READWAN_NULL_PDF") else { return };
+    let bytes = fs::read(path).unwrap();
+    let app = Instance::local(&[]).await;
+    app.add("Blue Lock - Volume 2.pdf", &bytes).await;
+    let item = &app.json("/api/library", &[]).await["items"][0];
+    assert_eq!(item["pageCount"], 2);
+    assert_eq!(item["title"], "Blue Lock - Volume 2");
+    assert!(item["creator"].is_null());
+    let (_, book) = readwan_acquire::verifier::inspect_book(
+        &app.library().join("Blue Lock - Volume 2.pdf"), Book, Some(Format::Pdf),
+    ).unwrap();
+    assert_eq!(book.quality.pages, 2);
+}
+
+#[tokio::test]
+async fn damaged_art_is_repaired_independently_by_every_surface_for_every_format() {
+    let mut app = Instance::friends(&["--opds-enabled"]).await;
+    let owner = app.owner().await;
+    let formats = ["epub", "pdf", "manga", "comic", "webtoon"];
+    let reader = app.grant(&owner, Protocol::Opds, &[Scope::Browse], &formats).await;
+    let who = reader.who();
+    let ids = [
+        app.add("Letters.epub", &fixtures::epub("Letters", "en", "ltr")).await,
+        app.add("Sketch.pdf", &fixtures::pdf_page(15, 0)).await,
+        app.add("Story.cbz", &fixtures::zip(&[("1.png", &fixtures::page(64, 100, 4))])).await,
+        app.add("Saga.cbz", &fixtures::zip(&[
+            ("1.png", &fixtures::page(64, 100, 9)),
+            ("ComicInfo.xml", b"<ComicInfo><Manga>No</Manga><Title>Sea</Title><Writer>Jo Park</Writer></ComicInfo>"),
+        ])).await,
+        app.add("Tower.cbz", &fixtures::zip(&[("1.png", &fixtures::page(64, 320, 8))])).await,
+    ];
+    let covers = app.dir.path().join("data/covers");
+    let cached = |id: &str| covers.join(format!("{id}.jpg"));
+    let original = fs::read(cached(&ids[0])).unwrap();
+    let list = app.json("/api/library", &owner.who()).await;
+    for (id, format) in ids.iter().zip(formats) {
+        let row = list["items"].as_array().unwrap().iter().find(|i| i["editionId"] == *id).unwrap();
+        assert_eq!(row["format"], format);
+        if format == "comic" {
+            assert_eq!(row["title"], "Sea");
+            assert_eq!(row["creator"], "Jo Park");
+        }
+    }
+    for damage in [None, Some(&[][..]), Some(&original[..12]), Some(&b"broken"[..])] {
+        let break_all = || {
+            for id in &ids {
+                match damage {
+                    None => fs::remove_file(cached(id)).unwrap(),
+                    Some(bytes) => fs::write(cached(id), bytes).unwrap(),
+                }
+            }
+        };
+        let check_all = || {
+            for id in &ids {
+                image::load_from_memory(&fs::read(cached(id)).unwrap()).unwrap();
+            }
+        };
+        break_all();
+        app.server.app.scan_library().await.unwrap();
+        check_all();
+        break_all();
+        assert_eq!(app.json("/api/library", &owner.who()).await, list);
+        check_all();
+        break_all();
+        let feed = app.get("/opds/new", &who).await;
+        for id in &ids {
+            assert!(feed.text().contains(&format!("/opds/editions/{id}/cover")));
+        }
+        check_all();
+        break_all();
+        for id in &ids {
+            let item = app.get(&format!("/opds/editions/{id}"), &who).await;
+            assert!(item.text().contains(&format!("/opds/editions/{id}/cover")));
+        }
+        check_all();
+        for (base, auth) in [("/api", owner.who()), ("/opds", who)] {
+            break_all();
+            for id in &ids {
+                let response = app.get(&format!("{base}/editions/{id}/cover"), &auth).await;
+                assert_eq!(response.status, StatusCode::OK);
+                image::load_from_memory(&response.body).unwrap();
+                assert_eq!(response.body, fs::read(cached(id)).unwrap());
+            }
+        }
+        break_all();
+        let Instance { dir, server, web, .. } = app;
+        drop((server, web));
+        app = Instance::new(dir, &["--mode", "friends", "--opds-enabled"]).await;
+        assert_eq!(app.json("/api/library", &owner.who()).await, list);
+        check_all();
+    }
+    // An owner's good replacement differs from the original jacket.
+    fs::write(cached(&ids[2]), &original).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    let response = app.get(&format!("/api/editions/{}/cover", ids[2]), &owner.who()).await;
+    assert_eq!(response.body, original);
 }

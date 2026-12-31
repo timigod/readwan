@@ -11,6 +11,7 @@ pub struct ComicInfo {
     pub number: Option<String>,
     pub writer: Option<String>,
     pub front_cover: Option<u32>,
+    pub manga: Option<bool>,
     /// Only set when the file states it. `Manga=Yes` alone does not say which way to read.
     pub direction: Option<ReadingDirection>,
     /// Explicit `DoublePage` flags by page number.
@@ -36,11 +37,12 @@ pub fn parse(xml: &[u8]) -> Option<ComicInfo> {
         let node = root.children().find(|n| n.has_tag_name(tag))?;
         node.text().map(str::trim).filter(|t| !t.is_empty())
     };
-    let direction = text_of("Manga").and_then(|v| match v.to_ascii_lowercase().as_str() {
-        "yesandrighttoleft" => Some(ReadingDirection::Rtl),
-        "no" => Some(ReadingDirection::Ltr),
-        _ => None,
-    });
+    let (manga, direction) = match text_of("Manga").map(str::to_ascii_lowercase).as_deref() {
+        Some("yesandrighttoleft") => (Some(true), Some(ReadingDirection::Rtl)),
+        Some("yes") => (Some(true), None),
+        Some("no") => (Some(false), Some(ReadingDirection::Ltr)),
+        _ => (None, None),
+    };
     let double_page = root
         .descendants()
         .filter(|n| n.has_tag_name("Page"))
@@ -61,6 +63,7 @@ pub fn parse(xml: &[u8]) -> Option<ComicInfo> {
                 .any(|v| v.trim().eq_ignore_ascii_case("FrontCover"))
                 .then(|| n.attribute("Image")?.trim().parse().ok())?
         }),
+        manga,
         direction,
         double_page,
     })
@@ -108,6 +111,7 @@ mod tests {
         };
         assert_eq!(direction("No"), Some(ReadingDirection::Ltr));
         assert_eq!(direction("Yes"), None);
+        assert_eq!(parse(b"<ComicInfo><Manga>yes</Manga></ComicInfo>").unwrap().manga, Some(true));
     }
 
     #[test]
@@ -125,7 +129,7 @@ mod tests {
         assert_eq!(plain.book("other").title, "Lake");
         assert_eq!(plain.book("other").author.as_deref(), Some("Jo"));
         assert_eq!(plain.cover_page(2), 0);
-        assert_eq!(ComicInfo::default().book("Jo_-_Lake_[scan]").title, "Lake");
+        assert_eq!(ComicInfo::default().book("Jo_-_Lake_[scan]").title, "Jo - Lake");
         assert!(parse(b"<wrong/>").is_none());
         let crowded = format!("<ComicInfo>{}</ComicInfo>", "<x/>".repeat(50_000));
         assert!(parse(crowded.as_bytes()).is_none());

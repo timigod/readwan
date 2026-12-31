@@ -51,3 +51,49 @@ export function indirectPdf({ separator = '\n', comment = '', length = '/Length 
   data += 'xref\n0 7\n0000000000 65535 f \n' + offsets.join('');
   return Buffer.from(data + 'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n' + start + '\n%%EOF', 'latin1');
 }
+
+// Two leaves, with the first painting a rectangle unless testing a blank book.
+// Unused streams let the same page tree exercise damaged arrays in either order.
+export function blankLeaf(contents, first = '5 0 R') {
+  const page = (ref) =>
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> ' +
+    (ref ? '/Contents ' + ref : '') + ' >>';
+  const stream = (bytes) =>
+    '<< /Length ' + bytes.length + ' /Filter /FlateDecode >>\nstream\n' + bytes.toString('latin1') + '\nendstream';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    page(first), page(contents),
+    stream(deflateSync('0 0 30 40 re f\n')),
+    stream(deflateSync('1 2 3 4 re f\n').subarray(0, -2)),
+    stream(deflateSync('\n')),
+    '[5 0 R 6 0 R]',
+    'null',
+  ];
+  let data = '%PDF-1.7\n';
+  const rows = objects.map((body, i) => {
+    const offset = data.length;
+    data += (i + 1) + ' 0 obj\n' + body + '\nendobj\n';
+    return String(offset).padStart(10, '0') + ' 00000 n \n';
+  });
+  const start = data.length;
+  data += 'xref\n0 10\n0000000000 65535 f \n' + rows.join('');
+  return Buffer.from(data + 'trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n' + start + '\n%%EOF\n', 'latin1');
+}
+
+export const blankLeaves = [
+  ['Omitted.pdf', blankLeaf('')],
+  ['Empty array.pdf', blankLeaf('[]')],
+  ['Indirect null.pdf', blankLeaf('9 0 R')],
+  ['Direct null.pdf', blankLeaf('null')],
+  ['Split.pdf', blankLeaf('[5 0 R 7 0 R]')],
+];
+export const invalidLeaves = [
+  ['Broken reference.pdf', blankLeaf('99 0 R')],
+  ['Null array member.pdf', blankLeaf('[9 0 R]')],
+  ['Literal null member.pdf', blankLeaf('[null]')],
+  ['All blank.pdf', blankLeaf('null', '9 0 R')],
+  ['Broken first.pdf', blankLeaf('[6 0 R 5 0 R]')],
+  ['Broken last.pdf', blankLeaf('[5 0 R 6 0 R]')],
+  ['Broken indirect.pdf', blankLeaf('8 0 R')],
+];

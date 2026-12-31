@@ -114,7 +114,6 @@ const picker = (shared: boolean, look = 'button line small') =>
 /** A choice that is one small button on a phone, and says what is chosen where there is room. */
 const pick = (key: string, mark: string, name: string, options: string[][], value: string, usual: string) =>
   `<span class="sift" ${value === usual ? '' : 'data-on'}>${icon(mark)}<b aria-hidden="true" data-name="${options.find(([id]) => id === value)?.[1]}"></b><select data-pick="${key}" aria-label="${name}">${options.map(([id, text]) => `<option value="${id}" ${id === value ? 'selected' : ''}>${text}</option>`).join('')}</select></span>`;
-const named = (name: string, format: Book['format']) => namedFile(name, !['epub', 'pdf'].includes(format));
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** What one part is called beside the others of its series. */
 const partName = (b: Book) =>
@@ -136,7 +135,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   const local = (await get<Book[]>('local')) ?? [];
   // Added when the name of the file was all there was to go by.
   for (const b of local)
-    if (b.described === undefined) Object.assign(b, named(b.title, b.format), { described: false });
+    if (b.described === undefined) Object.assign(b, namedFile(b.title), { described: false });
   const books = [...local, ...originals];
   const keep = () =>
     put(
@@ -1457,11 +1456,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         void ensureEnglishPack(account).catch(() => {});
     }
   }
-  async function checkPdf(file: File) {
+  async function checkPdf(file: File, fallback: string, fileStem: string) {
     const { readablePages } = await pdfViewer();
     const worker = await pdfWorker();
     try {
-      return await readablePages(pdfFile(file), worker, pdfAsset);
+      return await readablePages(pdfFile(file), worker, pdfAsset, fallback, fileStem);
     } finally {
       worker.terminate();
     }
@@ -1474,12 +1473,14 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (leaving()) return;
       const inferred = inferFormatFromPath(file.name);
       if (!inferred) throw Error();
+      const fileStem = file.name.replace(/\.[^.]+$/, '');
+      let credits = namedFile(fileStem);
       let format = inferred.format;
       let sizes: Book['geometry'];
       let pageCount = 0;
       if (format === 'pdf') {
         try {
-          pageCount = await checkPdf(file);
+          ({ pageCount, ...credits } = await checkPdf(file, credits.title, fileStem));
         } catch {
           if (leaving()) return;
           unreadable.push(file.name);
@@ -1491,7 +1492,6 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         sizes = await geometry(file);
         pageCount = sizes.length;
         format = pictureFormat(
-          file.name,
           isStrip(sizes),
           await statedIn(file).catch(() => undefined),
           usualFormat.get(),
@@ -1500,10 +1500,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (leaving()) return;
       const { hash, storage } = await saveFile(file);
       if (leaving()) return;
-      const fileStem = file.name.replace(/\.[^.]+$/, '');
       const book: Book = {
         editionId: 'local-' + hash,
-        ...named(fileStem, format),
+        ...credits,
         fileStem,
         described: false,
         format,

@@ -124,7 +124,8 @@ mod tests {
         let info = credits(Some(doc.root_element()), "x");
         assert_eq!(info.title, "Main");
         assert_eq!(info.author.as_deref(), Some("Jo, Al, Ana"));
-        assert_eq!(credits(None, "Al_-_Sea").title, "Sea");
+        assert_eq!(credits(None, "Al_-_Sea").title, "Al - Sea");
+        assert_eq!(credits(None, "Al_-_Sea").author, None);
         let doc = roxmltree::Document::parse(
             "<metadata><title id='a'>One</title><title>Two</title></metadata>",
         )

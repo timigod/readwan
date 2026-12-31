@@ -193,7 +193,7 @@ async fn entry(app: &App, principal: &Principal, edition: &Edition, namespaces: 
         xml += &format!("<summary type=\"text\">{}</summary>", esc(series));
     }
     xml += &format!("<link rel=\"alternate\" href=\"/opds/editions/{id}\" type=\"{ENTRY}\"/>");
-    if edition.has_cover && app.library.ensure_cover(id).await {
+    if edition.has_cover && app.library.cover(id).await.is_some() {
         for rel in ["http://opds-spec.org/image", "http://opds-spec.org/image/thumbnail"] {
             xml += &format!("<link rel=\"{rel}\" href=\"/opds/editions/{id}/cover\" type=\"image/jpeg\"/>");
         }

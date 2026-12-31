@@ -144,6 +144,9 @@ fn visible_page(doc: &lopdf::Document, page: lopdf::ObjectId) -> Check<bool> {
     let contents = dict.get_deref(b"Contents", doc).map_err(|_| Failure::Pdf)?;
     let mut bytes = Vec::new();
     match contents {
+        // Only an actual null dictionary value is absent (ISO 32000-1 7.3.9).
+        // Dereferencing must succeed, and every member of an array must be a stream.
+        lopdf::Object::Null => return Ok(false),
         lopdf::Object::Stream(stream) => append_content(&mut bytes, stream)?,
         lopdf::Object::Array(items) => {
             for item in items {
@@ -183,6 +186,17 @@ fn visible_content(bytes: &[u8]) -> Check<bool> {
 }
 
 impl BookDetails {
+    pub fn pdf_author(doc: &lopdf::Document) -> Option<String> {
+        doc.trailer
+            .get_deref(b"Info", doc)
+            .and_then(lopdf::Object::as_dict)
+            .and_then(|info| info.get_deref(b"Author", doc))
+            .and_then(lopdf::decode_text_string)
+            .ok()
+            .and_then(|author| readwan_archive::book_info::clean(&author))
+            .or_else(|| pdf_xmp(doc, "creator"))
+    }
+
     /// Local books may have a repaired cross-reference table or incomplete
     /// metadata. Require an actual readable leaf, not the declared /Count.
     /// The caller holds the import permit until it finishes with the document.
@@ -244,6 +258,7 @@ fn renderable_pages(path: &Path) -> Check<usize> {
             append_content(&mut bytes, &lopdf::Stream::new(fields, stream.raw_data().into_owned()))
         };
         match dict.get::<Object>(b"Contents") {
+            Some(Object::Null(_)) => continue,
             Some(Object::Stream(stream)) => append(stream)?,
             Some(Object::Array(items)) => {
                 let mut streams = items.iter::<Stream>();
@@ -303,7 +318,7 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
         return Err(Failure::Pdf);
     }
     let embedded_title = pdf_embedded_title(&doc, stem);
-    let book = resolve(stem, embedded_title.as_deref(), metadata.author.as_deref());
+    let book = resolve(stem, embedded_title.as_deref(), BookDetails::pdf_author(&doc).as_deref());
     let cover_png = pdf_cover(path, doc, &book.title, metadata.page_count);
     Ok(BookDetails {
         series: None,
@@ -331,11 +346,11 @@ pub fn pdf_embedded_title(doc: &lopdf::Document, stem: &str) -> Option<String> {
         .ok();
     info.as_deref()
         .and_then(|title| pdf_title(title, stem))
-        .or_else(|| pdf_xmp_title(doc).and_then(|title| pdf_title(&title, stem)))
+        .or_else(|| pdf_xmp(doc, "title").and_then(|title| pdf_title(&title, stem)))
 }
 
 /// XMP is optional. Ignore malformed or excessively large metadata without losing the PDF.
-fn pdf_xmp_title(doc: &lopdf::Document) -> Option<String> {
+fn pdf_xmp(doc: &lopdf::Document, field: &str) -> Option<String> {
     let stream = doc.catalog().ok()?.get_deref(b"Metadata", doc).ok()?.as_stream().ok()?;
     let bytes = stream.get_plain_content_with_limit(1 << 20).ok()?;
     let xml = Document::parse_with_options(
@@ -346,17 +361,17 @@ fn pdf_xmp_title(doc: &lopdf::Document) -> Option<String> {
         },
     )
     .ok()?;
-    let title = xml
+    let entry = xml
         .descendants()
-        .find(|node| node.has_tag_name(("http://purl.org/dc/elements/1.1/", "title")))?;
+        .find(|node| node.has_tag_name(("http://purl.org/dc/elements/1.1/", field)))?;
     // Dublin Core titles can be plain text or an rdf:Alt list of translations.
-    title
-        .descendants()
-        .filter(|node| node.is_text())
-        .find_map(|node| {
-            let trimmed = node.text()?.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        })
+    let mut values = entry.descendants().filter(|node| node.is_text())
+        .filter_map(|node| readwan_archive::book_info::clean(node.text()?));
+    let first = values.next()?;
+    if field == "creator" {
+        return Some(std::iter::once(first).chain(values).collect::<Vec<_>>().join(", "));
+    }
+    Some(first)
 }
 
 /// Reuse the parsed document. The caller holds the shared import permit.
@@ -1082,14 +1097,26 @@ mod tests {
                 "Type"=>"Page", "Parent"=>pages, "Contents"=>stream,
                 "MediaBox"=>vec![0.into(),0.into(),120.into(),180.into()]
             });
+            let mut kids = vec![Object::Reference(page)];
+            let null = doc.add_object(Object::Null);
+            for contents in [Object::Null, Object::Reference(null), Object::Array(Vec::new())] {
+                let blank = doc.add_object(dictionary! {
+                    "Type"=>"Page", "Parent"=>pages, "Contents"=>contents,
+                    "MediaBox"=>vec![0.into(),0.into(),120.into(),180.into()]
+                });
+                kids.push(Object::Reference(blank));
+            }
             doc.set_object(pages, dictionary! {
-                "Type"=>"Pages", "Kids"=>vec![Object::Reference(page)], "Count"=>1
+                "Type"=>"Pages", "Kids"=>kids, "Count"=>4
             });
             let catalog = doc.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages});
             doc.trailer.set("Root", catalog);
             doc.save(&path).unwrap();
             let book = large_pdf(&path, path.metadata().unwrap().len(), "Book").unwrap();
-            assert_eq!(book.quality.pages, 1);
+            assert_eq!(book.quality.pages, 4);
+            doc.get_dictionary_mut(page).unwrap().set("Contents", Object::Null);
+            doc.save(&path).unwrap();
+            assert_eq!(renderable_pages(&path), Err(Failure::Pdf));
         }
     }
 

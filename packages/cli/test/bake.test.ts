@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
-import { damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
+import { blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
 import { structuralPdf } from '../pdf.ts';
 
@@ -407,14 +407,20 @@ for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
     writeFileSync(path, control);
     writeFileSync(join(input, 'Blank.pdf'), pdf);
     const expected = ['Blank.pdf', 'Good.pdf'];
+    const valid = [...blankLeaves];
+    if (process.env.READWAN_NULL_PDF) valid.push(['Original.pdf', readFileSync(process.env.READWAN_NULL_PDF)]);
+    for (const [name, bytes] of valid) {
+      writeFileSync(join(input, name), bytes);
+      expected.push(name);
+    }
     const calculus = process.env.READWAN_CALCULUS_PDF;
     if (calculus) {
       copyFileSync(calculus, join(input, 'Calculus.pdf'));
       expected.splice(1, 0, 'Calculus.pdf');
     }
-    assert.deepEqual(run(), expected);
+    assert.deepEqual(run(), expected.sort());
     const before = snapshot(output);
-    for (const [name, bytes] of broken) writeFileSync(join(input, name), bytes);
+    for (const [name, bytes] of [...broken, ...invalidLeaves]) writeFileSync(join(input, name), bytes);
     writeFileSync(join(input, 'Array.pdf'), makePdf('[9 0 R 7 0 R]', true));
     writeFileSync(join(input, 'Indirect.pdf'), makePdf('8 0 R', true));
     writeFileSync(join(input, 'Missing.pdf'), makePdf('[9 0 R 99 0 R]'));
@@ -456,19 +462,23 @@ test('missing or corrupt stream lengths recover either delimiter without hiding 
   assert.deepEqual(run(), ['Corrupt.pdf', 'Missing.pdf']);
 });
 
-test('object streams resolve forward lengths before supplying compressed page length objects', async () => {
+test('object streams resolve forward lengths, stream arrays and indirect null leaves', async () => {
   const ink = deflateSync('% endstream endobj\n0 0 50 50 re f', { level: 0 });
-  const packed = deflateSync('5 0 6 3 ' + String(ink.length) + ' [4 0 R]');
+  const length = String(ink.length);
+  const array = '[4 0 R]';
+  const index = '5 0 6 ' + (length.length + 1) + ' 9 ' + (length.length + array.length + 2) + ' ';
+  const packed = deflateSync(index + length + ' ' + array + ' null');
   // Extra whitespace before both markers makes delimiter guessing insufficient.
   const stream = (data: Buffer, length: string, fields = '') =>
     '<< ' + fields + ' /Filter /FlateDecode /Length ' + length + ' >>\nstream\n' +
     data.toString('latin1') + '\n\nendstream\nendobj\n';
   const bytes = Buffer.from('%PDF-1.7\n' +
     '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
-    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n' +
+    '2 0 obj << /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 >> endobj\n' +
     '3 0 obj << /Type /Page /Parent 2 0 R /Contents 6 0 R >> endobj\n' +
+    '10 0 obj << /Type /Page /Parent 2 0 R /Contents 9 0 R >> endobj\n' +
     '4 0 obj ' + stream(ink, '5 0 R') +
-    '7 0 obj ' + stream(packed, '8 2 R', '/Type /ObjStm /N 2 /First 8') +
+    '7 0 obj ' + stream(packed, '8 2 R', '/Type /ObjStm /N 3 /First ' + index.length) +
     '8 2 obj % length\n' + packed.length + ' endobj 8 0 obj 1 endobj\n' +
     'trailer << /Root 1 0 R >>\nstartxref\n0\n%%EOF', 'latin1');
   const reads: Buffer[] = [];
@@ -479,7 +489,7 @@ test('object streams resolve forward lengths before supplying compressed page le
       reads.push(data);
       return new Uint8Array(data).buffer;
     },
-  }), 1);
+  }), 2);
   assert.ok(reads.some(data => data.equals(packed)));
   assert.ok(reads.some(data => data.equals(ink)));
 });

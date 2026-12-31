@@ -432,7 +432,7 @@ fn requires_a_readable_unencrypted_pdf_with_page_content() {
 }
 
 #[test]
-fn file_names_fill_missing_credits_without_losing_embedded_fields() {
+fn filenames_supply_fallback_titles_but_only_metadata_supplies_credits() {
     let root = tempdir().unwrap();
     let stem = "Jo_Park_-_The_Wind_(2013,_Press)_[retail]_-_books.example";
     for (ext, family, bytes) in [
@@ -443,8 +443,8 @@ fn file_names_fill_missing_credits_without_losing_embedded_fields() {
         let path = root.path().join(format!("{stem}.{ext}"));
         fs::write(&path, bytes).unwrap();
         let (_, info) = inspect_book(&path, family, None).unwrap();
-        assert_eq!(info.title, "The Wind");
-        assert_eq!(info.author.as_deref(), Some("Jo Park"));
+        assert_eq!(info.title, "Jo Park - The Wind", "{ext}");
+        assert_eq!(info.author, None, "{ext}");
         assert_eq!(info.cover_png.is_some(), ext != "epub");
     }
     let path = root.path().join(format!("{stem}.cbz"));
@@ -463,7 +463,7 @@ fn file_names_fill_missing_credits_without_losing_embedded_fields() {
     .unwrap();
     let (_, info) = inspect_book(&path, Comic, None).unwrap();
     assert_eq!(info.title, "Sea & Sky");
-    assert_eq!(info.author.as_deref(), Some("Jo Park"));
+    assert_eq!(info.author, None);
     let front = image::load_from_memory(&info.cover_png.unwrap()).unwrap();
     assert_eq!((front.width(), front.height()), (640, 320));
 }

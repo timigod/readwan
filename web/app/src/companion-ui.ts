@@ -414,7 +414,17 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
    */
   function layout() {
     slip.style.cssText = '';
-    const beside = innerWidth >= 1000;
+    // The reader is fixed to the layout viewport. Safari can pan the visible part
+    // as well as shrink it, including while the keyboard stays up across rotation.
+    const view = window.visualViewport;
+    const seen = view?.height ?? innerHeight;
+    const reader = document.body.getBoundingClientRect();
+    const keys = Math.max(0, reader.bottom - (view?.offsetTop ?? 0) - seen);
+    slip.style.setProperty('--keys', keys + 'px');
+    slip.style.setProperty('--seen', seen + 'px');
+    slip.classList.toggle('compact', seen < 460);
+    slip.classList.toggle('typing', seen < 210 && seen < reader.height);
+    const beside = innerWidth >= 1000 && seen >= 460 && seen >= reader.height - 1;
     slip.classList.toggle('beside', beside);
     const found = now && pages.where(now.thread.anchor);
     const rect = found && found.right > 0 && found.left < innerWidth ? found : undefined;
@@ -504,6 +514,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const open = now;
     if (!open) return false;
     const { thread, live } = open;
+    line.blur();
     const words = line.value.trim();
     if (words && written(open)) drafts.set(plain(thread.anchor), line.value);
     else drafts.delete(plain(thread.anchor));
@@ -513,6 +524,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     limits.close();
     slip.hidden = true;
     document.body.classList.remove('has-slip');
+    restoreReader();
     if (live?.text) void finish(open, live).catch(() => notice());
     else if (!open.kept && !open.highlight) pages.erase(thread.id);
     pages.frame();
@@ -906,6 +918,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     e.preventDefault();
     const words = line.value.trim();
     if (!words || now?.live) return;
+    line.blur();
     if (sample || !canAsk()) return void busy(line, jot);
     line.value = '';
     void ask(words);
@@ -926,18 +939,33 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
   });
   shape.observe(slip);
   signal.addEventListener('abort', () => shape.disconnect());
-  // Above the keyboard of a phone.
-  visualViewport?.addEventListener(
-    'resize',
-    () => {
-      const { height, offsetTop } = visualViewport!;
-      document.body.style.setProperty('--keys', Math.max(0, innerHeight - height - offsetTop) + 'px');
-      document.body.style.setProperty('--seen', height + 'px');
-      if (now) layout();
-    },
-    { signal },
-  );
   const on = (name: string, fn: () => unknown) => addEventListener(name, fn, { signal });
+  // Safari may scroll the window again after blur. Only the stage inside the
+  // reader scrolls normally. Leave zooming and other text fields alone.
+  function restoreReader() {
+    if (
+      !document.body.classList.contains('reader') ||
+      document.activeElement?.matches('input, textarea, [contenteditable]') ||
+      (window.visualViewport?.scale ?? 1) !== 1
+    )
+      return;
+    window.scrollTo(0, 0);
+  }
+  let frame = 0;
+  function viewportChanged() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (window.scrollY || window.visualViewport?.offsetTop) restoreReader();
+      if (now) layout();
+    });
+  }
+  for (const name of ['resize', 'scroll'])
+    window.visualViewport?.addEventListener(name, viewportChanged, { signal });
+  on('orientationchange', viewportChanged);
+  on('scroll', viewportChanged);
+  line.addEventListener('blur', viewportChanged, { signal });
+  signal.addEventListener('abort', () => cancelAnimationFrame(frame));
   /** Something was written on another device, or in another window. */
   const renew = async () => {
     await read();

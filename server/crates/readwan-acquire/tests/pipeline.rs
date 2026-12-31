@@ -302,9 +302,14 @@ fn comic() -> Vec<u8> {
         .collect::<Vec<_>>())
 }
 fn epub() -> Vec<u8> {
+    epub_with_metadata("")
+}
+
+fn epub_with_metadata(metadata: &str) -> Vec<u8> {
+    let opf = format!(r#"<package>{metadata}<manifest><item id="p" href="text.xhtml"/></manifest><spine><itemref idref="p"/></spine></package>"#);
     zip(&[("mimetype",b"application/epub+zip"),
         ("META-INF/container.xml",br#"<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#),
-        ("OEBPS/book.opf",br#"<package><manifest><item id="p" href="text.xhtml"/></manifest><spine><itemref idref="p"/></spine></package>"#),
+        ("OEBPS/book.opf",opf.as_bytes()),
         ("OEBPS/text.xhtml",b"<html><body>First chapter</body></html>")])
 }
 
@@ -1719,6 +1724,119 @@ async fn caps_and_rate_limits_are_local_to_each_indexer() {
     );
     assert!(good.seen().iter().all(|r| r.param("cat").is_none()));
     assert_eq!(busy.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn staged_book_metadata_distinguishes_subtitles_and_series_from_other_books() {
+    use lopdf::{Document, Object, dictionary};
+    for (format, title, author, expected) in [
+        (
+            Format::Epub,
+            "Us Against You: A Novel",
+            "Fredrik Backman",
+            Imported,
+        ),
+        (
+            Format::Epub,
+            "Us Against You (Beartown #2)",
+            "Backman, Fredrik",
+            Imported,
+        ),
+        (
+            Format::Pdf,
+            "Us Against You: A Novel",
+            "Fredrik Backman",
+            Imported,
+        ),
+        (Format::Epub, "Beartown", "Fredrik Backman", NeedsManual),
+        (
+            Format::Epub,
+            "Us Against You: A Novel",
+            "Other Writer",
+            NeedsManual,
+        ),
+        (
+            Format::Pdf,
+            "Us Against You (Beartown #2)",
+            "Other Writer",
+            NeedsManual,
+        ),
+        (
+            Format::Epub,
+            "Us Against You: Box Set",
+            "Fredrik Backman",
+            NeedsManual,
+        ),
+    ] {
+        let root = tempdir().unwrap();
+        let store = common::store(root.path(), &ManualClock::new()).await;
+        let mut book = NewWork::new(Book, "Us Against You");
+        book.creators = vec!["Fredrik Backman".into()];
+        let work = store.add_work(&book).await.unwrap();
+        let (worker, _) = Worker::start(store.clone(), root.path(), Sources::default())
+            .await
+            .unwrap();
+        let mut intent = request(&store, &work.id, Span::BOOK).await;
+        for state in [Searching, Queued, Downloading] {
+            intent = store
+                .transition(&intent.id, intent.generation, &Move::to(state))
+                .await
+                .unwrap();
+        }
+        let job = &store.jobs_of(&intent.id).await.unwrap()[0];
+        let stage = Stage::new(root.path(), &job.id).unwrap();
+        if format == Format::Epub {
+            let metadata = format!(
+                r#"<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>{title}</dc:title><dc:creator>{author}</dc:creator>
+                <meta name="calibre:series" content="Beartown"/>
+                <meta name="calibre:series_index" content="2"/>
+            </metadata>"#
+            );
+            fs::write(stage.file(), epub_with_metadata(&metadata)).unwrap();
+        } else {
+            let mut doc = Document::load_mem(&pdf(false, b"0 0 100 300 re f")).unwrap();
+            let info = doc.add_object(dictionary! {
+                "Title" => Object::string_literal(title),
+                "Author" => Object::string_literal(author),
+            });
+            doc.trailer.set("Info", info);
+            doc.save(stage.file()).unwrap();
+        }
+        let (_, details) = inspect_book(&stage.file(), Book, Some(format)).unwrap();
+        assert_eq!(details.title, title);
+        assert_eq!(details.author.as_deref(), Some(author));
+        assert_eq!(details.number, None);
+        let result = worker.run(intent).await.unwrap();
+        assert_eq!(result.state, expected, "{format:?}: {title} by {author}");
+        let editions = store.editions(&work.id).await.unwrap();
+        if expected == Imported {
+            assert_eq!(editions.len(), 1);
+            assert_eq!(editions[0].holds.span, Span::BOOK);
+            assert_eq!(
+                store
+                    .file_details(&editions[0].id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .title,
+                title
+            );
+        } else {
+            assert_eq!(
+                result.note.as_deref(),
+                Some(readwan_acquire::rules::stages::IDENTITY)
+            );
+            assert!(editions.is_empty());
+            assert!(
+                root.path()
+                    .join("incoming/quarantine")
+                    .join(&job.id)
+                    .join("download")
+                    .exists()
+            );
+        }
+    }
 }
 
 #[tokio::test]

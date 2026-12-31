@@ -59,13 +59,15 @@ pub fn words(text: &str) -> Vec<String> {
     words
 }
 
+pub(super) fn is_article(word: &str) -> bool {
+    matches!(word, "the" | "a" | "an")
+}
+
 /// Words joined for comparison, without a leading article: "The Amazing Spider-Man" and
 /// "Amazing Spiderman" have the same key. An empty key matches nothing.
 pub fn key_of<S: AsRef<str>>(words: &[S]) -> String {
     let rest = match words {
-        [first, rest @ ..] if !rest.is_empty() && matches!(first.as_ref(), "the" | "a" | "an") => {
-            rest
-        }
+        [first, rest @ ..] if !rest.is_empty() && is_article(first.as_ref()) => rest,
         all => all,
     };
     rest.iter().map(AsRef::as_ref).collect()
@@ -78,7 +80,7 @@ pub fn key(text: &str) -> String {
 /// The title as a shelf sorts it: "The Sandman" under S.
 pub fn sort_title(title: &str) -> String {
     let words = words(title);
-    let article = words.len() > 1 && matches!(words[0].as_str(), "the" | "a" | "an");
+    let article = words.len() > 1 && is_article(&words[0]);
     words[usize::from(article)..].join(" ")
 }
 

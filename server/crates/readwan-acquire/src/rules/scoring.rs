@@ -567,6 +567,488 @@ mod tests {
     }
 
     #[test]
+    fn us_against_you_ranks_the_explicit_epub_first() {
+        let book = Wanted {
+            creators: vec!["Fredrik Backman".into()],
+            ..wanted(FormatFamily::Book, "Us Against You", 2017, Span::BOOK)
+        };
+        let epub = "Fredrik Backman - [Beartown 02] - Us Against You (epub)";
+        let plain = "Backman, Fredrik - Beartown 02 - Us Against You";
+        let suffix = "Fredrik Backman: Us Against You (Beartown #2)";
+        // One row per distinct listing, including copies on different indexers.
+        let listings = [
+            (
+                "nzbgeek",
+                "Andrew Guthrie Ferguson-Your Data Will Be Used Against You- Policing in the Age of Self-Surveillance [azw3 epub mobi]",
+                4_000_000,
+                Some(WrongTitle),
+            ),
+            (
+                "nzbgeek",
+                "Kristina.R.Gaddy-A.Most.Perilous.World.The.True.Story.Of.The.Young.Abolitionists.And.Their.Crusade.Against.Slavery.2025.RETAIL.EPUB",
+                29_731_000,
+                Some(WrongTitle),
+            ),
+            (
+                "nzbgeek",
+                "Tribune Valerius and Centurion Marcellus series of 4 books Thank you - Mark Richards - [Tribune Valerius, Centurion Marcellus 03] - Revolt Against Rome",
+                856_000,
+                Some(WrongTitle),
+            ),
+            ("nzbgeek", epub, 3_893_000, None),
+            ("nzbgeek", plain, 3_891_000, None),
+            (
+                "nzbfinder",
+                "The.Beartown.Trilogy_.Beartown,.Us.Against.You,.The.Winners",
+                65_702_146,
+                Some(WrongTitle),
+            ),
+            (
+                "nzbfinder",
+                "Fredrik Backman - Bjornstad 02 - Us Against You mobi",
+                6_721_582,
+                Some(Unreadable),
+            ),
+            (
+                "nzbfinder",
+                "Fredrik Backman - Beartown 2 - Us Against You.par2.",
+                472_165_457,
+                Some(Unreadable),
+            ),
+            (
+                "nzblife",
+                "The.Beartown.Trilogy .Beartown,.Us.Against.You,.The.Winners",
+                65_702_146,
+                Some(WrongTitle),
+            ),
+            (
+                "nzblife",
+                "Fredrik Backman - [Bjornstad 02] - Us Against You (mobi)",
+                3_362_212,
+                Some(Unreadable),
+            ),
+            ("nzblife", epub, 3_900_610, None),
+            ("nzblife", plain, 3_891_481, None),
+            ("knaben", suffix, 3_774_873, None),
+        ];
+        let candidates = listings.map(|(indexer, name, bytes, rejection)| {
+            let hit = Candidate {
+                id: format!("{indexer}-{bytes}"),
+                ..candidate(name, Some(bytes))
+            };
+            assert_eq!(judge(&book, &hit).err(), rejection, "{name}");
+            hit
+        });
+        let ranked = rank(&book, candidates);
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|r| r.candidate.name.as_str())
+                .collect::<Vec<_>>(),
+            [epub, epub, plain, plain, suffix]
+        );
+        for hit in ranked {
+            assert!(hit.release.names_creator);
+            assert_eq!(hit.release.title, "us against you");
+            assert!(!hit.release.specifies_units());
+            assert_eq!(coverage(&book, &hit.release).unwrap().span, Span::BOOK);
+        }
+        for name in [
+            "Fredrik Backman - [Beartown 01] - Beartown (epub)",
+            "Fredrik Backman - [Beartown 03] - The Winners (epub)",
+        ] {
+            assert_eq!(score(&book, name), Err(WrongTitle), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_series_position_does_not_number_the_book_itself() {
+        for (creator, title, name) in [
+            (
+                "Brandon Sanderson",
+                "Words of Radiance",
+                "Brandon Sanderson - [Stormlight Archive 02] - Words of Radiance (epub)",
+            ),
+            (
+                "Brandon Sanderson",
+                "Words of Radiance",
+                "Sanderson, Brandon - Stormlight Archive 02 - Words of Radiance.epub",
+            ),
+            (
+                "Brandon Sanderson",
+                "Words of Radiance",
+                "Brandon Sanderson: Words of Radiance (The Stormlight Archive #2).epub",
+            ),
+            (
+                "Brandon Sanderson",
+                "Words of Radiance",
+                "Brandon Sanderson - Words of Radiance (The Stormlight Archive, Book 2).epub",
+            ),
+            (
+                "Pierce Brown",
+                "Golden Son",
+                "Pierce Brown - [Red Rising 02] - Golden Son (Retail) (epub)",
+            ),
+            (
+                "J.R.R. Tolkien",
+                "The Two Towers",
+                "J.R.R. Tolkien - Lord of the Rings 02 - The Two Towers.epub",
+            ),
+            (
+                "James S. A. Corey",
+                "Cibola Burn",
+                "James S. A. Corey - [The Expanse 04] - Cibola Burn.epub",
+            ),
+            (
+                "Frank Herbert",
+                "Dune Messiah",
+                "Frank Herbert - [Dune 02] - Dune Messiah.epub",
+            ),
+        ] {
+            let book = Wanted {
+                titles: vec![title.into()],
+                creators: vec![creator.into()],
+                first_year: None,
+                ..dune()
+            };
+            let (release, _) = judge(&book, &candidate(name, None)).expect(name);
+            assert!(
+                release.names_creator && !release.specifies_units(),
+                "{name}"
+            );
+            assert_eq!(score(&dune(), name), Err(WrongTitle), "{name}");
+        }
+    }
+
+    #[test]
+    fn credited_book_listings_keep_the_title_separate_from_posting_metadata() {
+        for (creator, title, releases) in [
+            (
+                "Rebecca Yarros",
+                "Fourth Wing",
+                &[
+                    "Yarros, Rebecca - The Empyrean 01 - Fourth Wing (2023)",
+                    "Rebecca Yarros - The Empyrean 01 - Fourth Wing",
+                    "Rebecca.Yarros.-.Fourth.Wing.The.Empyrean.1.2023.RETAIL.EPUB.eBook-CTO-xpost",
+                ][..],
+            ),
+            (
+                "Patrick Rothfuss",
+                "The Name of the Wind",
+                &[
+                    "Patrick Rothfuss - [Kingkiller Chronicle 01] - The Name of the Wind (UK) (retail) (epub)",
+                    "Patrick Rothfuss - [Kingkiller Chronicle 01] - The Name of the Wind (US) (epub)",
+                    "The Name of the Wind by Patrick Rothfuss. - Rothfuss, Patrick - Kingkiller Chronicle 01 - The Name of the Wind (retail) [epub]",
+                    "Rothfuss, Patrick - - 01 Name of the Wind, The",
+                ],
+            ),
+            (
+                "Frank Herbert",
+                "Dune Messiah",
+                &[
+                    "Frank Herbert [Chronicles of Dune 02] Dune Messiah (epub)",
+                    "Frank.Herbert.-.Dune.Messiah.2008.Retail.EPUB.eBook-BitBook-xpost",
+                ],
+            ),
+            (
+                "George R. R. Martin",
+                "A Clash of Kings",
+                &[
+                    "George R R Martin - [A Song of Ice and Fire 02] - A Clash of Kings (retail) (epub)",
+                    "Martin, George R. R. - Song of Ice and Fire, A 02 - Clash of Kings, A",
+                    "Ice & Fire [2]-A Clash of Kings - George R.R. Martin",
+                    "George R R Martin - [A Song of Ice and Fire 02] - A Clash of Kings - The Illustrated Edition (epub)",
+                    "George.R.R.Martin.A.Clash.Of.Kings.The.Illustrated.Edition.2019.RETAiL.ePub.eBook-LiBRiCiDE-xpost",
+                ],
+            ),
+            (
+                "James S. A. Corey",
+                "Cibola Burn",
+                &[
+                    "James S. A. Corey - [The Expanse 04] - Cibola Burn (epub) repost",
+                    "James S A Corey - The Expanse 04 Cibola Burn (v5.0)",
+                ],
+            ),
+            (
+                "Pierce Brown",
+                "Golden Son",
+                &[
+                    "Pierce Brown - Red Rising 02 Golden Son (v5.0)",
+                    "Pierce Brown - [Red Rising 02] - Golden Son (ARC) (epub)",
+                ],
+            ),
+            (
+                "Andy Weir",
+                "Project Hail Mary",
+                &[
+                    "Weir, Andy - Project Hail Mary",
+                    "Project Hail Mary - Andy Weir;",
+                    "Weir,.Andy.-.Project.Hail.Mary.(R)",
+                    "Andy.Weir-Project.Hail.Mary.A.Novel.2021.Retail.EPUB.eBook-BitBook",
+                ],
+            ),
+            (
+                "James Clear",
+                "Atomic Habits",
+                &["Atomic Habits by James Clear"],
+            ),
+            (
+                "Cixin Liu",
+                "The Three-Body Problem",
+                &[
+                    "Cixin.Liu.-.The.Three.Body.Problem.2015.Retail.EPUB.eBook-BitBook [453e3698b]-xpost",
+                ],
+            ),
+        ] {
+            let book = Wanted {
+                titles: vec![title.into()],
+                creators: vec![creator.into()],
+                first_year: None,
+                ..dune()
+            };
+            for name in releases {
+                let (release, _) = judge(&book, &candidate(name, None)).expect(name);
+                assert!(
+                    release.names_creator && !release.specifies_units(),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn posting_metadata_cannot_explain_a_different_title_or_another_part() {
+        for name in [
+            "Dune (UK).epub",
+            "Dune (R).epub",
+            "Dune repost",
+            "Frank Herbert - Dune (Unknown) repost",
+            "Frank Herbert - Dune The Messiah Edition.epub",
+            "Frank Herbert - Dune The Illustrated Story.epub",
+            "Frank Herbert - Dune The Illustrated (Edition).epub",
+            "Frank Herbert - Dune Messiah 2.2023.Retail.EPUB.eBook-GROUP",
+            "Frank Herbert - Dune The Cycle Part 2.2023.Retail.EPUB.eBook-GROUP",
+            "Frank Herbert - Dune The Cycle #2.2023.Retail.EPUB.eBook-GROUP",
+            "Frank Herbert - Dune The Cycle 1-3.2023.Retail.EPUB.eBook-GROUP",
+            "Frank Herbert - Dune (Other 1) The Cycle 2.2023.Retail.EPUB.eBook-GROUP",
+            "Dune by Frank Herbert The Cycle 2.2023.Retail.EPUB.eBook-GROUP",
+            "Frank Herbert - Cycle 2 Dune (v5.0)",
+            "Frank Herbert - Cycle 02 Dune (v5)",
+            "Frank Herbert - Cycle 02 Dune (version5.0)",
+            "Frank Herbert - 02 Dune",
+            "Frank Herbert 02 Dune",
+            "Frank Herbert - 2 Dune",
+            "Frank Herbert - Dune, Messiah",
+            "Frank Herbert - Dune, The",
+            "Dune by Someone Else - Frank Herbert - Dune",
+            "Dune Messiah by Frank Herbert - Frank Herbert - Dune",
+            "Dune by Frank Herbert - Other Author - Dune",
+            "Dune by Frank Herbert - Dune",
+            "Dune by Frank Herbert - Frank Herbert - Cycle 01 - Dune Messiah",
+            "Cycle [2]-Dune",
+            "Other Title - Cycle [2]-Dune by Frank Herbert",
+            "Cycle [2] Dune by Frank Herbert",
+            "Cycle [1-3]-Dune by Frank Herbert",
+            "Cycle [2] [EPUB]-Dune by Frank Herbert",
+            "Cycle [2]-Dune by Frank Herbert (Part 2)",
+            "Frank.Herbert.Dune.EPUB.eBook-GROUP [Messiah]-xpost",
+            "Frank.Herbert.Dune.EPUB.eBook-GROUP [abcdefff]-xpost",
+            "Frank.Herbert.Dune.EPUB.eBook-GROUP [1234abcdZ]-xpost",
+            "Frank.Herbert.Dune.EPUB.eBook-GROUP [abcd123]-xpost",
+            "Frank.Herbert.Dune.EPUB.eBook-GROUP [abcd1234567890123]-xpost",
+            "Dune by Frank Herbert [123abcde]-xpost",
+        ] {
+            assert!(score(&dune(), name).is_err(), "{name}");
+        }
+        for (name, reason) in [
+            (
+                "Frank Herbert - [Cycle 02] - Dune (azw3) repost",
+                Unreadable,
+            ),
+            ("Frank Herbert - Dune (UK) (German).epub", WrongLanguage),
+            (
+                "Frank Herbert - Dune.The.Cycle.1.1920.Retail.EPUB.eBook-GROUP",
+                WrongYear,
+            ),
+            (
+                "Frank Herbert - Dune.The.Cycle.1.2023.Retail.M4B.eBook-GROUP",
+                Unreadable,
+            ),
+        ] {
+            assert_eq!(score(&dune(), name), Err(reason), "{name}");
+        }
+    }
+
+    #[test]
+    fn alternative_documents_need_a_readable_format_for_this_family() {
+        for name in [
+            "Dune [epub, fb2]",
+            "Dune [rtf, epub]",
+            "Dune [mobi azw3 epub]",
+        ] {
+            assert_eq!(score(&dune(), name), Ok(100), "{name}");
+        }
+        assert_eq!(score(&dune(), "Dune [rtf, pdf]"), Ok(40));
+        for name in [
+            "Batman 001 [cbz, fb2]",
+            "Batman 001 [rtf cbr]",
+            "Batman 001 [cb7, cbz]",
+        ] {
+            assert!(score(&batman(2016, 1.), name).is_ok(), "{name}");
+        }
+        assert_eq!(
+            score(&batman(2016, 1.), "Batman 001 (cbz).cb7"),
+            Err(Unreadable)
+        );
+        for name in [
+            "Dune [fb2 rtf]",
+            "Dune [azw3 mobi]",
+            "Dune [rtf cbz]",
+            "Dune.epub.fb2",
+            "Dune (epub).rtf",
+            "Dune [epub mp3]",
+            "Dune [epub flac]",
+            "Dune [epub m4b]",
+            "Dune (Audiobook).epub",
+            "Dune (epub).par2.",
+            "Dune [epub, fb2].txt",
+        ] {
+            assert_eq!(score(&dune(), name), Err(Unreadable), "{name}");
+        }
+        assert_eq!(score(&dune(), "Dune [epub fb2].exe"), Err(Executable));
+        assert_eq!(score(&dune(), "Dune [epub fb2] (sample)"), Err(Sample));
+        assert_eq!(score(&dune(), "Dune [epub fb2] (DRM)"), Err(Protected));
+    }
+
+    #[test]
+    fn serial_listings_require_the_right_work_and_number() {
+        let mut saga = wanted(
+            FormatFamily::Comic,
+            "Saga",
+            2012,
+            span(UnitKind::Issue, 63., 63.),
+        );
+        saga.publishers.push("Image Comics".into());
+        let issue = "Image.Comics-Saga.No.63.2023.Retail.Comic";
+        let release = judge(&saga, &candidate(issue, None)).unwrap().0;
+        assert_eq!(release.issue.unwrap().start, 63.);
+        assert_eq!(release.release_year, Some(2023));
+        saga.unit.span = span(UnitKind::Issue, 1., 1.);
+        assert_eq!(score(&saga, issue), Err(WrongUnit));
+        let mut webtoon = wanted(
+            FormatFamily::Webtoon,
+            "Solo Leveling",
+            2018,
+            span(UnitKind::Volume, 1., 1.),
+        );
+        webtoon.publishers.push("Yen Press".into());
+        assert!(score(&webtoon, "Yen.Press-Solo.Leveling.Vol.01.2021.Retail.Comic").is_ok());
+        assert_eq!(
+            score(
+                &webtoon,
+                "Yen.Press.Solo.Leveling.Ragnarok.Vol.01.2026.Retail.Comic.eBook-BitBook"
+            ),
+            Err(WrongTitle)
+        );
+        webtoon.titles = vec!["Lore Olympus".into()];
+        assert_eq!(
+            score(
+                &webtoon,
+                "Gods of Olympus 03 - A Message for Iris - Elda Lore (epub)"
+            ),
+            Err(WrongTitle)
+        );
+    }
+
+    #[test]
+    fn a_series_needs_a_separate_creator_exact_title_and_one_position() {
+        let book = Wanted {
+            creators: vec!["Fredrik Backman".into()],
+            publishers: vec![
+                "Simon & Schuster".into(),
+                "Atria Books".into(),
+                "Backman Books".into(),
+            ],
+            ..wanted(FormatFamily::Book, "Us Against You", 2017, Span::BOOK)
+        };
+        for name in [
+            "Fredrik Backman - 02 - Us Against You.epub",
+            "Fredrik Backman - Us Against You (Beartown 002).epub",
+            "Fredrik Backman - Us Against You (Cycle V 2).epub",
+            "Us Against You (Beartown, #2) by Fredrik Backman.epub",
+            "Us Against You [Fredrik Backman] (Bjornstad 2.5) (Atria Books).epub",
+            "Fredrik Backman - Us Against You (Beartown, Book 2) (Simon & Schuster) (Revised Edition).epub",
+            "Us Against You (Simon & Schuster).epub",
+        ] {
+            assert!(score(&book, name).is_ok(), "{name}");
+        }
+        for name in [
+            "Beartown 02 - Us Against You.epub",
+            "02 - Us Against You by Fredrik Backman.epub",
+            "Us Against You (Beartown #2).epub",
+            "Us Against You (Backman #2).epub",
+            "Us Against You (Atria Books) (Beartown 02).epub",
+            "Us Against You (Backman Books) (Beartown #2).epub",
+            "Fredrik Backman - Beartown - Us Against You.epub",
+            "Fredrik Backman Beartown 02 - Us Against You.epub",
+            "Fredrik Backman - Beartown 02 Us Against You.epub",
+            "Fredrik Backman - Book 02 - Us Against You.epub",
+            "Fredrik Backman - The Winners - Beartown 02 - Us Against You.epub",
+            "Fredrik Backman - Us Against You (Beartown 2) (Bjornstad 3).epub",
+            "Fredrik Backman - Summary of 02 - Us Against You.epub",
+            "Fredrik Backman - Beartown 1-3 - Us Against You.epub",
+            "Fredrik Backman - Beartown Trilogy 02 - Us Against You.epub",
+            "Fredrik Backman - Us Against You (Other Books).epub",
+            "Fredrik Backman - Us Against You (Atria Books Extra).epub",
+        ] {
+            assert_eq!(score(&book, name), Err(WrongTitle), "{name}");
+        }
+        for group in [
+            "Part 2",
+            "Book 2",
+            "Vol 2",
+            "Part Two",
+            "Beartown 1-3",
+            "Beartown 2 of 3",
+            "Beartown 1 3",
+            "Beartown Chapter 2",
+            "Beartown Trilogy 2",
+            "Beartown Omnibus 2",
+            "Beartown Box Set 2",
+            "Beartown Collection 2",
+            "Beartown 2017",
+            "Book Two 2",
+            "Beartown #2017",
+        ] {
+            let name = format!("Fredrik Backman - Us Against You ({group}).epub");
+            assert!(score(&book, &name).is_err(), "{name}");
+        }
+        assert_eq!(
+            score(
+                &book,
+                "Fredrik Backman - Us Against You (Beartown #2) (Vol 2).epub"
+            ),
+            Err(WrongUnit)
+        );
+        let numbered_creator = Wanted {
+            creators: vec!["Studio 54".into()],
+            ..book.clone()
+        };
+        assert!(score(&numbered_creator, "Studio 54 - Us Against You.epub").is_ok());
+        let subtitled = Wanted {
+            titles: vec!["Us Against You: A Novel".into()],
+            ..book
+        };
+        for name in [
+            "Fredrik Backman - Us Against You (Beartown #2).epub",
+            "Fredrik Backman - Beartown 02 - Us Against You.epub",
+        ] {
+            assert_eq!(score(&subtitled, name), Err(WrongTitle), "{name}");
+        }
+        assert_eq!(score(&dune(), "Dune Vol 2.epub"), Err(WrongUnit));
+    }
+
+    #[test]
     fn book_brackets_must_explain_every_word_even_with_a_creator() {
         for tag in [
             "Abridged",

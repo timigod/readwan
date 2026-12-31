@@ -105,12 +105,19 @@ async function repair(p) {
   await local(p);
   await add(p, 'Whale.epub', epub);
   await prose(p);
+  // Let the initial controls fade before revealing them again. Otherwise the
+  // opening timer can hide Back between the visibility check and the click.
+  await p.waitForFunction(() => !document.body.classList.contains('controls'));
   await leave(p);
   await records(p, true);
   await p.reload();
   await p.locator('.shelf .format').filter({ hasText: 'Comic' }).waitFor();
   await add(p, 'Correct.epub', epub);
   await prose(p);
+  // The repaired book must also load its adjacent chapter before a restart.
+  await p.waitForFunction(
+    () => document.querySelector('#stage iframe')?.contentWindow?.readwanRenderer?.current?.view?.renderer?.getContents().length === 2,
+  );
   await p.reload();
   await prose(p);
 }

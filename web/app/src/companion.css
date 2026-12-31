@@ -431,6 +431,9 @@ ol.senses.one {
   text-overflow: ellipsis;
   vertical-align: middle;
 }
+.slip a.cite {
+  line-height: calc(var(--touch) - 14px);
+}
 .slip .text-button::after {
   content: none;
 }

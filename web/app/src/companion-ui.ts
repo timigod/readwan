@@ -133,10 +133,28 @@ export const brace = (look = '') =>
 const EDGE = 24,
   BESIDE = 18;
 export function markdown(text: string) {
-  const inline = (line: string) =>
-    esc(line).replace(/`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g, (_, code, bold, italic) =>
+  const emphasis = (text: string) =>
+    esc(text).replace(/`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g, (_, code, bold, italic) =>
       code ? `<code>${code}</code>` : bold ? `<strong>${bold}</strong>` : `<em>${italic}</em>`,
     );
+  // A search reference can have a long URL. Show its actual host, never a supplied label.
+  const inline = (line: string) => {
+    let html = '';
+    let start = 0;
+    for (const match of line.matchAll(/\(\[[^\]]+\]\((https:\/\/[^\s)]+)\)\)/g)) {
+      let url: URL;
+      try {
+        url = new URL(match[1]);
+      } catch {
+        continue;
+      }
+      if (url.username || url.password) continue;
+      html += emphasis(line.slice(start, match.index));
+      html += `<a class="cite" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(url.host)}</a>`;
+      start = match.index + match[0].length;
+    }
+    return html + emphasis(line.slice(start));
+  };
   const blocks: string[] = [];
   let list = false;
   for (const raw of askProse(text).split('\n')) {
@@ -314,9 +332,10 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     // original reference indices and the first working link for each label.
     const uniqueLabels = (answer: Element) => {
       const seen = new Set<string>();
-      for (const link of answer.querySelectorAll<HTMLButtonElement>('.cite')) {
-        link.hidden = seen.has(link.textContent);
-        seen.add(link.textContent);
+      for (const link of answer.querySelectorAll<HTMLElement>('.cite')) {
+        const key = link.getAttribute('href') ?? link.textContent;
+        link.hidden = seen.has(key);
+        seen.add(key);
       }
     };
     talk.querySelectorAll('.a').forEach(uniqueLabels);

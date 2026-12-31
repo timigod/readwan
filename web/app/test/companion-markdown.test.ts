@@ -36,3 +36,11 @@ test('headings close lists and preserve nearby paragraphs and quotations', () =>
   assert.equal(markdown('Before\n- one\n* two\n### Then [Source 2]\n> *Yes*\nAfter'),
     '<p>Before</p><ul><li>one</li><li>two</li></ul><h3>Then</h3><blockquote><em>Yes</em></blockquote><p>After</p>');
 });
+
+test('web references show the actual HTTPS host and keep untrusted text inert', () => {
+  assert.equal(markdown('**Kal** (<x>) ([other.example](https://source.example/a?b=2&c=3))'),
+    '<p><strong>Kal</strong> (&#60;x&#62;) <a class="cite" href="https://source.example/a?b=2&#38;c=3" target="_blank" rel="noopener noreferrer">source.example</a></p>');
+  for (const url of ['javascript:alert(1)', 'https://user@example.com', 'https://%']) {
+    assert.doesNotMatch(markdown(`([source](${url}))`), /<a /);
+  }
+});

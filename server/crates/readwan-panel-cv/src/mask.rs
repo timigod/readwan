@@ -73,37 +73,15 @@ impl InkMask {
         Some(Rect::new(x0, y0, x1, y1))
     }
 
-    /// Paper connected to the rim of the page: margins and gutters, but not blank areas that a
-    /// frame closes off. Returned as a mask of its own so it can be counted by rectangle.
-    pub fn open_paper(&self) -> InkMask {
-        let (w, h) = (self.w, self.h);
-        let mut open = vec![false; w * h];
-        let mut stack: Vec<usize> = Vec::new();
-        let mut visit = |i: usize, stack: &mut Vec<usize>| {
-            if !open[i] && !self.ink[i] {
-                open[i] = true;
-                stack.push(i);
-            }
-        };
-        (0..w).flat_map(|x| [x, (h - 1) * w + x]).for_each(|i| visit(i, &mut stack));
-        (0..h).flat_map(|y| [y * w, y * w + w - 1]).for_each(|i| visit(i, &mut stack));
-        while let Some(i) = stack.pop() {
-            // Four neighbours only, so a one-pixel slanted line still closes a panel.
-            let (x, y) = (i % w, i / w);
-            if x > 0 {
-                visit(i - 1, &mut stack);
-            }
-            if x + 1 < w {
-                visit(i + 1, &mut stack);
-            }
-            if y > 0 {
-                visit(i - w, &mut stack);
-            }
-            if y + 1 < h {
-                visit(i + w, &mut stack);
+    /// Isolate unaccounted marks without counting overlaps or nested frames twice.
+    pub fn outside(&self, covered: impl Iterator<Item = Rect>) -> Self {
+        let mut ink = self.ink.clone();
+        for r in covered {
+            for y in r.y0..r.y1 {
+                ink[y * self.w + r.x0..y * self.w + r.x1].fill(false);
             }
         }
-        InkMask::from_ink(w, h, open)
+        Self::from_ink(self.w, self.h, ink)
     }
 
     /// Bounding boxes of 8-connected ink components inside `r`.
@@ -159,11 +137,11 @@ pub struct Paper {
     pub contrast: i32,
 }
 
-/// The gutter colour is whatever the outer rim of the page mostly is. Panels that bleed off the
-/// page take part of the rim, so only half of it has to agree. `None` when it does not.
+/// Estimate margin paper only when at least half the rim agrees. Interior
+/// ruling detection works independently, including on full-bleed pages.
 pub fn estimate_paper(image: &LumaImage) -> Option<Paper> {
     let (w, h) = (image.width() as usize, image.height() as usize);
-    let rim = (w.min(h) / 100).max(2);
+    let rim = (w.min(h) / 100).max(2).min(w);
     let mut hist = [0usize; 256];
     for y in 0..h {
         let row = image.row(y);
@@ -177,7 +155,7 @@ pub fn estimate_paper(image: &LumaImage) -> Option<Paper> {
     const HALF_BAND: usize = 12;
     let band = |c: usize| hist[c.saturating_sub(HALF_BAND)..(c + HALF_BAND + 1).min(256)].iter().sum::<usize>();
     let level = (0..256).max_by_key(|&c| (band(c), hist[c]))?;
-    if band(level) * 2 < total || (56..200).contains(&level) {
+    if band(level) * 2 < total {
         return None;
     }
     // Spread of the paper itself: noisy scans need more contrast before a pixel counts as ink.

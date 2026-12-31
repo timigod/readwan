@@ -326,3 +326,126 @@ async fn display_fields_and_real_cover_page_survive_import_and_legacy_rescan() {
     assert_eq!(store.book_info(edition).await.unwrap(), (info, cover));
     assert_eq!(import(&store, &path).await.unwrap(), ImportOutcome::Unchanged { edition });
 }
+
+#[tokio::test]
+async fn reopening_refreshes_only_old_cv_pages_and_invalidates_the_manifest_once() {
+    use crate::test_support::encode_png;
+    use readwan_core::PageGeometryManifest;
+    use readwan_panel_cv::DETECTOR_VERSION;
+    let (store, db) = store().await;
+    let png = encode_png(
+        image::GrayImage::from_fn(240, 320, |x, y| {
+            image::Luma([if (10..310).contains(&y) && ((10..115).contains(&x) || (125..230).contains(&x)) {
+                42
+            } else {
+                255
+            }])
+        })
+        .into(),
+    );
+    let path = ZipBuilder::new()
+        .stored("0.png", &png)
+        .deflated("1.png", &png)
+        .stored("2.png", &png)
+        .stored("3.png", &png)
+        .write();
+    let ImportOutcome::Added { edition } = import(&store, &path).await.unwrap() else { panic!() };
+    let token = sign_in(&store).await;
+    let progress = Progress { epoch: 2, resume_page: 1, furthest_page: 3 };
+    store.save_progress(&token, edition, progress).await.unwrap();
+    store
+        .write(Lane::Background, move |c| {
+            Box::pin(async move {
+                c.execute("CREATE TABLE server_editions(archive_edition INTEGER, manifest_revision INTEGER)")
+                    .await?;
+                sqlx::query("INSERT INTO server_editions VALUES (?, 7)").bind(edition).execute(&mut *c).await?;
+                c.execute("UPDATE editions SET direction='rtl'").await?;
+                c.execute(
+                    "UPDATE pages SET geometry=json_set(geometry, '$.detector_version',
+            CASE page_index WHEN 0 THEN 'readwan-cv-1' WHEN 1 THEN 'readwan-cv-2'
+            WHEN 2 THEN 'acbf-1' ELSE 'readwan-cv-9' END, '$.panels', json('[]'))",
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    let untouched = [store.geometry(edition, 2).await.unwrap(), store.geometry(edition, 3).await.unwrap()];
+    drop(store);
+
+    let reopened = Store::open(&db).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if reopened.geometry(edition, 0).await.unwrap().contains(DETECTOR_VERSION) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for index in 0..2 {
+        let page: PageGeometryManifest =
+            serde_json::from_str(&reopened.geometry(edition, index).await.unwrap()).unwrap();
+        assert_eq!(page.detector_version, DETECTOR_VERSION);
+        assert!(page.supports_auto_guided_view(0.85));
+        assert!(page.panels[0].rect.x > 0.5, "must use the edition direction");
+    }
+    reopened.upgrade_stale_geometry().await.unwrap();
+    let revision: i64 = sqlx::query_scalar("SELECT manifest_revision FROM server_editions")
+        .fetch_one(&reopened.readers)
+        .await
+        .unwrap();
+    assert_eq!(revision, 8);
+    assert_eq!(
+        untouched,
+        [reopened.geometry(edition, 2).await.unwrap(), reopened.geometry(edition, 3).await.unwrap()]
+    );
+    assert_eq!(
+        reopened.progress(reopened.authorize(&token).await.unwrap(), edition).await.unwrap(),
+        Some(progress)
+    );
+    assert_eq!(import(&reopened, &path).await.unwrap(), ImportOutcome::Unchanged { edition });
+}
+
+#[tokio::test]
+async fn stale_geometry_survives_a_missing_file_and_a_failed_transaction() {
+    let (store, _db) = store().await;
+    let path = book(2, 0);
+    let ImportOutcome::Added { edition } = import(&store, &path).await.unwrap() else { panic!() };
+    store
+        .write(Lane::Background, |c| {
+            Box::pin(async move {
+                c.execute("UPDATE pages SET geometry=json_set(geometry, '$.detector_version', 'readwan-cv-2')")
+                    .await?;
+                c.execute(
+                    "CREATE TRIGGER refuse_last BEFORE UPDATE ON pages WHEN OLD.page_index=1
+                   BEGIN SELECT RAISE(ABORT, 'test'); END",
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    let prior = store.geometry(edition, 0).await.unwrap();
+    store.upgrade_stale_geometry().await.unwrap();
+    assert_eq!(store.geometry(edition, 0).await.unwrap(), prior);
+    store
+        .write(Lane::Background, |c| {
+            Box::pin(async move {
+                c.execute("DROP TRIGGER refuse_last").await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    let moved = path.with_extension("moved");
+    std::fs::rename(&path, &moved).unwrap();
+    store.upgrade_stale_geometry().await.unwrap();
+    assert_eq!(store.geometry(edition, 0).await.unwrap(), prior);
+    std::fs::rename(moved, &path).unwrap();
+    store.upgrade_stale_geometry().await.unwrap();
+    assert!(store.geometry(edition, 0).await.unwrap().contains(readwan_panel_cv::DETECTOR_VERSION));
+}

@@ -121,7 +121,8 @@ fn is_greyscale(rgb: &[u8]) -> bool {
 pub fn margin_crop(luma: &LumaImage) -> Option<NormRect> {
     const MAX_TRIM: f32 = 0.20;
     const MIN_GAIN: f32 = 0.01;
-    let paper = estimate_paper(luma).filter(|p| p.level >= 160)?;
+    // Mid-tone gutters can separate panels, but are not blank white margins.
+    let paper = estimate_paper(luma).filter(|p| p.level >= 200)?;
     let (w, h) = (luma.width() as usize, luma.height() as usize);
     let cell = w.max(h).div_ceil(700);
     let (cols, rows) = (w.div_ceil(cell), h.div_ceil(cell));
@@ -266,6 +267,11 @@ mod tests {
         assert_eq!(edges(&page_with(&[(5, 5, 995, 1395, 0)])), None, "nothing to trim");
         let dark = LumaImage::new(400, 400, vec![10; 160_000]).unwrap();
         assert_eq!(margin_crop(&dark), None, "dark margins are part of the art");
+        let mut tinted = vec![182; 400 * 400];
+        for y in 50..350 {
+            tinted[y * 400 + 50..y * 400 + 350].fill(30);
+        }
+        assert_eq!(margin_crop(&LumaImage::new(400, 400, tinted).unwrap()), None);
         // A short line on an empty page is not blown up to fill the screen.
         assert_eq!(edges(&page_with(&[(450, 690, 550, 700, 0)])), Some([200, 280, 800, 1120]));
     }

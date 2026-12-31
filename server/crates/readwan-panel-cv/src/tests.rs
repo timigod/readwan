@@ -108,7 +108,7 @@ fn panels_joined_by_a_balloon_are_doubted() {
     }
     fill(&mut px, 600, &r(260, 420, 330, 500), 30);
     let m = detect(600, 900, px, LTR);
-    assert!(m.panels.iter().any(|p| p.confidence < 0.5), "{m:?}");
+    assert!(m.panels.is_empty() && m.order_confidence < 0.5, "{m:?}");
 }
 
 #[test]
@@ -293,4 +293,152 @@ fn one_pixel_rules_on_aged_paper_with_a_title_and_short_final_panel() {
     fill(&mut px, 600, &r(180, 162, 222, 389), 194);
     let image = LumaImage::new(600, 900, px).unwrap();
     assert!(newsprint::detect(&image, LTR).is_none());
+}
+
+/// Four edge-to-edge washes with no outer paper. Interior bands can be
+/// unrelated to one another and to the tone at any of the four corners.
+fn bleeds(horizontal: u8, vertical: u8, gap: usize) -> Vec<u8> {
+    (0..600 * 900)
+        .map(|i| {
+            let (x, y) = (i % 600, i / 600);
+            if (450 - gap..450 + gap).contains(&y) {
+                horizontal
+            } else if (300 - gap..300 + gap).contains(&x) {
+                vertical
+            } else {
+                (65 + (x * 7 + y * 9) % 118) as u8
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn interior_gutters_separate_full_bleed_art_in_both_directions() {
+    for (rows, cols, gap) in [(0, 0, 6), (255, 255, 4), (26, 26, 7), (126, 126, 5), (38, 232, 1), (255, 0, 1)] {
+        for dir in [LTR, RTL] {
+            let m = detect(600, 900, bleeds(rows, cols, gap), dir);
+            assert!(m.supports_auto_guided_view(0.85), "{rows}/{cols}: {m:?}");
+            assert_eq!(m.panels.len(), 4);
+            for (i, p) in m.panels.iter().enumerate() {
+                let right = (i % 2 == 1) != (dir == RTL);
+                let bottom = i >= 2;
+                let f = p.rect;
+                assert_eq!(f.x > 0.4, right);
+                assert_eq!(f.y > 0.4, bottom);
+                assert!((f.w - 0.5).abs() < 0.03 && (f.h - 0.5).abs() < 0.03, "{f:?}");
+                assert!(f.is_valid());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_coloured_margin_and_stray_ink_do_not_hide_a_grid() {
+    let mut px = vec![132; 600 * 900];
+    for f in &GRID {
+        fill(&mut px, 600, f, 44);
+    }
+    // More than half a percent in isolated marks and a scanner shadow.
+    fill(&mut px, 600, &r(0, 0, 3, 900), 16);
+    fill(&mut px, 600, &r(211, 867, 261, 889), 31);
+    let m = detect(600, 900, px, LTR);
+    assert!(m.supports_auto_guided_view(0.85), "{m:?}");
+    assert_panels(&m, 600, 900, &GRID);
+}
+
+#[test]
+fn an_open_highlight_and_a_sloping_balloon_preserve_the_dialogue() {
+    let mut px = bleeds(10, 10, 6);
+    for y in 400..501 {
+        let offset = (y - 400) / 4;
+        fill(&mut px, 600, &r(65 + offset, y, 177 + offset, y + 1), 255);
+    }
+    for y in [429, 443, 457, 471] {
+        fill(&mut px, 600, &r(102, y, 164, y + 3), 0);
+    }
+    let m = detect(600, 900, px, LTR);
+    assert!(m.supports_auto_guided_view(0.85), "{m:?}");
+    assert_eq!(m.panels.len(), 4);
+    assert!((m.panels[0].rect.y + m.panels[0].rect.h) * 900.0 >= 501.0);
+    assert!(m.panels[2].rect.y * 900.0 <= 400.0);
+    assert!(m.panels[1].rect.h < 0.52);
+
+    let mut framed = vec![255; 600 * 900];
+    for f in &GRID {
+        fill(&mut framed, 600, f, 65);
+    }
+    fill(&mut framed, 600, &r(40, 90, 168, 198), 255);
+    let m = detect(600, 900, framed, LTR);
+    assert!(m.supports_auto_guided_view(0.85), "{m:?}");
+    assert_panels(&m, 600, 900, &GRID);
+}
+
+#[test]
+fn missing_panel_outline_is_not_a_page_number() {
+    let mut px = page(600, 900, &GRID);
+    let panels = GRID[1..].iter().map(|&frame| segment::Panel { frame, outer: frame }).collect();
+    let layout = segment::Layout { panels, explained: Vec::new() };
+    // A thin perimeter, even though the total missed ink is small.
+    fill(&mut px, 600, &r(41, 41, 289, 439), 255);
+    let mask = mask::InkMask::from_luma(&LumaImage::new(600, 900, px).unwrap()).unwrap();
+    assert_eq!(score::page_evidence(&mask, &layout), 0.);
+}
+
+#[test]
+fn a_splash_a_title_and_repeated_photo_credits_are_not_panels() {
+    let mut splash: Vec<_> = (0..540_000).map(|i| (45 + (i / 600 + i % 600) % 167) as u8).collect();
+    fill(&mut splash, 600, &r(0, 0, 38, 900), 0);
+    fill(&mut splash, 600, &r(562, 0, 600, 900), 0);
+    fill(&mut splash, 600, &r(90, 54, 510, 130), 255);
+    let mut credits = vec![12; 600 * 900];
+    for f in &GRID {
+        fill(&mut credits, 600, &r(f.x0, f.y0, f.x1, f.y1 - 24), 160);
+        for x in (f.x0 + 8..f.x1 - 8).step_by(4) {
+            fill(&mut credits, 600, &r(x, f.y1 - 17, x + 2, f.y1 - 10), 255);
+        }
+    }
+    for px in [splash, credits, vec![130; 540_000]] {
+        let m = detect(600, 900, px, LTR);
+        assert!(m.panels.is_empty() && m.order_confidence < 0.8, "{m:?}");
+    }
+}
+
+#[test]
+fn sloped_gutters_keep_both_ends_of_each_frame() {
+    let px = (0..600 * 900)
+        .map(|i| {
+            let (x, y) = (i % 600, i / 600);
+            let level = y + 3 * x / 100;
+            if (296..304).contains(&level) || (596..604).contains(&level) {
+                255
+            } else {
+                (65 + (7 * x + 9 * y) % 70) as u8
+            }
+        })
+        .collect();
+    let m = detect(600, 900, px, LTR);
+    assert!(m.supports_auto_guided_view(0.85), "{m:?}");
+    assert_eq!(m.panels.len(), 3);
+    for (i, p) in m.panels.iter().enumerate() {
+        let f = p.rect;
+        assert!(f.is_valid() && f.h < 0.38);
+        assert!(f.y * 900.0 <= (300 * i).saturating_sub(14) as f32);
+        assert!((f.y + f.h) * 900.0 >= (300 * (i + 1) - 4) as f32);
+    }
+}
+
+#[test]
+fn a_stroke_crossing_the_inset_border_does_not_erase_the_inset() {
+    let host = r(35, 25, 565, 520);
+    let below = r(35, 540, 565, 875);
+    let ring = r(320, 80, 540, 300);
+    let mut px = vec![255; 600 * 900];
+    fill(&mut px, 600, &host, 80);
+    fill(&mut px, 600, &below, 90);
+    fill(&mut px, 600, &ring, 255);
+    fill(&mut px, 600, &r(326, 86, 534, 294), 40);
+    fill(&mut px, 600, &r(495, 155, 556, 168), 0);
+    let m = detect(600, 900, px, RTL);
+    assert!(m.supports_auto_guided_view(0.85), "{m:?}");
+    assert_panels(&m, 600, 900, &[host, ring, below]);
 }

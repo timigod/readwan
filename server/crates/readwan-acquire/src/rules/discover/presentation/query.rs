@@ -530,6 +530,23 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
         )
     });
     let Some(leader) = leader else {
+        // A store may return only a subtitled edition of the requested book.
+        // Compare the complete title before the separator using the same
+        // article handling as the full title. Keep independent named editions.
+        let edition = |c: &Card| {
+            supported(c)
+                && c.iter().flatten().any(|r| {
+                    r.family == super::Book
+                        && r.title
+                            .split_once([':', ';'])
+                            .is_some_and(|(base, suffix)| {
+                                !suffix.trim().is_empty() && super::key(base) == wanted
+                            })
+                })
+        };
+        if !wanted.is_empty() && cards.iter().any(edition) {
+            cards.retain(|c| edition(c) || exact(&c[0][0]));
+        }
         return;
     };
     let lead = leader[0][0].clone();

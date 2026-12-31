@@ -1925,3 +1925,25 @@ fn a_well_attested_ebook_can_lead_when_the_print_index_does_not_answer() {
     refine(&mut results, "Daybreak");
     assert_eq!(results[0][0][0], novel);
 }
+
+#[test]
+fn a_subtitled_edition_anchors_an_otherwise_unqualified_book_search() {
+    let mut illustrated = named(1, Book, "The North Star: Illustrated");
+    illustrated.provider = Provider::AppleBooks;
+    illustrated.evidence.popularity = 150;
+    illustrated.cover_url = Some("jacket".into());
+    let mut other = illustrated.clone();
+    other.title = "The North Star: A Journey".into();
+    other.external_id = "2".into();
+    let mut incidental = illustrated.clone();
+    incidental.title = "Photographs of The North Star".into();
+    incidental.creators = vec!["Photographer".into()];
+    incidental.external_id = "3".into();
+    let mut cards = vec![
+        vec![vec![illustrated.clone()]],
+        vec![vec![incidental]],
+        vec![vec![other.clone()]],
+    ];
+    refine(&mut cards, "North Star");
+    assert_eq!(cards, vec![vec![vec![illustrated]], vec![vec![other]]]);
+}

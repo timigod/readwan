@@ -1893,7 +1893,11 @@ fn a_store_reissue_needs_a_distinct_story_or_independent_catalogue() {
     };
     let original = track(1, "Blue Sky");
     let story = track(2, "Blue Sky: A Journey");
+    let mut stub = named(6, Comic, "Blue Sky: Another Printing");
+    stub.creators.clear();
+    stub.cover_url = None;
     let mut results: Vec<_> = [
+        stub,
         original.clone(),
         story.clone(),
         track(3, "Blue Sky: A Journey 20th Anniversary"),

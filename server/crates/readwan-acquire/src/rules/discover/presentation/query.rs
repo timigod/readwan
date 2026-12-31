@@ -545,7 +545,10 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
                     .flatten()
                     .any(|m| m.family == super::Comic && m.provider != super::Provider::AppleBooks)
                 {
-                    return true;
+                    return c
+                        .iter()
+                        .flatten()
+                        .any(|m| !m.creators.is_empty() || m.cover_url.is_some());
                 }
                 if r.creators.is_empty() || r.cover_url.is_none() {
                     return false;

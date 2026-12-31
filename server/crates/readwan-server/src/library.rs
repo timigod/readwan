@@ -9,7 +9,7 @@ use std::{
 use md5::Md5;
 use readwan_acquire::{
     types::FormatFamily,
-    verifier::{self, BookDetails},
+    verifier::{self, BookDetails, cbr},
 };
 use readwan_archive::{
     ArchiveError, ArchiveLimits, ImportOptions, PageReader, Store, book_info,
@@ -124,6 +124,28 @@ impl From<EpubError> for AddError {
             EpubError::Archive(error) => error.into(),
             EpubError::Invalid(reason) => Self::Unusable(reason.to_owned()),
         }
+    }
+}
+
+/// Keep the original stem for archive metadata, but never expose a partial ZIP to a scan.
+struct ScratchComic(PathBuf);
+
+impl ScratchComic {
+    fn new(data: &Path, relative: &Path) -> io::Result<Self> {
+        if !relative.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let name = relative.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let dir = data.join(format!(".cbr-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        Ok(Self(dir.join(name).with_extension("cbz")))
+    }
+}
+
+impl Drop for ScratchComic {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_dir(self.0.parent().unwrap());
     }
 }
 
@@ -324,13 +346,56 @@ impl Library {
     ) -> Result<(Outcome, HandoffGuard), AddError> {
         let (library, path, relative) = (self.clone(), path.to_owned(), relative.to_owned());
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || library.add_blocking(&runtime, &path, &relative, &place, verified))
-            .await
-            .unwrap_or_else(|stopped| {
-                let reason = "the file could not be read".to_owned();
-                // A decoder that panics on a file has found a broken file. A shutdown has not.
-                Err(if stopped.is_panic() { AddError::Unusable(reason) } else { AddError::Later(reason) })
-            })
+        tokio::task::spawn_blocking(move || {
+            if verified.is_none() && matches!(Kind::of(&relative), Some(Kind::Archive { .. })) {
+                if cbr::is_rar_file(&path) {
+                    return library.add_rar(&runtime, &path, &relative, &place);
+                }
+                if relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cbr")) {
+                    return Err(AddError::Unusable("this is not a RAR archive, or it is damaged".into()));
+                }
+            }
+            library.add_blocking(&runtime, &path, &relative, &place, verified)
+        })
+        .await
+        .unwrap_or_else(|stopped| {
+            let reason = "the file could not be read".to_owned();
+            // A decoder that panics on a file has found a broken file. A shutdown has not.
+            Err(if stopped.is_panic() { AddError::Unusable(reason) } else { AddError::Later(reason) })
+        })
+    }
+
+    fn add_rar(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        path: &Path,
+        relative: &Path,
+        place: &Place,
+    ) -> Result<(Outcome, HandoffGuard), AddError> {
+        let stamp = FileStamp::of(&File::open(path)?)?;
+        let scratch = ScratchComic::new(&self.covers, relative)?;
+        let refused = |reason| AddError::Unusable(format!("RAR archive: {reason}"));
+        let repacked = {
+            let _permit = readwan_archive::import::heavy_import();
+            cbr::repack_to_cbz(path, &scratch.0)
+        };
+        open_unchanged(path, stamp)?;
+        repacked.map_err(refused)?;
+        verifier::inspect(&scratch.0, FormatFamily::Comic, Some(verifier::Format::Cbz)).map_err(refused)?;
+
+        // An in-place collection can be read-only. Only consume a watched source,
+        // and only after the verified copy or its duplicate is on the shelf.
+        let folder = match place {
+            Place::Into(folder) => folder.clone(),
+            Place::Here => self.covers.with_file_name("converted"),
+        };
+        let name = relative.with_extension("cbz");
+        let result = self.add_blocking(runtime, &scratch.0, &name, &Place::Into(folder), None)?;
+        if matches!(place, Place::Into(_)) {
+            open_unchanged(path, stamp)?;
+            fs::remove_file(path)?;
+        }
+        Ok(result)
     }
 
     fn add_blocking(
@@ -342,7 +407,7 @@ impl Library {
         verified: Option<VerifiedBook>,
     ) -> Result<(Outcome, HandoffGuard), AddError> {
         let kind = Kind::of(relative).ok_or_else(|| {
-            AddError::Unusable("this kind of file is not supported. Use CBZ, ZIP, EPUB or PDF".to_owned())
+            AddError::Unusable("this kind of file is not supported. Use CBZ, CBR, ZIP, EPUB or PDF".to_owned())
         })?;
         let mut file = File::open(path)?;
         let stamp = FileStamp::of(&file)?;
@@ -715,7 +780,7 @@ fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
     file.take(8).read_to_end(&mut start)?;
     Ok(match start.as_slice() {
         [b'P', b'K', ..] => None,
-        [b'R', b'a', b'r', b'!', ..] => Some("this is a RAR archive. Convert it to CBZ first"),
+        [b'R', b'a', b'r', b'!', ..] => Some("this RAR archive is damaged or unsupported"),
         [b'7', b'z', 0xbc, 0xaf, ..] => Some("this is a 7-Zip archive. Convert it to CBZ first"),
         _ => Some("this is not a ZIP archive, or it is damaged"),
     })
@@ -801,9 +866,9 @@ impl Kind {
             "epub" => Some(Self::Epub),
             "pdf" => Some(Self::Pdf),
             "zip" => archive(Format::Comic, false),
-            "cbz" if inside(&["webtoon", "webtoons", "manhwa", "strip"]) => archive(Format::Webtoon, true),
-            "cbz" if inside(&["comic", "comics", "western", "gn"]) => archive(Format::Comic, true),
-            "cbz" => archive(Format::Manga, false),
+            "cbz" | "cbr" if inside(&["webtoon", "webtoons", "manhwa", "strip"]) => archive(Format::Webtoon, true),
+            "cbz" | "cbr" if inside(&["comic", "comics", "western", "gn"]) => archive(Format::Comic, true),
+            "cbz" | "cbr" => archive(Format::Manga, false),
             _ => None,
         }
     }
@@ -1091,7 +1156,8 @@ mod tests {
             ("webtoon/a.zip", archive(Format::Comic, false)),
             ("a.epub", Some(Kind::Epub)),
             ("a.PDF", Some(Kind::Pdf)),
-            ("a.cbr", None),
+            ("a.cbr", archive(Format::Manga, false)),
+            ("Comics/a.CBR", archive(Format::Comic, true)),
             ("cbz", None),
         ] {
             assert_eq!(Kind::of(Path::new(path)), expected, "{path}");

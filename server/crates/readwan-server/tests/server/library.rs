@@ -225,6 +225,101 @@ fn bomb() -> Vec<u8> {
     fixtures::zip(&[("1.jpg", &vec![0u8; 2 << 20])])
 }
 
+// Stored RAR4 and RAR5 archives. Each contains one 32 by 48 grayscale PNG named 1.png.
+const RAR4: &str = "UmFyIRoHAM+QcwAADQAAAAAAAAAY3nQAgCUAVAAAAFQAAAACIRqDgQAAAAAUMAUAIAAAADEucG5niVBORw0KGgoAAAANSUhEUgAAACAAAAAwCAAAAABVxyezAAAAG0lEQVR4nGPQIAAYRhWMKhhVMKpgVMGoAg0NALGq8AHtNPU5AAAAAElFTkSuQmCCBLB7AAAHAA==";
+const RAR5: &str = "UmFyIRoHAQDFGjMyAwEAADitGAcSAgJUBFQAOwgFCQABBTEucG5niVBORw0KGgoAAAANSUhEUgAAACAAAAAwCAAAAABVxyezAAAAG0lEQVR4nGMIJQAYRhWMKhhVMKpgVMGogtBQADKm/hCb4uOZAAAAAElFTkSuQmCCGbI6NQMFAAA=";
+
+fn rar(encoded: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(encoded).unwrap()
+}
+
+#[tokio::test]
+async fn incoming_repackages_rar_comics_and_serves_their_actual_pages_and_covers() {
+    let app = Instance::local(&[]).await;
+    for (name, encoded, shade) in [("First.CBR", RAR4, 40), ("Second.cbz", RAR5, 85)] {
+        let source = format!("Comics/{name}");
+        let bytes = rar(encoded);
+        let id = app.add(&source, &bytes).await;
+        let path = app.library().join(&source).with_extension("cbz");
+        assert!(fs::read(path).unwrap().starts_with(b"PK\x03\x04"));
+        assert!(!app.incoming("ready").join(&source).exists());
+        for route in ["pages/0", "cover"] {
+            let reply = app.get(&format!("/api/editions/{id}/{route}"), &[]).await;
+            let image = image::load_from_memory(&reply.body).unwrap().to_luma8();
+            assert_eq!(image.dimensions(), (32, 48));
+            assert!(image[(10, 10)][0].abs_diff(shade) <= 2);
+        }
+        app.put("Comics/again.cbr", &bytes);
+        let report = app.server.import_incoming_once().await.unwrap();
+        assert_eq!(report.already_known[0].edition_id, id);
+        assert!(!app.incoming("ready").join("Comics/again.cbr").exists());
+    }
+    let list = app.json("/api/library", &[]).await;
+    assert_eq!(list["total"], 2);
+    for item in list["items"].as_array().unwrap() {
+        assert_eq!(item["format"], "comic");
+        assert!(matches!(item["title"].as_str(), Some("First" | "Second")));
+        assert_eq!(item["pageCount"], 1);
+        assert_eq!(item["hasCover"], true);
+    }
+    assert_eq!(fs::read_dir(app.library().join("Comics")).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(app.dir.path().join("data/covers")).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn import_in_place_keeps_rar_sources_and_indexes_only_the_verified_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = readwan_server::open_library(&settings(dir.path(), &[])).await.unwrap();
+    let folder = dir.path().join("Comics");
+    fs::create_dir(&folder).unwrap();
+    for (name, encoded) in [("First.cbr", RAR5), ("Second.cbz", RAR4)] {
+        let src = folder.join(name);
+        let bytes = rar(encoded);
+        fs::write(&src, &bytes).unwrap();
+        for expected in [1, 0] {
+            let (added, refused) = readwan_server::import_path(&library, &src).await.unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            assert_eq!(added, expected);
+        }
+        assert_eq!(fs::read(src).unwrap(), bytes);
+    }
+    let copies: Vec<(String, String)> = sqlx::query_as(
+        "SELECT f.path, e.format FROM server_files f JOIN server_editions e ON e.id=f.edition_id WHERE f.missing=0",
+    ).fetch_all(&library.db.read).await.unwrap();
+    assert_eq!(copies.len(), 2);
+    for (path, format) in copies {
+        assert_eq!(format, "comic");
+        assert!(path.ends_with(".cbz"));
+        assert!(fs::read(path).unwrap().starts_with(b"PK\x03\x04"));
+    }
+}
+
+#[tokio::test]
+async fn incoming_quarantines_bad_rar_sources_without_leaving_converted_files() {
+    let app = Instance::local(&[]).await;
+    for (name, bytes, reason) in [
+        ("broken.cbr", b"not a comic".to_vec(), "damaged"),
+        ("cut.cbr", rar(RAR5)[..12].to_vec(), "RAR archive"),
+        ("text.cbr", rar("UmFyIRoHAM+QcwAADQAAAAAAAACd43QAgCUABAAAAAQAAAACx6eLOwAAAAAUMAUAIAAAADEudHh0dGV4dASwewAABwA="), "no readable comic pages"),
+        ("bad-image.cbr", rar("UmFyIRoHAM+QcwAADQAAAAAAAAA7JXQAgCUABgAAAAYAAAACdKyr4gAAAAAUMAUAIAAAADEucG5nYnJva2VuBLB7AAAHAA=="), "corrupt"),
+        ("escape.cbr", rar("UmFyIRoHAM+QcwAADQAAAAAAAABnf3QAgCgABAAAAAQAAAACx6eLOwAAAAAUMAgAIAAAAC4uLzEucG5ndGV4dASwewAABwA="), "unsafe"),
+        ("locked.cbr", rar("UmFyIRoHAM+QcwAADQAAAAAAAAAgc3QEgCUACQAAAAkAAAAC5E91AwAAAAAUMAUAIAAAADEucG5nbm8gYWNjZXNzBLB7AAAHAA=="), "encrypted"),
+    ] {
+        app.put(name, &bytes);
+        let report = app.server.import_incoming_once().await.unwrap();
+        assert_eq!(report.quarantined.len(), 1, "{report:?}");
+        assert!(report.quarantined[0].reason.contains(reason), "{report:?}");
+        assert_eq!(fs::read(app.incoming("quarantine").join(name)).unwrap(), bytes);
+        let note = fs::read_to_string(app.incoming("quarantine").join(format!("{name}.error.txt"))).unwrap();
+        assert!(note.contains(reason));
+    }
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    for folder in [app.library(), app.incoming("ready"), app.dir.path().join("data/covers")] {
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    }
+}
+
 #[tokio::test]
 async fn incoming_files_are_imported_or_quarantined() {
     let app = Instance::local(&[]).await;

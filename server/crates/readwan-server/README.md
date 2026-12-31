@@ -12,6 +12,10 @@ readwan import ~/Webtoons                                 # index in place
 
 Every option is also a `READWAN_*` variable. See `readwan serve --help`.
 
+Readwan converts RAR4 and RAR5 comics to CBZ and checks each page. Incoming files
+move into the library as CBZ. `readwan import` leaves the original in place and
+stores the CBZ in `converted` under the data directory.
+
 ## Routes
 
 Everything is behind `readwan-auth`, which adds its own `/api/auth`, `/api/account` and `/api/owner` routes. Before
@@ -280,10 +284,11 @@ Only owners can set `audience` to `friends`. Device subscriptions stay personal.
 `DELETE /api/account/companion/connection` disconnects the reader and keeps their notes.
 
 To provision the first owner at startup, set `READWAN_ASK_PROVIDER` and `READWAN_ASK_MODEL`.
-Use `READWAN_ASK_DEPTH` and `READWAN_ASK_URL` to override the defaults. Set
+Use `READWAN_ASK_EFFORT` and `READWAN_ASK_URL` to override the defaults. Set
 `READWAN_ASK_KEY_FILE` to a file outside the library and web folders. For a separate
-shared connection use the corresponding `READWAN_ASK_FRIENDS_*` variables. Both sets
-accept the three key providers and `local`. Settings are applied again on restart.
+shared connection use the corresponding `READWAN_ASK_FRIENDS_*` variables, including
+`READWAN_ASK_FRIENDS_EFFORT`. Both sets accept the three key providers and `local`.
+Settings are applied again on restart.
 
 Only operators can configure private hosted endpoints, including HTTP on a private network
 or tailnet. For a private Responses endpoint that handles authentication itself, set the

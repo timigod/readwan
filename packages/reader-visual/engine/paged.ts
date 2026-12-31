@@ -1,4 +1,4 @@
-import { readerKey, backCorner } from '../../core/reader-input.ts';
+import { readerKey } from '../../core/reader-input.ts';
 import { TurnMotion } from '../../foliate-fork/turn-motion.ts';
 import {
   resolveFitPolicy,
@@ -45,7 +45,7 @@ export interface PagedOptions extends PageSource {
   startPage: number;
   shifted?: boolean;
   pageUrl?(page: VisualPage, width?: number): string;
-  onBackCorner?: () => boolean;
+  onBackCorner?: (event: PointerEvent) => boolean;
   onDrag?: () => void;
   onGuidedChange?: (guided: boolean) => void;
   onPanelTurn?: (forward: boolean) => void;
@@ -480,11 +480,7 @@ export class PagedReader {
     if (!g) return;
     switch (g.kind) {
       case 'tap':
-        if (
-          (e.clientY < 52 || backCorner(e.clientX, e.clientY)) &&
-          this.#options.onBackCorner?.()
-        )
-          return;
+        if (this.#options.onBackCorner?.(e)) return;
         this.#act(g, eventNow(e));
         return;
       case 'centre_tap_pending':

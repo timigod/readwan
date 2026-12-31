@@ -162,12 +162,13 @@ export const memberRole = (role: keyof typeof members) => members[role];
 /** Which way the pages of a comic are read: a panel at a time, or whole. */
 export type PageView = 'panels' | 'page';
 /**
- * How a book of pictures opens. A comic opens on its panels wherever they are known, on every
- * screen. Manga is drawn to be read whole. What this person chose last wins over both.
+ * Establish the whole page when its first panel is a narrow strip (4:1 or
+ * thinner). A saved preference always wins and every panel remains available.
  */
-export function openingView(format: ReadingFormat, known: boolean, chosen: string | null): PageView {
+export function openingView(format: ReadingFormat, known: boolean, chosen: string | null, firstAspect?: number): PageView {
   if (!known) return 'page';
   if (chosen === 'page' || chosen === 'panels') return chosen;
+  if (firstAspect !== undefined && (firstAspect >= 4 || firstAspect <= 0.25)) return 'page';
   return format === 'comic' ? 'panels' : 'page';
 }
 type Revision = { editionId: string; syncRevision: number };

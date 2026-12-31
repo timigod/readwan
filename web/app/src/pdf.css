@@ -25,7 +25,8 @@
 .controls #pdf.fitted .pdf-page {
   transform: translateY(var(--paper-shift)) scale(min(1, var(--paper-room) / var(--paper-height)));
 }
-#pdf.fitted .pdf-page {
+/* Avoid starting a compositor animation on every empty page slot. */
+#pdf.fitted .pdf-page:has(canvas) {
   transition: transform var(--settle) var(--ease);
 }
 .pdf-pages {
@@ -116,13 +117,18 @@
 .reader:is([data-format='epub'], [data-format='webtoon']):not(.controls, .viewing) .reveal:not(:focus-visible) {
   inset: var(--demo) 0 auto;
   width: 100%;
-  height: calc(100px + var(--safe-t));
+  height: calc(112px + var(--safe-t));
   clip-path: polygon(0 0, 100% 0, 100% calc(50px + var(--safe-t)), 88px calc(50px + var(--safe-t)), 88px 100%, 0 100%);
   pointer-events: auto;
   transform: none;
   opacity: 0;
   touch-action: manipulation;
   z-index: var(--layer-content);
+}
+/* The Library button must be actionable on the very first frame, even
+   while a long PDF is rendering. Keep the slide when dismissing controls. */
+.reader.controls :is(.hud, .demo) {
+  transition: none;
 }
 .reader .hud.top #back span {
   display: inline;

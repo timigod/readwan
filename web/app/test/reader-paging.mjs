@@ -197,6 +197,19 @@ async function walk(browser, format) {
       await p.keyboard.press('Escape');
       if (await p.locator('body.controls').count()) await center(p);
       await p.locator('.pdf-page').nth(5).locator('.pdf-mark').first().waitFor();
+      // The wide, cropped sheet has blank space above it at fit. Zooming
+      // from there must not move the saved location onto the previous page.
+      await p.waitForTimeout(450);
+      await p.locator('#pdf').evaluate((el) => {
+        for (let i = 0; i < 2; i++)
+          el.dispatchEvent(new MouseEvent('click', { clientX: 196, clientY: 320, bubbles: true }));
+      });
+      await p.locator('#pdf:not(.fitted)').waitFor();
+      await p.waitForTimeout(450);
+      await go(p, 5);
+      await p.keyboard.press('Escape');
+      await p.locator('#pdf.fitted').waitFor();
+      await go(p, 5);
       assert.equal(requests.length, 2);
     } else {
       await p.locator('.scrub input').evaluate((input) => {
@@ -210,8 +223,8 @@ async function walk(browser, format) {
       else await go(p, 5);
       if (format !== 'epub') {
         const requested = (url) => /\/pages\/[45]$/.test(url.pathname);
-        if (!images.some(requested)) await p.waitForRequest((r) => requested(new URL(r.url())));
-        assert(images.some((url) => requested(url) && url.searchParams.get('w') === '1179'));
+        const url = images.find(requested) ?? new URL((await p.waitForRequest((r) => requested(new URL(r.url())))).url());
+        assert.equal(url.searchParams.get('w'), '1179');
       }
     }
     await controls(p, false);
@@ -249,10 +262,14 @@ async function walk(browser, format) {
     }
     const spot = () => p.locator('.scrub-label span').first().textContent();
     const before = await spot();
-    await p.touchscreen.tap(33, 36);
+    await p.touchscreen.tap(25, 88);
     await controls(p, true);
     const back = p.locator('#back');
     await back.waitFor();
+    assert(await back.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }), 'Library should be on screen and tappable as soon as controls appear');
     await p.waitForTimeout(400);
     assert.equal(await spot(), before);
     const box = await back.boundingBox();
@@ -265,6 +282,15 @@ async function walk(browser, format) {
     await p.waitForTimeout(450);
     await center(p);
     await controls(p, true);
+    assert.equal(await spot(), before);
+    // Exercise a separate tap, outside the center double-tap zoom interval.
+    await p.waitForTimeout(450);
+    await center(p);
+    await controls(p, false);
+    await p.waitForTimeout(450);
+    await p.touchscreen.tap(30, 103);
+    await controls(p, true);
+    assert.equal(await spot(), before);
     await back.tap();
     await tile.waitFor();
     console.log('PASS', name, before, box);

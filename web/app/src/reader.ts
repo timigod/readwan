@@ -257,6 +257,16 @@ export async function reader(
     document.body.classList.toggle('controls', visible);
     book?.frame.send({ type: 'chrome', visible });
   }
+  // Match the Show controls target over EPUB and strips. Allow a finger to
+  // land just below the corner, including on a tablet with a safe-area inset.
+  const topBar = $('.hud.top');
+  function revealAtTop({ clientX, clientY }: MouseEvent) {
+    if (document.body.classList.contains('controls')) return false;
+    const y = clientY - topBar.offsetTop - (topBar.offsetHeight - 50);
+    if (y >= 50 && !backCorner(clientX, y - 12)) return false;
+    controls(true);
+    return true;
+  }
   let releasePicture: (() => void) | undefined;
   let releaseSheet: (() => void) | undefined;
   function hidePanel() {
@@ -724,11 +734,7 @@ export async function reader(
             }
           },
           onPastEnd: pastEnd,
-          onBackCorner: () => {
-            if (document.body.classList.contains('controls')) return false;
-            controls(true);
-            return true;
-          },
+          onBackCorner: revealAtTop,
           onPanelTurn: (forward) => {
             controls(false);
             if (forward && index === count - 1 && comic?.panel === panelsOn(index) - 1) {
@@ -1713,12 +1719,10 @@ export async function reader(
       if (paged) {
         const known = pages.some((_, i) => panelsOn(i));
         views.hidden = !known;
-        guided =
-          openingView(
-            format,
-            known,
-            typeof settings[viewKey] === 'string' ? settings[viewKey] : localStorage.getItem(viewKey),
-          ) === 'panels';
+        const preference = typeof settings[viewKey] === 'string' ? settings[viewKey] : localStorage.getItem(viewKey);
+        const first = index === 0 && confidentPanels(pages[0]?.panels ?? null)?.[0];
+        const aspect = first ? (first.w * pages[0].w) / (first.h * pages[0].h) : undefined;
+        guided = openingView(format, known, preference, aspect) === 'panels';
         guide.ariaChecked = String(guided);
       }
       await pictures();
@@ -1765,8 +1769,7 @@ export async function reader(
           userScroll = false;
         },
         onTap: (e) => {
-          if ((e.clientY < 52 || backCorner(e.clientX, e.clientY)) && !document.body.classList.contains('controls'))
-            return controls(true);
+          if (revealAtTop(e)) return;
           const marked = sheetsOfPaper?.markAt(e.clientX, e.clientY);
           const highlight = side?.highlights.find((one) => one.id === marked);
           if (marked && getSelection()?.isCollapsed) {
@@ -1793,8 +1796,9 @@ export async function reader(
       // Page numbers work immediately. A slow outline must never delay a turn
       // or move a reader who has already started reading.
       const viewer = pdf;
-      const outline = viewer.outline().catch(() => []);
-      void outline.then((items) => {
+      const firstEntries = Promise.withResolvers<{ href: string }[]>();
+      void viewer.outline(firstEntries.resolve).catch(() => []).then((items) => {
+        firstEntries.resolve(items);
         if (disposed || !host.isConnected || !items.length) return;
         toc = items;
         outlined = true;
@@ -1806,7 +1810,10 @@ export async function reader(
         const initial = here;
         const openingPage = pdfFrontMatter(title, count, viewer.pageText.bind(viewer)).then(async (front) => {
           if (!front) return;
-          const opening = await pdfOpeningPage(outlined ? toc : [], count, undefined, async () => front);
+          // Only a verified title after a distribution notice can use a
+          // nearby preface. Its destination may arrive after the page text.
+          const entries = front.cover === 1 ? [] : await firstEntries.promise;
+          const opening = await pdfOpeningPage(entries, count, undefined, async () => front);
           if (!disposed && host.isConnected && !userScroll && initial.canonical === here.canonical && !index)
             viewer.goTo(opening);
         }).catch(() => {});

@@ -255,6 +255,7 @@ export class PdfViewer {
     };
     const zoomAt = (next: number, x: number, y: number) => {
       const ratio = next / this.#zoom;
+      const fitted = this.#fit;
       // Gaps between pages keep their size. Hold the page under the fingers.
       const page = this.#pages[this.#at(el.scrollTop + y)];
       if (!page) return;
@@ -262,7 +263,11 @@ export class PdfViewer {
       const left = (el.scrollLeft + x - this.#column.offsetLeft) * ratio - x;
       this.setZoom(next);
       el.scrollLeft = left + this.#column.offsetLeft;
-      el.scrollTop = this.#fit ? page.top : page.top + offset - y;
+      // A gesture over the padding of a short fitted sheet can otherwise
+      // anchor in the preceding or following page when the padding disappears.
+      const max = Math.max(0, parseFloat(page.element.style.height) - 1);
+      const pan = fitted ? Math.max(0, Math.min(max, offset - y)) : offset - y;
+      el.scrollTop = this.#fit ? page.top : page.top + pan;
       onZoom?.(this.#zoom);
     };
     const measure = (a: Touch, b: Touch) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -324,25 +329,37 @@ export class PdfViewer {
     );
   }
 
-  async outline() {
+  async outline(onFirstBatch?: (items: { href: string }[]) => void) {
     const doc = this.#document!;
     const result: { label: string; href: string; depth: number }[] = [];
-    const visit = async (items: Awaited<ReturnType<PDFDocumentProxy['getOutline']>>, depth: number) => {
-      for (const item of items ?? []) {
-        try {
-          const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
-          if (dest?.length) {
-            const index = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
-            if (Number.isInteger(index) && index >= 0 && index < doc.numPages)
-              result.push({ label: item.title, href: String(index), depth });
-          }
-        } catch {
-          // Keep the rest of the outline when one destination is missing.
-        }
-        if (item.items?.length) await visit(item.items, depth + 1);
+    type Item = Awaited<ReturnType<PDFDocumentProxy['getOutline']>>[number];
+    const resolve = async ({ item, depth }: { item: Item; depth: number }) => {
+      try {
+        const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
+        if (!dest?.length) return;
+        const index = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
+        if (Number.isInteger(index) && index >= 0 && index < doc.numPages)
+          return { label: item.title, href: String(index), depth };
+      } catch {
+        // Keep the rest of the outline when one destination is missing.
       }
     };
-    await visit(await doc.getOutline(), 0);
+    // A named entry costs two worker round trips. Resolve a small group in
+    // parallel, keeping document order without flooding the rendering worker.
+    const stack = (await doc.getOutline() ?? []).map((item) => ({ item, depth: 0 })).reverse();
+    while (stack.length && !this.#destroyed) {
+      const batch = [];
+      while (stack.length && batch.length < 8) {
+        const entry = stack.pop()!;
+        batch.push(resolve(entry));
+        const children = entry.item.items;
+        for (let i = children.length - 1; i >= 0; i--)
+          stack.push({ item: children[i]!, depth: entry.depth + 1 });
+      }
+      for (const item of await Promise.all(batch)) if (item) result.push(item);
+      onFirstBatch?.(result.slice());
+      onFirstBatch = undefined;
+    }
     return result;
   }
 

@@ -7,6 +7,7 @@ import {
   type PageViewport,
   type PDFDocumentProxy,
 } from 'pdfjs-dist';
+import { structuralPdf } from '../../../packages/cli/pdf.ts';
 import type { PdfPiece } from './companion/slice.ts';
 import { PDF_FRONT_PAGES, pdfDistributionNotice, pdfNoticePages } from './positions';
 import { pdfTitle } from './publication';
@@ -57,7 +58,11 @@ export async function readablePages(
   const { task, failed } = openFile(source, port, asset, true);
   const late = setTimeout(failed.reject, 30_000);
   try {
-    return await Promise.race([task.promise.then(countReadablePages), failed.promise]);
+    const check = async (file: PDFDocumentProxy) => {
+      if ((await structuralPdf(source)) !== file.numPages) throw Error('Invalid PDF contents');
+      return countReadablePages(file);
+    };
+    return await Promise.race([task.promise.then(check), failed.promise]);
   } finally {
     clearTimeout(late);
     void task.destroy().catch(() => {});

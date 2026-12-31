@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
-import { lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
+import { damagedPages, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
 
 function setup(t: TestContext) {
@@ -63,7 +63,7 @@ const pages: [string, Buffer][] = [
   ['__MACOSX/cover.jpg', png], ['ComicInfo.xml', Buffer.from('<ComicInfo/>')],
 ];
 // A real page tree with a classic cross-reference table, independent of the web build.
-function makePdf(contents = '7 0 R', damaged = false, wrapped = false) {
+function makePdf(contents = '7 0 R', damaged = false, wrapped = false, leaves?: string[]) {
   const filter = wrapped ? '/ASCII85Decode /FlateDecode' : '/FlateDecode';
   const bytes = wrapped ? Buffer.from('GapQd0MjG,US:_A1]S2>!se~>') : deflateSync('0 0 50 50 re f');
   if (damaged) bytes.fill(0);
@@ -71,7 +71,7 @@ function makePdf(contents = '7 0 R', damaged = false, wrapped = false) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>',
-    page + ' >>', page + ' /Contents ' + contents + ' >>', page + ' >>', page + ' >>',
+    ...(leaves ?? ['', contents, '', '']).map(ref => page + (ref ? ' /Contents ' + ref : '') + ' >>'),
     `<< /Filter [${filter}] /Length ${bytes.length} >>\nstream\n${bytes.toString('latin1')}\nendstream`,
     '[9 0 R 7 0 R]',
     '<< /Length 14 >>\nstream\n0 0 50 50 re f\nendstream',
@@ -312,7 +312,7 @@ function standalone(t: TestContext) {
     return JSON.parse(readFileSync(join(output, 'library.json'), 'utf8')).publications
       .map((item: { sourceRelativePath: string }) => item.sourceRelativePath).sort();
   }
-  return { root, input, run };
+  return { root, input, output, run };
 }
 
 test('Node alone reads classic and compressed page trees and recovers a broken startxref', t => {
@@ -378,3 +378,56 @@ test('pdfinfo timeout and output overflow skip that PDF and finish baking other 
     assert.deepEqual(run('--import', preload), ['Strips.cbz']);
   }
 });
+
+for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
+  test(mode + ' checks every stream before publishing and applies the file limit only with Node alone', t => {
+    const { root, input, output, run } = standalone(t);
+    if (mode === 'pdfinfo') {
+      const result = spawnSync('which', ['pdfinfo'], { encoding: 'utf8' });
+      if (result.status !== 0) return t.skip('pdfinfo unavailable');
+      symlinkSync(result.stdout.trim(), join(root, 'pdfinfo'));
+    }
+    if (mode === 'pdfjs-dist') {
+      const parser = join(import.meta.dirname, '../../../web/app/node_modules/pdfjs-dist');
+      if (!existsSync(parser)) return t.skip('web app dependencies unavailable');
+      const modules = join(root, 'web/app/node_modules');
+      mkdirSync(modules, { recursive: true });
+      symlinkSync(parser, join(modules, 'pdfjs-dist'), 'dir');
+    }
+    const built = join(import.meta.dirname, '../../../web/app/dist/assets/demo/walden.pdf');
+    const ink = '9 0 R', bad = '7 0 R';
+    const control = existsSync(built) ? readFileSync(built) : makePdf(ink, false, false, Array(4).fill(ink));
+    const broken = existsSync(built) ? damagedPages(control) : [
+      ['First.pdf', makePdf(bad, true, false, [bad, ink, ink, ink])],
+      ['Later.pdf', makePdf(bad, true, false, [ink, bad, bad, bad])],
+      ['All.pdf', makePdf(bad, true, false, Array(4).fill(bad))],
+    ];
+    const path = join(input, 'Good.pdf');
+    writeFileSync(path, control);
+    writeFileSync(join(input, 'Blank.pdf'), pdf);
+    const expected = ['Blank.pdf', 'Good.pdf'];
+    assert.deepEqual(run(), expected);
+    const before = snapshot(output);
+    for (const [name, bytes] of broken) writeFileSync(join(input, name), bytes);
+    writeFileSync(join(input, 'Array.pdf'), makePdf('[9 0 R 7 0 R]', true));
+    writeFileSync(join(input, 'Indirect.pdf'), makePdf('8 0 R', true));
+    writeFileSync(join(input, 'Missing.pdf'), makePdf('[9 0 R 99 0 R]'));
+    assert.deepEqual(run(), expected);
+    assert.deepEqual(snapshot(output), before);
+
+    // Exercise the exact branch one byte either side of a real file's size.
+    const probe = join(root, 'threshold.mjs');
+    writeFileSync(probe, `
+      import assert from 'node:assert/strict';
+      import { readablePdf } from './packages/cli/pdf.ts';
+      const file = process.argv[2], length = Number(process.argv[3]);
+      assert.equal(await readablePdf(file, length + 1), true);
+      assert.equal(await readablePdf(file, length), true);
+      assert.equal(await readablePdf(file, length - 1), ${mode !== 'Node'});
+      assert.equal(await readablePdf(process.argv[4], length - 1), false);
+    `);
+    const result = spawnSync(process.execPath, [probe, path, String(control.length), join(input, 'Later.pdf')],
+      { encoding: 'utf8', env: { ...process.env, PATH: root } });
+    assert.equal(result.status, 0, result.stderr);
+  });
+}

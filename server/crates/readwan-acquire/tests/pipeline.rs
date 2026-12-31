@@ -1389,6 +1389,55 @@ async fn only_three_distinct_accepted_issue_hits_suppress_the_fallback() {
 }
 
 #[test]
+fn stage_uses_spine_structure_and_never_guesses_the_meaning_of_prose() {
+    let root = tempdir().unwrap();
+    let mut published = 0;
+    for (i, (body, properties, valid)) in [
+        ("<p>No part of this island belonged to him.</p>", "", true),
+        ("<p>He carved © into the wood at dawn.</p>", "", true),
+        ("<p>夜が明けると海の向こうに島が見えた。</p>", "", true),
+        ("<p>Copyright was the name of her cat.</p>", "", true),
+        (r#"<section epub:type="copyright-page">All rights reserved.</section><p>He took the boat home.</p>"#, "", true),
+        (r#"<p epub:type="copyright-page">All rights reserved.</p>"#, "", false),
+        (r#"<section epub:type="frontmatter titlepage"><p>A title and its subtitle</p></section>"#, "", false),
+        (r#"<p epub:type="colophon">The press and publisher</p>"#, "", false),
+        (r#"<section epub:type="toc">Chapter one and chapter two</section>"#, "", false),
+        ("<p>Chapter one and chapter two</p>", "nav", false),
+        ("<nav>Chapter one and chapter two</nav>", "", false),
+        ("<p>The Island Story</p>", "", false),
+        ("<p>  </p>", "", false),
+        ("", "", false),
+    ].into_iter().enumerate() {
+        let job = format!("story{i}");
+        let stage = Stage::new(root.path(), &job).unwrap();
+        let spine = if body.is_empty() { "" } else { r#"<itemref idref="p"/>"# };
+        let opf = format!(r#"<package><metadata><title>The Island Story</title></metadata>
+            <manifest><item id="p" href="text.xhtml" properties="{properties}"/></manifest>
+            <spine>{spine}</spine></package>"#);
+        let page = format!(r#"<html xmlns:epub="http://www.idpf.org/2007/ops"><head><title>The Island Story</title></head><body>{body}</body></html>"#);
+        let bytes = zip(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+            ("book.opf", opf.as_bytes()),
+            ("text.xhtml", page.as_bytes()),
+        ]);
+        fs::write(stage.file(), &bytes).unwrap();
+        let outcome = stage.finish(&job, Book, Some(Format::Epub)).unwrap();
+        match outcome {
+            Outcome::Imported(path) if valid => {
+                assert_eq!(fs::read(path).unwrap(), bytes);
+                published += 1;
+            }
+            Outcome::Quarantined { reason: Failure::Package, path } if !valid => {
+                assert_eq!(fs::read(path).unwrap(), bytes);
+            }
+            other => panic!("{body}: {other:?}"),
+        }
+        assert_eq!(fs::read_dir(root.path().join("library")).unwrap().count(), published);
+    }
+}
+
+#[test]
 fn title_stubs_and_broken_spines_are_rejected_but_illustrated_stories_retain_art() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("Story.epub");
@@ -1405,8 +1454,8 @@ fn title_stubs_and_broken_spines_are_rejected_but_illustrated_stories_retain_art
         "<html><body><h1>A Rather Long Book Title</h1></body></html>",
         "<html><body><p>A Rather Long Book Title</p></body></html>",
         "<html><body><p>Broken</body></html>",
-        "<html><body><p>Title</p><p>Copyright 2026. All rights reserved.</p></body></html>",
-        "<html><body><p>A Rather Long Book Title</p><p>Copyright 2026.</p><p>All rights reserved.</p><p>Another short imprint line</p></body></html>",
+        r#"<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="copyright-page"><p>Copyright 2026. All rights reserved.</p></body></html>"#,
+        r#"<html xmlns:epub="http://www.idpf.org/2007/ops"><body><p>A Rather Long Book Title</p><section epub:type="colophon"><p>Printed in 2026.</p><p>Another short imprint line</p></section></body></html>"#,
     ] {
         assert!(inspect("", stub, "").is_err())
     }

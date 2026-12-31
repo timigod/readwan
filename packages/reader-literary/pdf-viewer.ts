@@ -52,20 +52,20 @@ const paint = new Set<number>([
 ]);
 
 export async function readablePages(file: PDFDocumentProxy) {
+  let visible = false;
   for (let number = 1; number <= file.numPages; number++) {
     let page: PDFPageProxy | undefined;
     try {
       page = await file.getPage(number);
       const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
       if (fnArray.some((op, i) => paint.has(op === OPS.constructPath ? argsArray[i][0] : op)))
-        return file.numPages;
-    } catch {
-      // Another leaf may still be readable, as with a blank first page.
+        visible = true;
     } finally {
       page?.cleanup();
     }
   }
-  throw Error('No readable PDF page');
+  if (!visible) throw Error('No readable PDF page');
+  return file.numPages;
 }
 
 export async function pdfPageText(document: PDFDocumentProxy, number: number) {

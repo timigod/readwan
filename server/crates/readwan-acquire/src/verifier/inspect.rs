@@ -72,22 +72,86 @@ fn language(tag: &str) -> Option<String> {
 const MAX_IN_MEMORY_PDF: u64 = 512 << 20;
 const MAX_LARGE_PDF: u64 = 2 << 30;
 
+// Both PDF readers recover partial Flate output on errors. Check the zlib
+// envelope and Adler-32 of each layer before accepting even an empty result.
+fn valid_flate(encoded: &[u8], plain: &[u8]) -> bool {
+    if encoded.len() < 8 || encoded[0] & 15 != 8 || encoded[0] > 0x78
+        || encoded[1] & 32 != 0 || !u16::from_be_bytes([encoded[0], encoded[1]]).is_multiple_of(31)
+    {
+        return false;
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for chunk in plain.chunks(5552) {
+        for &byte in chunk {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    encoded.ends_with(&(b << 16 | a).to_be_bytes())
+}
+
+fn append_content(bytes: &mut Vec<u8>, stream: &lopdf::Stream) -> Check<()> {
+    use lopdf::{Object, Stream, dictionary};
+    let limit = (16_usize << 20).checked_sub(bytes.len()).ok_or(Failure::Pdf)?;
+    let filters = if stream.dict.has(b"Filter") {
+        stream.filters().map_err(|_| Failure::Pdf)?
+    } else {
+        Vec::new()
+    };
+    if filters.len() > Stream::MAX_FILTERS {
+        return Err(Failure::Pdf);
+    }
+    let mut data = std::borrow::Cow::Borrowed(stream.content.as_slice());
+    for (i, filter) in filters.into_iter().enumerate() {
+        let params = match stream.dict.get(b"DecodeParms") {
+            Ok(Object::Array(array)) => array.get(i),
+            Ok(value) => Some(value),
+            _ => None,
+        };
+        let mut layer = Stream::new(dictionary! {"Filter" => Object::Name(filter.to_vec())}, data.into_owned());
+        let decode = |s: &Stream| s.decompressed_content_with_limit(limit).map_err(|_| Failure::Pdf);
+        if matches!(filter, b"FlateDecode" | b"Fl") {
+            let plain = decode(&layer)?;
+            if !valid_flate(&layer.content, &plain) {
+                return Err(Failure::Pdf);
+            }
+            if params.is_none() {
+                data = std::borrow::Cow::Owned(plain);
+                continue;
+            }
+        }
+        if let Some(params) = params {
+            layer.dict.set("DecodeParms", params.clone());
+        }
+        data = std::borrow::Cow::Owned(decode(&layer)?);
+    }
+    if data.len() > limit {
+        return Err(Failure::Pdf);
+    }
+    bytes.extend_from_slice(&data);
+    bytes.push(b'\n');
+    Ok(())
+}
+
 fn visible_page(doc: &lopdf::Document, page: lopdf::ObjectId) -> Check<bool> {
-    // The convenience page reader accepts a damaged compressed stream
-    // as raw bytes. Require every referenced content stream to decode.
+    // get_page_contents silently drops unresolved references and non-streams.
+    let dict = doc.get_dictionary(page).map_err(|_| Failure::Pdf)?;
+    if !dict.has(b"Contents") {
+        return Ok(false);
+    }
+    let contents = dict.get_deref(b"Contents", doc).map_err(|_| Failure::Pdf)?;
     let mut bytes = Vec::new();
-    for id in doc.get_page_contents(page) {
-        let stream = doc
-            .get_object(id)
-            .and_then(lopdf::Object::as_stream)
-            .map_err(|_| Failure::Pdf)?;
-        let remaining = (16_usize << 20)
-            .checked_sub(bytes.len())
-            .ok_or(Failure::Pdf)?;
-        stream
-            .decompress_to_writer(&mut bytes, remaining)
-            .map_err(|_| Failure::Pdf)?;
-        bytes.push(b'\n');
+    match contents {
+        lopdf::Object::Stream(stream) => append_content(&mut bytes, stream)?,
+        lopdf::Object::Array(items) => {
+            for item in items {
+                let stream = doc.dereference(item).and_then(|(_, obj)| obj.as_stream()).map_err(|_| Failure::Pdf)?;
+                append_content(&mut bytes, stream)?;
+            }
+        }
+        _ => return Err(Failure::Pdf),
     }
     visible_content(&bytes)
 }
@@ -134,9 +198,14 @@ impl BookDetails {
                 return Err(Failure::EncryptedPdf);
             }
             let pages = doc.get_pages();
-            if pages.values().any(|&page| visible_page(&doc, page) == Ok(true)) {
-                return Ok((pages.len(), Some(doc)));
+            let mut visible = false;
+            for &page in pages.values() {
+                visible |= visible_page(&doc, page)?;
             }
+            if !visible {
+                return Err(Failure::Pdf);
+            }
+            return Ok((pages.len(), Some(doc)));
         }
         // The renderer has its own recovery parser for older, non-standard files.
         Ok((renderable_pages(path)?, None))
@@ -147,7 +216,46 @@ fn renderable_pages(path: &Path) -> Check<usize> {
     let bytes = std::fs::read(path).map_err(|_| Failure::Pdf)?;
     let doc = hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| Failure::Pdf)?;
     let pages = doc.pages();
-    if !pages.iter().any(|page| page.page_stream().is_some_and(|bytes| visible_content(bytes) == Ok(true))) {
+    use hayro::hayro_syntax::object::{Name, Object, Stream};
+    let mut visible = false;
+    for page in pages.iter() {
+        let dict = page.raw();
+        if !dict.contains_key(b"Contents") {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let mut append = |stream: Stream<'_>| {
+            let mut fields = lopdf::Dictionary::new();
+            if stream.dict().contains_key(b"Filter") {
+                let name = |n: Name<'_>| lopdf::Object::Name(n.as_ref().to_vec());
+                let filters = match stream.dict().get::<Object>(b"Filter") {
+                    Some(Object::Name(n)) => name(n),
+                    Some(Object::Array(a)) => {
+                        let names: Vec<_> = a.iter::<Name>().map(name).collect();
+                        if names.len() != a.raw_iter().count() {
+                            return Err(Failure::Pdf);
+                        }
+                        lopdf::Object::Array(names)
+                    }
+                    _ => return Err(Failure::Pdf),
+                };
+                fields.set("Filter", filters);
+            }
+            append_content(&mut bytes, &lopdf::Stream::new(fields, stream.raw_data().into_owned()))
+        };
+        match dict.get::<Object>(b"Contents") {
+            Some(Object::Stream(stream)) => append(stream)?,
+            Some(Object::Array(items)) => {
+                let mut streams = items.iter::<Stream>();
+                for _ in items.raw_iter() {
+                    append(streams.next().ok_or(Failure::Pdf)?)?;
+                }
+            }
+            _ => return Err(Failure::Pdf),
+        }
+        visible |= visible_content(&bytes)?;
+    }
+    if !visible {
         return Err(Failure::Pdf);
     }
     Ok(pages.len())
@@ -700,7 +808,9 @@ fn epub(
     for item in items.children().filter(|n| n.has_tag_name("item")) {
         let id = item.attribute("id").ok_or(Failure::Package)?;
         let href = item.attribute("href").ok_or(Failure::Package)?;
-        if manifest.insert(id, href).is_some() {
+        let nav = item.attribute("properties").is_some_and(|p| p.split_whitespace().any(|s| s == "nav"))
+            || item.attribute("media-type") == Some("application/x-dtbncx+xml");
+        if manifest.insert(id, (href, nav)).is_some() {
             return Err(Failure::Package);
         }
     }
@@ -708,8 +818,6 @@ fn epub(
     let mut body = 0;
     let meta = child("metadata").ok();
     let book = super::opf::credits(meta, stem);
-    let mut words = 0;
-    let mut front_matter = false;
     let mut pictures = std::collections::HashSet::new();
     let mut first_image = None;
 
@@ -719,7 +827,7 @@ fn epub(
         .filter(|n| n.has_tag_name("itemref"))
     {
         let id = item.attribute("idref").ok_or(Failure::Package)?;
-        let href = manifest.get(id).ok_or(Failure::Package)?;
+        let &(href, navigation) = manifest.get(id).ok_or(Failure::Package)?;
         let name = resource(opf, href)?;
         let page = entry(&name)?;
         if page.location.decoded_length == 0 {
@@ -729,7 +837,7 @@ fn epub(
             continue;
         }
 
-        if !strict {
+        if !strict || navigation {
             count += 1;
             continue;
         }
@@ -749,49 +857,24 @@ fn epub(
         .map_err(|_| Failure::Package)?;
 
         for node in section.descendants() {
-            if node.is_text()
-                && node.ancestors().any(|n| n.has_tag_name("body"))
-                && !node.ancestors().any(|n| {
-                    matches!(
-                        n.tag_name().name(),
-                        "head" | "h1" | "h2" | "h3" | "title" | "style" | "script" | "nav"
-                    )
+            // Publication semantics apply to the subtree, including illustrations.
+            if !node.ancestors().any(|n| n.has_tag_name("body"))
+                || node.ancestors().any(|n| {
+                    matches!(n.tag_name().name(), "head" | "title" | "style" | "script" | "nav")
+                        || n.attribute(("http://www.idpf.org/2007/ops", "type")).is_some_and(|types| {
+                            types.split_whitespace().any(|t| matches!(t, "copyright-page" | "titlepage" | "colophon" | "toc" | "cover"))
+                        })
                 })
             {
+                continue;
+            }
+            if node.is_text() && !node.ancestors().any(|n| matches!(n.tag_name().name(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6")) {
                 let text = node.text().unwrap_or_default().trim();
-                let lower = text.to_ascii_lowercase();
                 if text.eq_ignore_ascii_case(&book.title)
-                    || book
-                        .author
-                        .as_ref()
-                        .is_some_and(|a| text.eq_ignore_ascii_case(a))
-                    || lower == "title"
-                    || lower == "title page"
+                    || book.author.as_ref().is_some_and(|a| text.eq_ignore_ascii_case(a))
                 {
                     continue;
                 }
-                if text.contains('©')
-                    || [
-                        "copyright",
-                        "all rights reserved",
-                        "published by",
-                        "imprint",
-                        "isbn",
-                        "no part of this",
-                        "first published",
-                        "printed in",
-                        "edition published",
-                    ]
-                    .iter()
-                    .any(|s| lower.starts_with(s))
-                {
-                    front_matter = true;
-                    continue;
-                }
-                words += text
-                    .split_whitespace()
-                    .filter(|w| w.chars().any(char::is_alphabetic))
-                    .count();
                 body += text.chars().filter(|c| c.is_alphabetic()).count();
             }
             if let Some(href) = super::opf::image_href(node)
@@ -807,12 +890,8 @@ fn epub(
 
         count += 1;
     }
-    // A short standalone story can have only one paragraph. When the book
-    // includes publishing boilerplate require sustained prose beyond it.
-    let short = body < 10 || words < 2 && body < 250;
-    if count == 0
-        || strict && pictures.len() < 2 && (short || front_matter && words < 250 && body < 1000)
-    {
+    // Count letters independently of the language's word spacing.
+    if count == 0 || strict && pictures.len() < 2 && body < 10 {
         return Err(Failure::Package);
     }
 

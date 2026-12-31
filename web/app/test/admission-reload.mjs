@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { answer, host, library } from '../e2e/stand-in.mjs';
 import { serve } from '../../landing/scripts/serve.mjs';
-import { lostContent } from './pdf-fixtures.mjs';
+import { damagedPages } from './pdf-fixtures.mjs';
 
 const demo = 'dist/assets/demo/';
 const epub = readFileSync(demo + 'moby-dick.epub');
@@ -89,11 +89,35 @@ async function leave(p) {
   assert.equal(new URL(p.url()).hash, '#library');
   assert.equal(await p.evaluate(() => history.state?.readwanView), undefined);
 }
+// WebKit reports an interrupted blob load if the document goes away while
+// the reader is still loading its adjacent chapter or deriving a cover.
+async function adjacentChapter(p) {
+  await p.waitForFunction(
+    () => document.querySelector('#stage iframe')?.contentWindow?.readwanRenderer?.current?.view?.renderer?.getContents().length === 2,
+  );
+}
+async function described(p) {
+  await p.waitForFunction(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('readwan-shelf');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const rows = db.transaction('files').objectStore('files').get('local');
+    db.close();
+    return new Promise((resolve, reject) => {
+      rows.onsuccess = () => resolve(rows.result?.[0]?.described);
+      rows.onerror = () => reject(rows.error);
+    });
+  });
+}
 async function permutations(p, order) {
   await local(p);
   for (const ext of order) {
     await add(p, 'Whale.' + ext, epub);
     await prose(p);
+    await adjacentChapter(p);
+    await described(p);
     await p.goBack();
     await p.locator(shelf).waitFor();
     await p.reload();
@@ -114,17 +138,27 @@ async function repair(p) {
   await p.locator('.shelf .format').filter({ hasText: 'Comic' }).waitFor();
   await add(p, 'Correct.epub', epub);
   await prose(p);
-  // The repaired book must also load its adjacent chapter before a restart.
-  await p.waitForFunction(
-    () => document.querySelector('#stage iframe')?.contentWindow?.readwanRenderer?.current?.view?.renderer?.getContents().length === 2,
-  );
+  await adjacentChapter(p);
   await p.reload();
   await prose(p);
 }
 async function papers(p) {
   await local(p);
   assert.equal(damaged.length, 118);
-  for (const [name, bytes] of [['Damaged.pdf', damaged], ['LostContent.pdf', lostContent(pdf)]]) {
+  const mixed = await PDFDocument.create();
+  const page = mixed.addPage();
+  page.drawText('Ink before a broken stream');
+  const streams = page.node.Contents();
+  const c = mixed.context;
+  const broken = c.register(c.stream(new Uint8Array(16), { Filter: 'FlateDecode' }));
+  streams.push(broken);
+  mixed.addPage().drawText('Another page');
+  const badArray = Buffer.from(await mixed.save());
+  c.delete(broken);
+  const missing = Buffer.from(await mixed.save());
+  for (const [name, bytes] of [
+    ['Damaged.pdf', damaged], ...damagedPages(pdf), ['Array.pdf', badArray], ['Missing.pdf', missing],
+  ]) {
     await add(p, name, bytes);
     await p.locator('.notice').filter({ hasText: 'Could not read ' + name }).waitFor();
     assert.deepEqual(await records(p), { rows: [], stored: [] });
@@ -133,7 +167,7 @@ async function papers(p) {
     assert.deepEqual(await records(p), { rows: [], stored: [] });
     assert.equal(await p.locator('[data-book]').count(), 0);
   }
-  await add(p, 'Control.pdf', pdf);
+  await add(p, 'Good.pdf', pdf);
   await p
     .locator(stage + ' .pdf-sheet canvas')
     .first()
@@ -143,6 +177,7 @@ async function papers(p) {
     (await records(p)).rows.map((b) => b.format),
     ['pdf'],
   );
+  await described(p);
   await p.reload();
   await p
     .locator(stage + ' .pdf-sheet canvas')
@@ -155,9 +190,19 @@ async function opening(p) {
   const blank = await PDFDocument.create();
   blank.addPage();
   blank.addPage().drawText('The first words');
-  await add(p, 'Blank first.pdf', Buffer.from(await blank.save()));
+  const tail = blank.addPage();
+  tail.node.set(PDFName.of('Contents'), blank.context.obj([
+    blank.context.register(blank.context.flateStream('  \n')),
+    blank.context.register(blank.context.stream('')),
+  ]));
+  const bytes = Buffer.from(await blank.save());
+  await add(p, 'Blank first.pdf', bytes);
   await p.locator(stage + '[data-page="0"] .pdf-sheet canvas').first().waitFor();
-  assert.match(await p.locator('.scrub-label').textContent(), /Page 1 of 2/);
+  assert.match(await p.locator('.scrub-label').textContent(), /Page 1 of 3/);
+  await described(p);
+  await p.reload();
+  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+  assert.deepEqual((await records(p)).rows.map((b) => [b.contentHash, b.pageCount]), [[digest(bytes), 3]]);
   await leave(p);
 
   const doc = await PDFDocument.create();

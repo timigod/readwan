@@ -203,6 +203,58 @@ impl Library {
         self.covers.join(format!("{edition}.jpg"))
     }
 
+    /// Repair only the derived image. Re-importing here would risk changing
+    /// owner edits and the edition's publication history.
+    pub(crate) async fn repair_cover(&self, id: &str) -> Option<Vec<u8>> {
+        let edition: crate::catalog::Edition = sqlx::query_as(
+            "SELECT * FROM server_editions WHERE id=? AND has_cover=1",
+        ).bind(id).fetch_optional(&self.db.read).await.ok()??;
+        let files = self.files(id).await.ok()?;
+        let cover = self.cover_path(id);
+        let page = match edition.archive_edition {
+            Some(archive) => Some(self.archive.book_info(archive).await.ok()?.1),
+            None => None,
+        };
+        tokio::task::spawn_blocking(move || {
+            for (path, stamp) in files {
+                let Ok(mut file) = open_unchanged(&path, stamp) else { continue };
+                if sha256(&mut file).ok().as_ref() != Some(&edition.content_hash) {
+                    continue;
+                }
+                let _permit = (edition.format != Format::Epub).then(readwan_archive::import::heavy_import);
+                let raw = match edition.format {
+                    // Acquired books can also use their first spine illustration.
+                    Format::Epub => verifier::inspect_book(&path, FormatFamily::Book, Some(verifier::Format::Epub))
+                        .ok().and_then(|(_, book)| book.cover_png)
+                        .or_else(|| verifier::local_epub(&path).ok()?.cover_png)
+                        .or_else(|| book_facts(&path).ok()?.cover),
+                    Format::Pdf => {
+                        let (count, doc) = BookDetails::local_pdf(&path, stamp.len).ok()?;
+                        verifier::pdf_cover(&path, doc?, &edition.title, count as u32)
+                    }
+                    _ => {
+                        let limits = ArchiveLimits::default();
+                        let index = inspect_zip(&path, &limits).ok()?;
+                        read_start(&path, stamp, index.pages.get(page? as usize)?, limits.max_entry_bytes).ok()
+                    }
+                }?;
+                let jpeg = images::jpeg_at_most(&raw, images::COVER_WIDTH)?;
+                open_unchanged(&path, stamp).ok()?;
+                // A read-only or full cache must not prevent serving the image.
+                if let Some(dir) = cover.parent() {
+                    let _ = fs::create_dir_all(dir).and_then(|_| write_whole(&cover, &jpeg));
+                }
+                return Some(jpeg);
+            }
+            None
+        }).await.ok()?
+    }
+
+    pub(crate) async fn ensure_cover(&self, id: &str) -> bool {
+        tokio::fs::metadata(self.cover_path(id)).await.is_ok_and(|m| m.is_file() && m.len() > 0)
+            || self.repair_cover(id).await.is_some()
+    }
+
     /// Add one file. `relative` is its path inside the library or incoming folder; the folders in
     /// it help tell a webtoon from a comic.
     pub async fn add(&self, path: &Path, relative: &Path, place: Place) -> Result<Outcome, AddError> {
@@ -251,8 +303,11 @@ impl Library {
         let stamp = FileStamp::of(&file)?;
         if verified.is_none()
             && matches!(place, Place::Here)
-            && let Some(edition) = runtime.block_on(self.known_file(path, stamp))?
+            && let Some((edition, has_cover)) = runtime.block_on(self.known_file(path, stamp))?
         {
+            if has_cover {
+                runtime.block_on(self.ensure_cover(&edition));
+            }
             return Ok((Outcome::Unchanged(edition), None));
         }
         // A jacket is an image too. Resolve the container before checking a
@@ -292,7 +347,7 @@ impl Library {
                 Kind::Archive { .. } => !matches!(format, Format::Epub | Format::Pdf),
             }
         {
-            if version == 1 && kind == Kind::Pdf {
+            if version < 3 && kind == Kind::Pdf {
                 let _permit = readwan_archive::import::heavy_import();
                 BookDetails::local_pdf(path, stamp.len).map_err(|error| AddError::Unusable(error.to_string()))?;
             }
@@ -310,9 +365,9 @@ impl Library {
             };
             runtime.block_on(async {
                 let mut write = self.db.begin().await?;
-                if version == 1 {
-                    // Preserve owner edits on a correctly classified legacy edition.
-                    sqlx::query("UPDATE server_editions SET display_version=2 WHERE id=? AND display_version=1")
+                if version < 3 {
+                    // Version 3 PDFs have been checked through the last stream.
+                    sqlx::query("UPDATE server_editions SET display_version=3 WHERE id=? AND display_version<3")
                         .bind(&id).execute(&mut *write).await?;
                 }
                 link(&mut write, &path, &id, stamp).await?;
@@ -326,6 +381,9 @@ impl Library {
                 write.commit().await?;
                 Ok::<_,AddError>(())
             })?;
+            if matches!(place, Place::Here) {
+                runtime.block_on(self.ensure_cover(&id));
+            }
             return Ok((Outcome::AlreadyKnown(id), guard));
         }
 
@@ -433,7 +491,7 @@ impl Library {
             "INSERT INTO server_editions (id, work_id, content_hash, partial_md5, format, direction, title, creator,
                series, language, search_text, sort_key, byte_length, page_count, sections, has_cover,
                archive_edition, added_at, display_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3)
              ON CONFLICT(id) DO UPDATE SET format=excluded.format, direction=excluded.direction, sections=excluded.sections,
                 work_id=excluded.work_id, title=excluded.title, creator=excluded.creator,
                 series=excluded.series, language=excluded.language, page_count=excluded.page_count,
@@ -470,12 +528,12 @@ impl Library {
         Ok(())
     }
 
-    async fn known_file(&self, path: &Path, stamp: FileStamp) -> sqlx::Result<Option<String>> {
+    async fn known_file(&self, path: &Path, stamp: FileStamp) -> sqlx::Result<Option<(String, bool)>> {
         // A returning mount must establish the content hash before reactivating a link.
-        sqlx::query_scalar(
-            "SELECT f.edition_id FROM server_files f JOIN server_editions e ON f.edition_id=e.id
-             WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND f.missing=0 AND e.display_version=2
-               AND (e.format != 'pdf' OR e.page_count > 0)",
+        sqlx::query_as(
+            "SELECT f.edition_id, e.has_cover FROM server_files f JOIN server_editions e ON f.edition_id=e.id
+             WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND f.missing=0 AND e.display_version>=2
+               AND (e.format != 'pdf' OR (e.page_count > 0 AND e.display_version>=3))",
         )
         .bind(path.to_string_lossy())
         .bind(stamp.len as i64)

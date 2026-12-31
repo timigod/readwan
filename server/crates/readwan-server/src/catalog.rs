@@ -302,6 +302,11 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
     .fetch_all(&app.library.db.read)
     .await?;
     let progress: HashMap<&str, &Progress> = progress.iter().map(|p| (p.edition_id.as_str(), p)).collect();
+    for edition in &mut editions {
+        if edition.has_cover {
+            edition.has_cover = app.library.ensure_cover(&edition.id).await;
+        }
+    }
     let mut items: Vec<Value> = editions
         .iter()
         .map(|e| {
@@ -558,11 +563,14 @@ pub async fn cover(
     if !edition.has_cover {
         return Err(ApiError::NOT_FOUND);
     }
+    let bytes = match tokio::fs::read(app.library.cover_path(&edition.id)).await {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        _ => app.library.repair_cover(&edition.id).await.ok_or(ApiError::NOT_FOUND)?,
+    };
     let etag = edition.etag(&format!("cover-{}", edition.manifest_revision));
     if files::has_current(&headers, &etag) {
         return Ok(files::not_modified(&etag, COVER_CACHE));
     }
-    let bytes = tokio::fs::read(app.library.cover_path(&edition.id)).await.map_err(|_| ApiError::NOT_FOUND)?;
     Ok(([(CONTENT_TYPE, "image/jpeg"), (ETAG, &etag), (CACHE_CONTROL, COVER_CACHE)], bytes).into_response())
 }
 

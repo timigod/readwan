@@ -284,10 +284,13 @@ pub(crate) async fn recover(app: &App) -> Result<()> {
         let paths: Vec<PathBuf> = serde_json::from_str(&paths)?;
         let root = app.library_dir.clone();
         let cover = app.library.cover_path(&id);
+        let converted_dir = app.library.converted_dir();
+        let converted = app.library.converted_path(&id);
         let expected = id.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             for path in paths {
-                if !path.starts_with(&root)
+                // In-place RAR imports record the repacked copy under its original stem.
+                if !(path.starts_with(&root) || path.starts_with(&converted_dir))
                     || !path.try_exists()?
                     || !path.symlink_metadata()?.is_file()
                     || path.canonicalize()? != path
@@ -298,8 +301,13 @@ pub(crate) async fn recover(app: &App) -> Result<()> {
                     std::fs::remove_file(&path)?
                 }
             }
-            if cover.try_exists()? {
-                std::fs::remove_file(cover)?
+            // PDF conversions are derived files, separate from the recorded source.
+            for path in [cover, converted] {
+                if let Err(error) = std::fs::remove_file(path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
             }
             Ok(())
         })

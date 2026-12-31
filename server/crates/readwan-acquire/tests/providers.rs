@@ -2350,6 +2350,42 @@ async fn exact_titles_prefer_designated_work_art_over_a_conflicting_scan() {
 }
 
 #[tokio::test]
+async fn apple_comic_volume_keeps_the_search_page_and_full_details_during_an_outage() {
+    let Fixture { clock, store, _folder } = fixture().await;
+    let apple = Server::start(&clock, |seen, before| {
+        if before >= 2 {
+            return Reply::status(503, "").with("retry-after", 300);
+        }
+        assert_eq!(seen.path, ["/base/search", "/base/lookup"][before]);
+        Reply::ok(json!({"results":[{
+            "kind":"ebook", "trackId":11, "trackName":"Absolute Superman Vol. 2",
+            "artistName":"Jason Aaron", "genreIds":["9026"], "description":"Second volume"
+        }]}))
+    })
+    .await;
+    let provider = Provider::AppleBooks;
+    let router = MetadataRouter::new(store, vec![make(provider, &apple)]);
+    let query = query(FormatFamily::Comic, "Absolute Superman");
+    let page = router.search(&query).await.unwrap();
+    assert_eq!(page.works[0].unit_kind, Some(UnitKind::Volume));
+    assert_eq!(page.works[0].binding, None);
+    let details = router.fetch(provider, "11").await.unwrap();
+    assert_eq!(details.work, page.works[0]);
+    assert_eq!(details.editions[0].kind, EditionKind::Volume);
+    assert_eq!(details.editions[0].span.start(), 2.);
+    assert!(!details.partial);
+    assert_eq!(router.fetch(provider, "11").await.unwrap(), details);
+    clock.advance(DAY - 1);
+    assert_eq!(router.search(&query).await.unwrap(), page);
+    clock.advance(6 * DAY);
+    assert_eq!(router.fetch(provider, "11").await.unwrap(), details);
+    assert_eq!(apple.seen().len(), 2, "only the initial search and lookup");
+    clock.advance(1);
+    assert!(router.fetch(provider, "11").await.is_err());
+    assert_eq!(apple.seen()[2].path, "/base/lookup");
+}
+
+#[tokio::test]
 async fn one_ebook_page_covers_both_families_through_a_comics_outage() {
     for status in [403, 429] {
         let Fixture {

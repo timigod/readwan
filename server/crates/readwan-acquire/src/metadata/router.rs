@@ -379,7 +379,10 @@ type Payload = (WorkRecord, Option<Vec<super::EditionRecord>>, bool);
 fn read(kept: &ExternalRef) -> Option<Payload> {
     let (mut work, editions, partial): Payload = serde_json::from_str(&kept.payload_json).ok()?;
     // Refresh old comic records that predate binding and used counts as issue numbers.
-    if work.family == FormatFamily::Comic && work.binding.is_none() {
+    if work.family == FormatFamily::Comic
+        && work.binding.is_none()
+        && !(work.provider == Provider::AppleBooks && work.unit_kind == Some(UnitKind::Volume))
+    {
         return None;
     }
     // Older comic records kept the highest number alone. Full records already

@@ -296,6 +296,26 @@ async fn import_in_place_keeps_rar_sources_and_indexes_only_the_verified_copy() 
 }
 
 #[tokio::test]
+async fn owner_delete_removes_the_repacked_copy_but_keeps_the_in_place_rar() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Comics/First.cbr");
+    fs::create_dir(source.parent().unwrap()).unwrap();
+    fs::write(&source, rar(RAR5)).unwrap();
+    let library = readwan_server::open_library(&settings(dir.path(), &[])).await.unwrap();
+    readwan_server::import_path(&library, &source).await.unwrap();
+    let (id, path): (String, String) = sqlx::query_as("SELECT edition_id, path FROM server_files")
+        .fetch_one(&library.db.read).await.unwrap();
+    drop(library);
+    let app = Instance::new(dir, &[]).await;
+    let copy = std::path::Path::new(&path);
+    assert!(copy.is_file());
+    let reply = app.send("DELETE", &format!("/api/owner/editions/{id}"), &[], None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert!(!copy.exists());
+    assert_eq!(fs::read(source).unwrap(), rar(RAR5));
+}
+
+#[tokio::test]
 async fn incoming_quarantines_bad_rar_sources_without_leaving_converted_files() {
     let app = Instance::local(&[]).await;
     for (name, bytes, reason) in [

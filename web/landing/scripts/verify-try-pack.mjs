@@ -87,6 +87,7 @@ async function read(engine, type, [view, width, height]) {
       return assets.flat().map((request) => new URL(request.url).pathname);
     });
     assert.deepEqual(installed.filter((path) => /^\/assets\/(dict|dictionaries)\//.test(path)), []);
+    assert(installed.includes('/assets/demo/books.json'), 'The offline shelf needs the demo index');
     assert(!installed.includes('/assets/pdf.pack'), 'PDF resources were cached twice');
     await picture('shelf');
 
@@ -102,9 +103,13 @@ async function read(engine, type, [view, width, height]) {
     await drawn('manga');
     await picture('manga');
 
-    // Comic: opens on its first panel by itself, on every screen, and follows the measured panels.
+    // Little Nemo starts with a wide strip. Show the whole page before entering Guided View.
     await choose('comic');
     await wait('.paged');
+    await wait('#stage[data-guided=false][data-page="0"][data-panel=null]');
+    await controls(true);
+    const guided = page.locator('[role=switch][aria-label="Guided view"]');
+    await guided.click();
     await wait('#stage[data-guided=true][data-page="0"][data-panel="0"]');
     await wait('.shades.on');
     await controls(false);
@@ -119,7 +124,6 @@ async function read(engine, type, [view, width, height]) {
     // The whole page is one press away, and so is the way back.
     await controls(true);
     assert.match(await page.locator('.scrub-label span').first().textContent(), /^Page 1 of \d+ · Panel 1 of \d+$/, where);
-    const guided = page.locator('[role=switch][aria-label="Guided view"]');
     await guided.click();
     await wait('#stage[data-guided=false][data-panel=null]');
     assert.match(await page.locator('.scrub-label span').first().textContent(), /^Page 1 of \d+$/, where);
@@ -197,7 +201,8 @@ async function read(engine, type, [view, width, height]) {
     const text = await chapter.locator('.textLayer').textContent();
     assert.match(text, /TO DELIVER YOU FROM THE PRELIMINARY/i, where);
     assert.match(text, /a little bit of/i, where);
-    assert.equal(await page.locator('.scrub-label span').first().textContent(), 'Page 12 of 292 · Chapter I', where);
+    // The page paints before the outline finishes resolving chapter destinations.
+    await page.locator('.scrub-label span').filter({ hasText: /^Page 12 of 292 · Chapter I$/ }).waitFor({ state: 'attached' });
     await drawn('PDF chapter one');
     await controls(true);
     await picture('pdf');

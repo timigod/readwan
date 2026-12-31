@@ -820,7 +820,9 @@ const checks = {
     const bar = p.locator('.demo');
     await controls(p);
     await until(async () => (await box(bar)).y >= 0, 'the bar over the page');
-    await rest(p);
+    // A second tap at the same spot can double-tap out of Guided View.
+    const { width, height } = p.viewportSize();
+    await p.mouse.click(width / 2, height / 3);
     await until(
       () =>
         bar.evaluate((el) => getComputedStyle(el).opacity === '0' || el.getBoundingClientRect().bottom <= 0),
@@ -923,16 +925,33 @@ const checks = {
   async 'a paper without an outline opens on page one, at a width to read'({ visit }) {
     for (const [size, least, most] of [
       ['phone', 370, 390],
-      ['desktop', 760, 840],
+      ['desktop', 545, 565],
     ]) {
       const p = await visit(size, undefined, '/?local=1');
       await local(p, await paper());
       await p.locator('.pdf-sheet canvas:not(.preview)').first().waitFor();
       assert.equal(await p.locator('#stage').getAttribute('data-page'), '0', 'first page');
-      const { width } = await box(p.locator('.pdf-sheet').first());
+      const sheet = p.locator('.pdf-sheet').first();
+      await p.waitForFunction(() => getComputedStyle(document.querySelector('.pdf-page')).transform === 'none');
+      const { x, y, width, height } = await box(sheet);
       assert(width >= least && width <= most, `${size}: ${width}px`);
+      const [vw, vh] = SIZES[size];
+      assert(x >= -1 && Math.abs(x + width / 2 - vw / 2) < 1, `${size}: horizontal fit`);
+      assert(y >= -1 && Math.abs(y + height / 2 - vh / 2) < 1, `${size}: vertical fit`);
       await controls(p);
       assert.match(await text(p.locator('.scrub-label span').first()), /^Page 1 of 8/);
+      if (size === 'desktop') {
+        await p.locator('.aa').click();
+        const step = async (name, zoom) => {
+          await p.locator('.panel').getByRole('button', { name }).click();
+          const actual = await sheet.evaluate((el) => parseFloat(el.style.width));
+          assert(Math.abs(actual - width * zoom) < 1, `${zoom}x: ${actual}px from ${width}px`);
+        };
+        for (let zoom = 1.25; zoom <= 4; zoom += 0.25) await step('Larger', zoom);
+        await step('Larger', 4);
+        for (let zoom = 3.75; zoom >= 1; zoom -= 0.25) await step('Smaller', zoom);
+        await p.locator('.panel header button').click();
+      }
       await rest(p);
       await p.keyboard.press('ArrowLeft');
       await p.waitForFunction(() => document.querySelector('#stage').dataset.page === '0');

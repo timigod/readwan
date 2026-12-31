@@ -126,7 +126,8 @@
 /* The frame handles EPUB gestures itself. Let the existing Show controls
    button take the top edge, including the corner above the first line. */
 .reader:is([data-format='epub'], [data-format='webtoon']):not(.controls, .viewing) .reveal:not(:focus-visible) {
-  inset: var(--demo) 0 auto;
+  /* The demo bar is hidden too. Keep the tap target above the first lines of text. */
+  inset: 0 0 auto;
   width: 100%;
   height: calc(112px + var(--safe-t));
   clip-path: polygon(0 0, 100% 0, 100% calc(50px + var(--safe-t)), 88px calc(50px + var(--safe-t)), 88px 100%, 0 100%);

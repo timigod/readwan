@@ -147,6 +147,11 @@ struct Local {
     format: Format,
 }
 
+// Older Apple cache entries used edition kinds as work bindings.
+fn work_binding(binding: Option<EditionKind>) -> Option<EditionKind> {
+    binding.filter(|k| !matches!(k, EditionKind::SingleBook | EditionKind::Volume))
+}
+
 impl Local {
     fn matches(
         &self,
@@ -183,6 +188,7 @@ impl Local {
                 is_book: false,
             },
         )?;
+        let binding = work_binding(binding);
         if release.collection == Some(EditionKind::Omnibus) && binding != release.collection {
             return None;
         }
@@ -240,8 +246,7 @@ fn listing(record: &WorkRecord) -> NewWork {
         series_volume: record.series_volume,
         latest_unit: record.latest_unit,
         unit_kind: record.unit_kind,
-        // Older Apple cache entries used edition kinds as work bindings.
-        binding: record.binding.filter(|k| !matches!(k, EditionKind::SingleBook | EditionKind::Volume)),
+        binding: work_binding(record.binding),
         ..NewWork::new(record.family, &record.title)
     }
 }
@@ -830,6 +835,24 @@ async fn track(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_edition_kinds_do_not_restrict_local_volume_matches() {
+        let book = Local {
+            id: "local".into(),
+            title: "Absolute Batman Vol 3".into(),
+            creator: Some("Scott Snyder".into()),
+            series: Some("Absolute Batman".into()),
+            format: Format::Comic,
+        };
+        let identity = Identity { title: "Absolute Batman", creators: book.creator.as_slice(), first_year: None };
+        for binding in [None, Some(EditionKind::Volume), Some(EditionKind::SingleBook)] {
+            let (kind, span) = book.matches(FormatFamily::Comic, binding, identity, &[]).unwrap();
+            assert_eq!(kind, EditionKind::Volume);
+            assert_eq!(span.start(), 3.);
+        }
+        assert!(book.matches(FormatFamily::Comic, Some(EditionKind::Hardcover), identity, &[]).is_none());
+    }
 
     #[test]
     fn series_qualifiers_preserve_the_title_and_requested_unit() {

@@ -119,6 +119,18 @@ async fn lossless_archive_and_rescan_preserve_the_shelf_entry() {
 }
 
 #[tokio::test]
+async fn owner_delete_removes_the_source_and_converted_comic() {
+    let app = Instance::local(&[]).await;
+    let id = app.add("Pictures.pdf", &scans("", false).0).await;
+    let converted = app.dir.path().join(format!("data/converted/{id}.cbz"));
+    assert!(converted.is_file());
+    let reply = app.send("DELETE", &format!("/api/owner/editions/{id}"), &[], None).await;
+    assert_eq!(reply.status, axum::http::StatusCode::OK, "{}", reply.text());
+    assert!(!converted.exists());
+    assert!(!app.library().join("Pictures.pdf").exists());
+}
+
+#[tokio::test]
 async fn lossless_flate_and_refusal_of_any_overlay() {
     let app = Instance::local(&[]).await;
     let id = app.add("Raster.pdf", &scans("", true).0).await;

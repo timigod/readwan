@@ -138,6 +138,32 @@ async fn disabled_routes_are_absent_and_bad_settings_do_not_echo_input() {
 }
 
 #[tokio::test]
+async fn unopened_apple_comic_volume_recognizes_a_local_copy() {
+    let base = listen(Router::new().route("/search", get(|| async {
+        Json(json!({"results":[{
+            "kind":"ebook", "trackId":11, "trackName":"Absolute Superman Vol. 2",
+            "artistName":"Jason Aaron", "genreIds":["9026"]
+        }]}))
+    }))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_settings(
+        dir.path(),
+        json!({"apple_books_url":base, "gcd_url":base, "open_library_url":base, "mangaupdates_url":base}),
+    );
+    let app = Instance::new(dir, &["--acquire-config", &path]).await;
+    let url = "/api/discover?q=Absolute+Superman&format=comic";
+    let before = app.json(url, &[]).await;
+    assert_eq!(before["works"][0]["alreadyOwned"], false, "{before}");
+    let info = "<ComicInfo><Title>Absolute Superman Vol 2</Title><Series>Absolute Superman</Series><Writer>Jason Aaron</Writer></ComicInfo>";
+    app.add("Comics/Absolute Superman Vol 2.cbz", &fixtures::comic(1, 42, Some(info))).await;
+    let after = app.json(url, &[]).await;
+    let card = &after["works"][0];
+    assert_eq!(card["provider"], "apple_books", "{after}");
+    assert_eq!(card["unitKind"], "volume");
+    assert_eq!(card["alreadyOwned"], true, "{after}");
+}
+
+#[tokio::test]
 async fn discovery_credits_ownership_and_edition_requests() {
     let base = listen(metadata()).await;
     let dir = tempfile::tempdir().unwrap();

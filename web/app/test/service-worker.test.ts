@@ -6,11 +6,19 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { writeServiceWorker } from '../service-worker.mjs';
 
-test('install skips the demo, and opening one sample caches only that sample', async (t) => {
+test('install saves the demo index, and opening one sample caches only that sample', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'readwan-worker-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'assets/demo'), { recursive: true });
-  for (const file of ['manifest.webmanifest', 'assets/offline.txt', 'assets/demo/book.cbz', 'assets/demo/books.json'])
+  for (const file of [
+    'manifest.webmanifest',
+    'assets/offline.txt',
+    'assets/demo/books.json',
+    'assets/demo/book.cbz',
+    'assets/demo/book.epub',
+    'assets/demo/book.pdf',
+    'assets/demo/cover.jpg',
+  ])
     writeFileSync(join(dir, file), file);
   writeServiceWorker(dir);
   const shell: string[] = [];
@@ -31,7 +39,7 @@ test('install skips the demo, and opening one sample caches only that sample', a
   let installed: Promise<void> | undefined;
   events.dispatchEvent(Object.assign(new Event('install'), { waitUntil(p: Promise<void>) { installed = p; } }));
   await installed;
-  assert.deepEqual(shell, ['/assets/offline.txt', '/manifest.webmanifest']);
+  assert.deepEqual(shell, ['/assets/demo/books.json', '/assets/offline.txt', '/manifest.webmanifest']);
   assert.equal(downloads, 0);
   for (let i = 0; i < 2; i++) {
     const request = new Request(origin + '/assets/demo/book.cbz');

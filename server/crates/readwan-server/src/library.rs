@@ -391,7 +391,7 @@ impl Library {
         // and only after the verified copy or its duplicate is on the shelf.
         let folder = match place {
             Place::Into(folder) => folder.clone(),
-            Place::Here => self.covers.with_file_name("converted"),
+            Place::Here => self.converted_dir(),
         };
         let name = relative.with_extension("cbz");
         let result = self.add_blocking(runtime, &scratch.0, &name, &Place::Into(folder), None)?;
@@ -402,8 +402,12 @@ impl Library {
         Ok(result)
     }
 
-    fn converted_path(&self, id: &str) -> PathBuf {
-        self.covers.with_file_name("converted").join(format!("{id}.cbz"))
+    pub(crate) fn converted_dir(&self) -> PathBuf {
+        self.covers.with_file_name("converted")
+    }
+
+    pub(crate) fn converted_path(&self, id: &str) -> PathBuf {
+        self.converted_dir().join(format!("{id}.cbz"))
     }
 
     fn add_blocking(

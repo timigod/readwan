@@ -246,15 +246,7 @@ impl MetadataProvider for AppleBooks {
                             || e.title.as_deref().is_some_and(|t| words(t) == query)
                     }
                 })
-                .map(|d| {
-                    let mut row = d.work;
-                    // The search cache treats an untyped comic as a legacy issue run.
-                    // Retain the track discriminator until the edition is looked up.
-                    if row.unit_kind == Some(UnitKind::Volume) {
-                        row.binding = Some(EditionKind::Volume);
-                    }
-                    row
-                })
+                .map(|d| d.work)
                 .filter(|r| {
                     let Some(lead) = r.creators.first() else {
                         return true;

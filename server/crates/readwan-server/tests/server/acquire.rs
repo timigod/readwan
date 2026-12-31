@@ -2009,10 +2009,13 @@ async fn frozen_catalogues_rank_all_eight_titles_and_coalesce_the_cold_requests(
                 assert!(works.iter().any(|r| r["firstYear"] == 2024 && r["workKey"] != first["workKey"]))
             }
             "Xenocide" => {
-                assert_eq!(works.len(), 2);
+                assert_eq!(works.len(), 1);
                 assert_eq!(first["creators"][0], "Orson Scott Card");
-                assert_eq!(works[1]["creators"][0], "BookCaps Study Guides Staff");
-                assert_eq!(works[1]["alreadyOwned"], false);
+                let books = app.json(&format!("{url}&format=book"), &[]).await;
+                let choices = books["works"].as_array().unwrap();
+                assert_eq!(choices.len(), 2);
+                assert_eq!(choices[1]["creators"][0], "BookCaps Study Guides Staff");
+                assert_eq!(choices[1]["alreadyOwned"], false);
             }
             _ => (),
         }

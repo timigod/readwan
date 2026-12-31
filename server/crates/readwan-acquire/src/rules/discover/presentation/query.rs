@@ -521,6 +521,14 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
     };
     let lead = leader[0][0].clone();
     let dominant = editions(leader, &wanted);
+    // A store track only establishes an edition. A separate series record,
+    // a second catalogue or an independently named story establishes more.
+    let stories: Vec<_> = cards
+        .iter()
+        .map(|c| &c[0][0])
+        .filter(|r| r.family == super::Comic && WorkRecord::is_base_title(&r.title, &full))
+        .map(|r| (tokens(&r.title), r.clone()))
+        .collect();
     let is_lead = |r: &WorkRecord| r.provider == lead.provider && r.external_id == lead.external_id;
     cards.retain(|c| {
         let r = &c[0][0];
@@ -533,12 +541,27 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
             // the same author. An incidental mention alone is not sufficient.
             let prefix = tokens(&r.title).starts_with(&requested);
             if prefix && lead.family == super::Comic && requested.len() > 1 {
-                return r.family == super::Comic
-                    || super::illustrated(r)
-                    || shared
-                    || !r.creators.is_empty()
-                        && r.cover_url.is_some()
-                        && WorkRecord::is_base_title(&r.title, &full);
+                if c.iter()
+                    .flatten()
+                    .any(|m| m.family == super::Comic && m.provider != super::Provider::AppleBooks)
+                {
+                    return true;
+                }
+                if r.creators.is_empty() || r.cover_url.is_none() {
+                    return false;
+                }
+                if c.iter().flatten().any(|m| m.provider != r.provider)
+                    || super::illustrated(r) && !shared
+                {
+                    return true;
+                }
+                let parts = tokens(&r.title);
+                return WorkRecord::is_base_title(&r.title, &full)
+                    && !stories.iter().any(|(name, other)| {
+                        name.len() < parts.len()
+                            && parts.starts_with(name)
+                            && super::shares_lead(other, r)
+                    });
             }
             if prefix && super::strip(r) && supported(c) {
                 return shared

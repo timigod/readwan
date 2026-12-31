@@ -1881,3 +1881,28 @@ fn a_series_mention_inside_another_title_is_not_a_sequel() {
     refine(&mut cards, "Morning Sun");
     assert_eq!(cards, vec![vec![vec![series]], vec![vec![sequel]]]);
 }
+
+#[test]
+fn a_store_reissue_needs_a_distinct_story_or_independent_catalogue() {
+    let track = |id, title| {
+        let mut row = named(id, Comic, title);
+        row.provider = Provider::AppleBooks;
+        row.evidence.popularity = 80;
+        row.cover_url = Some("jacket".into());
+        row
+    };
+    let original = track(1, "Blue Sky");
+    let story = track(2, "Blue Sky: A Journey");
+    let mut results: Vec<_> = [
+        original.clone(),
+        story.clone(),
+        track(3, "Blue Sky: A Journey 20th Anniversary"),
+        track(4, "Blue Sky Book One"),
+        track(5, "Blue Sky #19 Remastered"),
+    ]
+    .into_iter()
+    .map(|r| vec![vec![r]])
+    .collect();
+    refine(&mut results, "Blue Sky");
+    assert_eq!(results, vec![vec![vec![original]], vec![vec![story]]]);
+}

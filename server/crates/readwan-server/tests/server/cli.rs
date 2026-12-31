@@ -137,7 +137,7 @@ fn verbose_logging_keeps_private_requests_and_provider_errors_out_of_view() {
     let endpoint = format!("http://{}/private-catalogue", feed.local_addr().unwrap());
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("settings.toml");
-    std::fs::write(&config, format!("gcd_url='{endpoint}'\n[comicvine]\nurl='{endpoint}'\nkey_env='TEST_FEED_KEY'")).unwrap();
+    std::fs::write(&config, format!("local_catalogue=true\ngcd_url='{endpoint}'\n[comicvine]\nurl='{endpoint}'\nkey_env='TEST_FEED_KEY'")).unwrap();
     let log = directory.path().join("log");
     let server = Running::start(readwan(directory.path())
         .env("RUST_LOG", "trace")

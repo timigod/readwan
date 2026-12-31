@@ -234,7 +234,10 @@ fn full_key(row: &WorkRecord) -> String {
 /// A matching full title and shared author can identify a second jacket.
 /// Do not carry ISBNs or art across a distinct adaptation or a different volume.
 pub fn same_book_printing(a: &WorkRecord, b: &WorkRecord) -> bool {
-    a.family == Book && b.family == Book && same_printing(a, b)
+    // Display grouping can use a secondary credit, but the jacket must
+    // identify the same principal author. A later adaptation often lists
+    // the original writer after its own artist.
+    a.family == Book && b.family == Book && same_author(a, b) && same_printing(a, b)
 }
 
 fn same_printing(a: &WorkRecord, b: &WorkRecord) -> bool {

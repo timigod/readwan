@@ -438,9 +438,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     }
     if spelling.is_none()
         && families.contains(&FormatFamily::Book)
-        && !records
-            .iter()
-            .any(|r| words(&r.title) == words(series.title) && !r.creators.is_empty() && r.evidence.popularity > 2)
+        && !records.iter().any(|r| words(&r.title) == words(series.title) && !r.creators.is_empty())
         && let Some(expression) = presentation::transpositions(series.title)
     {
         let q = SearchQuery {

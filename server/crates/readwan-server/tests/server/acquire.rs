@@ -823,7 +823,7 @@ async fn comics_without_keys_discover_request_and_follow_collected_volumes() {
     let base = listen(mirror).await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("acquire.toml");
-    fs::write(&path, format!("gcd_url = '{base}/api'")).unwrap();
+    fs::write(&path, format!("local_catalogue = true\ngcd_url = '{base}/api'")).unwrap();
     let app = Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await;
     let found = app.json("/api/discover?q=Absolute+Batman&format=comic", &[]).await;
     safe(&found);

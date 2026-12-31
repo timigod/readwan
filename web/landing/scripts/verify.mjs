@@ -117,20 +117,25 @@ function contrast() {
   return { low, checked, worst };
 }
 
-async function open(browser, [view, width, height], still, theme = 'paper') {
+async function withPage(browser, engine, view, still, check, theme = 'paper') {
+  const [size, width, height] = view;
   const context = await browser.newContext({
-    viewport: { width, height }, deviceScaleFactor: view === 'phone' ? 2 : 1, hasTouch: view === 'phone', reducedMotion: still ? 'reduce' : 'no-preference',
+    viewport: { width, height }, deviceScaleFactor: size === 'phone' ? 2 : 1, hasTouch: size === 'phone', reducedMotion: still ? 'reduce' : 'no-preference',
   });
-  const page = await context.newPage();
-  const problems = [];
-  page.on('console', (message) => ['error', 'warning'].includes(message.type()) && problems.push(message.text()));
-  page.on('pageerror', (error) => problems.push(error.message));
-  page.on('response', (response) => response.status() >= 400 && problems.push(response.status() + ' ' + response.url()));
-  await page.addInitScript((name) => localStorage.setItem('readwan-theme', name), theme);
-  await page.goto(site.url, { waitUntil: 'load' });
-  await page.locator('[data-scene=hero] .ss-stage').waitFor();
-  await page.evaluate(() => document.fonts.ready);
-  return { page, context, problems };
+  try {
+    const page = await context.newPage();
+    const problems = [];
+    page.on('console', (message) => ['error', 'warning'].includes(message.type()) && problems.push(message.text()));
+    page.on('pageerror', (error) => problems.push(error.message));
+    page.on('response', (response) => response.status() >= 400 && problems.push(response.status() + ' ' + response.url()));
+    await page.addInitScript((name) => localStorage.setItem('readwan-theme', name), theme);
+    await page.goto(site.url, { waitUntil: 'load' });
+    await page.locator('[data-scene=hero] .ss-stage').waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    return await check({ page, problems, engine, view });
+  } finally {
+    await context.close();
+  }
 }
 const fits = async (page, where) =>
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${where} scrolls sideways`);
@@ -145,9 +150,8 @@ const picture = (page, name) =>
   });
 
 /** Reduced motion: finished pictures at once, every theme, and the install card. */
-async function still(browser, engine, view) {
+async function still({ page, problems, engine, view }) {
   const where = `${engine} ${view[0]}`;
-  const { page, context, problems } = await open(browser, view, true);
   const ends = {};
   assert.equal(await page.locator('.r-view').count(), 1);
   assert.equal(await page.locator('[data-scene=offline] img').count(), 0);
@@ -211,14 +215,12 @@ async function still(browser, engine, view) {
     }
   }
   assert.deepEqual(problems, [], where);
-  await context.close();
   return { ends, worst };
 }
 
 /** A link at the top goes to a section, and its picture starts on the first screen of it. The scenes also lead to the demo. */
-async function places(browser, engine, view) {
+async function places({ page, problems, engine, view }) {
   const where = `${engine} ${view[0]}`;
-  const { page, context, problems } = await open(browser, view, true);
   for (const [id, picture] of PLACES) {
     const link = page.locator(`.bar nav a[href="#${id}"]`);
     assert(await link.isVisible(), `${where} has no link to ${id}`);
@@ -241,7 +243,6 @@ async function places(browser, engine, view) {
   assert.equal(await page.locator('#formats .numbers').count(), 0, where);
   assert.match(await page.locator('#install #measured').innerText(), /Measured on \w+ \d{1,2}, 20\d\d/, where);
   assert.deepEqual(problems, [], where);
-  await context.close();
 }
 
 /** Follow the same link a phone visitor uses, with a real mobile layout viewport. */
@@ -279,9 +280,8 @@ async function guide(browser, engine) {
 }
 
 /** The install card: opens on the agent's side, copies, and changes over. */
-async function install(browser, engine, view) {
+async function install({ page, problems, engine, view }) {
   const where = `${engine} ${view[0]}`;
-  const { page, context, problems } = await open(browser, view, true);
   const agent = page.locator('#panel-agent'), self = page.locator('#panel-self');
   assert.equal(await page.locator('[role=tab][aria-selected=true]').textContent(), 'For an agent');
   assert(await agent.isVisible() && !(await self.isVisible()), where);
@@ -304,15 +304,13 @@ async function install(browser, engine, view) {
   assert(await agent.isVisible(), where);
   assert.equal(await page.locator('.try').getAttribute('href'), 'https://try.readwan.org');
   assert.deepEqual(problems, [], where);
-  await context.close();
 }
 
 /** The five kinds of book above the reader are buttons. Each opens its own book and plays its part. */
 const KINDS = [['Manga', /Give My Regards to Black Jack/], ['Comic', /Little Nemo.*Panel 3 of 13/], ['Webtoon', /The Potion of Flight/], ['Book', /Frankenstein.*Ancient Mariner/], ['PDF', /Calculus Made Easy/]];
-async function formats(browser, engine, view) {
-  for (const still of [true, false]) {
+async function formats(check) {
+  for (const still of [true, false]) await check(async ({ page, problems, engine, view }) => {
     const where = `${engine} ${view[0]} ${still ? 'still' : 'moving'} formats`;
-    const { page, context, problems } = await open(browser, view, still);
     const group = page.getByRole('group', { name: 'Open a kind of book' });
     assert.deepEqual(await group.getByRole('button').allTextContents(), KINDS.map(([name]) => name), where);
     // Any of them can be pressed at any time, in any order, while another is still playing.
@@ -333,14 +331,12 @@ async function formats(browser, engine, view) {
       await fits(page, where);
     }
     assert.deepEqual(problems, [], where);
-    await context.close();
-  }
+  }, still);
 }
 
 /** One scene, at full speed: it waits to be seen, plays, rests on its finished picture, and plays again. */
-async function play(browser, engine, view, name, end) {
+async function play({ page, problems, engine, view }, name, end) {
   const where = `${engine} ${view[0]} ${name}`;
-  const { page, context, problems } = await open(browser, view, false);
   const it = scene(page, name);
   if (name !== 'hero') {
     await page.waitForTimeout(600);
@@ -363,7 +359,6 @@ async function play(browser, engine, view, name, end) {
   assert.notEqual(await picture(page, name), end, `${where} did not start again`);
   await fits(page, where);
   assert.deepEqual(problems, [], where);
-  await context.close();
   return seconds;
 }
 
@@ -386,16 +381,29 @@ try {
   assert(views.length, `No size is called ${size}`);
   await Promise.all(
     Object.entries({ chromium, webkit }).filter(([engine]) => !only || engine === only).map(async ([engine, type]) => {
-      const browser = await type.launch();
+      const guideBrowser = await type.launch();
       try {
-        await guide(browser, engine);
-        for (const view of views) {
-          const [{ ends, worst }] = await Promise.all([still(browser, engine, view), install(browser, engine, view), formats(browser, engine, view), places(browser, engine, view)]);
-          const times = await Promise.all(SCENES.map((name) => play(browser, engine, view, name, ends[name])));
-          console.log(`PASS ${engine} ${view[0]}: lowest contrast ${worst.toFixed(2)}, ${SCENES.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
-        }
+        await guide(guideBrowser, engine);
       } finally {
-        await browser.close();
+        await guideBrowser.close();
+      }
+      for (const view of views) {
+        const browser = await type.launch();
+        try {
+          const check = (test, still = true) => withPage(browser, engine, view, still, test);
+          const [{ ends, worst }] = await Promise.all([check(still), check(install), formats(check), check(places)]);
+          // Limit simultaneous animated pages in WebKit and keep timings in scene order.
+          const limit = engine === 'webkit' ? 2 : SCENES.length;
+          const playScene = (name) => check((opened) => play(opened, name, ends[name]), false);
+          const times = [];
+          for (let i = 0; i < SCENES.length; i += limit) {
+            const batch = SCENES.slice(i, i + limit);
+            times.push(...await Promise.all(batch.map(playScene)));
+          }
+          console.log(`PASS ${engine} ${view[0]}: lowest contrast ${worst.toFixed(2)}, ${SCENES.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
+        } finally {
+          await browser.close();
+        }
       }
     }),
   );

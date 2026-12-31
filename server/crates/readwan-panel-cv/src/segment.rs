@@ -14,7 +14,7 @@ pub struct Panel {
 pub struct Layout {
     pub panels: Vec<Panel>,
     /// Ink no panel is expected to cover: page numbers, and balloons where they cross a gutter.
-    pub explained_ink: usize,
+    pub explained: Vec<Rect>,
 }
 
 /// How far inside a box edge we look for the frame line. Allows for slight scan rotation.
@@ -31,7 +31,7 @@ enum Axis {
 }
 
 pub fn segment(mask: &InkMask) -> Layout {
-    let mut layout = Layout { panels: Vec::new(), explained_ink: 0 };
+    let mut layout = Layout { panels: Vec::new(), explained: Vec::new() };
     if let Some(root) = mask.trim(&mask.full(), 1) {
         cut(mask, root, &mut layout);
     }
@@ -60,7 +60,7 @@ fn cut(mask: &InkMask, region: Rect, layout: &mut Layout) {
         Axis::Cols => (region.x0, region.x1),
     };
     for (gap_start, gap_end) in gaps.into_iter().chain([(end, end)]) {
-        layout.explained_ink += mask.count(&strip(&region, axis, gap_start, gap_end));
+        layout.explained.push(strip(&region, axis, gap_start, gap_end));
         cut(mask, strip(&region, axis, start, gap_start), layout);
         start = gap_end;
     }
@@ -222,7 +222,7 @@ fn emit(mask: &InkMask, leaf: Rect, layout: &mut Layout) {
         // A dark line hugging the paper's edge is the scanner's shadow.
         let on_edge = leaf.x0 == 0 || leaf.y0 == 0 || leaf.x1 == mask.w || leaf.y1 == mask.h;
         if in_margin && (on_edge || (leaf.area() as f32) < page_area * 0.01) {
-            layout.explained_ink += mask.count(&leaf);
+            layout.explained.push(leaf);
         }
         return;
     }
@@ -278,4 +278,35 @@ fn is_inset(mask: &InkMask, r: &Rect, host: &Rect) -> bool {
     let ring = moat.area() - r.area();
     let ring_ink = mask.count(&moat) - mask.count(r);
     big_enough && clear && framed && ring_ink * 12 <= ring
+}
+
+/// An effect crossing the white border of an inset joins its ink to its
+/// host. The opposite polarity can still show a complete rectangular ring.
+/// Recover only an unambiguous single inset, immediately after its host.
+pub fn restore_insets(light: &InkMask, blobs: &[Rect], panels: &mut Vec<(Rect, f32)>) {
+    let ring = |b: &Rect| {
+        if b.area() * 60 < light.w * light.h || b.w().min(b.h()) < 40 || light.count(b) * 2 > b.area() {
+            return false;
+        }
+        let mut edges = edge_coverage(light, b);
+        edges.sort_by(f32::total_cmp);
+        edges[0] >= 0.78 && edges[1] >= 0.94
+    };
+    let rings: Vec<_> = blobs.iter().copied().filter(ring).collect();
+    for i in (0..panels.len()).rev() {
+        let (host, confidence) = panels[i];
+        let mut candidates = rings.iter().filter(|b| {
+            b.area() * 2 < host.area()
+                && b.x0 >= host.x0 + EDGE_DEPTH
+                && b.y0 >= host.y0 + EDGE_DEPTH
+                && b.x1 + EDGE_DEPTH <= host.x1
+                && b.y1 + EDGE_DEPTH <= host.y1
+        });
+        if let Some(&inset) = candidates.next()
+            && candidates.next().is_none()
+            && !panels.iter().any(|(other, _)| *other != host && host.contains(other))
+        {
+            panels.insert(i + 1, (inset, confidence.min(0.9)));
+        }
+    }
 }

@@ -12,6 +12,7 @@ mod luma;
 mod mask;
 mod newsprint;
 mod order;
+mod rules;
 mod score;
 mod segment;
 
@@ -21,7 +22,7 @@ pub use order::{OrderSolution, solve_order};
 
 use readwan_core::{DetectedPanel, NormRect, PageGeometryManifest, ReadingDirection};
 
-pub const DETECTOR_VERSION: &str = "readwan-cv-2";
+pub const DETECTOR_VERSION: &str = "readwan-cv-3";
 
 /// Panel and order confidence a page must reach before Guided View may start by itself.
 pub const AUTO_GUIDED_MIN_CONFIDENCE: f32 = 0.85;
@@ -82,13 +83,7 @@ pub struct PageContext {
 /// Detect panels and their order on one page. `luma` must cover the whole uncropped page.
 pub fn detect_page(luma: &LumaImage, ctx: &PageContext) -> PageGeometryManifest {
     let small = luma.shrink_to(WORKING_LONG_EDGE);
-    let mut analysis = analyse(&small, ctx.direction);
-    if (analysis.order_confidence < AUTO_GUIDED_MIN_CONFIDENCE
-        || analysis.panels.iter().any(|(_, c)| *c < AUTO_GUIDED_MIN_CONFIDENCE))
-        && let Some(grid) = newsprint::detect(&small, ctx.direction)
-    {
-        analysis = grid;
-    }
+    let analysis = analyse(&small, ctx.direction);
     let (w, h) = (small.width() as f32, small.height() as f32);
 
     let panels: Vec<DetectedPanel> = analysis
@@ -137,26 +132,62 @@ struct Analysis {
     order_confidence: f32,
 }
 
+impl Analysis {
+    fn reliable(&self) -> bool {
+        self.order_confidence >= AUTO_GUIDED_MIN_CONFIDENCE
+            && self.panels.iter().all(|(_, c)| *c >= AUTO_GUIDED_MIN_CONFIDENCE)
+    }
+}
+
 fn analyse(image: &LumaImage, direction: ReadingDirection) -> Analysis {
+    let empty = Analysis { panels: Vec::new(), order_confidence: 0.0 };
+    if score::caption_rows(image) {
+        return empty;
+    }
+    let mut result = paper_layout(image, direction);
+    if !result.reliable()
+        && let Some(grid) = newsprint::detect(image, direction)
+    {
+        result = grid;
+    }
+    // An apparently sound ink component can still contain several panels
+    // joined by artwork. Prefer a complete set of independently verified cuts.
+    if let Some(lines) = rules::detect(image, direction)
+        && lines.reliable()
+        && (!result.reliable() || lines.panels.len() > result.panels.len())
+    {
+        result = lines;
+    }
+    if !result.reliable()
+        && let Some(grid) = rules::tilted_grid(image, direction)
+    {
+        result = grid;
+    }
+    if !result.reliable() {
+        return empty;
+    }
+    score::refine_crops(image, &mut result.panels);
+    result
+}
+
+fn paper_layout(image: &LumaImage, direction: ReadingDirection) -> Analysis {
     let nothing = Analysis { panels: Vec::new(), order_confidence: 0.0 };
     let Some(mask) = mask::InkMask::from_luma(image) else {
         return nothing;
     };
     let layout = segment::segment(&mask);
-    if layout.panels.is_empty() {
+    if layout.panels.len() < 2 {
         return nothing;
     }
     let frames: Vec<Rect> = layout.panels.iter().map(|p| p.frame).collect();
     let solution = solve_order(&frames, direction);
-    let open_paper = mask.open_paper();
     let page = score::page_evidence(&mask, &layout);
     let panels = solution
         .order
         .iter()
-        .map(|&i| (layout.panels[i].outer, score::panel_confidence(&mask, &open_paper, &layout.panels[i]) * page))
+        .map(|&i| (layout.panels[i].outer, score::panel_confidence(&mask, &layout.panels[i]) * page))
         .collect::<Vec<_>>();
-    // Guided View over one panel is just the page, so a single panel never activates it.
-    let order_confidence = if panels.len() < 2 { 0.0 } else { solution.confidence * page };
+    let order_confidence = solution.confidence * page;
     Analysis { panels, order_confidence }
 }
 

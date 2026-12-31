@@ -204,7 +204,7 @@ fn analyse_indexed(
 }
 
 /// Holds an entry in memory. Entry size is already capped by [`ArchiveLimits`].
-fn read_entry(path: &Path, stamp: FileStamp, entry: &IndexedEntry) -> Result<Vec<u8>, ArchiveError> {
+pub(crate) fn read_entry(path: &Path, stamp: FileStamp, entry: &IndexedEntry) -> Result<Vec<u8>, ArchiveError> {
     let mut reader = PageReader::open(path, stamp, &entry.location)?;
     let mut bytes = Vec::with_capacity(entry.location.decoded_length as usize);
     reader.read_to_end(&mut bytes).map_err(|_| ArchiveError::CorruptEntry { name: entry.name.clone() })?;

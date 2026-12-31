@@ -5,6 +5,8 @@
 //! import job. Background jobs are kept short, so the wait is at most one of them. Reads use
 //! their own read-only pool and are never blocked in WAL mode.
 
+mod upgrade;
+
 use std::{
     path::Path,
     pin::Pin,
@@ -183,7 +185,14 @@ impl Store {
         // A short queue makes scan threads wait instead of piling finished editions up in memory.
         let (background, background_jobs) = mpsc::channel(2);
         tokio::spawn(run_writer(writer, interactive_jobs, background_jobs));
-        Ok(Self { interactive, background, readers, sqlite_version })
+        let store = Self { interactive, background, readers, sqlite_version };
+        let worker = store.clone();
+        tokio::spawn(async move {
+            if let Err(error) = worker.upgrade_stale_geometry().await {
+                eprintln!("Panel refresh failed: {error}");
+            }
+        });
+        Ok(store)
     }
 
     pub fn sqlite_version(&self) -> &str {

@@ -291,17 +291,23 @@ ol.senses.one {
   stroke: var(--ink-2);
 }
 
+/* Keep focus scrolling inside the page, conversation or text field. A scrolled
+   fixed body takes both the sheet and the way back out of the visible area. */
+body.reader {
+  overflow: clip;
+}
 /* The slip: a loose sheet laid in the book. */
 .slip {
+  --gap: 0px;
   position: absolute;
   z-index: 5;
   left: 0;
   right: 0;
-  bottom: var(--keys, 0px);
+  bottom: calc(var(--keys, 0px) + var(--gap));
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  max-height: min(66%, 580px, calc(var(--seen, 100vh) - 24px));
-  overflow: hidden;
+  max-height: min(66%, 580px, calc(var(--seen, 100dvh) - var(--gap) - 8px));
+  overflow: clip;
   border-radius: 16px 16px 0 0;
   outline: 0;
 }
@@ -314,10 +320,18 @@ ol.senses.one {
   border-bottom: 1px solid var(--rule);
 }
 .slip > header .icon-button {
+  width: var(--touch);
+  height: var(--touch);
   margin: -8px 0;
 }
 .slip > header .quiet {
-  margin-top: 5px;
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 4px 10px -6px 0;
+  overflow-wrap: anywhere;
 }
 .slip > header .quiet:empty {
   display: none;
@@ -340,6 +354,10 @@ ol.senses.one {
   grid-template-columns: auto minmax(0, 1fr) var(--touch);
   gap: 0 16px;
 }
+.slip > header .crop {
+  --w: 72px;
+  --h: 44px;
+}
 .slip > header.about-panel > div {
   align-self: center;
 }
@@ -349,7 +367,7 @@ ol.senses.one {
 }
 .slip > header.about-book .edge {
   grid-column: 1 / -1;
-  margin: 14px 10px 14px 0;
+  margin: 10px 10px 8px 0;
 }
 .slip > header .heading {
   overflow-wrap: anywhere;
@@ -402,22 +420,54 @@ ol.senses.one {
 .turn.own .text-button {
   margin: -9px 0;
 }
-.limit {
-  position: relative;
+/* The transparent border keeps the whole 44px button tappable around its smaller pill. */
+.slip :is(.limit, .cite, .text-button) {
+  display: inline-block;
+  flex-shrink: 0;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  max-width: 100%;
+  padding: 0 12px;
+  border-block: 7px solid transparent;
+  border-radius: 24px;
+  background: var(--well) padding-box;
   color: var(--ink);
-  font-weight: 600;
-  text-align: left;
-  text-decoration: underline var(--rule-strong);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
+  font: 600 var(--text-sm)/1.3 var(--font-ui);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
 }
-.limit::after,
-.cite::after {
-  content: '';
-  position: absolute;
-  inset: 50% 0 auto;
-  height: 44px;
-  transform: translateY(-50%);
+.slip a.cite {
+  line-height: calc(var(--touch) - 14px);
+}
+.slip .text-button::after {
+  content: none;
+}
+.slip .limit {
+  background-color: color-mix(in srgb, var(--ink) 9%, var(--sheet));
+}
+.slip .sources,
+.slip .action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.slip .sources {
+  flex-wrap: wrap;
+  row-gap: 0;
+  font-variant-numeric: tabular-nums;
+}
+.slip .action-row {
+  justify-content: space-between;
+  color: var(--ink-2);
+  font: 400 var(--text-sm)/1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.slip .action-row [data-do='stop'] {
+  margin-left: auto;
 }
 .turn .a .past {
   padding-bottom: 6px;
@@ -435,51 +485,10 @@ ol.senses.one {
   min-height: 44px;
   margin-top: 4px;
 }
-.cite {
-  position: relative;
-  margin: 0 -5px;
-  padding: 0 5px;
-  font: 600 0.875rem/1 var(--font-ui);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
 .looking {
-  position: relative;
-  margin-top: 8px;
-  padding-bottom: 8px;
   color: var(--ink-2);
-  font-size: var(--text-sm);
-}
-.looking i {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 96px;
-  height: 1.5px;
-  background: var(--ink-2);
-  transform-origin: left;
-  animation: draw 1.4s var(--ease) infinite;
-}
-@keyframes draw {
-  0% {
-    transform: scaleX(0);
-  }
-  70% {
-    transform: none;
-    opacity: 1;
-  }
-  100% {
-    transform: none;
-    opacity: 0;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .looking i {
-    animation: none;
-  }
   #stage {
     transition: none;
   }
@@ -511,10 +520,11 @@ ol.senses.one {
   margin-left: auto;
   font-size: var(--text-sm);
 }
-.keep .text-button:only-child {
-  margin-left: 0;
+.slip .keep .text-button {
+  color: var(--ink-2);
 }
 .write {
+  grid-row: 3;
   padding: 10px 20px calc(var(--safe-b) + 14px);
   border-top: 1px solid var(--rule);
 }
@@ -534,7 +544,7 @@ ol.senses.one {
   box-shadow: inset 0 1px 2px rgb(40 34 20 / 0.05);
   color: var(--ink);
   background: var(--page);
-  font: 400 var(--text-md)/1.5 var(--font-ui);
+  font: 400 var(--text-field)/1.5 var(--font-ui);
   resize: none;
 }
 .write textarea::placeholder {
@@ -546,6 +556,9 @@ ol.senses.one {
   justify-content: flex-end;
   gap: var(--s2);
   margin-top: var(--s2);
+}
+.write .send button {
+  min-height: var(--touch);
 }
 .away-line {
   display: flex;
@@ -565,11 +578,10 @@ ol.senses.one {
 }
 @media (min-width: 700px) {
   .slip {
+    --gap: 24px;
     left: 50%;
     right: auto;
-    bottom: 24px;
     width: min(620px, calc(100% - 48px));
-    max-height: 60%;
     border-radius: 16px;
     transform: translateX(-50%);
   }
@@ -593,13 +605,129 @@ ol.senses.one {
   width: min(440px, calc(50% - 60px));
   transform: none;
 }
-/* Beside a page there may be little room, and no keyboard rises here to need larger letters. */
-.slip.beside .write textarea {
-  font-size: var(--text-sm);
-}
 .slip.beside.on-left {
   left: max(24px, calc(25% - 220px));
   right: auto;
+}
+
+/* A phone on its side can have less than 320px between the browser bars.
+   Keep the conversation scrollable between a single header and the composer. */
+.slip.compact {
+  --gap: 0px;
+  max-height: min(85dvh, var(--seen));
+}
+.slip.compact:has(.turn):not(.typing, :has(textarea:focus)) {
+  grid-template-rows: auto minmax(72px, 1fr) auto;
+  overflow-y: auto;
+}
+.compact .write {
+  padding-block: 6px max(6px, var(--safe-b));
+}
+.compact .write textarea {
+  max-height: 68px;
+}
+.compact > header {
+  padding-block: 8px;
+}
+.compact > header .quote {
+  -webkit-line-clamp: 1;
+}
+.compact > header .edge {
+  display: none;
+}
+@media (min-width: 600px) {
+  .slip.compact {
+    --gap: max(8px, var(--safe-b));
+    max-height: min(85dvh, calc(var(--seen) - var(--gap) - 4px));
+  }
+  .slip.compact > header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 8px 2px 16px;
+  }
+  .compact > header > div {
+    flex: 1;
+    min-width: 0;
+  }
+  .compact > header .heading {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .compact > header .crop {
+    --w: 48px;
+    --h: 34px;
+  }
+  .slip.compact > header .quiet {
+    margin: 0;
+  }
+  .compact > header .icon-button {
+    order: 1;
+    margin: 0;
+  }
+  .compact .write {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 16px;
+  }
+  .compact .write textarea {
+    flex: 1;
+    min-width: 0;
+  }
+  .compact .write .send,
+  .compact .keep {
+    margin: 0;
+  }
+  .compact .over {
+    order: 1;
+  }
+  .compact .over:empty,
+  .compact .over:has(.keep:only-child):has(~ .send:not([hidden])) {
+    display: none;
+  }
+}
+/* The landscape keyboard can leave just 44px. Keep one row until it closes,
+   even if Safari reports the new width before updating the visible height. */
+.slip.typing {
+  --gap: 0px;
+  max-height: min(85dvh, var(--seen));
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding-block: clamp(0px, (var(--seen) - 44px) / 2, 6px);
+  padding-inline: max(6px, var(--safe-l)) max(6px, var(--safe-r));
+  border-radius: 0;
+}
+.slip.typing > header {
+  order: 1;
+  display: block;
+  border: none;
+  padding: 0;
+}
+.slip.typing > header .icon-button {
+  margin: 0;
+}
+.slip.typing > header > :not(.icon-button),
+.typing .talk,
+.typing .over {
+  display: none;
+}
+.typing .write {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  padding: 0;
+  border: none;
+}
+.typing .write .send {
+  margin: 0;
+}
+.typing .write textarea {
+  min-width: 0;
+  max-height: 44px;
 }
 
 /* Contents and Margin share one sheet. */

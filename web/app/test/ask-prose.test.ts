@@ -14,3 +14,7 @@ test('only numbered source markers leave the prose', () => {
   assert.equal(askProse('A   [Source 20] and B[Source 9]!'), 'A and B!');
   assert.equal(askProse(' [Source 0] '), '');
 });
+
+test('saved and streaming answers use plain hyphens, including ranges', () => {
+  assert.equal(askProse('1\u20133\u2014then 4\u20135 [Source 1].'), '1-3-then 4-5.');
+});

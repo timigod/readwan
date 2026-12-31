@@ -4,7 +4,7 @@ use crate::{
     client_host::{GoogleHttp, headers},
     device_auth::Access,
     prompt::Prompt,
-    providers::{Delta, Deltas},
+    providers::{Delta, Deltas, SearchKey},
     rules::{ModelInfo, ThinkingControl},
 };
 use nanocode_backend_antigravity_client as google;
@@ -111,6 +111,7 @@ impl<'a> Turn<'a> {
         base: &str,
         kind: Kind,
         access: &Access,
+        search: bool,
     ) -> Result<RequestBuilder> {
         let url = format!("{base}/responses");
         let (key, account, fedramp) = match access {
@@ -136,6 +137,9 @@ impl<'a> Turn<'a> {
         input.push(json!(ResponseItem::message(MessageRole::User, content)));
         let mut body = json!({"model":self.model.id,"stream":true,"store":false,"instructions":self.system,"input":input});
         if let Some(prompt) = self.prompt {
+            if search {
+                body["tools"] = json!([{"type": "web_search"}]);
+            }
             body["prompt_cache_key"] = json!(prompt.cache_key);
             body["text"] = json!({"format":{"type":"json_schema","name":"reading_note","strict":true,"schema":crate::prompt::schema()}});
         }
@@ -148,7 +152,12 @@ impl<'a> Turn<'a> {
         Ok(req.json(&body))
     }
 
-    pub fn messages(&self, req: RequestBuilder, access: &Access) -> Result<RequestBuilder> {
+    pub fn messages(
+        &self,
+        req: RequestBuilder,
+        access: &Access,
+        search: bool,
+    ) -> Result<RequestBuilder> {
         let mut message = claude::Message::text(claude::Role::User, self.text);
         if let Some(image) = self.image {
             let data = google::InlineData::from_data_url(image).ok_or(Error::Invalid)?;
@@ -219,6 +228,10 @@ impl<'a> Turn<'a> {
             if native {
                 body["output_config"]["effort"] = json!(self.level);
             }
+            if search && !self.probe {
+                body["tools"] =
+                    json!([{"type":"web_search_20250305","name":"web_search","max_uses":4}]);
+            }
             body["stream"] = json!(true);
             return Ok(req.header("accept", "text/event-stream").json(&body));
         };
@@ -249,7 +262,13 @@ impl<'a> Turn<'a> {
             .body(wire.body().to_owned()))
     }
 
-    pub fn gemini(&self, client: Client, base: &str, access: &Access) -> Result<Deltas> {
+    pub fn gemini(
+        &self,
+        client: Client,
+        base: &str,
+        access: &Access,
+        search: Option<SearchKey>,
+    ) -> Result<Deltas> {
         let model = self
             .model
             .id
@@ -304,7 +323,9 @@ impl<'a> Turn<'a> {
         );
         let sender = Arc::new(GoogleHttp::Generate { client, url });
         let service = google::Client::new(endpoint, sender).with_retry(google::RetryPolicy::NONE);
-        let body = body.to_string();
+        if search.is_some() {
+            body["tools"] = json!([{"google_search":{}}]);
+        }
         // Poll the request inside the output stream. Dropping it drops the network response,
         // including while waiting for the first chunk or for the terminal event.
         Ok(Box::pin(async_stream::try_stream! {
@@ -314,15 +335,39 @@ impl<'a> Turn<'a> {
                     let _=tx.send(text.clone());
                 }
             };
-            let mut call=std::pin::pin!(service.stream(&model,&body,&mut emit));
-            let result=loop {
-                tokio::select! {
-                    Some(text)=rx.recv()=>yield Delta::Text(text),
-                    result=&mut call=>break result,
+            let mut search = search;
+            let mut attempted_fallback = None;
+            let mut started = false;
+            loop {
+                let encoded = body.to_string();
+                let mut call = std::pin::pin!(service.stream(&model, &encoded, &mut emit));
+                let result = loop {
+                    tokio::select! {
+                        Some(text) = rx.recv() => {
+                            started = true;
+                            yield Delta::Text(text);
+                        },
+                        result = &mut call => break result,
+                    }
+                };
+                while let Ok(text) = rx.try_recv() {
+                    started = true;
+                    yield Delta::Text(text);
                 }
-            };
-            while let Ok(text)=rx.try_recv(){yield Delta::Text(text);}
-            yield Delta::Finish(result.map_err(|_|Error::Provider)?.finish_reason.ok_or(Error::Provider)?);
+                if !started && matches!(result, Err(google::ClientError::Status { status: 400, .. }))
+                    && let Some(key) = search.take()
+                {
+                    attempted_fallback = Some(key);
+                    body.as_object_mut().unwrap().remove("tools");
+                    continue;
+                }
+                let reason = result.map_err(|_| Error::Provider)?.finish_reason.ok_or(Error::Provider)?;
+                if let Some(key) = attempted_fallback {
+                    key.unsupported();
+                }
+                yield Delta::Finish(reason);
+                break;
+            }
         }))
     }
 }
@@ -493,7 +538,7 @@ mod tests {
                 );
                 let reference = Turn::new(model, level, ThinkingControl::Levels, Some(&prompt))
                     .unwrap()
-                    .messages(client.post(&url), &Access::Key("fixture".into()))
+                    .messages(client.post(&url), &Access::Key("fixture".into()), false)
                     .unwrap()
                     .build()
                     .unwrap();
@@ -558,6 +603,7 @@ mod tests {
                 .messages(
                     client.post("http://localhost/messages"),
                     &Access::Key("fixture".into()),
+                    false,
                 )
                 .unwrap()
                 .build()

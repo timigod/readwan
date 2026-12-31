@@ -13,6 +13,7 @@ use reqwest::{Client, RequestBuilder, Response, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
     net::{IpAddr, SocketAddr},
+    sync::Mutex,
     time::Duration,
 };
 use url::{Host, Url};
@@ -34,6 +35,28 @@ pub(crate) trait CompanionProvider {
         control: ThinkingControl,
         prompt: Option<&Prompt>,
     ) -> Result<Deltas>;
+}
+
+// Providers are recreated for each turn. Remember only confirmed incompatibilities,
+// never credentials, errors or book data. Probes never negotiate search.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SearchKey(Kind, String, String);
+static WITHOUT_SEARCH: Mutex<Vec<SearchKey>> = Mutex::new(Vec::new());
+
+impl SearchKey {
+    fn available(&self) -> bool {
+        !WITHOUT_SEARCH.lock().unwrap().contains(self)
+    }
+
+    pub(crate) fn unsupported(self) {
+        let mut cache = WITHOUT_SEARCH.lock().unwrap();
+        if !cache.contains(&self) {
+            if cache.len() >= 128 {
+                cache.remove(0);
+            }
+            cache.push(self);
+        }
+    }
 }
 
 pub(crate) struct HttpProvider {
@@ -624,65 +647,87 @@ impl CompanionProvider for HttpProvider {
     ) -> Result<Deltas> {
         let turn = Turn::new(model, depth, control, prompt)?;
         let post = |path: &str| self.authorized(self.client.post(format!("{}{path}", self.base)));
-        let request = match self.kind {
-            Kind::DeviceGoogle | Kind::GeminiApi => {
-                return turn.gemini(self.client.clone(), &self.base, &self.access);
-            }
-            Kind::Local if self.ollama() => post("/chat")
+        let key = SearchKey(self.kind, self.base.clone(), model.id.clone());
+        let search = prompt.is_some()
+            && !self.ollama()
+            && self.kind != Kind::DeviceAnthropic
+            && key.available();
+        if matches!(self.kind, Kind::DeviceGoogle | Kind::GeminiApi) {
+            return turn.gemini(
+                self.client.clone(),
+                &self.base,
+                &self.access,
+                search.then_some(key),
+            );
+        }
+        let request = |search| match self.kind {
+            Kind::Local if self.ollama() => Ok(post("/chat")
                 .header("accept", "application/x-ndjson")
-                .json(&turn.ollama()?),
+                .json(&turn.ollama()?)),
             Kind::MessagesApi | Kind::DeviceAnthropic => {
                 let path = if matches!(self.access, Access::Claude { .. }) {
                     "/messages?beta=true"
                 } else {
                     "/messages"
                 };
-                turn.messages(post(path), &self.access)?
+                turn.messages(post(path), &self.access, search)
             }
-            _ => turn.responses(&self.client, &self.base, self.kind, &self.access)?,
+            _ => turn.responses(&self.client, &self.base, self.kind, &self.access, search),
         };
         let failure = |code, message| -> Deltas {
             Box::pin(futures_util::stream::once(async move {
                 Ok(Delta::Failure(code, message))
             }))
         };
-        let response = match request.send().await {
-            Ok(r) => r,
-            Err(e) if e.is_timeout() => {
-                return Ok(failure("timeout", "The service took too long. Try again."));
-            }
-            Err(_) => return Err(Error::Provider),
-        };
-        match response.status().as_u16() {
-            401 | 403 => return Err(Error::SignIn),
-            429 => {
-                return Ok(failure(
-                    "rate_limit",
-                    "Too many questions. Try again in a moment.",
-                ));
-            }
-            413 => {
-                return Ok(failure(
-                    "context_length",
-                    "Too much text. Try a shorter passage.",
-                ));
-            }
-            400 => {
-                let data = read_json(response).await?;
-                if matches!(
-                    data["error"]["code"].as_str(),
-                    Some("context_length_exceeded" | "context_window_exceeded")
-                ) {
+        let mut retry = false;
+        let response = loop {
+            let response = match request(search && !retry)?.send().await {
+                Ok(r) => r,
+                Err(e) if e.is_timeout() => {
+                    return Ok(failure("timeout", "The service took too long. Try again."));
+                }
+                Err(_) => return Err(Error::Provider),
+            };
+            match response.status().as_u16() {
+                401 | 403 => return Err(Error::SignIn),
+                429 => {
+                    return Ok(failure(
+                        "rate_limit",
+                        "Too many questions. Try again in a moment.",
+                    ));
+                }
+                413 => {
                     return Ok(failure(
                         "context_length",
                         "Too much text. Try a shorter passage.",
                     ));
                 }
-                return Err(Error::Provider);
+                400 => {
+                    let data = read_json(response).await.unwrap_or_default();
+                    if matches!(
+                        data["error"]["code"].as_str(),
+                        Some("context_length_exceeded" | "context_window_exceeded")
+                    ) {
+                        return Ok(failure(
+                            "context_length",
+                            "Too much text. Try a shorter passage.",
+                        ));
+                    }
+                    // Compatible endpoints may send a plain 400 without a structured
+                    // parameter name. Change only tools, once, before any output.
+                    if search && !retry {
+                        retry = true;
+                        continue;
+                    }
+                    return Err(Error::Provider);
+                }
+                _ => break response.error_for_status()?,
             }
-            _ => (),
+        };
+        if retry {
+            key.unsupported();
         }
-        Ok(decode(response.error_for_status()?, self.ollama()))
+        Ok(decode(response, self.ollama()))
     }
 }
 
@@ -709,7 +754,9 @@ impl Decoder {
                     _ => return Err(Error::Provider),
                 }
             }
-            Some("content_block_delta") => {
+            // Only answer text belongs to the note. Tool arguments, citations,
+            // search results and output_item snapshots are not answer deltas.
+            Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 match serde_json::from_value(event["delta"].clone()).map_err(|_| Error::Provider)? {
                     claude::ContentDelta::TextDelta { text } => Some(text),
                     _ => None,
@@ -787,6 +834,97 @@ mod tests {
         routing::{get, post},
     };
     use futures_util::TryStreamExt;
+
+    #[tokio::test]
+    async fn search_fallback_preserves_schema_and_is_cached_per_endpoint_and_model() {
+        use axum::http::StatusCode;
+        crate::client_host::initialize().unwrap();
+        for kind in [Kind::ResponsesApi, Kind::MessagesApi, Kind::GeminiApi] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let router = Router::new().fallback(post(move |Json(body): Json<Value>| async move {
+                let tools = &body["tools"];
+                let search = !tools.is_null();
+                let (schema, reply) = match kind {
+                    Kind::ResponsesApi => {
+                        if search { assert_eq!(tools, &json!([{"type":"web_search"}])); }
+                        (&body["text"]["format"]["schema"], "data: {\"type\":\"response.completed\"}\n\n")
+                    }
+                    Kind::MessagesApi => {
+                        if search { assert_eq!(tools[0]["name"], "web_search"); }
+                        (&body["output_config"]["format"]["schema"], "data: {\"type\":\"message_stop\"}\n\n")
+                    }
+                    _ => {
+                        if search { assert_eq!(tools, &json!([{"google_search":{}}])); }
+                        (&body["generationConfig"]["responseJsonSchema"], "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n")
+                    }
+                };
+                assert_eq!(schema, &crate::prompt::schema());
+                tx.send(search).unwrap();
+                if search {
+                    (StatusCode::BAD_REQUEST, r#"{"error":{"param":"tools"}}"#)
+                } else {
+                    (StatusCode::OK, reply)
+                }
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let prompt = serde_json::from_value::<crate::prompt::Ask>(json!({
+                "threadId":"id","editionId":"ed","editionHash":"hash","format":"comic",
+                "direction":"ltr","focus":{"kind":"page"},"before":[],"horizonLabel":"page 7",
+                "currentPage":7,"horizonFraction":0.05,"question":"Who?","history":[]
+            }))
+            .unwrap()
+            .build()
+            .unwrap();
+            for (path, id, first) in [
+                ("", "one", true),
+                ("", "one", false),
+                ("", "two", true),
+                ("/other", "one", true),
+            ] {
+                let service =
+                    HttpProvider::new(kind, &format!("{base}{path}"), "fixture".into(), true)
+                        .await
+                        .unwrap();
+                let model = model_info(id, kind, &base, &Value::Null);
+                let parts = service
+                    .stream(&model, "", ThinkingControl::None, Some(&prompt))
+                    .await
+                    .unwrap()
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .unwrap();
+                assert!(matches!(parts.last(), Some(Delta::Finish(_))));
+                if first {
+                    assert!(rx.try_recv().unwrap());
+                }
+                assert!(!rx.try_recv().unwrap());
+                assert!(rx.try_recv().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn search_events_never_become_prose_or_finish_the_answer() {
+        let mut decoder = Decoder::default();
+        for event in [
+            json!({"type":"response.web_search_call.searching"}),
+            json!({"type":"response.web_search_call.completed"}),
+            json!({"type":"response.output_item.added","item":{"type":"web_search_call"}}),
+            json!({"type":"response.output_item.done","item":{"type":"message","text":"duplicate"}}),
+            json!({"type":"content_block_start","content_block":{"type":"web_search_tool_result"}}),
+            json!({"type":"content_block_delta","delta":{"type":"citations_delta","citation":{}}}),
+            json!({"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"query"}}),
+        ] {
+            assert_eq!(decoder.event(event, false).unwrap(), (None, None));
+        }
+        assert!(
+            decoder
+                .event(json!({"type":"response.failed"}), false)
+                .is_err()
+        );
+    }
 
     #[test]
     fn local_depth_requires_an_advertised_control() {
@@ -913,6 +1051,7 @@ mod tests {
                 assert!(headers["authorization"]=="Bearer fixture");
                 assert_eq!(body["store"],false);
                 assert_eq!(body["stream"],true);
+                assert_eq!(body["tools"].is_null(), !body["max_output_tokens"].is_null());
                 if body["max_output_tokens"].is_null() {
                     assert_eq!(body["input"].as_array().unwrap().last().unwrap()["content"][1]["image_url"],"data:image/png;base64,AA==");
                     assert_eq!(body["reasoning"]["effort"],"xhigh");
@@ -923,6 +1062,7 @@ mod tests {
                 assert!(headers["x-api-key"]=="fixture" && !headers.contains_key("authorization"));
                 assert_eq!(headers["anthropic-version"],"2023-06-01");
                 assert_eq!(body["stream"],true);
+                assert_eq!(body["tools"].is_null(), body["max_tokens"]==5);
                 if body["max_tokens"]!=5 {
                     assert_eq!(body["system"],"rules");
                     let img=&body["messages"].as_array().unwrap().last().unwrap()["content"][1];

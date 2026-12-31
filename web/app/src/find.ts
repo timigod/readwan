@@ -1,4 +1,4 @@
-import { FAMILIES, SOUGHT, lookupFailed, type Family, type Work } from './catalogue.ts';
+import { FAMILIES, SOUGHT, SOURCES, bare, creditsOf, lookupFailed, rankedWorks, type Family, type Source, type Work } from './catalogue.ts';
 
 export type SearchStatus = {
   partial?: boolean;
@@ -6,6 +6,53 @@ export type SearchStatus = {
   failedFamilies?: string[];
   partialFamilies?: string[];
 };
+
+export type SearchReply = SearchStatus & { works: Work[]; providers?: Source[] };
+
+const affected = (status: SearchStatus) => [...(status.failedFamilies ?? []), ...(status.partialFamilies ?? [])];
+
+/** Bind legacy page credits to their own records before another format replaces the page. */
+export function mergeResults(reply: SearchReply, previous?: SearchReply, only?: Family): SearchReply {
+  const keep = only && previous;
+  const retained = keep ? keep.works.filter((work) => work.formatFamily !== only) : [];
+  const incoming = reply.works.map((work) => {
+    if (work.sources?.length) return work;
+    const source = reply.providers?.find((item) =>
+      item.provider ? item.provider === work.provider : item.name === SOURCES[work.provider] ||
+        (!!work.attributionUrl && item.url === work.attributionUrl),
+    );
+    return source ? { ...work, sources: [source] } : work;
+  });
+  const gaps = affected(reply);
+  if (only && reply.partial && !gaps.length) gaps.push(only);
+  if (keep) gaps.push(...affected(keep).filter((family) => family !== only));
+  const unnamed = keep && keep.partial && !affected(keep).length;
+  return {
+    works: rankedWorks([...retained, ...incoming]),
+    queriedFamilies: keep ? keep.queriedFamilies : reply.queriedFamilies,
+    failedFamilies: [...new Set(gaps)],
+    partial: !!(gaps.length || reply.partial || unnamed),
+  };
+}
+
+/** Only cards currently drawn contribute to the footer and title collisions. */
+export function visibleCards(works: Work[]) {
+  const counts = new Map<string, number>();
+  for (const { title } of works) {
+    const key = bare(title);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const sources = works.flatMap<Source>((work) => work.sources?.length ? work.sources : creditsOf(work));
+  const cards = works.map((work) => {
+    const { title, firstYear } = work;
+    const subtitle = work.subtitle?.trim();
+    const repeated = counts.get(bare(title))! > 1;
+    if (repeated && subtitle && bare(subtitle) !== bare(title)) return { work, title: `${title}: ${subtitle}` };
+    if (repeated && firstYear) return { work, title: `${title} (${firstYear})`, yearInTitle: true };
+    return { work, title };
+  });
+  return { cards, sources };
+}
 
 /** Older servers report all interruptions in failedFamilies. The rows on
  * screen decide whether "did not answer" would contradict the results. */

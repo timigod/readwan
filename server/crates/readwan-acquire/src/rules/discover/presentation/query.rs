@@ -7,7 +7,7 @@ pub(super) fn tokens(text: &str) -> Vec<String> {
     let mut folded = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if matches!(c, '-' | '‐' | '‑' | '–' | '‒' | '−' | '－')
+        if matches!(c, '-' | '‐' | '‑' | '\u{2013}' | '‒' | '−' | '－')
             && folded.ends_with(char::is_alphanumeric)
             && chars.peek().is_some_and(|c| c.is_alphanumeric())
         {
@@ -218,10 +218,12 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
     let local = |r: &&WorkRecord| !lang.is_some_and(|l| super::foreign_edition(r, l));
     let original = words(query);
     if let [term] = terms.as_slice() {
-        // One long word can be witnessed by the start of a different listing.
+        // Prefer an entire title with the same letters (one transposition)
+        // over a shorter neighbour, even when that neighbour has more issues.
         // Do not fan out if the literal spelling is already well established.
+        let length = term.chars().count();
         if original.len() != 1
-            || term.chars().count() < 7
+            || length < 6
             || rows
                 .iter()
                 .filter(local)
@@ -232,7 +234,6 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
         return rows
             .iter()
             .filter(local)
-            .filter(|r| r.family == super::Book)
             .filter_map(|r| {
                 let part = r
                     .title
@@ -240,10 +241,21 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
                     .next()?
                     .trim_matches(|c: char| !c.is_alphanumeric());
                 let candidate = tokens(part).concat();
-                (candidate != *term && one_edit(term, &candidate)).then_some((depth(r), part))
+                let whole = tokens(&r.title) == [candidate.as_str()];
+                if candidate == *term || !one_edit(term, &candidate) || (!whole && length < 7) {
+                    return None;
+                }
+                let swap = candidate.chars().count() == length
+                    && term
+                        .chars()
+                        .zip(candidate.chars())
+                        .filter(|(a, b)| a != b)
+                        .count()
+                        == 2;
+                Some((whole, swap, depth(r), part))
             })
             .max()
-            .map(|(_, title)| title.to_owned());
+            .map(|(_, _, _, title)| title.to_owned());
     }
     if terms.is_empty()
         || rows
@@ -355,15 +367,14 @@ pub fn recovered_book(
         .iter()
         .filter(|r| tokens(&r.title) == terms)
         .map(depth)
-        .max()
-        .unwrap_or_default();
+        .max();
     let wanted = tokens(hint);
     rows.iter()
         .filter(|r| {
             r.family == super::Book
                 && !r.creators.is_empty()
                 && tokens(&r.title) == wanted
-                && depth(r) >= literal.max(1).saturating_mul(10)
+                && literal.is_none_or(|n| depth(r) >= n.max(1).saturating_mul(10))
         })
         .max_by_key(|r| depth(r))
         .cloned()

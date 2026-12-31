@@ -10,7 +10,7 @@ use readwan_acquire::{
     metadata::{SearchQuery, WorkDetails, WorkRecord},
     rules::{
         containment::{Span, satisfied},
-        discover::presentation,
+        discover::{presentation, publisher},
         release::{Names, read_as},
         title::{Identity, same_work, words},
     },
@@ -42,7 +42,6 @@ struct SeriesQuery<'a> {
     title: &'a str,
     unit: Option<UnitKind>,
     binding: Option<EditionKind>,
-    family: Option<FormatFamily>,
 }
 
 fn last_word(text: &str) -> (&str, &str) {
@@ -52,7 +51,7 @@ fn last_word(text: &str) -> (&str, &str) {
 
 impl<'a> SeriesQuery<'a> {
     fn parse(text: &'a str) -> Self {
-        let original = Self { title: text, unit: None, binding: None, family: None };
+        let original = Self { title: text, unit: None, binding: None };
         let mut query = original;
         loop {
             let (mut prefix, last) = last_word(query.title);
@@ -88,15 +87,6 @@ impl<'a> SeriesQuery<'a> {
                 }
                 "issues" | "issue" => {
                     query.unit.get_or_insert(UnitKind::Issue);
-                }
-                "comics" | "comic" => {
-                    query.family.get_or_insert(FormatFamily::Comic);
-                }
-                "manga" => {
-                    query.family.get_or_insert(FormatFamily::Manga);
-                }
-                "webtoon" => {
-                    query.family.get_or_insert(FormatFamily::Webtoon);
                 }
                 _ => break,
             }
@@ -136,9 +126,9 @@ fn summary(record: &WorkRecord, id: Option<&str>, owned: bool, active: bool) -> 
         .collect();
     json!({
         "provider": record.provider, "externalId": record.external_id, "workId": id,
-        "layoutUnknown": record.evidence.layout_unknown, "formatFamily": record.family, "title": record.title, "creators": record.creators,
+        "layoutUnknown": record.evidence.layout_unknown, "formatFamily": record.family, "title": record.title, "subtitle": record.subtitle(), "creators": record.creators,
         "firstYear": record.first_year, "coverUrl": record.cover_url.as_deref().and_then(public_link), "status": record.status,
-        "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "unitCount": record.unit_count, "publisher": readwan_acquire::rules::discover::publisher(record),
+        "unitKind": record.unit_kind, "latestUnit": record.latest_unit, "unitCount": record.unit_count, "publisher": publisher(record),
         "alreadyOwned": owned, "onTheWay": active,
         "attributionUrl": public_link(&record.attribution_url), "credits": credits,
     })
@@ -159,6 +149,7 @@ impl Local {
         wanted: FormatFamily,
         binding: Option<EditionKind>,
         identity: Identity<'_>,
+        publisher: Option<&str>,
     ) -> Option<(EditionKind, Span)> {
         use FormatFamily::*;
         let family = match self.format {
@@ -181,7 +172,12 @@ impl Local {
         }
         let release = read_as(
             &self.title,
-            &Names { titles: vec![identity.title.to_owned()], creators: identity.creators.to_owned(), is_book: false },
+            &Names {
+                titles: vec![identity.title.to_owned()],
+                creators: identity.creators.to_owned(),
+                publisher: publisher.map(str::to_owned),
+                is_book: false,
+            },
         )?;
         if release.collection == Some(EditionKind::Omnibus) && binding != release.collection {
             return None;
@@ -247,7 +243,7 @@ impl Acquisition {
             Some(work) if work.updated_at >= reference.fetched_at => work,
             _ => self.metadata.adopt(provider, &record.external_id).await?,
         };
-        self.link_shelf(app, &work).await?;
+        self.link_shelf_with_publisher(app, &work, publisher(record)).await?;
         if refreshed {
             self.replan(&work).await?;
         }
@@ -256,6 +252,10 @@ impl Acquisition {
 
     // Also check a request made from an older search after a manual import.
     pub(super) async fn link_shelf(&self, app: &App, work: &Work) -> Result<()> {
+        self.link_shelf_with_publisher(app, work, None).await
+    }
+
+    async fn link_shelf_with_publisher(&self, app: &App, work: &Work, publisher: Option<&str>) -> Result<()> {
         if work.creators.0.is_empty() {
             return Ok(());
         }
@@ -263,7 +263,7 @@ impl Acquisition {
             Identity { title: &work.canonical_title, creators: &work.creators.0, first_year: work.first_year };
         let mut held = self.store.held(&work.id).await?;
         for book in local(app).await? {
-            if let Some((kind, span)) = book.matches(work.format_family, work.binding, identity)
+            if let Some((kind, span)) = book.matches(work.format_family, work.binding, identity, publisher)
                 && !satisfied(&span, &held)
             {
                 self.store.add_edition(&work.id, &NewEdition::new(kind, span).owned_as(book.id)).await?;
@@ -357,7 +357,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         "any" | "all" => None,
         v => Some(readwan_acquire::rules::release::language(v).unwrap_or(v)),
     };
-    let requested = if all { series.family } else { families.first().copied() };
+    let requested = if all { None } else { families.first().copied() };
     // Keep the legacy union for older readers. New readers use the subset
     // with visible results to distinguish an interruption from an outage.
     let mut failed_families = vec![];
@@ -414,18 +414,34 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             presentation::matches_byline(series.title, r)
         }));
     }
-    let mut recovered = None;
+    let mut recovered = Vec::new();
     if words(series.title).len() == 1 {
-        // Try just the book catalogue. The original results (including
-        // creator matches) remain authoritative for every other card.
-        if families.contains(&FormatFamily::Book)
-            && let Some(hint) = spelling.take()
-            && let Ok(page) = retry(FormatFamily::Book, hint.clone()).await
-            && let Some(book) = presentation::recovered_book(&page.works, &records, series.title, &hint)
-        {
-            spelling = Some(book.title.clone());
-            recovered = Some((book.provider, book.external_id.clone()));
-            records.insert(0, book);
+        if let Some(hint) = spelling.take() {
+            // Ask once per missing family, plus books where a weak listing
+            // may have supplied only the start of a longer title.
+            let targets: Vec<_> = families
+                .iter()
+                .copied()
+                .filter(|&family| family == FormatFamily::Book || !records.iter().any(|r| r.family == family))
+                .collect();
+            let retries = targets.iter().map(|&family| retry(family, hint.clone()));
+            for (&family, result) in targets.iter().zip(join_all(retries).await) {
+                let Ok(page) = result else { continue };
+                let confirmed = if family == FormatFamily::Book {
+                    presentation::recovered_book(&page.works, &records, series.title, &hint)
+                } else {
+                    page.works.into_iter().find(|r| words(&r.title) == words(&hint))
+                };
+                if let Some(row) = confirmed {
+                    unanswered_families.retain(|f| *f != family);
+                    if page.partial && !failed_families.contains(&family) {
+                        failed_families.push(family);
+                    }
+                    recovered.push((row.provider, row.external_id.clone()));
+                    records.insert(0, row);
+                    spelling = Some(hint.clone());
+                }
+            }
         }
     } else if let Some(spelling) = &spelling {
         let retries = families.iter().map(|&family| retry(family, spelling.clone()));
@@ -447,7 +463,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let mut works = vec![];
     let mut providers = std::collections::BTreeMap::new();
     let ranked_title = spelling.as_deref().unwrap_or(series.title);
-    let mut groups = presentation::present(
+    let groups = presentation::present(
         records,
         ranked_title,
         lang,
@@ -455,18 +471,12 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         requested,
         series.unit,
     );
-    // Keep the confirmed correction separate from fuzzy filtering. It
-    // must not make literal creator matches look like partial title hits.
-    let correction = recovered.and_then(|(provider, id)| {
-        let i = groups.iter().position(|card| {
-            card.iter().flatten().any(|r| r.provider == provider && r.external_id == id)
-        })?;
-        Some(groups.remove(i))
+    // Keep confirmed corrections separate so literal creator matches survive filtering.
+    let (mut groups, mut original): (Vec<_>, Vec<_>) = groups.into_iter().partition(|card| {
+        card.iter().flatten().any(|r| recovered.iter().any(|(p, id)| *p == r.provider && id == &r.external_id))
     });
-    presentation::focus(&mut groups, series.title);
-    if let Some(card) = correction {
-        groups.insert(0, card);
-    }
+    presentation::focus(&mut original, series.title);
+    groups.append(&mut original);
     let (mut cards, conflicts) = service.remember_batch(&groups).await?;
     let partial = conflicts || !failed_families.is_empty();
     let q = words(ranked_title).concat();
@@ -501,7 +511,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
                 creators: &r.creators,
                 first_year: r.first_year,
             };
-            owned |= !r.creators.is_empty() && shelf.iter().any(|b| b.matches(r.family, r.binding, identity).is_some());
+            owned |= !r.creators.is_empty() && shelf.iter().any(|b| b.matches(r.family, r.binding, identity, publisher(r)).is_some());
         }
         let mut card = summary(record, chosen.map(String::as_str), owned, saved.active);
         let run = group
@@ -642,38 +652,31 @@ mod tests {
 
     #[test]
     fn series_qualifiers_preserve_the_title_and_requested_unit() {
-        use FormatFamily::{Comic, Manga, Webtoon};
         use UnitKind::{Issue, Volume};
         let title = "Ultimate Spider-Man";
-        for (suffix, unit, family) in [
-            ("volumes", Some(Volume), None),
-            ("volume", Some(Volume), None),
-            ("vol 1", Some(Volume), None),
-            ("Vol. 02", Some(Volume), None),
-            ("Volume 4", Some(Volume), None),
-            ("TPB", Some(Volume), None),
-            ("Trade   Paperback", Some(Volume), None),
-            ("hardcover", Some(Volume), None),
-            ("HC", Some(Volume), None),
-            ("omnibus", Some(Volume), None),
-            ("issues", Some(Issue), None),
-            ("issue 25", Some(Issue), None),
-            ("issue #1", Some(Issue), None),
-            ("comic", None, Some(Comic)),
-            ("comics", None, Some(Comic)),
-            ("Manga", None, Some(Manga)),
-            ("webtoon", None, Some(Webtoon)),
-            ("COMICS vol 1", Some(Volume), Some(Comic)),
-            ("TPB comic", Some(Volume), Some(Comic)),
+        for (suffix, unit) in [
+            ("volumes", Some(Volume)),
+            ("volume", Some(Volume)),
+            ("vol 1", Some(Volume)),
+            ("Vol. 02", Some(Volume)),
+            ("Volume 4", Some(Volume)),
+            ("TPB", Some(Volume)),
+            ("Trade   Paperback", Some(Volume)),
+            ("hardcover", Some(Volume)),
+            ("HC", Some(Volume)),
+            ("omnibus", Some(Volume)),
+            ("issues", Some(Issue)),
+            ("issue 25", Some(Issue)),
+            ("issue #1", Some(Issue)),
         ] {
             let raw = format!("{title}  {suffix}");
             let binding = match suffix {
-                "TPB" | "Trade   Paperback" | "TPB comic" => Some(EditionKind::Tpb),
+                "TPB" | "Trade   Paperback" => Some(EditionKind::Tpb),
                 "hardcover" | "HC" => Some(EditionKind::Hardcover),
                 "omnibus" => Some(EditionKind::Omnibus),
                 _ => None,
             };
-            assert_eq!(SeriesQuery::parse(&raw), SeriesQuery { title, unit, binding, family }, "{raw}");
+            assert_eq!(SeriesQuery::parse(&raw), SeriesQuery { title, unit, binding }, "{raw}");
         }
     }
 
@@ -683,7 +686,13 @@ mod tests {
             "Volume",
             "Vol 1",
             "trade paperback",
-            "comic volumes",
+            "Action Comics",
+            "Detective Comics",
+            "A Comic",
+            "The Book",
+            "The Manga",
+            "The Webtoon",
+            "Webtoon",
             "issue #1",
             "Manga",
             "Ultimate Comics Spider-Man",
@@ -696,7 +705,7 @@ mod tests {
             "Batman Comics 2",
             "バットマン",
         ] {
-            assert_eq!(SeriesQuery::parse(title), SeriesQuery { title, unit: None, binding: None, family: None });
+            assert_eq!(SeriesQuery::parse(title), SeriesQuery { title, unit: None, binding: None });
         }
     }
 }

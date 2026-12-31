@@ -28,7 +28,7 @@ use crate::{
 const PROVIDER: Provider = Provider::OpenLibrary;
 const SITE: &str = "https://openlibrary.org";
 const FIELDS: &str = "key,title,subtitle,author_key,author_name,first_publish_year,cover_i,isbn,edition_count,language,subject,publisher,\
-     editions,editions.title,editions.author_key,editions.author_name,editions.cover_i,editions.language";
+     editions,editions.title,editions.subtitle,editions.author_key,editions.author_name,editions.cover_i,editions.language";
 /// Merged works point to the one they became. Two in a row is already rare.
 const MAX_MERGES: u32 = 3;
 
@@ -134,6 +134,7 @@ struct MatchingEditions {
 #[derive(Deserialize)]
 struct MatchingEdition {
     title: Option<String>,
+    subtitle: Option<String>,
     cover_i: Option<i64>,
     #[serde(default)]
     language: Vec<String>,
@@ -163,6 +164,7 @@ struct WorkAnswer {
     /// Where a merged work went.
     location: Option<String>,
     title: Option<String>,
+    subtitle: Option<String>,
     description: Option<Text>,
 }
 
@@ -238,6 +240,27 @@ impl SearchAnswer {
     }
 }
 
+// Keep the canonical title unchanged. The full title is already part of
+// search identity and survives both the provider and canonical caches.
+fn full_title(title: &str, subtitle: Option<String>) -> Option<String> {
+    let subtitle = text(subtitle)?;
+    let suffix = words(&subtitle);
+    (!suffix.is_empty() && !words(title).ends_with(&suffix)).then(|| format!("{title}: {subtitle}"))
+}
+
+impl WorkRecord {
+    pub fn subtitle(&self) -> Option<&str> {
+        if self.provider != PROVIDER {
+            return None;
+        }
+        self.aliases.iter().find_map(|alias| {
+            let suffix = alias.strip_prefix(&self.title)?.strip_prefix(':')?.trim();
+            let parts = words(suffix);
+            (!parts.is_empty() && !words(&self.title).ends_with(&parts)).then_some(suffix)
+        })
+    }
+}
+
 impl Doc {
     fn record(
         self,
@@ -249,10 +272,7 @@ impl Doc {
         let id = work_id(&self.key)?;
         let mut title = text(self.title)?;
         let mut shortened = false;
-        let mut aliases: Vec<_> = text(self.subtitle)
-            .map(|subtitle| format!("{title}: {subtitle}"))
-            .into_iter()
-            .collect();
+        let mut aliases: Vec<_> = full_title(&title, self.subtitle).into_iter().collect();
         let mut cover = self.editions.is_none().then_some(self.cover_i).flatten();
         // A matching local edition may supply the translated or short title.
         // Word order may differ only when the same author ID also has the
@@ -281,6 +301,14 @@ impl Doc {
             let work = words(&title);
             let edition_key = parts.concat();
             let work_key = work.concat();
+            // Some works carry a bare series name and name the story only
+            // on the matching local edition. Prefer the work's own subtitle.
+            if aliases.is_empty()
+                && parts == work
+                && let Some(full) = full_title(&title, edition.subtitle)
+            {
+                aliases.push(full);
+            }
             // The work itself attests a short local title, even when the
             // search includes a creator or is a lookup by work ID.
             let short_title = WorkRecord::is_base_title(&title, &edition_key);
@@ -525,6 +553,11 @@ impl OpenLibrary {
             .ok_or(MetadataError::NotFound(PROVIDER))?;
         if let Some(title) = text(work.title) {
             record.title = title;
+        }
+        if let Some(full) = full_title(&record.title, work.subtitle)
+            && !record.aliases.contains(&full)
+        {
+            record.aliases.insert(0, full);
         }
         record.description = text(work.description.map(|description| match description {
             Text::Plain(value) | Text::Typed { value } => value,

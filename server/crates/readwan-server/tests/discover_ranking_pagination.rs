@@ -469,3 +469,86 @@ async fn one_widely_published_work_outranks_a_namesake_split_across_records() {
     assert_eq!(works[0]["firstYear"], 1965);
     assert_eq!(works[1]["creators"][0], "Brian Herbert");
 }
+
+#[tokio::test]
+async fn format_words_are_part_of_the_title_in_all_and_comics_with_or_without_year() {
+    let runs = || async {
+        Json(json!([
+            {"id":1,"name":"Action","year_began":1976,"issue_descriptors":["1","2","3"]},
+            {"id":2,"name":"Action Comics","year_began":1938,"issue_descriptors":["1","2"]}
+        ]))
+    };
+    let mirror = Router::new()
+        .route("/series/name/Action%20Comics/", get(runs))
+        .route("/series/name/Action%20Comics/year/1938/", get(runs))
+        .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+        .route("/series/search", post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["search"], "Action Comics");
+            Json(json!({"results":[]}))
+        }));
+    let app = catalogue(mirror, None).await;
+    for tab in ["", "&format=comic"] {
+        for year in ["", "+1938", "+(1938)"] {
+            let path = format!("/api/discover?q=Action+Comics{year}{tab}");
+            let answer = app.json(&path, &[]).await;
+            assert_eq!(answer["partial"], false, "{path}: {answer}");
+            assert_eq!(answer["works"][0]["title"], "Action Comics", "{path}: {answer}");
+            assert_eq!(answer["works"][0]["firstYear"], 1938);
+        }
+    }
+}
+
+#[tokio::test]
+async fn manga_title_recovers_a_missing_novel_and_keeps_a_literal_surname() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let searches = calls.clone();
+    let mirror = Router::new()
+        .route("/search.json", get(move |Query(params): Query<HashMap<String, String>>| async move {
+            searches.lock().unwrap().push(params["q"].clone());
+            let docs = match params["q"].as_str() {
+                "Dracual" => json!([{"key":"/works/OL1W","title":"Piano Music","author_name":["A. F. Dracual"]}]),
+                "Dracula" => json!([
+                    {"key":"/works/OL2W","title":"Dracula","author_name":["Bram Stoker"],"first_publish_year":1897,"edition_count":900},
+                    {"key":"/works/OL3W","title":"Dracula for Kids","author_name":["Another Writer"]}
+                ]),
+                _ => json!([]),
+            };
+            Json(json!({"docs":docs}))
+        }))
+        .route("/series/search", post(|| async {
+            Json(json!({"results":[manga(1, "Dracula", true), manga(2, "Dracul", true)]}))
+        }))
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=Dracual", &[]).await;
+    let works = result["works"].as_array().unwrap();
+    assert_eq!(works[0]["title"], "Dracula", "{result}");
+    assert_eq!(works[0]["creators"][0], "Bram Stoker", "{result}");
+    assert!(works.iter().any(|w| w["creators"][0] == "A. F. Dracual"));
+    assert!(!works.iter().any(|w| w["title"] == "Dracula for Kids"));
+    assert_eq!(*calls.lock().unwrap(), ["Dracual", "Dracula"]);
+}
+
+#[tokio::test]
+async fn distinct_open_library_subtitles_survive_grouping_and_cache() {
+    let mirror = Router::new().route("/search.json", get(|| async {
+        Json(json!({"docs":[
+            {"key":"/works/OL1W","title":"Batman","author_name":["Jeph Loeb"],"editions":{"docs":[
+                {"title":"Batman","subtitle":"Hush","author_name":["Jeph Loeb"],"language":["eng"]}]}},
+            {"key":"/works/OL2W","title":"Batman","subtitle":"The Long Halloween","author_name":["Jeph Loeb"],
+             "editions":{"docs":[{"title":"Batman","subtitle":"Other edition","author_name":["Jeph Loeb"],"language":["eng"]}]}},
+            {"key":"/works/OL3W","title":"Batman","subtitle":"BATMAN","author_name":["Another Writer"],
+             "editions":{"docs":[{"title":"Batman","subtitle":"Wrong author","author_name":["Jeph Loeb"],"language":["eng"]}]}}
+        ]}))
+    }));
+    let app = catalogue(mirror, None).await;
+    for _ in 0..2 {
+        let result = app.json("/api/discover?q=Batman&format=book", &[]).await;
+        let works = result["works"].as_array().unwrap();
+        assert_eq!(works.len(), 3, "{result}");
+        assert!(works.iter().all(|w| w["title"] == "Batman"));
+        assert!(works.iter().any(|w| w["subtitle"] == "Hush"));
+        assert!(works.iter().any(|w| w["subtitle"] == "The Long Halloween"));
+        assert!(works.iter().any(|w| w["subtitle"].is_null()));
+    }
+}

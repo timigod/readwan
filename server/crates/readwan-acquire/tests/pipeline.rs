@@ -174,12 +174,17 @@ async fn disk_floor_priority_url_upload_and_history() {
 }
 
 #[tokio::test]
-async fn encrypted_and_incomplete_jobs_evict_only_the_requested_id() {
-    for (mode, reason) in [
-        ("queue", "ENCRYPTED"),
-        ("history", "Password protected"),
-        ("history", "Incomplete"),
-        ("history", "Failed"),
+async fn cleanup_requires_the_requested_failed_job_with_failure_data() {
+    for (mode, status, message, delete) in [
+        ("history", "Completed", "", false),
+        ("history", "Completed", "stale failure", false),
+        ("queue", "Queued", "failure", false),
+        ("queue", "Downloading", "failure", false),
+        ("queue", "Paused", "failure", false),
+        ("history", "Aborted", "failure", false),
+        ("history", "Failed", "  ", false),
+        ("history", "Failed", "not encrypted", true),
+        ("queue", "Failed", "missing segments", true),
     ] {
         let server = Server::start(&ManualClock::new(), move |r, _| {
             if r.param("name") == Some("delete") {
@@ -188,20 +193,32 @@ async fn encrypted_and_incomplete_jobs_evict_only_the_requested_id() {
             if r.param("mode") != Some(mode) {
                 return Reply::ok(json!({"queue":{"slots":[]}}));
             }
-            Reply::ok(json!({(mode):{"slots":[{"nzo_id":"other","status":"Failed"},{"nzo_id":"job","labels":[reason],
-                "status":if mode == "queue" {"Paused"} else { reason }}]}}))
-        }).await;
+            Reply::ok(json!({(mode):{"slots":[
+                {"nzo_id":"other","status":"Failed","fail_message":"failure"},
+                {"nzo_id":"job","status":status,"storage":"book.cbz","fail_message":message,
+                 "labels":["not encrypted","incomplete metadata"],"password":"fixture"}
+            ]}}))
+        })
+        .await;
         let client = Client::new(server.base.clone(), Secret::new(KEY)).unwrap();
-        let error = client.poll("job").await.unwrap_err();
-        assert_eq!(
-            matches!(error, Error::Encrypted),
-            reason == "ENCRYPTED" || reason.starts_with("Password")
-        );
+        let outcome = client.poll("job").await;
+        match status {
+            "Completed" => assert_eq!(outcome.unwrap().unwrap(), std::path::Path::new("book.cbz")),
+            "Failed" => assert!(matches!(outcome, Err(Error::Failed))),
+            _ => assert!(outcome.unwrap().is_none()),
+        }
         let seen = server.seen();
-        let delete = seen.last().unwrap();
-        assert_eq!(delete.param("mode"), Some(mode));
-        assert_eq!(delete.param("value"), Some("job"));
-        assert_eq!(delete.param("del_files"), Some("1"));
+        let deletes: Vec<_> = seen
+            .iter()
+            .filter(|r| r.param("name") == Some("delete") || r.param("del_files").is_some())
+            .collect();
+        assert_eq!(deletes.len(), usize::from(delete), "{mode} {status}");
+        if delete {
+            assert_eq!(deletes[0].param("mode"), Some(mode));
+            assert_eq!(deletes[0].param("name"), Some("delete"));
+            assert_eq!(deletes[0].param("value"), Some("job"));
+            assert_eq!(deletes[0].param("del_files"), Some("1"));
+        }
     }
 }
 
@@ -644,7 +661,7 @@ async fn restart_rechecks_staged_bytes_without_fetching_and_fences_stale_workers
 }
 
 #[tokio::test]
-async fn encrypted_feed_job_is_evicted_then_exhaustion_goes_manual() {
+async fn failed_feed_job_is_evicted_then_exhaustion_goes_manual() {
     let root = tempdir().unwrap();
     let clock = ManualClock::new();
     let store = common::store(root.path(), &clock).await;
@@ -654,7 +671,7 @@ async fn encrypted_feed_job_is_evicted_then_exhaustion_goes_manual() {
         None => Reply::ok("<rss><channel><item><title>Island.epub</title><guid>1</guid><link>https://example.test/file</link></item></channel></rss>"),
         Some("addurl") => Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
         Some("queue") if r.param("name") == Some("delete") => Reply::ok(json!({"status":true})),
-        Some("queue") if r.param("nzo_ids") == Some("one") => Reply::ok(json!({"queue":{"slots":[{"status":"Paused","labels":["ENCRYPTED"],"nzo_id":"one"}]}})),
+        Some("queue") if r.param("nzo_ids") == Some("one") => Reply::ok(json!({"queue":{"slots":[{"status":"Failed","fail_message":"failure","nzo_id":"one"}]}})),
         _ => Reply::ok(json!({"queue":{"diskspace1":"200"}})),
     }).await;
     let sources = Sources {
@@ -672,7 +689,7 @@ async fn encrypted_feed_job_is_evicted_then_exhaustion_goes_manual() {
     assert_eq!(result.state, NeedsManual);
     let jobs = store.jobs_of(&result.id).await.unwrap();
     assert_eq!(jobs[0].outcome, Some(FailedRetryable));
-    assert!(jobs[0].note.as_ref().unwrap().contains("encrypted"));
+    assert!(jobs[0].note.as_ref().unwrap().contains("failed"));
     assert_eq!(server.seen().last().unwrap().param("name"), Some("delete"));
 }
 
@@ -1102,7 +1119,7 @@ async fn targeted_index_queries_find_older_volumes_behind_recent_single_issues()
             let item = |id:&str, name:&str| format!("<item><guid>{id}</guid><title>{name}</title><link>https://example.test/{id}</link></item>");
             let items = match r.param("q").unwrap() {
                 "Absolute Batman v01" | "Absolute Batman The Zoo" => item("zoo", "Absolute Batman v01-The Zoo [2025] [digital]"),
-                "Absolute Batman Vol 02" => item("abomination", "DC.Comics-Absolute.Batman.Vol.02.Abomination.2026.HYBRID.COMIC"),
+                "Absolute Batman Vol 02" => item("abomination", "Absolute.Batman.Vol.02.Abomination.2026.HYBRID.COMIC"),
                 "Absolute Batman" => (15..=25).map(|n| item(&format!("issue-{n}"),&format!("Absolute Batman {n:03} [2026] [digital]"))).collect(),
                 "Absolute Batman v02" => return Reply::status(403,""),
                 _ => String::new(),
@@ -1202,7 +1219,7 @@ async fn only_three_distinct_accepted_issue_hits_suppress_the_fallback() {
         let server = Server::start(&clock, move |r, _| match r.param("q") {
             Some("Ultimate Spider-Man 001" | "Ultimate Spider-Man 1") if count > 0 => {
                 let items: String = (0..count).map(|n| format!(
-                    "<item><guid>{n}</guid><title>Marvel-Ultimate.Spider-Man.001.cbz</title><link>https://example.org/{n}</link></item>"
+                    "<item><guid>{n}</guid><title>Ultimate.Spider-Man.001.cbz</title><link>https://example.org/{n}</link></item>"
                 )).collect();
                 Reply::ok(format!("<rss><channel>{items}<item><guid>wrong</guid><title>Ultimate Spider-Man 002.cbz</title><link>https://example.org/wrong</link></item></channel></rss>"))
             }

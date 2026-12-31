@@ -152,9 +152,16 @@ fn same_year_spelling(a: &WorkRecord, b: &WorkRecord) -> bool {
             && query::one_edit(x, y))
 }
 
+fn distinct_subtitles(a: &WorkRecord, b: &WorkRecord) -> bool {
+    a.subtitle()
+        .zip(b.subtitle())
+        .is_some_and(|(x, y)| words(x) != words(y))
+}
+
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
     let title = key(&b.title);
-    if title.is_empty() || a.evidence.doujinshi != b.evidence.doujinshi {
+    if title.is_empty() || a.evidence.doujinshi != b.evidence.doujinshi || distinct_subtitles(a, b)
+    {
         return false;
     }
     if reprint(a, b) {
@@ -572,6 +579,7 @@ fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
     if !matches!(other.family, Book | Comic)
         || lead.creators.is_empty()
         || other.creators.is_empty()
+        || distinct_subtitles(lead, other)
         || lead.evidence.doujinshi != other.evidence.doujinshi
     {
         return false;
@@ -831,10 +839,16 @@ pub fn present(
                 }
                 match a.family {
                     Comic => comic_print(c, r, repeated_print),
-                    Book => r.creators.is_empty() && !art(r) && !a.creators.is_empty(),
+                    Book => {
+                        r.creators.is_empty()
+                            && !art(r)
+                            && !a.creators.is_empty()
+                            && !distinct_subtitles(a, r)
+                    }
                     _ => {
-                        let different_maker = !a.creators.is_empty()
-                            && !r.creators.is_empty()
+                        // An uncredited adaptation cannot identify a credited
+                        // novel as its print edition, even without cover art.
+                        let different_maker = !r.creators.is_empty()
                             && !same_author(a, r)
                             && !shares_lead(a, r);
                         let alias_only = key(&a.title) != key(&r.title);

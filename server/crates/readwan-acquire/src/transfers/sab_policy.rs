@@ -37,26 +37,6 @@ pub(super) fn reserve(q: &Value, expected_bytes: u64, min_free_bytes: u64) -> Re
     Ok(())
 }
 
-/// Only the downloader's own status, labels and failure data can authorize
-/// deletion. Titles and filenames are supplied by the source.
-pub(super) fn failure(status: &str, job: &Value) -> Option<Error> {
-    let reason = job["fail_message"].as_str().unwrap_or("").trim();
-    let info = format!("{status} {reason} {}", job["labels"]).to_ascii_lowercase();
-    if job["password"]
-        .as_str()
-        .is_some_and(|value| !value.is_empty())
-        || info
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .any(|word| matches!(word, "encrypted" | "password" | "passworded"))
-    {
-        return Some(Error::Encrypted);
-    }
-    if !reason.is_empty() || info.contains("incomplete") || matches!(status, "failed" | "aborted") {
-        return Some(Error::Failed);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,27 +77,5 @@ mod tests {
         ));
         assert!(matches!(reserve(&json!({}), 0, 0), Err(Error::Response)));
         assert!(reserve(&json!({"diskspace1": 1}), 0, 1).is_ok());
-    }
-
-    #[test]
-    fn evict_from_job_evidence_only() {
-        for bad in [
-            json!({"labels":["ENCRYPTED"]}),
-            json!({"fail_message":"Password-protected"}),
-            json!({"password":"fixture"}),
-            json!({"labels":["Passworded"]}),
-        ] {
-            assert!(matches!(failure("paused", &bad), Some(Error::Encrypted)));
-        }
-        for status in ["failed", "aborted", "incomplete"] {
-            assert!(matches!(failure(status, &Value::Null), Some(Error::Failed)));
-        }
-        assert!(matches!(
-            failure("paused", &json!({"fail_message":"Missing segments"})),
-            Some(Error::Failed)
-        ));
-        let healthy = json!({"filename":"The Incomplete Book of Encrypted Messages", "labels":["unencrypted"], "password":""});
-        assert!(failure("downloading", &healthy).is_none());
-        assert!(failure("completed", &Value::Null).is_none());
     }
 }

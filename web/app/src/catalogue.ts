@@ -17,12 +17,15 @@ export function unitName({ kind, start, end }: Span) {
 export const COUNTED = { book: 'book', manga: 'volume', webtoon: 'chapter', comic: 'issue' };
 
 export type Credit = { name: string; url: string };
+export type Source = { provider?: string; name: string; url?: string | null; license?: string | null };
 export type Work = {
   provider: string;
   externalId: string;
   workId?: string | null;
   formatFamily: Family;
   title: string;
+  subtitle?: string | null;
+  sources?: Source[];
   creators: string[];
   firstYear?: number | null;
   coverUrl?: string | null;
@@ -102,10 +105,11 @@ export function workFacts({
     line(series ? [STATUS[status!], total && count] : []),
   ].filter(Boolean);
 }
-const SOURCES: Record<string, string> = {
+export const SOURCES: Record<string, string> = {
   open_library: 'Open Library',
   hardcover: 'Hardcover',
   mangaupdates: 'MangaUpdates',
+  anilist: 'AniList',
   metron: 'Metron',
   comic_vine: 'Comic Vine',
   gcd: 'Grand Comics Database',

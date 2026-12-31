@@ -122,10 +122,20 @@ pub fn rank(wanted: &Wanted, candidates: impl IntoIterator<Item = Candidate>) ->
 /// How well a candidate fits, or why it does not. Scores only compare candidates for the same
 /// request.
 pub fn judge(wanted: &Wanted, candidate: &Candidate) -> Result<(Release, i32), Rejection> {
+    judge_with_publisher(wanted, candidate, None)
+}
+
+/// Use a publisher only when the caller has a catalogue credit for the requested work.
+pub fn judge_with_publisher(
+    wanted: &Wanted,
+    candidate: &Candidate,
+    publisher: Option<&str>,
+) -> Result<(Release, i32), Rejection> {
     let is_book = wanted.family == FormatFamily::Book;
     let names = Names {
         titles: wanted.titles.clone(),
         creators: wanted.creators.clone(),
+        publisher: publisher.map(str::to_owned),
         is_book,
     };
     let release = read_as(&candidate.name, &names);
@@ -953,16 +963,39 @@ mod tests {
     }
 
     #[test]
+    fn a_publisher_prefix_requires_a_matching_catalogue_credit() {
+        let saga = wanted(
+            FormatFamily::Comic,
+            "Saga",
+            2012,
+            span(UnitKind::Issue, 1., 1.),
+        );
+        for (publisher, name) in [
+            ("Image", "Image-Saga 001"),
+            ("Vertical", "Vertical Saga 001"),
+        ] {
+            let hit = candidate(name, None);
+            assert_eq!(judge(&saga, &hit), Err(WrongTitle));
+            assert_eq!(
+                judge_with_publisher(&saga, &hit, Some("Other")),
+                Err(WrongTitle)
+            );
+            assert!(judge_with_publisher(&saga, &hit, Some(publisher)).is_ok());
+        }
+    }
+
+    #[test]
     fn comic_indexer_names_identify_the_requested_unit() {
         use UnitKind::{Issue, Volume};
         let batman = "Absolute Batman";
-        for (title, first, kind, n, year, name) in [
+        for (title, first, kind, n, year, publisher, name) in [
             (
                 batman,
                 2025,
                 Volume,
                 1.,
                 2025,
+                None,
                 "Absolute Batman v01-The Zoo [2025] [digital] [Son of Ultron-Empire]",
             ),
             (
@@ -971,6 +1004,7 @@ mod tests {
                 Volume,
                 2.,
                 2026,
+                Some("DC Comics"),
                 "DC.Comics-Absolute.Batman.Vol.02.Abomination.2026.HYBRID.COMIC",
             ),
             (
@@ -979,6 +1013,7 @@ mod tests {
                 Volume,
                 3.,
                 2026,
+                Some("DC Comics"),
                 "DC.Comics-Absolute.Batman.Vol.03.Devils.Workshop.2026.HYBRID.COMIC",
             ),
             (
@@ -987,6 +1022,7 @@ mod tests {
                 Volume,
                 3.,
                 2026,
+                None,
                 "Absolute Batman v03 [2026] [Collection] [DC] [Digital] [LeDuch-DCP]",
             ),
             (
@@ -995,6 +1031,7 @@ mod tests {
                 Issue,
                 25.,
                 2026,
+                None,
                 "Absolute Batman 025 [2026] [Digital] [Shan-Empire]",
             ),
             (
@@ -1003,6 +1040,7 @@ mod tests {
                 Volume,
                 13.,
                 2019,
+                Some("Marvel"),
                 "Marvel-Ultimate.Spider-Man.Vol.13.Hobgoblin.2019.HYBRID.COMIC.eBook-21A1",
             ),
             (
@@ -1011,12 +1049,14 @@ mod tests {
                 Volume,
                 4.,
                 2012,
+                None,
                 "Ultimate Comics Spider-Man Vol. 4 - Death Of Spider-Man (2012) (Digital TPB) (Zone-Empire)",
             ),
         ] {
             let wanted = wanted(FormatFamily::Comic, title, first, span(kind, n, n));
             let names = Names {
                 titles: wanted.titles.clone(),
+                publisher: publisher.map(str::to_owned),
                 ..Names::default()
             };
             let parsed = read_as(name, &names).expect(name);
@@ -1029,7 +1069,9 @@ mod tests {
             };
             assert_eq!(number.unwrap().start, n, "{name}");
             assert_eq!(
-                judge(&wanted, &candidate(name, None)).expect(name).0,
+                judge_with_publisher(&wanted, &candidate(name, None), publisher)
+                    .expect(name)
+                    .0,
                 parsed
             );
         }
@@ -1056,14 +1098,19 @@ mod tests {
             ("DC.Comics-Absolute.Batman.Vol.01.cb7", Err(Unreadable)),
             ("DC.Comics-Absolute.Batman.Vol.01.cbz.exe", Err(Executable)),
         ] {
-            assert_eq!(score(&trade, name), result, "{name}");
+            assert_eq!(
+                judge_with_publisher(&trade, &candidate(name, None), Some("DC Comics"))
+                    .map(|(_, score)| score),
+                result,
+                "{name}"
+            );
         }
         assert_eq!(
-            score(&batman(2016, 1.), "DC-Batman (1940) 001"),
+            score(&batman(2016, 1.), "Batman (1940) 001"),
             Err(WrongYear)
         );
         assert_eq!(
-            score(&batman(2016, 1.), "DC-Batman (2015) 001"),
+            score(&batman(2016, 1.), "Batman (2015) 001"),
             Err(WrongYear)
         );
     }
@@ -1297,9 +1344,9 @@ mod tests {
             "Solo Leveling v01-07 (2021-2023) (Digital) (LuCaZ)",
         ] {
             assert!(
-                score(&solo_v1, name).is_ok(),
+                judge_with_publisher(&solo_v1, &candidate(name, None), Some("Yen Press")).is_ok(),
                 "{name} -> {:?}",
-                score(&solo_v1, name)
+                judge_with_publisher(&solo_v1, &candidate(name, None), Some("Yen Press"))
             );
         }
     }

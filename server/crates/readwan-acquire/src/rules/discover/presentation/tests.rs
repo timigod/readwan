@@ -1623,3 +1623,37 @@ fn a_similar_surname_without_translation_evidence_keeps_both_authors() {
     second.creators = vec!["John Smyth".into()];
     assert_eq!(cards(vec![first, second]).len(), 2);
 }
+
+#[test]
+fn one_edit_hints_are_attested_by_any_family_and_preserve_short_titles() {
+    let mut shorter = named(1, Manga, "Dracul");
+    shorter.evidence.popularity = 900;
+    assert_eq!(
+        spelling(&[shorter, named(2, Manga, "Dracula")], "Dracual", None).as_deref(),
+        Some("Dracula")
+    );
+    for family in [Book, Comic, Manga, Webtoon] {
+        for (query, title) in [
+            ("Dracual", "Dracula"),
+            ("Dracla", "Dracula"),
+            ("Dracua", "Dracula"),
+            ("Batamn", "Batman"),
+            ("Batmen", "Batman"),
+            ("Batman", "Batma"),
+        ] {
+            let row = named(1, family, title);
+            assert_eq!(
+                spelling(&[row], query, None).as_deref(),
+                Some(title),
+                "{family:?}: {query}"
+            );
+        }
+        for (query, title) in [
+            ("Duen", "Dune"),
+            ("Batamn", "Batman Returns"),
+            ("Dracluu", "Dracula"),
+        ] {
+            assert_eq!(spelling(&[named(1, family, title)], query, None), None);
+        }
+    }
+}

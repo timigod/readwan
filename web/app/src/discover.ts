@@ -14,13 +14,12 @@ import {
   type Host,
 } from './arrivals';
 import { Refused, api } from './network';
-import { emptySearch, searchNotice, type SearchStatus } from './find';
+import { emptySearch, mergeResults, searchNotice, visibleCards, type SearchReply, type SearchStatus } from './find';
 import {
   FAMILIES,
   bare,
   brings,
   cardLine,
-  cataloguesOf,
   creditsOf,
   followWords,
   hasArt,
@@ -35,7 +34,6 @@ import {
   readState,
   standsAlone,
   stretches,
-  rankedWorks,
   unitName,
   unitState,
   unitTabs,
@@ -44,6 +42,7 @@ import {
   type Arrival,
   type Family,
   type FollowPolicy,
+  type Source,
   type Span,
   type Unit,
   type Work,
@@ -63,14 +62,12 @@ import {
   sheetDialog,
 } from './ui';
 
-type Source = { name: string; url?: string | null; license?: string | null };
 type Details = Work & {
   partial?: boolean;
   description?: string | null;
   editions: Unit[];
   follow: Follow | null;
   defaultUnit?: Span['kind'] | null;
-  sources?: Source[];
 };
 const FILTERS: [Family | '', string][] = [
   ['', 'All'],
@@ -146,7 +143,6 @@ let held:
   | (SearchStatus & {
       query: string;
       works: Work[];
-      sources: Source[];
       /** Formats that were asked for on their own, because the first answer had none of them. */
       alone: Set<Family>;
     })
@@ -241,7 +237,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
   const failed = (words = 'The catalogues did not answer. Try again in a moment.') =>
     said(lookupFailed(filter).replace(/\.$/, ''), words, true);
   /** One cover, made once. What changes about it later is written on the same one. */
-  function card(li: HTMLElement, work: Work) {
+  function card(li: HTMLElement, { work, title, yearInTitle }: ReturnType<typeof visibleCards>['cards'][number]) {
     if (!li.firstChild) {
       li.dataset.workKey = keyOf(work);
       li.innerHTML = `<div class="framed"></div><div class="words"><h3><button type="button"><span></span></button></h3><p class="by num"></p></div>`;
@@ -268,8 +264,8 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       frame.querySelector('.tag')?.remove();
       frame.insertAdjacentHTML('beforeend', tag(words));
     }
-    $('h3 span', li).textContent = work.title;
-    $('.by', li).innerHTML = cardLine(work)
+    $('h3 span', li).textContent = title;
+    $('.by', li).innerHTML = cardLine(yearInTitle ? { ...work, firstYear: null } : work)
       .map(({ text, spare }) => `<span${spare ? ' class="spare"' : ''}>${label(text)}</span>`)
       .join('<i> · </i>');
   }
@@ -296,21 +292,22 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     missed.hidden = !gaps;
     if (gaps) {
       missed.innerHTML = `<span>${esc(gaps)}</span>${button('again', 'Try again', 'text-button')}`;
-      bind(missed, 'again', () => search(held!.query, undefined, true));
+      bind(missed, 'again', () => search(held!.query, filter || undefined, true));
     } else missed.replaceChildren();
     const drawn = new Map(
       [...grid.children].map((li) => [(li as HTMLElement).dataset.workKey, li as HTMLElement]),
     );
-    list.slice(0, most).forEach((work, i) => {
+    const { cards, sources } = visibleCards(list.slice(0, most));
+    cards.forEach((entry, i) => {
+      const { work } = entry;
       const li = drawn.get(keyOf(work)) ?? document.createElement('li');
       drawn.delete(keyOf(work));
-      card(li, work);
+      card(li, entry);
       // A cover that is already in its place is not lifted out and put back.
       if (grid.children[i] !== li) grid.insertBefore(li, grid.children[i] ?? null);
     });
     drawn.forEach((li) => li.remove());
     const after = $('.closing', box);
-    const sources = held!.sources.length ? held!.sources : cataloguesOf(list);
     after.innerHTML =
       (list.length > most ? button('more', 'Show more', 'button line more') : '') +
       credits(sources, 'Catalogue records from');
@@ -331,7 +328,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       { signal } = (asking = new AbortController());
     const fresh = !works().length;
     const before = held;
-    held = { alone: new Set(), sources: [], works: [], ...(before ?? {}), query: words };
+    held = { alone: new Set(), works: [], ...(before ?? {}), query: words };
     shown = SCREENFUL;
     box.ariaBusy = 'true';
     // The last answer stays in sight, a little faded, until there is a better one.
@@ -339,29 +336,17 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       box.innerHTML = `<p class="sr" role="status">Searching</p><ul class="catalog-grid waiting" aria-hidden="true">${'<li><div class="framed"><i></i></div><i></i><i></i></li>'.repeat(9)}</ul>`;
     else box.classList.add('stale');
     try {
-      const reply = await api<SearchStatus & {
-        works: Work[];
-        providers?: Source[];
-      }>(
+      const reply = await api<SearchReply>(
         'discover?' + new URLSearchParams({ q: words, ...(only && { format: only }), lang: LANGUAGE, ...(retry && { fresh: '1' }) }),
         undefined,
         'GET',
         signal,
       );
       if (token !== generation) return;
-      // A format-only response replaces that format's status, not the
-      // interruptions still visible on other tabs.
-      const affected = (status: SearchStatus) => [...(status.failedFamilies ?? []), ...(status.partialFamilies ?? [])];
-      const retained = only ? affected(held).filter((family) => family !== only) : [];
-      const known = only ? held.works.filter((work) => work.formatFamily !== only) : [];
       held = {
         query: words,
-        works: rankedWorks([...known, ...reply.works]),
-        sources: reply.providers?.filter(({ name }) => name) ?? [],
-        alone: new Set([...(only ? [...held.alone, only] : [])]),
-        queriedFamilies: only ? held.queriedFamilies : reply.queriedFamilies,
-        partial: reply.partial,
-        failedFamilies: [...retained, ...affected(reply)],
+        ...mergeResults(reply, held, only),
+        alone: new Set(only ? [...held.alone, only] : []),
       };
       // An answer for everything can leave out a format that has something of its own.
       if (!only && filter && !works().length && !searchNotice(held, filter)) return search(words, filter);

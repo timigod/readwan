@@ -2,7 +2,7 @@
 //! incoming spool. Only one regular book file is accepted from a completed job.
 use super::{
     Priority,
-    sab_policy::{failure, reserve, valid_id},
+    sab_policy::{reserve, valid_id},
 };
 use crate::rules::{
     pack::{select_pack_member, supported},
@@ -87,7 +87,7 @@ impl Client {
         Ok(id)
     }
 
-    /// None while waiting. A failed job is removed from the collection it was found in.
+    /// None while waiting. Only a confirmed failure can remove the requested job.
     pub async fn poll(&self, id: &str) -> Result<Option<PathBuf>> {
         match self.poll_status(id).await? {
             super::Poll::Complete(v) => Ok(Some(v)),
@@ -108,18 +108,6 @@ impl Client {
                 .as_str()
                 .ok_or(Error::Response)?
                 .to_ascii_lowercase();
-            if let Some(reason) = failure(&status, job) {
-                let removed: Added = transport::json(self.request(mode).query(&[
-                    ("name", "delete"),
-                    ("value", id),
-                    ("del_files", "1"),
-                ]))
-                .await?;
-                if !removed.status {
-                    return Err(Error::Failed);
-                }
-                return Ok(super::Poll::Failed(reason));
-            }
             if mode == "history" && status == "completed" {
                 return Ok(super::Poll::Complete(PathBuf::from(
                     job["storage"]
@@ -127,6 +115,25 @@ impl Client {
                         .filter(|s| !s.is_empty())
                         .ok_or(Error::Response)?,
                 )));
+            }
+            if status == "failed" {
+                // Report a terminal failure even if the downloader omitted its
+                // failure field. Without that evidence leave the files alone.
+                if job["fail_message"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    let removed: Added = transport::json(self.request(mode).query(&[
+                        ("name", "delete"),
+                        ("value", id),
+                        ("del_files", "1"),
+                    ]))
+                    .await?;
+                    if !removed.status {
+                        return Err(Error::Failed);
+                    }
+                }
+                return Ok(super::Poll::Failed(Error::Failed));
             }
             return Ok(super::Poll::Pending(super::ProgressSnapshot::sab(
                 job, &status,

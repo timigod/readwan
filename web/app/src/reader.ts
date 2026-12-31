@@ -21,8 +21,7 @@ import type { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts'
 import { device } from './device';
 import { pdfSource, searchBook } from './reader-search';
 import { epub } from './epub';
-import { bytesOf } from './bytes';
-import { holdsPdfAssets, pdfAsset, pdfViewer, pdfWorker, prepare } from './runtime';
+import { holdsPdfAssets, pdfAsset, pdfFile, pdfViewer, pdfWorker, prepare } from './runtime';
 import DecodeWorker from './decode.worker.ts?worker&inline';
 import { pageResponse, onRefused } from './archive';
 import { backCorner, readerKey, MIN_ZOOM, MAX_ZOOM } from '../../../packages/core/reader-input.ts';
@@ -1102,7 +1101,7 @@ export async function reader(
     async () => {
       const file = await documentFile();
       const [{ openPages }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
-      return openPages({ size: file.size, read: (a, z) => bytesOf(file, a, z) }, worker, pdfAsset);
+      return openPages(pdfFile(file), worker, pdfAsset);
     },
     () => count,
   );
@@ -1743,7 +1742,7 @@ export async function reader(
           else pdfAction({ kind: 'tap', zone, inInertEdgeGutter });
         },
       });
-      const opened = await pdf.open({ size: file.size, read: (a, z) => bytesOf(file, a, z) });
+      const opened = await pdf.open(pdfFile(file));
       count = b.pageCount = opened.pages;
       pdf.setZoom(zoom);
       await pdf.setCropping(crop);

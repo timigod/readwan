@@ -1,8 +1,7 @@
 import { imageSize } from 'image-size';
 import { comicInfo, entriesOf, pageFiles, readPage } from './archive';
-import { bytesOf } from './bytes';
 import { comicTitle } from './rules';
-import { pdfAsset, pdfViewer, pdfWorker } from './runtime';
+import { pdfAsset, pdfFile, pdfViewer, pdfWorker } from './runtime';
 import type { FileEntry } from '@zip.js/zip.js';
 import type { Book } from './storage';
 
@@ -128,8 +127,7 @@ async function ofEpub(blob: Blob): Promise<Details> {
 async function ofPdf(blob: Blob, title: string, fileStem?: string): Promise<Details> {
   const [{ pdfDetails }, worker] = await Promise.all([pdfViewer(), pdfWorker()]);
   try {
-    const source = { size: blob.size, read: (start: number, end: number) => bytesOf(blob, start, end) };
-    const { page, ...words } = await pdfDetails(source, worker, pdfAsset, WIDTH, title, fileStem);
+    const { page, ...words } = await pdfDetails(pdfFile(blob), worker, pdfAsset, WIDTH, title, fileStem);
     return { ...words, cover: page && (await drawn(() => thumbnail(page))) };
   } finally {
     worker.terminate();

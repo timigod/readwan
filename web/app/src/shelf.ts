@@ -44,7 +44,7 @@ import {
 } from './ui';
 import { isEpub, statedIn } from './archive';
 import { geometry } from './visual';
-import { blobsWork, bytesOf } from './bytes';
+import { blobsWork } from './bytes';
 import { detailsOf } from './details';
 import {
   SORTS,
@@ -77,7 +77,7 @@ import {
 } from './rules';
 import { settings } from './settings';
 import { reader } from './reader';
-import { pdfAsset, pdfViewer, pdfWorker, prepare } from './runtime';
+import { pdfAsset, pdfFile, pdfViewer, pdfWorker, prepare, unloadSignal } from './runtime';
 import { ensureEnglishPack, holdDictionary } from './dictionary/index.ts';
 import { maybePromptInstall } from './install';
 import { home as dictionaryAccount, startAsking } from './asking';
@@ -390,9 +390,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   /** Which cover each book wears, by the name it is kept under. */
   const worn = new Map<string, string>();
   const fetching = new Map<string, Promise<void>>();
-  const unloaded = new AbortController();
-  for (const type of ['beforeunload', 'pagehide'] as const)
-    addEventListener(type, () => unloaded.abort(), { once: true });
+  const leaving = () => locked || unloadSignal().aborted;
   /**
    * Brings the cover of a book to every place it stands. The work belongs to the book and not to
    * the screen that asked, so turning to another screen never loses it.
@@ -409,7 +407,6 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     return run;
   }
   async function bringCover(b: Book, key: string) {
-    const leaving = () => locked || unloaded.signal.aborted;
     const kept = await getBlob(key).catch(() => undefined);
     if (leaving()) return;
     const held = kept && (await picture(kept));
@@ -436,7 +433,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     for (const again of [true, false]) {
       if (leaving()) return;
       try {
-        const blob = await (await request(path, { signal: unloaded.signal })).blob();
+        const blob = await (await request(path, { signal: unloadSignal() })).blob();
         if (leaving()) return;
         const url = await picture(blob);
         if (leaving()) return;
@@ -468,7 +465,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   function describe() {
     describing = describing.then(async () => {
       for (const b of local.filter((b) => !b.described))
-        if (!locked && local.includes(b)) await describeOne(b).catch(() => {});
+        if (!leaving() && local.includes(b)) await describeOne(b).catch(() => {});
     });
   }
   async function describeOne(b: Book) {
@@ -477,11 +474,13 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const found = await fileFor(b)
       .then((blob) => detailsOf(b, blob))
       .catch(() => undefined);
+    if (leaving()) return;
     if (!found && !(await blobsWork())) return;
-    if (locked || !local.includes(b)) return;
+    if (leaving() || !local.includes(b)) return;
     const key = coverKey(b);
     if (found?.cover) {
       const url = await picture(found.cover);
+      if (leaving()) return;
       if (url) {
         worn.set(b.editionId, key);
         wear(b, url);
@@ -1461,11 +1460,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const { readablePages } = await pdfViewer();
     const worker = await pdfWorker();
     try {
-      return await readablePages(
-        { size: file.size, read: (a, z) => bytesOf(file, a, z) },
-        worker,
-        pdfAsset,
-      );
+      return await readablePages(pdfFile(file), worker, pdfAsset);
     } finally {
       worker.terminate();
     }

@@ -6,7 +6,28 @@ import controllerPage from '../controller.html?raw';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { dataURL } from '../../../packages/reader-visual/worker/data-url.ts';
 import { packed } from './archive';
+import { bytesOf } from './bytes';
 import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
+
+let page = new AbortController();
+export const unloadSignal = () => page.signal;
+for (const type of ['beforeunload', 'pagehide'] as const)
+  addEventListener(type, () => page.abort());
+addEventListener('pageshow', (event) => {
+  if (event.persisted) page = new AbortController();
+});
+
+// PDF.js can ask for another range during navigation. WebKit has already stopped
+// accepting the internal blob loads that arrayBuffer() starts by then.
+export function pdfFile(file: Blob) {
+  return {
+    size: file.size,
+    async read(start: number, end: number) {
+      page.signal.throwIfAborted();
+      return bytesOf(file, start, end);
+    },
+  };
+}
 
 const PDF_PACK = '/assets/pdf.pack';
 const held = new Map<string, Promise<ArrayBuffer>>();
@@ -59,10 +80,14 @@ const started = (url: string) =>
   });
 export async function pdfWorker() {
   const code = await hold(pdfWorkerUrl);
+  page.signal.throwIfAborted();
   const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
   try {
     // A disconnected WebKit takes only the second.
-    return await started(url).catch(() => started(dataURL(code, 'text/javascript')));
+    return await started(url).catch(() => {
+      page.signal.throwIfAborted();
+      return started(dataURL(code, 'text/javascript'));
+    });
   } finally {
     URL.revokeObjectURL(url);
   }

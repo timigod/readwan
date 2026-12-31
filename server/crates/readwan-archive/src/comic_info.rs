@@ -9,6 +9,7 @@ pub struct ComicInfo {
     pub title: Option<String>,
     pub series: Option<String>,
     pub number: Option<String>,
+    pub volume: Option<u32>,
     pub writer: Option<String>,
     pub front_cover: Option<u32>,
     pub manga: Option<bool>,
@@ -56,6 +57,8 @@ pub fn parse(xml: &[u8]) -> Option<ComicInfo> {
         title: text_of("Title").map(str::to_owned),
         series: text_of("Series").map(str::to_owned),
         number: text_of("Number").map(str::to_owned),
+        // ComicInfo uses -1 for an unspecified volume.
+        volume: text_of("Volume").and_then(|v| v.parse().ok()),
         writer: text_of("Writer").or_else(|| text_of("Author")).map(str::to_owned),
         front_cover: root.descendants().filter(|n| n.has_tag_name("Page")).find_map(|n| {
             n.attribute("Type")?
@@ -74,9 +77,10 @@ impl ComicInfo {
         use crate::book_info::{clean, resolve};
         let title = self.title.as_deref().and_then(clean).or_else(|| {
             let series = clean(self.series.as_deref()?)?;
-            Some(match self.number.as_deref().and_then(clean) {
-                Some(n) => format!("{series} #{}", n.trim_start_matches('#')),
-                None => series,
+            Some(match (self.number.as_deref().and_then(clean), self.volume) {
+                (Some(n), _) => format!("{series} #{}", n.trim_start_matches('#')),
+                (None, Some(v)) => format!("{series} Vol. {v}"),
+                (None, None) => series,
             })
         });
         resolve(stem, title.as_deref(), self.writer.as_deref())
@@ -112,6 +116,19 @@ mod tests {
         assert_eq!(direction("No"), Some(ReadingDirection::Ltr));
         assert_eq!(direction("Yes"), None);
         assert_eq!(parse(b"<ComicInfo><Manga>yes</Manga></ComicInfo>").unwrap().manga, Some(true));
+    }
+
+    #[test]
+    fn volumes_distinguish_untitled_collections_without_overriding_issue_titles() {
+        let title = |fields: &str| {
+            let xml = format!("<ComicInfo><Series>Lake</Series>{fields}</ComicInfo>");
+            parse(xml.as_bytes()).unwrap().book("other").title
+        };
+        assert_eq!(title("<Volume>1</Volume>"), "Lake Vol. 1");
+        assert_eq!(title("<Volume> 2 </Volume><Number/>"), "Lake Vol. 2");
+        assert_eq!(title("<Volume>2</Volume><Number>7</Number>"), "Lake #7");
+        assert_eq!(title("<Volume>2</Volume><Title>Shore</Title>"), "Shore");
+        assert_eq!(title("<Volume>-1</Volume>"), "Lake");
     }
 
     #[test]

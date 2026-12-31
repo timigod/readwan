@@ -42,7 +42,7 @@ impl FileFormat {
             "mobi" => Self::Mobi,
             "azw" | "azw3" | "kfx" => Self::Azw3,
             "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" | "m4b" | "mp3" | "flac"
-            | "audiobook" => Self::Other,
+            | "audiobook" | "par2" => Self::Other,
             _ => return None,
         })
     }
@@ -723,6 +723,31 @@ impl Group {
             fields,
         }
     }
+
+    /// A series name followed by one short position. Every name word must be
+    /// unexplained by the tag and number grammar, so a run or bundle cannot hide here.
+    fn is_series_position(&self) -> bool {
+        let [words @ .., Field::Number(_, unit, n)] = self.fields.as_slice() else {
+            return false;
+        };
+        if words.is_empty()
+            || !words.iter().all(|f| matches!(f, Field::Unknown))
+            || *unit == Some(Unit::Chapter)
+            || n.digits > 3
+            || n.is_run()
+        {
+            return false;
+        }
+        // A unit label by itself is not a series name. A single Number field
+        // may also span more than one position, as in "2 of 3".
+        let (name, position) = self.tokens.split_at(words.len());
+        !name.iter().any(|t| {
+            t.text == "part"
+                || Unit::WORDS
+                    .iter()
+                    .any(|(word, _)| *word == t.text && word.len() > 1)
+        }) && position.len() == marked_unit(position, 0).map_or(1, |(_, _, len)| len)
+    }
 }
 
 struct Name {
@@ -839,7 +864,7 @@ fn skip_creators(tokens: &[Token], mut at: usize, creators: &[Vec<String>]) -> u
 
 /// Read a name as one of `names`. `None` when it is something else.
 pub fn read_as(name: &str, names: &Names) -> Option<Release> {
-    let name = split(name);
+    let mut name = split(name);
     let tokens = &name.outside;
     let creators: Vec<_> = names
         .creators
@@ -863,34 +888,45 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     );
 
     let first = skip_creators(tokens, 0, &creators);
-    if names.is_book
-        && name.groups.iter().any(|g| {
-            g.fields.iter().any(|f| matches!(f, Field::Unknown))
-                && skip_creators(&g.tokens, 0, &creators) != g.tokens.len()
-        })
-    {
-        return None;
-    }
     let mut starts = vec![first, 0];
+    let mut series_group = None;
+    let mut creator_group = false;
     if names.is_book {
-        let after_number = if first > 0 {
-            (first + 1..tokens.len())
-                .filter(|&at| {
-                    let prefix = &tokens[first..at - 1];
-                    let series = key_of(prefix);
-                    tokens[at].gap == Gap::Dash
-                        && tokens[at - 1].text.len() <= 3
-                        && number(&tokens[at - 1].text).is_some()
-                        && (prefix.is_empty()
-                            || (tokens[first].gap == Gap::Dash
-                                && titles.iter().any(|title| title.starts_with(&series))))
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        starts.splice(0..0, after_number);
+        for (i, group) in name.groups.iter().enumerate() {
+            if skip_creators(&group.tokens, 0, &creators) == group.tokens.len() {
+                creator_group = true;
+                continue;
+            }
+            if !group.fields.iter().any(|f| matches!(f, Field::Unknown))
+                || names
+                    .publishers
+                    .iter()
+                    .any(|publisher| group.tokens.iter().map(AsRef::as_ref).eq(words(publisher)))
+            {
+                continue;
+            }
+            if series_group.is_some() || !group.is_series_position() {
+                return None;
+            }
+            series_group = Some(i);
+        }
+        if let Some(i) = series_group {
+            // Neither creator evidence nor a unit of the requested book.
+            name.groups.remove(i);
+        } else if first > 0 {
+            let after_number = (first + 1..tokens.len()).filter(|&at| {
+                let prefix = &tokens[first..at];
+                tokens[at].gap == Gap::Dash
+                    && number(&tokens[at - 1].text).is_some_and(|n| n.digits <= 3)
+                    && (prefix.len() == 1
+                        || (prefix[0].gap == Gap::Dash
+                            && prefix[1..].iter().all(|t| t.gap != Gap::Dash)
+                            && Group::parse(prefix).is_series_position()))
+            });
+            starts.splice(0..0, after_number);
+        }
     } else {
+        creator_group = name.groups.iter().any(|g| named_in(&g.tokens));
         for publisher in &names.publishers {
             let parts = words(publisher);
             let stem = super::discover::publisher_stem(&parts);
@@ -912,11 +948,15 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
         (start..tokens.len()).rev().find_map(|last| {
             let end = last + 1;
             let after = skip_creators(tokens, end, &creators);
-            let names_creator = named_in(&tokens[..start])
-                || after > end
-                || name.groups.iter().any(|g| named_in(&g.tokens));
+            let names_creator = creator_group || after > end || named_in(&tokens[..start]);
             let key = key_of(&tokens[start..end]);
-            if !titles.contains(&key) && !(names_creator && without_subtitle.contains(&key)) {
+            if series_group.is_some() || (names.is_book && start > first) {
+                // Only an independently credited, full title can explain a series position.
+                if !names_creator || !titles.contains(&key) {
+                    return None;
+                }
+            } else if !titles.contains(&key) && !(names_creator && without_subtitle.contains(&key))
+            {
                 return None;
             }
             Some(Release {

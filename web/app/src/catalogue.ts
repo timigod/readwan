@@ -107,6 +107,8 @@ export function workFacts({
 }
 export const SOURCES: Record<string, string> = {
   open_library: 'Open Library',
+  apple_books: 'Apple Books',
+  mangadex: 'MangaDex',
   hardcover: 'Hardcover',
   mangaupdates: 'MangaUpdates',
   anilist: 'AniList',

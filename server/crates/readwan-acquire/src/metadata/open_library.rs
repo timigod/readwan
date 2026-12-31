@@ -564,6 +564,7 @@ impl OpenLibrary {
         let mut record = self
             .find(
                 &SearchQuery {
+                    categories: Default::default(),
                     family: FormatFamily::Book,
                     language: None,
                     year: None,

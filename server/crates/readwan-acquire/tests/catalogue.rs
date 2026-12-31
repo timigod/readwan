@@ -429,7 +429,7 @@ async fn a_database_from_a_newer_version_is_refused() {
         opened,
         Some(Error::NewerSchema {
             found: 99,
-            known: 8
+            known: 9
         })
     ));
     let loose = sqlx::SqlitePool::connect_with(options.foreign_keys(false))
@@ -517,7 +517,7 @@ async fn v2_upgrade_keeps_cached_and_linked_references_and_accepts_gcd() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        8
+        9
     );
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_list('work_external_refs') WHERE origin='c' ORDER BY name",
@@ -637,7 +637,7 @@ async fn v3_upgrade_preserves_works_and_resolves_units_with_or_without_cache() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        8
+        9
     );
     let trade = store.work("a").await.unwrap().unwrap();
     assert_eq!(trade.default_unit, Some(Volume));

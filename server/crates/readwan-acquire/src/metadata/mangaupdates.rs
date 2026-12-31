@@ -237,7 +237,7 @@ impl MangaUpdates {
 
     async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
         let size = q.limit.saturating_mul(2).clamp(SMALLEST_PAGE, 50);
-        let categories = super::SearchCategories::requested(q);
+        let categories = q.categories;
         let (mut rows, partial) = super::paginate(
             PROVIDER,
             budget,

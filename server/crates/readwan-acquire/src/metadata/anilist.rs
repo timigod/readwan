@@ -168,7 +168,7 @@ impl MetadataProvider for AniList {
         budget: Duration,
     ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
         Box::pin(async move {
-            let categories = super::SearchCategories::requested(q);
+            let categories = q.categories;
             let adult_filter = if categories.adult {
                 ""
             } else {

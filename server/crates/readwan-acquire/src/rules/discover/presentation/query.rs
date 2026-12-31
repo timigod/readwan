@@ -22,7 +22,7 @@ pub(super) fn tokens(text: &str) -> Vec<String> {
 
 pub(super) fn one_edit(a: &str, b: &str) -> bool {
     let (n, m) = (a.chars().count(), b.chars().count());
-    if n.min(m) < 5 || n.abs_diff(m) > 1 {
+    if n.min(m) < 4 || n.abs_diff(m) > 1 {
         return false;
     }
     let (mut a, mut b) = (a.chars(), b.chars());
@@ -248,7 +248,7 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
         // Do not fan out if the literal spelling is already well established.
         let length = term.chars().count();
         if original.len() != 1
-            || length < 6
+            || length < 4
             || rows
                 .iter()
                 .filter(local)
@@ -277,7 +277,8 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
                         .filter(|(a, b)| a != b)
                         .count()
                         == 2;
-                Some((whole, swap, depth(r), part))
+                (length >= 6 || swap && whole && depth(r) > 2 && !r.creators.is_empty())
+                    .then_some((whole, swap, depth(r), part))
             })
             .max()
             .map(|(_, _, _, title)| title.to_owned());
@@ -403,4 +404,155 @@ pub fn recovered_book(
         })
         .max_by_key(|r| depth(r))
         .cloned()
+}
+
+// A bounded, title-only catalogue lookup for short swaps. Only alphanumeric
+// tokens enter the provider query, and only an attested full title can win.
+pub fn transpositions(query: &str) -> Option<String> {
+    let mut letters: Vec<_> = query.chars().collect();
+    if !(4..=16).contains(&letters.len()) || !letters.iter().all(|c| c.is_alphabetic()) {
+        return None;
+    }
+    let mut options = vec![];
+    for i in 1..letters.len() {
+        if letters[i - 1] == letters[i] {
+            continue;
+        }
+        letters.swap(i - 1, i);
+        options.push(letters.iter().collect::<String>());
+        letters.swap(i - 1, i);
+    }
+    (!options.is_empty()).then(|| format!("title:({})", options.join(" OR ")))
+}
+
+// Avoid comparing every pair of unrelated store recommendations. Only do
+// this when a credited, covered full title already anchors the result set.
+pub fn relevant(rows: &mut Vec<WorkRecord>, query: &str) {
+    let wanted = super::key(query);
+    if !rows.iter().any(|r| {
+        !r.creators.is_empty()
+            && r.cover_url.is_some()
+            && super::key(&r.title) == wanted
+            && depth(r) > 1
+    }) {
+        return;
+    }
+    let terms = tokens(query);
+    rows.retain(|r| {
+        super::titles(r).any(|t| super::key(t) == wanted)
+            || covers(r, &terms, false, false)
+            || matches_byline(query, r)
+    });
+}
+
+// Publication counts belong to the work. Ratings and chapters on later
+// adaptations are independent evidence, never extra editions of the book.
+fn editions(card: &Card, wanted: &str) -> usize {
+    card.iter()
+        .flatten()
+        .filter(|r| r.provider == super::Provider::OpenLibrary && super::key(&r.title) == wanted)
+        .map(|r| r.evidence.popularity)
+        .max()
+        .unwrap_or_default()
+}
+
+fn supported(card: &Card) -> bool {
+    let rows = || card.iter().flatten();
+    rows().any(|r| r.cover_url.is_some())
+        && rows().any(|r| !r.creators.is_empty())
+        && (rows().any(|r| depth(r) > 1) || rows().any(|r| r.provider != card[0][0].provider))
+}
+
+// Refine the combined page only once there is a complete, supported match.
+// Author searches, explicit years and formats retain their own choices.
+pub fn refine(cards: &mut Vec<Card>, query: &str) {
+    let credited = cards
+        .iter()
+        .flatten()
+        .flatten()
+        .find_map(|r| credited_title(query, r));
+    let title = credited.unwrap_or(query);
+    let wanted = super::key(title);
+    let full = words(title).concat();
+    let exact = |r: &WorkRecord| {
+        super::key(&r.title) == wanted
+            || super::full_key(r) == full
+            || r.aliases.iter().any(|a| super::key(a) == wanted)
+    };
+    let candidates = cards.iter().filter(|c| exact(&c[0][0]) && supported(c));
+    let leader = candidates.max_by_key(|c| {
+        let r = &c[0][0];
+        let publications = editions(c, &wanted);
+        let original = r.family == super::Book && publications >= 32;
+        (
+            original,
+            r.family != super::Book,
+            super::key(&r.title) == wanted,
+            if r.family == super::Book {
+                publications
+            } else {
+                depth(r)
+            },
+        )
+    });
+    let Some(leader) = leader else {
+        return;
+    };
+    let lead = leader[0][0].clone();
+    let dominant = editions(leader, &wanted);
+    let is_lead = |r: &WorkRecord| r.provider == lead.provider && r.external_id == lead.external_id;
+    cards.retain(|c| {
+        let r = &c[0][0];
+        if is_lead(r) {
+            return true;
+        }
+        let shared = super::shares_lead(&lead, r) || super::shares_lead(r, &lead);
+        if !exact(r) {
+            // Preserve independently published sequels or related series with
+            // the same author. An incidental mention alone is not sufficient.
+            return shared
+                && supported(c)
+                && r.family == lead.family
+                && (super::strip(r)
+                    || r.family == super::Book
+                        && r.subtitle().is_none()
+                        && c.iter().flatten().any(|m| {
+                            m.provider == super::Provider::OpenLibrary && m.evidence.popularity > 1
+                        }));
+        }
+        if r.family == super::Book {
+            if lead.family != super::Book
+                && shared
+                && r.first_year
+                    .zip(lead.first_year)
+                    .is_none_or(|(print, run)| print >= run)
+            {
+                return false;
+            }
+            if let Some(subtitle) = r.subtitle()
+                && super::full_key(r) != full
+            {
+                return shared
+                    && lead.family == super::Book
+                    && super::full_key(r) != super::full_key(&lead)
+                    && supported(c)
+                    && super::numbered_series_stem(subtitle).is_none();
+            }
+            if lead.family == super::Book && dominant >= 32 && !super::illustrated(r) {
+                return !shared && editions(c, &wanted).saturating_mul(10) >= dominant;
+            }
+            if lead.family != super::Book && editions(c, &wanted) < 2 {
+                return false;
+            }
+        }
+        if super::strip(&lead)
+            && r.provider == super::Provider::AppleBooks
+            && r.unit_kind == Some(super::UnitKind::Volume)
+            && r.aliases.iter().any(|a| super::numbered_title(a).is_some())
+        {
+            return false;
+        }
+        supported(c)
+    });
+    cards.sort_by_key(|c| !is_lead(&c[0][0]));
 }

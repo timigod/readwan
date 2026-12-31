@@ -46,6 +46,10 @@ names!(
         Metron = "metron",
         ComicVine = "comic_vine",
         Gcd = "gcd",
+        AppleBooks = "apple_books",
+        #[serde(rename = "mangadex")]
+        #[sqlx(rename = "mangadex")]
+        MangaDex = "mangadex",
     }
 );
 

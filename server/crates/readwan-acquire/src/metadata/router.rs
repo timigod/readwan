@@ -28,7 +28,7 @@ pub struct MetadataRouter {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Search {
     pub works: Vec<WorkRecord>,
-    /// At least one provider returned an incomplete page or could not answer.
+    /// At least one provider returned an incomplete page.
     /// A filtered page is still an answer, even if its continuation failed.
     pub partial: bool,
     /// Providers that were asked and could not answer, for the owner to see.
@@ -79,9 +79,25 @@ impl MetadataRouter {
         budget: Duration,
         fresh: bool,
     ) -> Result<Search> {
+        self.search_for(query, &query.text, budget, fresh).await
+    }
+
+    /// Store listings are edition-specific. Use the original request, including
+    /// any qualifiers, for both ebook families and reuse it during corrections.
+    pub async fn search_for(
+        &self,
+        query: &SearchQuery,
+        ebook_text: &str,
+        budget: Duration,
+        fresh: bool,
+    ) -> Result<Search> {
         let query = SearchQuery {
             limit: query.limit.clamp(1, MAX_RESULTS),
             text: query.text.trim().into(),
+            ..query.clone()
+        };
+        let ebook = SearchQuery {
+            text: ebook_text.trim().into(),
             ..query.clone()
         };
         let mut search = Search {
@@ -95,9 +111,13 @@ impl MetadataRouter {
             .iter()
             .filter(|p| p.families().contains(&query.family))
             .map(|p| {
-                let query = &query;
+                let name = p.provider();
+                let query = if name == Provider::AppleBooks {
+                    &ebook
+                } else {
+                    &query
+                };
                 async move {
-                    let name = p.provider();
                     let result = tokio::time::timeout(
                         budget,
                         self.search_one(p.as_ref(), query, budget, fresh),
@@ -119,7 +139,8 @@ impl MetadataRouter {
                     );
                 }
                 Err(error) => {
-                    search.partial = true;
+                    // A complete alternative supplies this family. Preserve individual
+                    // outages for diagnostics and interrupted pages for the reader.
                     search.failed.push((name, error));
                 }
             }
@@ -145,10 +166,10 @@ impl MetadataRouter {
         }
         let asked = format!(
             "{}|{}|{}|{words}",
-            if matches!(name, Provider::MangaUpdates | Provider::AniList) {
-                "strips"
-            } else {
-                query.family.as_str()
+            match name {
+                Provider::MangaUpdates | Provider::AniList | Provider::MangaDex => "strips",
+                Provider::AppleBooks => "ebooks",
+                _ => query.family.as_str(),
             },
             query.year.unwrap_or(0),
             query.limit
@@ -160,7 +181,9 @@ impl MetadataRouter {
             _ => "v8",
         };
         let asked = format!(
-            "{version}|{}|{asked}",
+            "{version}|{}|{}|{}|{asked}",
+            query.categories.adult,
+            query.categories.doujinshi,
             query.language.as_deref().unwrap_or("*")
         );
         let flight = {
@@ -221,12 +244,38 @@ impl MetadataRouter {
             .clone()
     }
 
+    /// A provider-specific title expression must never be fanned out as text.
+    pub async fn title_witnesses(
+        &self,
+        query: &SearchQuery,
+        budget: Duration,
+        fresh: bool,
+    ) -> Result<Search> {
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.provider() == Provider::OpenLibrary)
+            .ok_or(MetadataError::NotConfigured(FormatFamily::Book))?;
+        let (works, partial) = tokio::time::timeout(
+            budget,
+            self.search_one(provider.as_ref(), query, budget, fresh),
+        )
+        .await
+        .map_err(|_| MetadataError::Unreachable(Provider::OpenLibrary))??;
+        Ok(Search {
+            works,
+            partial,
+            failed: vec![],
+        })
+    }
+
     pub async fn isbn_cover(&self, number: &str) -> Option<String> {
         let provider = self
             .providers
             .iter()
             .find(|p| p.provider() == Provider::OpenLibrary)?;
         let q = SearchQuery {
+            categories: Default::default(),
             language: None,
             family: FormatFamily::Book,
             text: format!("isbn:{number}"),
@@ -343,11 +392,11 @@ fn read(kept: &ExternalRef) -> Option<Payload> {
 }
 
 fn new_ref(work: &WorkRecord, details: Option<&WorkDetails>, ttl: Duration) -> Result<NewRef> {
-    // AniList search already includes every detail field. Mark its count-only
+    // Series search already includes every detail field. Mark its count-only
     // record complete for the search TTL so opening a sheet needs no second call.
-    let editions = details
-        .map(|d| d.editions.as_slice())
-        .or_else(|| (work.provider == Provider::AniList).then_some([].as_slice()));
+    let editions = details.map(|d| d.editions.as_slice()).or_else(|| {
+        matches!(work.provider, Provider::AniList | Provider::MangaDex).then_some([].as_slice())
+    });
     let payload = serde_json::to_string(&(work, editions, details.is_some_and(|d| d.partial)));
     Ok(NewRef {
         provider: work.provider,

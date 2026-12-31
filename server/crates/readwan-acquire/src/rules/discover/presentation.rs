@@ -221,6 +221,59 @@ fn strip_print(series: &WorkRecord, book: &WorkRecord) -> bool {
     })
 }
 
+// Compare complete work names across catalogues that store the subtitle
+// separately. An illustrator credited on two adaptations is not a shared lead.
+fn full_key(row: &WorkRecord) -> String {
+    let mut name = words(edition_base(&row.title)).concat();
+    if let Some(subtitle) = row.subtitle() {
+        name.push_str(&words(subtitle).concat());
+    }
+    name
+}
+
+/// A matching full title and shared author can identify a second jacket.
+/// Do not carry ISBNs or art across a distinct adaptation or a different volume.
+pub fn same_book_printing(a: &WorkRecord, b: &WorkRecord) -> bool {
+    a.family == Book && b.family == Book && same_printing(a, b)
+}
+
+fn same_printing(a: &WorkRecord, b: &WorkRecord) -> bool {
+    if a.evidence.doujinshi != b.evidence.doujinshi
+        || a.series_volume
+            .zip(b.series_volume)
+            .is_some_and(|(x, y)| x != y)
+        || !(shares_lead(a, b) || shares_lead(b, a))
+        || full_key(a).is_empty()
+        || full_key(a) != full_key(b)
+    {
+        return false;
+    }
+    match (a.family, b.family) {
+        (Book, Book) => {
+            illustrated(a) == illustrated(b)
+                || !(prose_fiction(a) || prose_fiction(b))
+                    && a.first_year.is_some()
+                    && b.first_year.is_some()
+        }
+        (Comic, Comic) => {
+            (a.provider == Provider::AppleBooks || b.provider == Provider::AppleBooks)
+                && !(anchor(a) && anchor(b) && a.first_year != b.first_year)
+        }
+        (Manga | Webtoon, Manga | Webtoon) => a.provider != b.provider,
+        (Comic, Book) => {
+            same_author(a, b)
+                && (illustrated(b)
+                    || b.provider == Provider::OpenLibrary
+                        && !prose_fiction(b)
+                        && b.first_year
+                            .zip(a.first_year)
+                            .is_none_or(|(print, serial)| print >= serial))
+        }
+        (Manga | Webtoon, Book) => illustrated(b) && !prose_fiction(b) && same_author(a, b),
+        _ => false,
+    }
+}
+
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
     if strip(a) && a.provider == b.provider {
         return false;
@@ -230,7 +283,7 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
     {
         return false;
     }
-    if strip_print(a, b) || reprint(a, b) {
+    if same_printing(a, b) || strip_print(a, b) || reprint(a, b) {
         return true;
     }
     let exact_title = key(&a.title) == title;
@@ -391,6 +444,24 @@ fn depth(r: &WorkRecord) -> usize {
 /// "Absolute Batman Vol. 1", "Solo Leveling, Vol. 4 (comic)", "ONE PIECE 1",
 /// "Omniscient Reader's Viewpoint, Vol. 1"), returns the base key and whether the unit was explicit.
 fn numbered_series_stem(title: &str) -> Option<(String, bool)> {
+    let (base, explicit) = series_base(title)?;
+    Some((key(base), explicit))
+}
+
+pub(crate) fn numbered_title(title: &str) -> Option<(&str, u16)> {
+    let (base, explicit) = series_base(title)?;
+    if !explicit {
+        return None;
+    }
+    let n = title[base.len()..]
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|part| !part.is_empty())?
+        .parse()
+        .ok()?;
+    Some((base, n))
+}
+
+fn series_base(title: &str) -> Option<(&str, bool)> {
     let mut s = title.trim();
     let mut stripped = false;
     let mut explicit = false;
@@ -507,7 +578,7 @@ fn numbered_series_stem(title: &str) -> Option<(String, bool)> {
         return None;
     }
     let k = key(s);
-    (!k.is_empty()).then_some((k, explicit))
+    (!k.is_empty()).then_some((s, explicit))
 }
 
 fn card_has_title(a: &WorkRecord, target: &str) -> bool {
@@ -577,7 +648,10 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 }
 
 mod query;
-pub use query::{credited_title, focus, matches_byline, recovered_book, spelling};
+pub use query::{
+    credited_title, focus, matches_byline, recovered_book, refine, relevant, spelling,
+    transpositions,
+};
 
 /// Artwork can reorder peers without moving a derivative or a looser
 /// title/year match above the work the reader searched for.
@@ -585,6 +659,7 @@ pub fn match_tier(r: &WorkRecord, normalized_query: &str, year: Option<i64>) -> 
     let parts = words(&r.title);
     let title = parts.concat();
     let relevance = if title == normalized_query
+        || full_key(r) == normalized_query
         || strip(r)
             && !r.creators.is_empty()
             && r.cover_url.is_some()
@@ -945,9 +1020,10 @@ pub fn present(
             // Give an official alias the same chance to lead as the primary spelling.
             strip(r) && !card_has_title(r, &q),
             r.family == Comic && edition_base(&r.title) != r.title,
-            r.provider == Provider::OpenLibrary
-                && r.cover_url.is_none()
-                && credited_title(query, r).is_some(),
+            year.is_some_and(|y| r.first_year != Some(y)),
+            unit.is_some_and(|u| r.unit_kind != Some(u)),
+            r.family == Book && r.cover_url.is_none(),
+            r.family == Book && r.provider == Provider::AppleBooks,
             Reverse(depth(r)),
             r.first_year,
         )
@@ -1040,9 +1116,8 @@ pub fn present(
                     _ => {
                         // An uncredited adaptation cannot identify a credited
                         // novel as its print edition, even without cover art.
-                        let different_maker = !r.creators.is_empty()
-                            && !same_author(a, r)
-                            && !shares_lead(a, r);
+                        let different_maker =
+                            !r.creators.is_empty() && !same_author(a, r) && !shares_lead(a, r);
                         let alias_only = key(&a.title) != key(&r.title);
                         !different_maker
                             && !(alias_only && !r.creators.is_empty())

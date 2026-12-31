@@ -95,3 +95,13 @@ test('a failed corrected lookup keeps the attesting card and offers a book retry
   assert.equal(searchNotice(retried, ''), '');
   assert.deepEqual(retried.works.map((card) => card.formatFamily), ['manga', 'book']);
 });
+
+test('Find credits ebook and vertical series catalogues even without an expanded source list', () => {
+  const apple = 'https://books.apple.com/us/book/id12';
+  const dex = 'https://mangadex.org/title/ef525177-734a-4ae0-bc66-b2d377f3ada9';
+  const { sources } = visibleCards([
+    work('12', 'Wave', 'comic', { provider: 'apple_books', attributionUrl: apple }),
+    work('13', 'Sea', 'webtoon', { provider: 'mangadex', attributionUrl: dex }),
+  ]);
+  assert.deepEqual(sources, [{ name: 'Apple Books', url: apple }, { name: 'MangaDex', url: dex }]);
+});

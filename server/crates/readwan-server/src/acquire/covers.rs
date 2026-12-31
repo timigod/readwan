@@ -37,6 +37,7 @@ pub(super) fn allowed(raw: &str) -> Option<Url> {
         "s4.anilist.co" if u.path().starts_with("/file/anilistcdn/media/manga/cover/") => {}
         "files1.comics.org" | "files2.comics.org" | "files3.comics.org" | "files4.comics.org" | "www.comics.org"
             if u.path().starts_with("/img/gcd/covers/") || u.path().starts_with("/img/gcd/covers_by_id/") => {}
+        "uploads.mangadex.org" if u.path().starts_with("/covers/") && u.path().ends_with(".512.jpg") => {}
         "cdn.mangaupdates.com" if u.path().starts_with("/image/") => {}
         "assets.hardcover.app" | "static.metron.cloud" | "comicvine.gamespot.com" => {}
         _ if apple_cdn(&u) => {}
@@ -219,7 +220,7 @@ struct Listing {
     collection_name: String,
     artist_name: String,
     genres: Vec<String>,
-    description: String,
+    genre_ids: Vec<String>,
     release_date: String,
     artwork_url100: String,
 }
@@ -231,9 +232,9 @@ impl Listing {
         if self.kind != "ebook" || title.is_empty() {
             return false;
         }
-        let comic =
-            self.genres.iter().any(|g| matches!(g.as_str(), "Comics & Graphic Novels" | "Graphic Novels" | "Manga"));
-        let manga = self.genres.iter().any(|g| g == "Manga");
+        let comic = self.genre_ids.iter().any(|id| matches!(id.as_str(), "9026" | "10015"))
+            || self.genres.iter().any(|g| matches!(g.as_str(), "Comics & Graphic Novels" | "Graphic Novels" | "Manga"));
+        let manga = self.genre_ids.iter().any(|id| id == "10016") || self.genres.iter().any(|g| g == "Manga");
         if (r.family == Book) == comic || (r.family == Comic && manga) {
             return false;
         }
@@ -258,11 +259,7 @@ impl Listing {
                 return false;
             }
         }
-        let name = if self.track_name.trim().is_empty() {
-            &self.collection_name
-        } else {
-            &self.track_name
-        };
+        let name = if self.track_name.trim().is_empty() { &self.collection_name } else { &self.track_name };
         if r.family == Book {
             return key(name) == title;
         }
@@ -274,28 +271,12 @@ impl Listing {
         }
         let Some(year) = r.first_year else { return false };
         let year = year.to_string();
-        // A catalogue may label volume one "By <writer>". Require a collection
-        // statement tied to this exact run, beginning at issue one.
-        let by = track == format!("{title}by{}", key(&self.artist_name));
         let issue =
-            main.rsplit_once('#').is_some_and(|(name, n)| n.trim() == "1" && key(name) == format!("{title}{year}"));
+            name.rsplit_once('#').is_some_and(|(name, n)| n.trim() == "1" && key(name) == format!("{title}{year}"));
         if issue {
             return true;
         }
-        if !(first || by || key(name) == title) {
-            return false;
-        }
-        let description = self.description.to_lowercase();
-        for marker in ["collects ", "collecting "] {
-            if let Some((_, text)) = description.split_once(marker)
-                && let Some((name, tail)) = text.split_once(" (")
-                && key(name) == title
-                && let Some((run, numbers)) = tail.split_once(") #")
-            {
-                return run == year && numbers.split(|c: char| !c.is_ascii_digit()).next() == Some("1");
-            }
-        }
-        if by {
+        if !(first || key(name) == title) {
             return false;
         }
         let released = self.release_date.get(..4).and_then(|s| s.parse::<i64>().ok());
@@ -491,7 +472,11 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
     // Display tracks may include abridgements and adaptations credited to
     // the original author. They must not supply a novel's image or ISBN.
     if rows.first().is_some_and(|r| r.family == FormatFamily::Book && r.provider == Provider::OpenLibrary) {
-        rows.truncate(1);
+        let lead = rows[0].clone();
+        rows.retain(|row| {
+            (row.provider == lead.provider && row.external_id == lead.external_id)
+                || readwan_acquire::rules::discover::presentation::same_book_printing(&lead, row)
+        });
     }
     let lookup = service.books.as_ref().zip(subject(&rows).cloned());
     if !refresh && missed(service, key, &signature).await {
@@ -505,7 +490,8 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
     let mut urls: Vec<_> = rows.iter().filter_map(|r| r.cover_url.as_deref().and_then(allowed)).collect();
     // A work's unsorted ISBNs span every translation, including adaptations.
     let mut unique = std::collections::HashSet::new();
-    let mut numbers: Vec<_> = rows.iter()
+    let mut numbers: Vec<_> = rows
+        .iter()
         .filter(|r| r.provider != Provider::OpenLibrary || r.evidence.languages.len() <= 1)
         .flat_map(|r| r.evidence.isbns.iter().filter_map(|n| isbn(n)))
         .filter(|n| unique.insert(n.clone()))
@@ -515,6 +501,7 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
     let mirror = service.books.as_ref().filter(|b| service.local_catalogue && loopback(&b.endpoint));
     for round in 0..3 {
         if round == 2
+            && (known.is_none() || service.local_catalogue)
             && let Some((books, row)) = &lookup
         {
             urls.extend(books.search(row).await.unwrap_or_default());
@@ -623,10 +610,8 @@ mod tests {
     fn legacy_cover_buckets_and_archive_mirrors_are_exact() {
         let ol = allowed("https://covers.openlibrary.org/b/id/1-L.jpg").unwrap();
         let target = |bucket, id| {
-            Url::parse(&format!(
-                "https://archive.org/download/olcovers{bucket}/olcovers{bucket}-L.zip/{id}-L.jpg"
-            ))
-            .unwrap()
+            Url::parse(&format!("https://archive.org/download/olcovers{bucket}/olcovers{bucket}-L.zip/{id}-L.jpg"))
+                .unwrap()
         };
         for id in [1, 42, 987, 9999] {
             assert!(archive_target(&ol, &target(0, id)));
@@ -642,12 +627,7 @@ mod tests {
             ))
             .unwrap()
         };
-        for host in [
-            "ia1.us.archive.org",
-            "ia42.ca.archive.org",
-            "dn7.us.archive.org",
-            "dn88.ca.archive.org",
-        ] {
+        for host in ["ia1.us.archive.org", "ia42.ca.archive.org", "dn7.us.archive.org", "dn88.ca.archive.org"] {
             assert!(archive_target(&archive, &mirror(host)), "{host}");
         }
         for host in [
@@ -704,6 +684,28 @@ mod tests {
     }
 
     #[test]
+    fn a_description_cannot_identify_a_run() {
+        let run = reference(FormatFamily::Comic, "Wave", 2024, "A Writer");
+        for description in [
+            "Collects Wave (2024) #1-6.",
+            "Unlike a volume that collects Wave (2024) #1-6.",
+            "The review said \"collecting Wave (2024) #1-6\".",
+            "This never collects Wave (2024) #1-6.",
+        ] {
+            let mut listing: Listing = serde_json::from_value(serde_json::json!({
+                "kind":"ebook", "trackName":"Wave By A Writer", "artistName":"A Writer",
+                "genreIds":["9026"], "releaseDate":"2026-01-01", "description":description
+            }))
+            .unwrap();
+            assert!(!listing.matches(&run));
+            listing.track_name = "Wave Vol. 1".into();
+            assert!(!listing.matches(&run));
+            listing.track_name = "Wave (2024-) #1".into();
+            assert!(listing.matches(&run));
+        }
+    }
+
+    #[test]
     fn apple_books_requires_the_right_author_format_and_run() {
         use FormatFamily::*;
         let mut hit = Listing {
@@ -726,21 +728,12 @@ mod tests {
         let old = reference(Comic, "Ultimate Spider-Man", 2000, "");
         let new = reference(Comic, "Ultimate Spider-Man", 2024, "");
         hit.track_name = "Ultimate Spider-Man, Vol. 1: Power and Responsibility".into();
-        hit.description = "Collects Ultimate Spider-Man (2000) #1-7.".into();
         assert!(!hit.matches(&old));
         hit.genres.push("Comics & Graphic Novels".into());
-        assert!(hit.matches(&old));
-        assert!(!hit.matches(&new));
-        hit.track_name = "Ultimate Spider-Man By Jonathan Hickman".into();
-        hit.artist_name = "Jonathan Hickman".into();
-        hit.description = "Collects Ultimate Spider-Man (2024) #1-6.".into();
-        assert!(hit.matches(&new));
         assert!(!hit.matches(&old));
-        hit.description = "Collects Ultimate Spider-Man (2024) #10-16.".into();
         assert!(!hit.matches(&new));
         let mut bat = reference(Comic, "Absolute Batman", 2024, "");
         hit.track_name = "Absolute Batman (2024-) #1".into();
-        hit.description.clear();
         assert!(hit.matches(&bat));
         hit.release_date = "2025-05-01".into();
         for title in [

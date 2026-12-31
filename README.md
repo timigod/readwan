@@ -104,7 +104,7 @@ It also works with KOReader and with apps that read OPDS catalogues. That part i
 
 ## Find books, and ask about them
 
-**Find** searches for books, manga, webtoons and comics by default. Open Library, MangaUpdates, AniList and the Grand Comics Database work without a key. If a cover is missing, Readwan can look it up on Apple Books. Set `READWAN_ACQUIRE_ENABLED=false` to turn off Find.
+**Find** searches for books, manga, webtoons and comics by default. Open Library, Apple Books, MangaUpdates, AniList, MangaDex and the Grand Comics Database work without a key. If a cover is missing, Readwan can look it up on Apple Books. Set `READWAN_ACQUIRE_ENABLED=false` to turn off Find.
 
 To download files into your library, [connect a signed source or an indexer with a transfer service](server/crates/readwan-server/README.md#discover-and-acquire-books).
 

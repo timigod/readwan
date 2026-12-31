@@ -116,7 +116,7 @@ const art = (work: Work) => {
   const src = pictureOf(work);
   const by = byOf(work);
   const image = src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" decoding="async">` : '';
-  return `<span class="cover plain" aria-hidden="true"><span class="plate" data-format="${esc(work.formatFamily)}"><strong style="overflow-wrap:anywhere">${label(work.title)}</strong>${by ? `<small style="overflow-wrap:anywhere">${label(by)}</small>` : ''}</span>${image}</span>`;
+  return `<span class="cover plain" aria-hidden="true"><span class="plate" data-format="${esc(work.formatFamily)}"><strong>${label(work.title)}</strong>${by ? `<small>${label(by)}</small>` : ''}</span>${image}</span>`;
 };
 /** Keep the printed jacket in place until real pixels arrive, including cached images. */
 function mend(root: HTMLElement) {

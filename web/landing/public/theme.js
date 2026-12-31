@@ -1,7 +1,19 @@
-// Runs before the first paint, so the page never flashes the wrong theme.
+// Run before first paint. Follow system changes until the reader chooses a swatch.
 (function () {
+  var root = document.documentElement
+  var system = window.matchMedia('(prefers-color-scheme: dark)')
   var saved
   try { saved = localStorage.getItem('readwan-theme') } catch (e) {}
-  var known = ['paper', 'warm', 'sepia', 'oled-dark'].indexOf(saved) >= 0
-  document.documentElement.dataset.theme = known ? saved : matchMedia('(prefers-color-scheme: dark)').matches ? 'oled-dark' : 'paper'
+  if (['paper', 'warm', 'sepia', 'oled-dark'].indexOf(saved) >= 0) {
+    root.dataset.theme = saved
+    return
+  }
+  function follow() {
+    root.dataset.theme = system.matches ? 'oled-dark' : 'paper'
+  }
+  follow()
+  system.addEventListener('change', follow)
+  document.addEventListener('click', function (event) {
+    if (event.target.closest('.themes button')) system.removeEventListener('change', follow)
+  })
 })()

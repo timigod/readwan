@@ -176,6 +176,11 @@ impl Api {
                 .map_err(|_| MetadataError::Unreachable(provider))?;
             let status = response.status();
             self.heed(response.headers());
+            if provider == Provider::Gcd && status == StatusCode::FORBIDDEN {
+                let wait = retry_after(response.headers(), self.connection.clock.now())
+                    .unwrap_or(Duration::from_secs(300));
+                self.pacer.close_for(wait.min(LONGEST_CLOSURE));
+            }
             // 420 is what Comic Vine sends to those who are too fast.
             let too_fast = status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() == 420;
             if too_fast || matches!(status.as_u16(), 502..=504) {

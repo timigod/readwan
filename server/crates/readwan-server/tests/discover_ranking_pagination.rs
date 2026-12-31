@@ -125,7 +125,7 @@ async fn empty_cursor_pages_complete_and_cache_but_failed_continuations_retry() 
 }
 
 #[tokio::test]
-async fn covered_alternatives_lead_missing_art_only_with_a_covered_exact_title() {
+async fn covered_alternatives_lead_missing_art() {
     for covered_exact in [true, false] {
         let mirror = Router::new().route("/search.json", get(move || async move {
             let mut docs = vec![
@@ -148,7 +148,7 @@ async fn covered_alternatives_lead_missing_art_only_with_a_covered_exact_title()
         if covered_exact {
             assert_eq!(order, [("Wave", json!(["Kim"]), true), alternative, exact]);
         } else {
-            assert_eq!(order, [exact, alternative]);
+            assert_eq!(order, [alternative, exact]);
         }
         assert_eq!(app.json(url, &[]).await, result);
     }
@@ -187,10 +187,10 @@ async fn bare_exact_manga_survives_three_covered_prefix_matches() {
     )
     .await;
     assert_eq!(cards.len(), 4, "{cards:?}");
-    assert_eq!(cards[0]["title"], "Moonwake");
-    assert_eq!(cards[0]["creators"], json!([]));
-    assert_eq!(cards[0]["coverPresent"], false);
-    assert!(cards[1..].iter().all(|c| c["coverPresent"] == true));
+    assert_eq!(cards[3]["title"], "Moonwake");
+    assert_eq!(cards[3]["creators"], json!([]));
+    assert_eq!(cards[3]["coverPresent"], false);
+    assert!(cards[..3].iter().all(|c| c["coverPresent"] == true));
 }
 
 #[tokio::test]
@@ -313,13 +313,13 @@ async fn an_exact_work_with_reprints_survives_a_missing_cover() {
     let result = app.json("/api/discover?q=The+Stand&format=book", &[]).await;
     let works = result["works"].as_array().unwrap();
     assert_eq!(works.len(), 2);
-    assert_eq!(works[0]["firstYear"], 1978);
-    assert_eq!(works[0]["coverPresent"], false);
-    assert_eq!(works[1]["coverPresent"], true);
+    assert_eq!(works[1]["firstYear"], 1978);
+    assert_eq!(works[1]["coverPresent"], false);
+    assert_eq!(works[0]["coverPresent"], true);
 }
 
 #[tokio::test]
-async fn corrected_book_keeps_literal_creator_and_both_possessives_use_the_credit() {
+async fn corrected_book_omits_unrelated_surname_and_both_possessives_use_the_credit() {
     let mirror = Router::new().route("/search.json", get(|Query(params): Query<HashMap<String,String>>| async move {
         let docs = match params["q"].as_str() {
             "Frankenstien" => json!([
@@ -345,7 +345,7 @@ async fn corrected_book_keeps_literal_creator_and_both_possessives_use_the_credi
     let cards = result["works"].as_array().unwrap();
     assert_eq!(cards[0]["title"], "Frankenstein");
     assert_eq!(cards[0]["firstYear"], 1818);
-    assert!(cards.iter().any(|w| w["creators"][0] == "A. F. Frankenstien"));
+    assert!(!cards.iter().any(|w| w["creators"][0] == "A. F. Frankenstien"));
     assert!(!cards.iter().any(|w| w["title"] == "Frankenstein for Kids"));
     for quote in ["%27", "%E2%80%99"] {
         let result = app.json(&format!("/api/discover?q=Frank+Herbert{quote}s+Dune&format=book"), &[]).await;
@@ -499,7 +499,7 @@ async fn format_words_are_part_of_the_title_in_all_and_comics_with_or_without_ye
 }
 
 #[tokio::test]
-async fn manga_title_recovers_a_missing_novel_and_keeps_a_literal_surname() {
+async fn manga_title_recovers_a_missing_novel_and_omits_unrelated_surnames() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let searches = calls.clone();
     let mirror = Router::new()
@@ -508,7 +508,7 @@ async fn manga_title_recovers_a_missing_novel_and_keeps_a_literal_surname() {
             let docs = match params["q"].as_str() {
                 "Dracual" => json!([{"key":"/works/OL1W","title":"Piano Music","author_name":["A. F. Dracual"]}]),
                 "Dracula" => json!([
-                    {"key":"/works/OL2W","title":"Dracula","author_name":["Bram Stoker"],"first_publish_year":1897,"edition_count":900},
+                    {"key":"/works/OL2W","title":"Dracula","author_name":["Bram Stoker"],"first_publish_year":1897,"edition_count":900,"cover_i":11},
                     {"key":"/works/OL3W","title":"Dracula for Kids","author_name":["Another Writer"]}
                 ]),
                 _ => json!([]),
@@ -524,7 +524,7 @@ async fn manga_title_recovers_a_missing_novel_and_keeps_a_literal_surname() {
     let works = result["works"].as_array().unwrap();
     assert_eq!(works[0]["title"], "Dracula", "{result}");
     assert_eq!(works[0]["creators"][0], "Bram Stoker", "{result}");
-    assert!(works.iter().any(|w| w["creators"][0] == "A. F. Dracual"));
+    assert!(!works.iter().any(|w| w["creators"][0] == "A. F. Dracual"));
     assert!(!works.iter().any(|w| w["title"] == "Dracula for Kids"));
     assert_eq!(*calls.lock().unwrap(), ["Dracual", "Dracula"]);
 }

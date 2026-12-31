@@ -23,6 +23,12 @@ const TOKEN: &str = "s3cret-t0ken";
 fn make(provider: Provider, server: &Server) -> Box<dyn MetadataProvider> {
     let (to, secret) = (server.connection(), Secret::new(TOKEN));
     match provider {
+        Provider::AppleBooks => {
+            Box::new(readwan_acquire::metadata::apple_books::AppleBooks::at(to).unwrap())
+        }
+        Provider::MangaDex => {
+            Box::new(readwan_acquire::metadata::mangadex::MangaDex::at(to).unwrap())
+        }
         Provider::OpenLibrary => Box::new(OpenLibrary::at(to).unwrap()),
         Provider::Hardcover => Box::new(Hardcover::at(to, &secret).unwrap()),
         Provider::AniList => Box::new(readwan_acquire::metadata::anilist::AniList::at(to).unwrap()),
@@ -35,6 +41,7 @@ fn make(provider: Provider, server: &Server) -> Box<dyn MetadataProvider> {
 
 fn query(family: FormatFamily, text: &str) -> SearchQuery {
     SearchQuery {
+        categories: Default::default(),
         language: Some("en".into()),
         family,
         text: text.into(),
@@ -51,6 +58,8 @@ fn any_query(provider: &dyn MetadataProvider) -> SearchQuery {
 /// What each provider sends when it knows nothing.
 fn nothing(provider: Provider) -> Value {
     match provider {
+        Provider::AppleBooks => json!({"results":[]}),
+        Provider::MangaDex => json!({"result":"ok","data":[],"total":0}),
         Provider::OpenLibrary => json!({ "docs": [] }),
         Provider::Hardcover => json!({ "data": { "search": { "results": { "hits": [] } } } }),
         Provider::AniList => json!({"data":{"Page":{"media":[]}}}),
@@ -789,7 +798,9 @@ async fn unreadable_answers_are_errors_and_not_panics() {
                 Err(malformed.clone()),
                 "{provider:?} {body}"
             );
-            let id = if *provider == Provider::OpenLibrary {
+            let id = if *provider == Provider::MangaDex {
+                "00000000-0000-0000-0000-000000000001"
+            } else if *provider == Provider::OpenLibrary {
                 "OL1W"
             } else {
                 "1"
@@ -888,7 +899,8 @@ async fn nobody_is_asked_faster_than_they_allow() {
             Provider::OpenLibrary | Provider::ComicVine => (1, 1000),
             Provider::MangaUpdates | Provider::Gcd => (2, 1000),
             Provider::AniList | Provider::Hardcover => (60, 60_000),
-            Provider::Metron => (20, 60_000),
+            Provider::Metron | Provider::AppleBooks => (20, 60_000),
+            Provider::MangaDex => (4, 1000),
         };
         let clock = ManualClock::new();
         let server = Server::start(&clock, |_, _| Reply::ok(nothing(*provider))).await;
@@ -1212,7 +1224,7 @@ async fn the_second_choice_answers_when_the_first_cannot() {
             .unwrap();
         assert_eq!(found.works[0].provider, Provider::ComicVine);
         assert_eq!(found.failed.len(), usize::from(failed));
-        assert_eq!(found.partial, failed);
+        assert!(!found.partial, "a complete comic source answered");
     }
     let Fixture {
         clock,
@@ -1602,9 +1614,15 @@ async fn gcd_auth_is_optional_and_its_hourly_allowance_is_shared() {
     ));
     // Details stop at the old burst. Search can use the rest of the shared allowance.
     for _ in 25..60 {
-        assert_eq!(client.search(&any_query(&client)).await, Err(MetadataError::NotFound(Provider::Gcd)));
+        assert_eq!(
+            client.search(&any_query(&client)).await,
+            Err(MetadataError::NotFound(Provider::Gcd))
+        );
     }
-    assert!(matches!(client.search(&any_query(&client)).await, Err(MetadataError::Busy { .. })));
+    assert!(matches!(
+        client.search(&any_query(&client)).await,
+        Err(MetadataError::Busy { .. })
+    ));
     assert_eq!(server.seen().len(), 60);
     assert!(server.seen().iter().all(|r| {
         r.header("authorization")
@@ -1775,31 +1793,33 @@ async fn explicit_genres_require_an_explicit_search_and_a_cap_is_not_an_outage()
         {"record":{"series_id":3,"title":"Whale","type":"Manga","genres":[{"genre":"Adventure"}]}}
     ]}))).await;
     let router = MetadataRouter::new(store, vec![make(Provider::MangaUpdates, &server)]);
-    for (title, total) in [("Whale", 1), ("Whale Adult", 3), ("Whale Hentai", 3)] {
-        let result = router
-            .search(&query(FormatFamily::Manga, title))
-            .await
-            .unwrap();
+    for (title, adult, total) in [
+        ("Whale", false, 1),
+        ("Whale Adult", false, 1),
+        ("Whale Hentai", false, 1),
+        ("Whale", true, 3),
+    ] {
+        let mut request = query(FormatFamily::Manga, title);
+        request.categories.adult = adult;
+        let result = router.search(&request).await.unwrap();
         assert!(result.failed.is_empty());
         assert!(!result.partial, "{title}");
-        assert_eq!(
-            router
-                .search(&query(FormatFamily::Manga, title))
-                .await
-                .unwrap(),
-            result
-        );
+        assert_eq!(router.search(&request).await.unwrap(), result);
         let ids: std::collections::HashSet<_> =
             result.works.iter().map(|r| &r.external_id).collect();
         assert_eq!(ids.len(), total);
     }
-    // Five filtered pages, then four pages for each unrestricted search.
-    assert_eq!(server.seen().len(), 5 + 4 + 4);
+    // Each filtered search reads five pages. The opt-in reads four.
+    assert_eq!(server.seen().len(), 3 * 5 + 4);
 }
 
 #[tokio::test]
 async fn every_catalogue_caches_a_search_ending_on_an_empty_page_despite_more_results() {
     for &source in Provider::ALL {
+        // The ebook endpoint returns a single bounded window with no continuation.
+        if source == Provider::AppleBooks {
+            continue;
+        }
         let Fixture {
             _folder,
             clock,
@@ -1864,6 +1884,8 @@ fn search_batch(source: Provider, ids: std::ops::RangeInclusive<usize>, more: bo
     let rows = ids.map(|id| {
         let title = format!("Saga {id}");
         match source {
+            Provider::AppleBooks => json!({"kind":"ebook","trackId":id,"trackName":title,"artistName":"Writer","genreIds":["38"]}),
+            Provider::MangaDex => json!({"id":format!("00000000-0000-0000-0000-{id:012}"),"attributes":{"title":{"en":title},"contentRating":"safe","tags":[]}}),
             Provider::OpenLibrary => json!({"key":format!("/works/OL{id}W"),"title":title}),
             Provider::Hardcover => json!({"document":{"id":id,"title":title,"slug":format!("saga-{id}")}}),
             Provider::MangaUpdates => json!({"record":{"series_id":id,"title":title,"type":"Manga"}}),
@@ -1873,6 +1895,8 @@ fn search_batch(source: Provider, ids: std::ops::RangeInclusive<usize>, more: bo
         }
     }).collect::<Vec<_>>();
     match source {
+        Provider::AppleBooks => json!({"resultCount":rows.len(),"results":rows}),
+        Provider::MangaDex => json!({"result":"ok","data":rows,"total":total}),
         Provider::OpenLibrary => json!({"numFound":total,"num_found":total,"docs":rows}),
         Provider::Hardcover => json!({"data":{"search":{"results":{"found":total,"hits":rows}}}}),
         Provider::MangaUpdates => json!({"total_hits":total,"results":rows}),
@@ -1889,6 +1913,10 @@ fn search_batch(source: Provider, ids: std::ops::RangeInclusive<usize>, more: bo
 #[tokio::test]
 async fn every_catalogue_stops_at_the_limit_and_retries_interrupted_windows() {
     for &source in Provider::ALL {
+        // The ebook endpoint returns a single bounded window with no continuation.
+        if source == Provider::AppleBooks {
+            continue;
+        }
         let Fixture {
             _folder,
             clock,
@@ -1898,6 +1926,7 @@ async fn every_catalogue_stops_at_the_limit_and_retries_interrupted_windows() {
             let page = match source {
                 Provider::Hardcover | Provider::AniList => r.json()["variables"]["page"].as_u64(),
                 Provider::MangaUpdates => r.json()["page"].as_u64(),
+                Provider::MangaDex => Some(if r.param("offset") == Some("0") { 1 } else { 2 }),
                 _ => r.param("page").map(|s| s.parse::<u64>().unwrap()),
             }
             .unwrap_or(1);
@@ -2039,12 +2068,18 @@ async fn short_local_editions_keep_the_work_title_as_an_alias_and_their_own_art(
         "Mary Shelley",
     ];
     for text in queries {
-        let rows = provider.search(&query(FormatFamily::Book, text)).await.unwrap();
+        let rows = provider
+            .search(&query(FormatFamily::Book, text))
+            .await
+            .unwrap();
         let novel = &rows[0];
         assert_eq!(novel.external_id, "OL450063W");
         assert_eq!(novel.title, "Frankenstein", "{text}");
         assert_eq!(novel.aliases, ["Frankenstein; or, The Modern Prometheus"]);
-        assert_eq!(novel.cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/12513880-L.jpg"));
+        assert_eq!(
+            novel.cover_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/12513880-L.jpg")
+        );
         assert_eq!(rows[1].title, "High Tide");
         assert_eq!(rows[1].aliases, ["High-Tide: A Novel"]);
     }
@@ -2067,15 +2102,25 @@ async fn a_translated_edition_needs_the_requested_title_and_credit() {
         ]}))
     }).await;
     let provider = make(Provider::OpenLibrary, &server);
-    for text in ["High-Tide by A. Writer", "A. Writer’s High Tide", "A. Writer High Tide"] {
-        let rows = provider.search(&query(FormatFamily::Book, text)).await.unwrap();
+    for text in [
+        "High-Tide by A. Writer",
+        "A. Writer’s High Tide",
+        "A. Writer High Tide",
+    ] {
+        let rows = provider
+            .search(&query(FormatFamily::Book, text))
+            .await
+            .unwrap();
         assert_eq!(rows[0].title, "High Tide Vol. 2");
         assert_eq!(rows[0].cover_url, None);
         assert_eq!(rows[1].title, "満潮");
         assert_eq!(rows[1].cover_url, None);
         assert_eq!(rows[2].title, "High Tide", "{text}");
         assert_eq!(rows[2].aliases, ["満潮"]);
-        assert_eq!(rows[2].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/50-L.jpg"));
+        assert_eq!(
+            rows[2].cover_url.as_deref(),
+            Some("https://covers.openlibrary.org/b/id/50-L.jpg")
+        );
     }
 }
 
@@ -2093,23 +2138,37 @@ async fn byline_art_is_chosen_by_work_id_independently_of_the_query() {
             {"title":"Dune","author_name":["Frank Herbert"],"language":["eng"],"cover_i":image}
         ]});
         Reply::ok(json!({"docs":[doc]}))
-    }).await;
+    })
+    .await;
     let rows = make(Provider::OpenLibrary, &server)
-        .search(&query(FormatFamily::Book, "Dune by Frank Herbert")).await.unwrap();
-    assert_eq!(rows[0].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/22-L.jpg"));
+        .search(&query(FormatFamily::Book, "Dune by Frank Herbert"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0].cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/22-L.jpg")
+    );
 }
 
 #[tokio::test]
 async fn gcd_sequential_misses_are_complete_cached_and_respect_retry_after() {
-    let Fixture { _folder, clock, store } = fixture().await;
+    let Fixture {
+        _folder,
+        clock,
+        store,
+    } = fixture().await;
     let server = Server::start(&clock, |_, n| match n {
         0 => Reply::status(429, "").with("retry-after", 300),
         _ => Reply::ok(json!({"count":0,"next":null,"results":[]})),
-    }).await;
+    })
+    .await;
     let router = MetadataRouter::new(store, vec![make(Provider::Gcd, &server)]);
     let miss = |i| query(FormatFamily::Comic, &format!("Unknown {i}"));
     for i in 0..2 {
-        assert!(matches!(router.search(&miss(i)).await, Err(MetadataError::Busy { .. })));
+        assert!(matches!(
+            router.search(&miss(i)).await,
+            Err(MetadataError::Busy { .. })
+        ));
     }
     assert_eq!(server.seen().len(), 1);
     clock.advance(300_000);
@@ -2134,9 +2193,14 @@ async fn abbreviated_volume_keeps_only_its_own_confirmed_edition_art() {
         Reply::ok(json!({"docs":[volume(1,1),volume(2,1)]}))
     }).await;
     let rows = make(Provider::OpenLibrary, &server)
-        .search(&query(FormatFamily::Book, "High Tide")).await.unwrap();
+        .search(&query(FormatFamily::Book, "High Tide"))
+        .await
+        .unwrap();
     assert_eq!(rows[0].title, "High Tide Vol. 1");
-    assert_eq!(rows[0].cover_url.as_deref(), Some("https://covers.openlibrary.org/b/id/1-L.jpg"));
+    assert_eq!(
+        rows[0].cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/1-L.jpg")
+    );
     assert_eq!(rows[1].cover_url, None);
 }
 
@@ -2204,10 +2268,16 @@ async fn strip_search_filters_structured_categories_and_preserves_matched_aliase
             .is_empty()
     );
     assert_eq!(
-        mu.search(&query(FormatFamily::Manga, "Wave Doujinshi"))
-            .await
-            .unwrap()
-            .len(),
+        mu.search(&SearchQuery {
+            categories: readwan_acquire::metadata::SearchCategories {
+                doujinshi: true,
+                adult: false
+            },
+            ..query(FormatFamily::Manga, "Wave")
+        })
+        .await
+        .unwrap()
+        .len(),
         2
     );
     let server = Server::start(&clock, |_, _| {
@@ -2217,12 +2287,36 @@ async fn strip_search_filters_structured_categories_and_preserves_matched_aliase
         Reply::ok(json!({"data":{"Page":{"media":[row(1),row(2),row(3),row(4)]}}}))
     }).await;
     let ani = make(Provider::AniList, &server);
-    for (query_text, total) in [("Wave", 1), ("Wave Adult", 3), ("Wave Doujinshi", 2)] {
-        let rows = ani
-            .search(&query(FormatFamily::Manga, query_text))
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), total);
+    for title in [
+        "Young Adult Matters",
+        "How to Be an Adult",
+        "Wave Doujinshi",
+        "Hentai",
+        "Adult",
+        "Wave",
+    ] {
+        for (adult, doujinshi, total) in [
+            (false, false, 1),
+            (true, false, 3),
+            (false, true, 2),
+            (true, true, 4),
+        ] {
+            let mut q = query(FormatFamily::Manga, title);
+            q.categories = readwan_acquire::metadata::SearchCategories { adult, doujinshi };
+            let rows = ani.search(&q).await.unwrap();
+            assert_eq!(rows.len(), total);
+            assert_eq!(
+                server.seen().last().unwrap().json()["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("isAdult: false"),
+                !adult
+            );
+            assert_eq!(
+                mu.search(&q).await.unwrap().len(),
+                1 + usize::from(adult) + usize::from(doujinshi)
+            );
+        }
     }
 }
 
@@ -2253,4 +2347,136 @@ async fn exact_titles_prefer_designated_work_art_over_a_conflicting_scan() {
         Some("https://covers.openlibrary.org/b/id/32-L.jpg")
     );
     assert_eq!(rows[1].cover_url, None);
+}
+
+#[tokio::test]
+async fn one_ebook_page_covers_both_families_through_a_comics_outage() {
+    for status in [403, 429] {
+        let Fixture {
+            clock,
+            store,
+            _folder,
+        } = fixture().await;
+        let gcd = Server::start(&clock, move |_, _| {
+            Reply::status(status, "").with("retry-after", 1219)
+        })
+        .await;
+        let apple=Server::start(&clock, |seen,_| {
+            if seen.param("term")==Some("Offline") {return Reply::status(500,"");}
+            let listing=|id,name,genres:Vec<&str>|json!({"trackId":id,"kind":"ebook","trackName":name,
+                "artistName":"A. Writer & B. Artist","genreIds":genres,"releaseDate":"2024-01-01",
+                "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/100x100bb.jpg"});
+            Reply::ok(json!({"results":[listing(7,"Wave (1999-) #8",vec!["9026"]),
+                listing(8,"Wave (1999-) #1",vec!["10015"]),listing(9,"Wave",vec!["38"]),
+                listing(10,"Wave",vec!["9026","10016"]),listing(11,"Wave Vol. 1: Sea",vec!["9026"]),
+                {"kind":"song","trackId":12,"trackName":"Wave"}]}))
+        }).await;
+        let router = MetadataRouter::new(
+            store,
+            vec![
+                make(Provider::AppleBooks, &apple),
+                make(Provider::Gcd, &gcd),
+            ],
+        );
+        let book = query(FormatFamily::Book, "Wave");
+        let comic = query(FormatFamily::Comic, "Wave");
+        let (b, c) = tokio::join!(router.search(&book), router.search(&comic));
+        let c = c.unwrap();
+        assert_eq!(b.unwrap().works.len(), 1);
+        assert!(!c.partial);
+        assert_eq!(c.failed.len(), 1);
+        assert_eq!(c.works.len(), 2);
+        let run = &c.works[0];
+        assert_eq!(run.title, "Wave");
+        assert_eq!(run.first_year, Some(1999));
+        assert_eq!(run.creators, ["A. Writer", "B. Artist"]);
+        assert_eq!(run.external_id, "8");
+        assert_eq!(c.works[1].title, "Wave");
+        assert_eq!(c.works[1].unit_kind, Some(UnitKind::Volume));
+        assert!(run.cover_url.as_ref().unwrap().ends_with("/600x600bb.jpg"));
+        assert_eq!(router.search(&comic).await.unwrap().works, c.works);
+        assert_eq!(apple.seen().len(), 1);
+        assert_eq!(apple.seen()[0].param("media"), Some("ebook"));
+        assert!(
+            router
+                .search(&query(FormatFamily::Comic, "Offline"))
+                .await
+                .is_err()
+        );
+        assert_eq!(gcd.seen().len(), 1);
+        assert_eq!(
+            router
+                .fetch(Provider::AppleBooks, "8")
+                .await
+                .unwrap()
+                .editions[0]
+                .span
+                .start(),
+            1.
+        );
+    }
+}
+
+#[tokio::test]
+async fn vertical_format_uses_the_tag_and_explicit_filters_survive_retries_and_cache() {
+    let Fixture {
+        clock,
+        store,
+        _folder,
+    } = fixture().await;
+    let dex=Server::start(&clock, |_,n|{
+        if n.is_multiple_of(2) { return Reply::status(503,""); }
+        let entry=|n,rating,tag|json!({"id":format!("00000000-0000-0000-0000-{n:012}"),
+            "attributes":{"title":{"en":"Wave"},"contentRating":rating,"tags":[{"id":tag}],"lastChapter":"280","originalLanguage":"en"},
+            "relationships":[{"type":"author","attributes":{"name":"Rachel Smythe"}},{"type":"cover_art","attributes":{"fileName":"cover.jpg"}}]});
+        Reply::ok(json!({"result":"ok","total":4,"data":[
+            entry(1,"safe","3e2b8dae-350e-4ab8-a8ce-016e844b9f0d"),
+            entry(2,"suggestive",""), entry(3,"erotica",""),entry(4,"safe","b13b2a48-c720-44a9-9c77-39c9979373fb")]}))
+    }).await;
+    let router = MetadataRouter::new(store, vec![make(Provider::MangaDex, &dex)]);
+    for name in [
+        "Young Adult Matters",
+        "How to Be an Adult",
+        "Doujinshi",
+        "Hentai",
+    ] {
+        let mut q = query(FormatFamily::Manga, name);
+        assert_eq!(router.search(&q).await.unwrap().works.len(), 1);
+        q.family = FormatFamily::Webtoon;
+        let rows = router.search(&q).await.unwrap().works;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].creators, ["Rachel Smythe"]);
+        assert_eq!(rows[0].unit_count, Some(280));
+        assert_eq!(
+            rows[0].cover_url.as_deref(),
+            Some(
+                "https://uploads.mangadex.org/covers/00000000-0000-0000-0000-000000000001/cover.jpg.512.jpg"
+            )
+        );
+        q.family = FormatFamily::Manga;
+        q.categories.adult = true;
+        q.categories.doujinshi = true;
+        assert_eq!(router.search(&q).await.unwrap().works.len(), 3);
+        q.categories = Default::default();
+        assert_eq!(router.search(&q).await.unwrap().works.len(), 1);
+    }
+    let calls = dex.seen();
+    assert_eq!(calls.len(), 16);
+    for (n, call) in calls.iter().enumerate() {
+        let values = |key: &str| {
+            call.query
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values("includes[]"), ["cover_art", "author"]);
+        if n % 4 < 2 {
+            assert_eq!(values("contentRating[]"), ["safe", "suggestive"]);
+            assert!(call.param("excludedTags[]").is_some());
+        } else {
+            assert_eq!(values("contentRating[]").len(), 4);
+            assert!(call.param("excludedTags[]").is_none());
+        }
+    }
 }

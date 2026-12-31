@@ -10,8 +10,9 @@ use readwan_acquire::{
     SystemClock,
     feeds::Indexer,
     metadata::{
-        Connection, MetadataProvider, Secret, anilist::AniList, comic_vine::ComicVine, gcd::Gcd, hardcover::Hardcover,
-        mangaupdates::MangaUpdates, metron::Metron, open_library::OpenLibrary,
+        Connection, MetadataProvider, Secret, anilist::AniList, apple_books::AppleBooks, comic_vine::ComicVine,
+        gcd::Gcd, hardcover::Hardcover, mangadex::MangaDex, mangaupdates::MangaUpdates, metron::Metron,
+        open_library::OpenLibrary,
     },
     source_provider,
     transfers::{sabnzbd, torbox},
@@ -30,6 +31,8 @@ struct FileSettings {
     gcd: Option<GcdCredentials>,
     mangaupdates_url: Option<String>,
     anilist_url: Option<String>,
+    apple_books_url: Option<String>,
+    mangadex_url: Option<String>,
     itunes_url: Option<String>,
     itunes_enabled: Option<bool>,
     local_catalogue: bool,
@@ -155,6 +158,14 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
     }
     if let Some(e) = file.comicvine {
         providers.push(Box::new(ComicVine::at(at(e.address("https://comicvine.gamespot.com/api")?), e.key(base)?)?));
+    }
+    if file.itunes_enabled.unwrap_or(true) && (!local_catalogue || file.apple_books_url.is_some()) {
+        let base = file.apple_books_url.as_deref().unwrap_or("https://itunes.apple.com");
+        providers.push(Box::new(AppleBooks::at(at(address(base)?))?));
+    }
+    if !local_catalogue || file.mangadex_url.is_some() {
+        let base = file.mangadex_url.as_deref().unwrap_or("https://api.mangadex.org");
+        providers.push(Box::new(MangaDex::at(at(address(base)?))?));
     }
     let mut gcd = match file.gcd_url {
         Some(url) => Gcd::at(at(address(&url)?))?,

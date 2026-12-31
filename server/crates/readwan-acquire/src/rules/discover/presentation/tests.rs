@@ -23,11 +23,21 @@ fn book_subtitles_require_the_whole_base_title_and_prefer_the_lead() {
     lead.provider = Provider::Hardcover;
     let mut member = named(2, Book, "BATMAN");
     member.aliases = vec!["Batman; Hush".into()];
-    lead.aliases = vec!["Batman's World: Hush".into(), "Batman: BATMAN".into(), "Batman: ...".into()];
+    lead.aliases = vec![
+        "Batman's World: Hush".into(),
+        "Batman: BATMAN".into(),
+        "Batman: ...".into(),
+    ];
     assert_eq!(lead.subtitle(), None);
-    assert_eq!(lead.card_subtitle(std::slice::from_ref(&member)), Some("Hush"));
+    assert_eq!(
+        lead.card_subtitle(std::slice::from_ref(&member)),
+        Some("Hush")
+    );
     lead.aliases.push("BATMAN: The Long Halloween".into());
-    assert_eq!(lead.card_subtitle(std::slice::from_ref(&member)), Some("The Long Halloween"));
+    assert_eq!(
+        lead.card_subtitle(std::slice::from_ref(&member)),
+        Some("The Long Halloween")
+    );
     lead.title = "Another".into();
     assert_eq!(lead.card_subtitle(std::slice::from_ref(&member)), None);
     lead.title = "Batman".into();
@@ -1759,4 +1769,95 @@ fn a_deep_exact_work_limits_unqualified_repeats_without_hiding_a_named_story() {
     assert_eq!(page[1][0][0].subtitle(), Some("Portraits"));
     let books = present(rows, "The Watchmen", None, None, Some(Book), None);
     assert!(books.iter().any(|card| card[0][0] == other));
+}
+
+#[test]
+fn full_title_and_overlapping_credits_join_printings_in_any_order() {
+    let mut original = named(1, Book, "Batman: Year One");
+    original.external_id = "OL15016298W".into();
+    original.creators = vec!["Frank Miller".into()];
+    original.first_year = Some(1986);
+    original.cover_url = None;
+    let mut print = original.clone();
+    print.external_id = "OL16638646W".into();
+    print.title = "Batman".into();
+    print.aliases = vec!["Batman: Year One".into()];
+    print.creators.push("David Mazzucchelli".into());
+    print.first_year = Some(1988);
+    print.cover_url = Some("cover".into());
+    let mut digital = print.clone();
+    digital.provider = Provider::AppleBooks;
+    digital.external_id = "3".into();
+    digital.title = "Batman - Year One".into();
+    digital.aliases.clear();
+    digital.first_year = Some(2012);
+    let mut sequel = original.clone();
+    sequel.external_id = "4".into();
+    sequel.title = "Batman: Year Two".into();
+    let mut other = original.clone();
+    other.external_id = "5".into();
+    other.creators = vec!["Different Author".into()];
+    let mut rows = vec![original, print, digital, sequel, other];
+    for _ in 0..2 {
+        let found = present(rows.clone(), "Batman: Year One", None, None, None, None);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0].iter().flatten().count(), 3);
+        assert!(found[0][0][0].cover_url.is_some());
+        rows.reverse();
+    }
+}
+
+#[test]
+fn a_short_swap_requires_a_credited_well_attested_title() {
+    let mut r = named(1, Book, "Dune");
+    r.evidence.popularity = 156;
+    assert_eq!(spelling(&[r], "Duen", None).as_deref(), Some("Dune"));
+    assert_eq!(
+        transpositions("Duen").as_deref(),
+        Some("title:(uDen OR Deun OR Dune)")
+    );
+    assert!(transpositions("Duen OR *").is_none());
+}
+
+#[test]
+fn combined_search_ranks_the_original_and_keeps_distinct_adaptations() {
+    let mut original = named(1, Book, "Nightfall");
+    original.aliases = vec!["Nightfall: A Tale".into()];
+    original.cover_url = Some("jacket".into());
+    original.evidence.popularity = 240;
+    let mut adaptation = named(2, Manga, "Nightfall");
+    adaptation.creators = vec!["Another Artist".into(), "A Writer".into()];
+    adaptation.first_year = Some(2021);
+    adaptation.cover_url = Some("manga".into());
+    adaptation.evidence.popularity = 5000;
+    let mut companion = named(3, Book, "Nightfall");
+    companion.aliases = vec!["Nightfall: Companion".into()];
+    companion.creators = vec!["Another Writer".into()];
+    companion.cover_url = Some("other".into());
+    companion.evidence.popularity = 3;
+    let mut results = vec![
+        vec![vec![adaptation.clone()]],
+        vec![vec![companion]],
+        vec![vec![original.clone()]],
+    ];
+    refine(&mut results, "Nightfall");
+    assert_eq!(results, vec![vec![vec![original]], vec![vec![adaptation]]]);
+}
+
+#[test]
+fn chapter_depth_identifies_a_series_ahead_of_its_later_printings() {
+    let mut series = named(1, Webtoon, "Sunrise");
+    series.provider = Provider::MangaDex;
+    series.evidence.chapters = Some(280);
+    series.cover_url = Some("serial".into());
+    let mut later = named(2, Book, "Sunrise");
+    later.first_year = Some(2022);
+    later.evidence.popularity = 6;
+    later.cover_url = Some("print".into());
+    later.aliases = vec!["Sunrise: Volume Four".into()];
+    for query in ["Sunrise", "Sunrise A Writer"] {
+        let mut results = vec![vec![vec![later.clone()]], vec![vec![series.clone()]]];
+        refine(&mut results, query);
+        assert_eq!(results, vec![vec![vec![series.clone()]]]);
+    }
 }

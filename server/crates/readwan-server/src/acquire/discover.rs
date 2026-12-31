@@ -7,7 +7,7 @@ use axum::{
 use futures_util::future::join_all;
 use readwan_acquire::{
     db::{NewEdition, Work},
-    metadata::{SearchQuery, WorkDetails, WorkRecord},
+    metadata::{SearchCategories, SearchQuery, WorkDetails, WorkRecord},
     rules::{
         containment::{Span, satisfied},
         discover::{presentation, publisher},
@@ -33,6 +33,10 @@ pub(super) struct Search {
     format: Option<String>,
     lang: Option<String>,
     fresh: Option<u8>,
+    #[serde(default)]
+    adult: bool,
+    #[serde(default)]
+    doujinshi: bool,
 }
 
 // Keep qualifiers out of the catalogue query and out of the cache key. Different
@@ -360,6 +364,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let mut failed_families = vec![];
     let mut unanswered_families = vec![];
     let asked = families.clone();
+    let categories = SearchCategories { adult: input.adult, doujinshi: input.doujinshi };
     let fresh = input.fresh == Some(1);
     // Catalogue retries spend the remainder of the first pass, never a fresh timeout.
     let start = tokio::time::Instant::now();
@@ -368,12 +373,15 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let budget = Duration::from_millis(if fresh && !all { 6800 } else { 4800 });
     let searches = families.iter().copied().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
-        let query = SearchQuery { family, language: lang.map(str::to_owned), text: title.to_owned(), year, limit: 25 };
-        service
-            .metadata
-            .search_page(&query, budget, fresh)
-            .await
-            .map_err(ApiError::from)
+        let query = SearchQuery {
+            categories,
+            family,
+            language: lang.map(str::to_owned),
+            text: title.to_owned(),
+            year,
+            limit: 25,
+        };
+        service.metadata.search_for(&query, text, budget, fresh).await.map_err(ApiError::from)
     });
     let mut records = Vec::new();
     let mut failed = None;
@@ -397,21 +405,12 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     if !answered && let Some(error) = failed {
         return Err(error);
     }
-    // One bounded recovery pass. A compound is useful as a catalogue hint
-    // when the rest was misspelled. Only a complete, attested spelling can
-    // trigger a second fan-out, and the original query still filters every row.
+    // Only a complete, attested spelling can trigger a second search.
+    // A compound may supply the witness when the rest was misspelled.
+    let ebook_text = text;
     let retry = |family, text: String| async move {
-        let query = SearchQuery {
-            family,
-            language: lang.map(str::to_owned),
-            text,
-            year,
-            limit: 25,
-        };
-        service
-            .metadata
-            .search_page(&query, budget.saturating_sub(start.elapsed()), fresh)
-            .await
+        let query = SearchQuery { categories, family, language: lang.map(str::to_owned), text, year, limit: 25 };
+        service.metadata.search_for(&query, ebook_text, budget.saturating_sub(start.elapsed()), false).await
     };
     // Each secondary request can lose a provider or a continuation, including
     // pages with no usable matches. Successful siblings cannot erase that gap.
@@ -429,71 +428,74 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         && all
         && families.contains(&FormatFamily::Book)
         && words(series.title).len() > 1
-        && !records
-            .iter()
-            .any(|r| words(&r.title).concat() == words(series.title).concat())
-        && let Some(compound) = series
-            .title
-            .split_whitespace()
-            .find(|part| words(part).len() > 1 && *part != series.title)
+        && !records.iter().any(|r| words(&r.title).concat() == words(series.title).concat())
+        && let Some(compound) =
+            series.title.split_whitespace().find(|part| words(part).len() > 1 && *part != series.title)
         && let Some(hints) = observe(FormatFamily::Book, retry(FormatFamily::Book, compound.to_owned()).await)
     {
         spelling = presentation::spelling(&hints, series.title, lang);
-        records.extend(
-            hints
-                .into_iter()
-                .filter(|r| presentation::matches_byline(series.title, r)),
-        );
+        records.extend(hints.into_iter().filter(|r| presentation::matches_byline(series.title, r)));
     }
-    let mut recovered = Vec::new();
-    if words(series.title).len() == 1 {
-        if let Some(hint) = spelling.take() {
-            // Ask once per missing family, plus books where a weak listing
-            // may have supplied only the start of a longer title.
-            let targets: Vec<_> = families
-                .iter()
-                .copied()
-                .filter(|&family| family == FormatFamily::Book || !records.iter().any(|r| r.family == family))
-                .collect();
-            let retries = targets.iter().map(|&family| retry(family, hint.clone()));
-            for (&family, result) in targets.iter().zip(join_all(retries).await) {
-                let Some(rows) = observe(family, result) else { continue };
-                let confirmed = if family == FormatFamily::Book {
-                    presentation::recovered_book(&rows, &records, series.title, &hint)
-                } else {
-                    rows.into_iter().find(|r| words(&r.title) == words(&hint))
-                };
-                if let Some(row) = confirmed {
-                    recovered.push((row.provider, row.external_id.clone()));
-                    records.insert(0, row);
-                    spelling = Some(hint.clone());
-                }
-            }
-        }
-    } else if let Some(spelling) = &spelling {
-        let retries = families.iter().map(|&family| retry(family, spelling.clone()));
-        for (family, result) in families.iter().zip(join_all(retries).await) {
-            if let Some(rows) = observe(*family, result) {
-                records.extend(rows);
-            }
-        }
-    }
-    // Series catalogues search by name, without an author field. Retry a
-    // title only when a print record attests the complete trailing credit.
-    if all
-        && families.contains(&FormatFamily::Comic)
-        && spelling.is_none()
-        && let Some(title) = records
+    if spelling.is_none()
+        && families.contains(&FormatFamily::Book)
+        && !records
             .iter()
-            .filter(|row| row.family == FormatFamily::Book)
-            .find_map(|row| presentation::credited_title(series.title, row))
-        && let Some(runs) = observe(FormatFamily::Comic, retry(FormatFamily::Comic, title.to_owned()).await)
+            .any(|r| words(&r.title) == words(series.title) && !r.creators.is_empty() && r.evidence.popularity > 2)
+        && let Some(expression) = presentation::transpositions(series.title)
     {
-        records.extend(
-            runs.into_iter()
-                .filter(|r| readwan_acquire::rules::title::key(&r.title) == readwan_acquire::rules::title::key(title))
-                .collect::<Vec<_>>(),
-        );
+        let q = SearchQuery {
+            categories,
+            family: FormatFamily::Book,
+            text: expression,
+            language: lang.map(str::to_owned),
+            year,
+            limit: 10,
+        };
+        let result = service.metadata.title_witnesses(&q, budget.saturating_sub(start.elapsed()), fresh).await;
+        if let Some(rows) = observe(FormatFamily::Book, result)
+            && let Some(hint) = presentation::spelling(&rows, series.title, lang)
+            && let Some(hit) = presentation::recovered_book(&rows, &records, series.title, &hint)
+        {
+            records.push(hit);
+            spelling = Some(hint);
+        }
+    }
+    let credit = records
+        .iter()
+        .filter(|row| row.family == FormatFamily::Book)
+        .find_map(|row| presentation::credited_title(series.title, row))
+        .map(str::to_owned);
+    if let Some(hint) = spelling.as_ref().or(credit.as_ref()) {
+        let targets: Vec<_> = families
+            .iter()
+            .copied()
+            .filter(|f| {
+                if credit.is_some() && spelling.is_none() {
+                    return *f != FormatFamily::Book;
+                }
+                *f == FormatFamily::Book || !records.iter().any(|r| r.family == *f && words(&r.title) == words(hint))
+            })
+            .collect();
+        let retries = targets.iter().map(|&family| retry(family, hint.clone()));
+        for (&family, result) in targets.iter().zip(join_all(retries).await) {
+            if let Some(rows) = observe(family, result) {
+                records.extend(rows.into_iter().filter(|r| {
+                    words(&r.title).concat() == words(hint).concat()
+                        || title_key(&r.title) == title_key(hint)
+                        || r.aliases.iter().any(|a| words(a).concat() == words(hint).concat())
+                }));
+            }
+        }
+    }
+    if let Some(hint) = &spelling
+        && words(series.title).len() == 1
+        && !records.iter().any(|r| {
+            words(&r.title) == words(hint)
+                && (r.family != FormatFamily::Book
+                    || presentation::recovered_book(std::slice::from_ref(r), &records, series.title, hint).is_some())
+        })
+    {
+        spelling = None;
     }
     let mut seen = std::collections::HashSet::new();
     records.retain(|r| seen.insert((r.provider, r.external_id.clone())));
@@ -501,32 +503,22 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let mut works = vec![];
     let mut providers = std::collections::BTreeMap::new();
     let ranked_title = spelling.as_deref().unwrap_or(series.title);
-    let groups = presentation::present(
-        records,
-        ranked_title,
-        lang,
-        year.map(i64::from),
-        requested,
-        series.unit,
-    );
-    // Keep confirmed corrections separate so literal creator matches survive filtering.
-    let (mut groups, mut original): (Vec<_>, Vec<_>) = groups.into_iter().partition(|card| {
-        card.iter().flatten().any(|r| recovered.iter().any(|(p, id)| *p == r.provider && id == &r.external_id))
-    });
-    presentation::focus(&mut original, series.title);
-    groups.append(&mut original);
+    if all && year.is_none() && series.unit.is_none() {
+        presentation::relevant(&mut records, ranked_title);
+    }
+    let mut groups = presentation::present(records, ranked_title, lang, year.map(i64::from), requested, series.unit);
+    presentation::focus(&mut groups, ranked_title);
+    if all && year.is_none() && series.unit.is_none() {
+        presentation::refine(&mut groups, ranked_title);
+    }
     let (mut cards, conflicts) = service.remember_batch(&groups).await?;
     let partial = conflicts || !failed_families.is_empty();
     let q = words(ranked_title).concat();
     let deadline = (tokio::time::Instant::now() + Duration::from_millis(1250)).min(start + Duration::from_millis(6000));
     const INLINE_COVERS: usize = 20;
     cards.truncate(INLINE_COVERS);
-    let artwork = join_all(
-        cards
-            .iter()
-            .map(|(key, saved)| super::covers::artwork(&app, key, &saved.rows, Some(deadline))),
-    )
-    .await;
+    let artwork =
+        join_all(cards.iter().map(|(key, saved)| super::covers::artwork(&app, key, &saved.rows, Some(deadline)))).await;
     for ((key, saved), art) in cards.into_iter().zip(artwork) {
         let group = saved.rows;
         let record = group
@@ -544,11 +536,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let mut owned = saved.owned;
         for r in &group {
             providers.insert(r.provider, super::canonical::source(r));
-            let identity = Identity {
-                title: &r.title,
-                creators: &r.creators,
-                first_year: r.first_year,
-            };
+            let identity = Identity { title: &r.title, creators: &r.creators, first_year: r.first_year };
             if !owned && !r.creators.is_empty() && !shelf.is_empty() {
                 let publishers = match saved.ids.get(&(r.provider, r.external_id.clone())) {
                     Some(id) => service.store.publishers(id).await?,
@@ -558,10 +546,8 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             }
         }
         let mut card = summary(record, &group, chosen.map(String::as_str), owned, saved.active);
-        let run = group
-            .iter()
-            .find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue))
-            .unwrap_or(record);
+        let run =
+            group.iter().find(|r| r.family == record.family && r.unit_kind == Some(UnitKind::Issue)).unwrap_or(record);
         card["firstYear"] = json!(run.first_year);
         super::canonical::enrich(&mut card, &key, &group, art);
         card["sources"] = super::canonical::sources(std::iter::once(record).chain(&group));
@@ -570,13 +556,13 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             tier.1 = 0;
         }
         let bare = !owned && !saved.active && group.iter().all(|r| r.creators.is_empty());
-        // A failed image request cannot demote a confirmed run or a book
-        // corroborated by its own reprints below an isolated namesake.
+        // Among covered peers, distinguish established works from isolated namesakes.
         let established = !run.creators.is_empty()
             && match run.family {
                 FormatFamily::Comic => {
-                    run.unit_kind == Some(UnitKind::Issue)
-                        && group.iter().any(|r| r.unit_kind == Some(UnitKind::Volume))
+                    run.provider == Provider::AppleBooks && run.evidence.popularity > 1
+                        || run.unit_kind == Some(UnitKind::Issue)
+                            && group.iter().any(|r| r.unit_kind == Some(UnitKind::Volume))
                 }
                 // Open Library counts editions on the work itself. Splitting a
                 // namesake across two records must not give it extra priority.
@@ -586,7 +572,9 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
                 FormatFamily::Manga | FormatFamily::Webtoon => {
                     // A later adaptation may credit the original author. Its votes
                     // cannot displace the earlier, independently published work.
-                    run.evidence.popularity > 1
+                    (run.evidence.popularity > 1
+                        || run.unit_count.is_some_and(|n| n > 1)
+                        || run.evidence.chapters.is_some_and(|n| n > 1))
                         && art != super::covers::Artwork::Missing
                         && !groups.iter().map(|c| &c[0][0]).any(|book| {
                             book.family == FormatFamily::Book
@@ -606,13 +594,11 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let exact = |tier: &(bool, u8, bool)| !tier.0 && tier.1 <= 1 && !tier.2;
     let covered_exact = works.iter().any(|(tier, art, _, _, _)| exact(tier) && *art != Artwork::Missing);
     if works.iter().filter(|(_, art, _, _, _)| *art != Artwork::Missing).count() >= 3 {
-        works.retain(|(tier, art, bare, _, _)| {
-            !bare || *art != Artwork::Missing || (!covered_exact && exact(tier))
-        });
+        works.retain(|(tier, art, bare, _, _)| !bare || *art != Artwork::Missing || (!covered_exact && exact(tier)));
     }
     works.sort_by_key(|(tier, art, _, established, _)| {
         let missing = *art == Artwork::Missing;
-        (!(*established && exact(tier)), covered_exact && missing, *tier, missing)
+        (tier.2, missing, !(*established && exact(tier)), *tier)
     });
     if all {
         works.truncate(12);

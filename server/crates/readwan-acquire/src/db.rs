@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("engine.sql"),
     include_str!("anilist.sql"),
     include_str!("publication.sql"),
+    include_str!("metadata/keyless.sql"),
 ];
 
 #[derive(Clone)]

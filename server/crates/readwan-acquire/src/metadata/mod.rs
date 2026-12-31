@@ -5,11 +5,13 @@
 //! carries a link to the page it came from, and that link is shown wherever the record is.
 
 pub mod anilist;
+pub mod apple_books;
 pub mod comic_vine;
 mod display;
 pub mod gcd;
 pub mod hardcover;
 pub(crate) mod http;
+pub mod mangadex;
 pub mod mangaupdates;
 pub mod metron;
 pub mod open_library;
@@ -89,6 +91,7 @@ pub struct Connection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
+    pub categories: SearchCategories,
     pub language: Option<String>,
     pub family: FormatFamily,
     pub text: String,
@@ -98,23 +101,13 @@ pub struct SearchQuery {
 }
 
 // These are catalogue categories, never inferred from a title or synopsis.
-#[derive(Clone, Copy)]
-struct SearchCategories {
-    adult: bool,
-    doujinshi: bool,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchCategories {
+    pub adult: bool,
+    pub doujinshi: bool,
 }
 
 impl SearchCategories {
-    fn requested(query: &SearchQuery) -> Self {
-        let terms = words(&query.text);
-        Self {
-            adult: terms
-                .iter()
-                .any(|s| matches!(s.as_str(), "adult" | "hentai")),
-            doujinshi: terms.iter().any(|s| s == "doujinshi"),
-        }
-    }
-
     fn allows(self, category: &str) -> bool {
         match category.to_ascii_lowercase().as_str() {
             "adult" | "hentai" => self.adult,
@@ -382,7 +375,7 @@ fn continuation(provider: Provider, link: &str) -> Result<Vec<(String, String)>>
     Ok(params)
 }
 
-/// Ids are numbers at every provider but Open Library. Anything else is not sent.
+/// Validate numeric identifiers before building a provider request.
 fn numeric_id(provider: Provider, id: &str) -> Result<u64> {
     id.parse().map_err(|_| MetadataError::NotFound(provider))
 }

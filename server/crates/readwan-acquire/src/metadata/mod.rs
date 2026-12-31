@@ -97,6 +97,33 @@ pub struct SearchQuery {
     pub limit: u32,
 }
 
+// These are catalogue categories, never inferred from a title or synopsis.
+#[derive(Clone, Copy)]
+struct SearchCategories {
+    adult: bool,
+    doujinshi: bool,
+}
+
+impl SearchCategories {
+    fn requested(query: &SearchQuery) -> Self {
+        let terms = words(&query.text);
+        Self {
+            adult: terms
+                .iter()
+                .any(|s| matches!(s.as_str(), "adult" | "hentai")),
+            doujinshi: terms.iter().any(|s| s == "doujinshi"),
+        }
+    }
+
+    fn allows(self, category: &str) -> bool {
+        match category.to_ascii_lowercase().as_str() {
+            "adult" | "hentai" => self.adult,
+            "doujinshi" => self.doujinshi,
+            _ => true,
+        }
+    }
+}
+
 /// A work as a provider describes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkRecord {
@@ -163,7 +190,7 @@ impl WorkRecord {
             let title = words(&self.title);
             members
                 .iter()
-                .filter(|member| words(&member.title) == title)
+                .filter(|member| member.provider != self.provider && words(&member.title) == title)
                 .find_map(Self::subtitle)
         })
     }

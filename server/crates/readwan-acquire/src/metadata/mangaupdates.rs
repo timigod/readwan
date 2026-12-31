@@ -33,6 +33,7 @@ struct SearchAnswer {
 
 #[derive(Deserialize)]
 struct Hit {
+    hit_title: Option<String>,
     record: Series,
 }
 
@@ -74,6 +75,9 @@ struct Series {
     kind: Option<String>,
     year: Option<String>,
     genres: Option<Vec<serde_json::Value>>,
+    #[serde(alias = "isAdult")]
+    adult: Option<bool>,
+    rating_votes: Option<usize>,
     // From here on only a full record has them.
     status: Option<String>,
     latest_chapter: Option<f64>,
@@ -177,6 +181,7 @@ impl Series {
         let publishers = self.publishers.into_iter().flatten();
         Some(WorkRecord {
             evidence: crate::rules::discover::Evidence {
+                popularity: self.rating_votes.unwrap_or_default(),
                 labels: self.kind.clone().into_iter().collect(),
                 layout_unknown: self.kind.as_deref() != Some("Webtoon"),
                 doujinshi: self.kind.as_deref() == Some("Doujinshi"),
@@ -232,12 +237,7 @@ impl MangaUpdates {
 
     async fn find(&self, q: &SearchQuery, budget: Duration) -> Result<(Vec<WorkRecord>, bool)> {
         let size = q.limit.saturating_mul(2).clamp(SMALLEST_PAGE, 50);
-        let explicit = |genre: &str| {
-            genre.eq_ignore_ascii_case("Adult") || genre.eq_ignore_ascii_case("Hentai")
-        };
-        let include_explicit = crate::rules::title::words(&q.text)
-            .iter()
-            .any(|word| explicit(word));
+        let categories = super::SearchCategories::requested(q);
         let (mut rows, partial) = super::paginate(
             PROVIDER,
             budget,
@@ -260,14 +260,28 @@ impl MangaUpdates {
                     .results
                     .into_iter()
                     .filter(|hit| {
-                        include_explicit
-                            || !hit.record.genres.iter().flatten().any(|g| {
+                        let row = &hit.record;
+                        (categories.adult || row.adult != Some(true))
+                            && row
+                                .kind
+                                .as_deref()
+                                .is_none_or(|kind| categories.allows(kind))
+                            && row.genres.iter().flatten().all(|g| {
                                 g.as_str()
                                     .or_else(|| g["genre"].as_str())
-                                    .is_some_and(explicit)
+                                    .is_none_or(|genre| categories.allows(genre))
                             })
                     })
-                    .filter_map(|hit| hit.record.record())
+                    .filter_map(|hit| {
+                        let mut row = hit.record.record()?;
+                        if let Some(name) = text(hit.hit_title)
+                            && name != row.title
+                            && !row.aliases.contains(&name)
+                        {
+                            row.aliases.push(name);
+                        }
+                        Some(row)
+                    })
                     .collect();
                 Ok((rows, page.next(n, more)))
             },

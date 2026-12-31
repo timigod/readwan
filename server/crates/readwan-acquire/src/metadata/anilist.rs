@@ -13,9 +13,9 @@ use std::time::Duration;
 
 const SOURCE: Provider = Provider::AniList;
 const FIELDS: &str =
-    "id format countryOfOrigin tags { name } startDate { year } status chapters volumes popularity
+    "id format isAdult genres countryOfOrigin tags { name } startDate { year } status chapters volumes popularity
  title { english romaji native } synonyms description(asHtml: false) coverImage { extraLarge large }
- siteUrl staff(perPage: 6) { edges { role node { name { full } } } }";
+ siteUrl staff(perPage: 6) { edges { role node { name { full native } } } }";
 
 pub struct AniList(Api);
 
@@ -39,6 +39,7 @@ fn record(v: &Value) -> Option<WorkRecord> {
     let mut names = names.into_iter();
     let title = names.next()?;
     let mut creators = vec![];
+    let mut native_creators = vec![];
     for edge in v["staff"]["edges"].as_array().into_iter().flatten() {
         if matches!(
             edge["role"]
@@ -48,7 +49,10 @@ fn record(v: &Value) -> Option<WorkRecord> {
         ) && let Some(n) = edge["node"]["name"]["full"].as_str()
             && !creators.iter().any(|c| c == n)
         {
-            creators.push(n.to_owned())
+            creators.push(n.to_owned());
+            if let Some(native) = edge["node"]["name"]["native"].as_str() {
+                native_creators.push(native.to_owned());
+            }
         }
     }
     let count = |field: &str| v[field].as_u64().map(|n| n as usize);
@@ -77,6 +81,7 @@ fn record(v: &Value) -> Option<WorkRecord> {
         .find_map(|size| web_url(v["coverImage"][size].as_str().map(String::from)));
     Some(WorkRecord {
         evidence: Evidence {
+            native_creators,
             country: v["countryOfOrigin"].as_str().map(str::to_owned),
             labels: v["format"]
                 .as_str()
@@ -163,8 +168,14 @@ impl MetadataProvider for AniList {
         budget: Duration,
     ) -> BoxFuture<'a, Result<(Vec<WorkRecord>, bool)>> {
         Box::pin(async move {
+            let categories = super::SearchCategories::requested(q);
+            let adult_filter = if categories.adult {
+                ""
+            } else {
+                "isAdult: false,"
+            };
             let query = format!(
-                "query($search:String!,$limit:Int!,$page:Int!) {{ Page(page:$page,perPage:$limit) {{ pageInfo {{ hasNextPage }} media(search:$search,type:MANGA,format_not:NOVEL,isAdult: false,sort:[SEARCH_MATCH,POPULARITY_DESC]) {{ {FIELDS} }} }} }}"
+                "query($search:String!,$limit:Int!,$page:Int!) {{ Page(page:$page,perPage:$limit) {{ pageInfo {{ hasNextPage }} media(search:$search,type:MANGA,format_not:NOVEL,{adult_filter}sort:[SEARCH_MATCH,POPULARITY_DESC]) {{ {FIELDS} }} }} }}"
             );
             super::paginate(
                 SOURCE,
@@ -183,7 +194,26 @@ impl MetadataProvider for AniList {
                             .ok_or(MetadataError::Malformed(SOURCE))?;
                         let more = data["Page"]["pageInfo"]["hasNextPage"] == true;
                         Ok((
-                            media.iter().filter_map(record).collect(),
+                            media
+                                .iter()
+                                .filter(|item| {
+                                    (categories.adult || item["isAdult"] != true)
+                                        && item["genres"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .filter_map(Value::as_str)
+                                            .chain(
+                                                item["tags"]
+                                                    .as_array()
+                                                    .into_iter()
+                                                    .flatten()
+                                                    .filter_map(|tag| tag["name"].as_str()),
+                                            )
+                                            .all(|genre| categories.allows(genre))
+                                })
+                                .filter_map(record)
+                                .collect(),
                             page.next(media.len(), more),
                         ))
                     }

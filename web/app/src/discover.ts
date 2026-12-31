@@ -116,7 +116,7 @@ const art = (work: Work) => {
   const src = pictureOf(work);
   const by = byOf(work);
   const image = src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" decoding="async">` : '';
-  return `<span class="cover plain" aria-hidden="true"><span class="plate" data-format="${esc(work.formatFamily)}"><strong>${label(work.title)}</strong>${by ? `<small>${label(by)}</small>` : ''}</span>${image}</span>`;
+  return `<span class="cover plain" aria-hidden="true"><span class="plate" data-format="${esc(work.formatFamily)}"><strong style="overflow-wrap:anywhere">${label(work.title)}</strong>${by ? `<small style="overflow-wrap:anywhere">${label(by)}</small>` : ''}</span>${image}</span>`;
 };
 /** Keep the printed jacket in place until real pixels arrive, including cached images. */
 function mend(root: HTMLElement) {
@@ -227,11 +227,15 @@ export function find(root: HTMLElement, host: Host, query?: string) {
       };
     });
   }
+  // A correction can depend on a different catalogue's spelling. Repeat
+  // the original search even when the reader switched tabs after an outage.
+  const tryAgain = () => search(held!.query, filter && held!.alone.has(filter) ? filter : undefined, true);
+
   function said(title: string, words: string, again = false) {
     box.ariaBusy = 'false';
     box.classList.remove('stale');
     box.innerHTML = `<section class="empty" role="status"><h2 class="heading">${title}</h2><p>${esc(words)}</p>${again ? button('again', 'Try again', 'button line') : ''}</section>`;
-    bind(box, 'again', () => search(held!.query, filter || undefined, true));
+    bind(box, 'again', tryAgain);
   }
   /** Nothing came back, because nobody answered. It is said about the format that was asked for. */
   const failed = (words = 'The catalogues did not answer. Try again in a moment.') =>
@@ -292,7 +296,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     missed.hidden = !gaps;
     if (gaps) {
       missed.innerHTML = `<span>${esc(gaps)}</span>${button('again', 'Try again', 'text-button')}`;
-      bind(missed, 'again', () => search(held!.query, filter || undefined, true));
+      bind(missed, 'again', tryAgain);
     } else missed.replaceChildren();
     const drawn = new Map(
       [...grid.children].map((li) => [(li as HTMLElement).dataset.workKey, li as HTMLElement]),
@@ -391,7 +395,7 @@ export function find(root: HTMLElement, host: Host, query?: string) {
     if (!held) return;
     if (box.ariaBusy === 'true') return;
     // An answer for every format holds this one's too. If it holds none, that format is asked alone.
-    if (works().length || !held.works.length || !filter || held.alone.has(filter)) fill();
+    if (works().length || !held.works.length || !filter || held.alone.has(filter) || searchNotice(held, filter)) fill();
     else void search(held.query, filter);
   };
   /** What came in meanwhile is marked on its cover. */

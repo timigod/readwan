@@ -21,6 +21,7 @@ pub struct Evidence {
     pub links: Vec<(Provider, String)>,
     pub source_year: Option<i64>,
     pub doujinshi: bool,
+    pub native_creators: Vec<String>,
     pub volumes: Option<usize>,
     pub chapters: Option<usize>,
     pub first_contents: Vec<super::containment::Span>,
@@ -155,12 +156,26 @@ fn compatible(a: &WorkRecord, b: &WorkRecord) -> bool {
         return false;
     }
     if a.family == FormatFamily::Book {
-        return !a.creators.is_empty()
-            && !b.creators.is_empty()
-            && x.isbns
-                .iter()
-                .filter_map(|s| isbn(s))
-                .any(|s| y.isbns.iter().filter_map(|s| isbn(s)).any(|t| t == s));
+        if a.creators.is_empty()
+            || b.creators.is_empty()
+            || x.isbns.is_empty()
+            || y.isbns.is_empty()
+        {
+            return false;
+        }
+        // Classics can have thousands of editions on each side.
+        let (short, long) = if x.isbns.len() <= y.isbns.len() {
+            (x, y)
+        } else {
+            (y, x)
+        };
+        let numbers: std::collections::HashSet<_> =
+            short.isbns.iter().filter_map(|s| isbn(s)).collect();
+        return long
+            .isbns
+            .iter()
+            .filter_map(|s| isbn(s))
+            .any(|s| numbers.contains(&s));
     }
     if a.family != FormatFamily::Comic
         || (anchor(a) && anchor(b))

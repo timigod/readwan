@@ -160,7 +160,35 @@ impl WorkRecord {
     }
 }
 
+// Only peel a trailing name after a catalogue record attests both fields.
+pub fn credited_title<'a>(query: &str, row: &'a WorkRecord) -> Option<&'a str> {
+    if row.creators.is_empty() || query.split_whitespace().nth(1).is_none() {
+        return None;
+    }
+    let terms = tokens(query);
+    let creators: Vec<_> = row.creators.iter().map(|name| words(name)).collect();
+    (1..terms.len()).find_map(|i| {
+        if !creators
+            .iter()
+            .any(|creator| same_person(&terms[i..], creator))
+        {
+            return None;
+        }
+        let requested = terms[..i].concat();
+        super::titles(row).find(|title| {
+            let parts = words(title);
+            parts.concat() == requested || crate::rules::title::key_of(&parts) == requested
+        })
+    })
+}
+
 pub fn matches_byline(query: &str, row: &WorkRecord) -> bool {
+    if row.creators.is_empty() || query.split_whitespace().nth(1).is_none() {
+        return false;
+    }
+    if credited_title(query, row).is_some() {
+        return true;
+    }
     std::iter::once(&row.title)
         .chain(&row.aliases)
         .any(|title| WorkRecord::matches_credited_title(query, title, &row.creators))

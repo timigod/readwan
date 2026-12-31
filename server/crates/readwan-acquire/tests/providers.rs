@@ -2180,3 +2180,77 @@ async fn shortened_open_library_titles_keep_their_subtitles_after_a_cache_upgrad
     }
     assert_eq!(server.seen().len(), 1);
 }
+
+#[tokio::test]
+async fn strip_search_filters_structured_categories_and_preserves_matched_aliases() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |_, _| Reply::ok(json!({"results":[
+        {"record":{"series_id":1,"title":"Original","type":"Manga"},"hit_title":"Wave"},
+        {"record":{"series_id":2,"title":"Wave","type":"Doujinshi"}},
+        {"record":{"series_id":3,"title":"Wave","type":"Manga","adult":true}},
+        {"record":{"series_id":4,"title":"Wave","type":"Manhwa","genres":[{"genre":"Doujinshi"}]}}
+    ]}))).await;
+    let mu = make(Provider::MangaUpdates, &server);
+    let rows = mu
+        .search(&query(FormatFamily::Manga, "Wave"))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].aliases, ["Wave"]);
+    assert!(
+        mu.search(&query(FormatFamily::Webtoon, "Wave"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        mu.search(&query(FormatFamily::Manga, "Wave Doujinshi"))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let server = Server::start(&clock, |_, _| {
+        let row = |id| json!({"id":id,"format":"MANGA","title":{"english":"Wave"},"countryOfOrigin":"JP",
+            "siteUrl":"https://anilist.co/manga/1","isAdult":id==2,"genres":if id==3 {vec!["Hentai"]} else {vec![]},
+            "tags":[{"name":if id==4 {"Doujinshi"} else {"Travel"}}]});
+        Reply::ok(json!({"data":{"Page":{"media":[row(1),row(2),row(3),row(4)]}}}))
+    }).await;
+    let ani = make(Provider::AniList, &server);
+    for (query_text, total) in [("Wave", 1), ("Wave Adult", 3), ("Wave Doujinshi", 2)] {
+        let rows = ani
+            .search(&query(FormatFamily::Manga, query_text))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), total);
+    }
+}
+
+#[tokio::test]
+async fn exact_titles_prefer_designated_work_art_over_a_conflicting_scan() {
+    let clock = ManualClock::new();
+    let server = Server::start(&clock, |seen, _| {
+        assert!(seen.param("fields").unwrap().contains("cover_edition_key"));
+        Reply::ok(json!({"docs":[
+            {"key":"/works/OL1W","title":"Travels","author_key":["OL1A"],"cover_edition_key":"OL5M","cover_i":11,
+             "editions":{"docs":[{"title":"Travels","author_key":["OL1A"],"language":["eng"],"cover_i":12}]}},
+            {"key":"/works/OL2W","title":"Travels","subtitle":"Home","author_key":["OL1A"],"cover_i":21,
+             "editions":{"docs":[{"title":"Travels","subtitle":"Away","author_key":["OL1A"],"language":["eng"],"cover_i":22}]}},
+            {"key":"/works/OL3W","title":"Travels","author_key":["OL1A"],"cover_edition_key":"OL7M","cover_i":31,
+             "editions":{"docs":[{"title":"Travels","author_key":["OL1A"],"language":["eng"],"cover_i":32,"ia":["travels0000auth"]}]}}
+        ]}))
+    }).await;
+    let rows = make(Provider::OpenLibrary, &server)
+        .search(&query(FormatFamily::Book, "Travels"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0].cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/11-L.jpg")
+    );
+    assert_eq!(
+        rows[2].cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/32-L.jpg")
+    );
+    assert_eq!(rows[1].cover_url, None);
+}

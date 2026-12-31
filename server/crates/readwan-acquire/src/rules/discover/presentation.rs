@@ -152,26 +152,97 @@ fn same_year_spelling(a: &WorkRecord, b: &WorkRecord) -> bool {
             && query::one_edit(x, y))
 }
 
+// Parse the complete label so that a subtitle consisting solely of a
+// unit number has a nonempty stem. Keep named stories on the same series.
+fn subtitle_key(s: &str) -> String {
+    let full = format!("series: {s}");
+    // A named story after the number still distinguishes two volumes.
+    for (i, _) in full.match_indices([':', '-']) {
+        if let Some((stem, _)) = numbered_series_stem(&full[..i]) {
+            return stem + &key(&full[i + 1..]);
+        }
+    }
+    numbered_series_stem(&full).map_or_else(|| key(&full), |(stem, _)| stem)
+}
+
 fn distinct_subtitles(a: &WorkRecord, b: &WorkRecord) -> bool {
     a.subtitle()
         .zip(b.subtitle())
-        .is_some_and(|(x, y)| words(x) != words(y))
+        .is_some_and(|(x, y)| subtitle_key(x) != subtitle_key(y))
+}
+
+fn titles(r: &WorkRecord) -> impl Iterator<Item = &str> {
+    std::iter::once(&r.title)
+        .chain(&r.aliases)
+        .map(String::as_str)
+}
+
+fn strip_credit(series: &WorkRecord, book: &WorkRecord) -> bool {
+    series
+        .creators
+        .iter()
+        .chain(&series.evidence.native_creators)
+        .any(|name| {
+            book.creators
+                .iter()
+                .chain(&book.evidence.native_creators)
+                .any(|other| same_person(&words(name), &words(other)))
+        })
+}
+
+// A translated print can carry the run's native title as its only alias.
+// Resolve the author independently, without guessing a transliteration.
+fn strip_print(series: &WorkRecord, book: &WorkRecord) -> bool {
+    if !strip(series)
+        || book.provider != Provider::OpenLibrary
+        || (prose_fiction(book) && !illustrated(book))
+        || series
+            .first_year
+            .zip(book.first_year)
+            .is_some_and(|(a, b)| b < a)
+        || !strip_credit(series, book)
+    {
+        return false;
+    }
+    let subtitle = book.subtitle();
+    let numbered_subtitle =
+        subtitle.is_some_and(|s| numbered_series_stem(&format!("series: {s}")).is_some());
+    let named = subtitle.is_some_and(|s| subtitle_key(s) != "series");
+    titles(book).any(|title| {
+        let numbered = numbered_series_stem(title);
+        if numbered.is_none()
+            && (named && title == book.title
+                || !numbered_subtitle && !illustrated(book) && book.evidence.popularity > 1)
+        {
+            return false;
+        }
+        let stem = numbered.map_or_else(|| key(title), |(stem, _)| stem);
+        !stem.is_empty() && card_has_title(series, &stem)
+    })
 }
 
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
+    if strip(a) && a.provider == b.provider {
+        return false;
+    }
     let title = key(&b.title);
     if title.is_empty() || a.evidence.doujinshi != b.evidence.doujinshi || distinct_subtitles(a, b)
     {
         return false;
     }
-    if reprint(a, b) {
+    if strip_print(a, b) || reprint(a, b) {
         return true;
     }
     let exact_title = key(&a.title) == title;
     if !exact_title {
         if !strip(a)
             || !(card_has_title(a, &title)
-                || a.family == b.family && card_has_title(b, &key(&a.title)))
+                || strip(b) && {
+                    let known: HashSet<_> = titles(a).map(key).collect();
+                    titles(b)
+                        .map(key)
+                        .any(|alias| !alias.is_empty() && known.contains(&alias))
+                })
         {
             return false;
         }
@@ -205,7 +276,13 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
                 || expanded_credit(b, a)
                 || sparse_copy)
                 && (illustrated(a) == illustrated(b)
-                    || a.first_year.is_some() && a.first_year == b.first_year)
+                    || a.first_year.is_some() && a.first_year == b.first_year
+                    || same_author(a, b)
+                        && [a, b].iter().all(|r| {
+                            r.subtitle().is_some_and(|s| {
+                                numbered_series_stem(&format!("series: {s}")).is_some()
+                            })
+                        }))
         }
         (Manga | Webtoon, Comic) => {
             // A separate ongoing run with an earlier debut or a different credited
@@ -360,8 +437,25 @@ fn numbered_series_stem(title: &str) -> Option<(String, bool)> {
         let lower = s.to_ascii_lowercase();
         let mut trimmed_vol = false;
         for marker in [
-            " volume ", " vol. ", " vol.", " vol ", " book ", " part ", " issue ", " no. ", " no.",
-            " tome ", " tomo ", " bd. ", " bd ", " band ", " v", " t", " n.",
+            " deluxe volume ",
+            " deluxe vol. ",
+            " volume ",
+            " vol. ",
+            " vol.",
+            " vol ",
+            " book ",
+            " part ",
+            " issue ",
+            " no. ",
+            " no.",
+            " tome ",
+            " tomo ",
+            " bd. ",
+            " bd ",
+            " band ",
+            " v",
+            " t",
+            " n.",
         ] {
             if let Some(idx) = lower.rfind(marker) {
                 let tail = s[idx + marker.len()..].trim();
@@ -394,7 +488,12 @@ fn numbered_series_stem(title: &str) -> Option<(String, bool)> {
                     c.is_whitespace() || matches!(c, ',' | ':' | '-' | '/')
                 });
                 if !head.is_empty() {
-                    s = head;
+                    s = head
+                        .rsplit_once(',')
+                        .filter(|(_, binding)| {
+                            words(binding).last().is_some_and(|word| word == "edition")
+                        })
+                        .map_or(head, |(base, _)| base);
                     stripped = true;
                 }
             }
@@ -478,14 +577,20 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 }
 
 mod query;
-pub use query::{focus, matches_byline, recovered_book, spelling};
+pub use query::{credited_title, focus, matches_byline, recovered_book, spelling};
 
 /// Artwork can reorder peers without moving a derivative or a looser
 /// title/year match above the work the reader searched for.
 pub fn match_tier(r: &WorkRecord, normalized_query: &str, year: Option<i64>) -> (bool, u8, bool) {
     let parts = words(&r.title);
     let title = parts.concat();
-    let relevance = if title == normalized_query {
+    let relevance = if title == normalized_query
+        || strip(r)
+            && !r.creators.is_empty()
+            && r.cover_url.is_some()
+            && depth(r) > 1
+            && WorkRecord::is_base_title(&r.title, normalized_query)
+    {
         0
     } else if r
         .aliases
@@ -634,6 +739,7 @@ fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
             return false;
         }
         return (full == other_title.concat()
+            || other.subtitle().is_none() && key(&lead.title) == key(&other.title)
             || numbered_series_stem(&other.title)
                 .is_some_and(|(stem, _)| stem == key(&lead.title)))
             && !other
@@ -705,6 +811,80 @@ fn collapse_editions(cards: &mut Vec<Card>, query: &str, year: Option<i64>) {
     cards.retain(|_| !redundant.next().unwrap());
 }
 
+// Hide repeated catalogue labels from the combined page only. Do not
+// join their IDs, borrow their covers, or discard author-qualified hits.
+fn focus_editions(cards: &mut Vec<Card>, query: &str) {
+    let mut kept: Vec<Card> = Vec::new();
+    for card in cards.drain(..) {
+        let row = &card[0][0];
+        let title = key(&row.title);
+        let redundant = kept.iter().any(|prior| {
+            let lead = &prior[0][0];
+            if lead.evidence.doujinshi || lead.creators.is_empty() || !art(lead) {
+                return false;
+            }
+            if row.provider == Provider::MangaUpdates && strip(lead) && row.creators.is_empty() {
+                // A format-qualified localized alias and a matching original
+                // title stem corroborate a second catalogue listing.
+                return row.aliases.iter().any(|name| {
+                    numbered_series_stem(name).is_some_and(|(base, _)| base == key(&lead.title))
+                }) && row
+                    .title
+                    .split_once(':')
+                    .is_some_and(|(name, _)| card_has_title(lead, &key(name)));
+            }
+            if row.provider != Provider::OpenLibrary {
+                return false;
+            }
+            if lead.family == Book
+                && same_author(lead, row)
+                && !distinct_subtitles(lead, row)
+                && let Some((stem, _)) = numbered_series_stem(&row.title)
+                && stem != title
+                && (stem == key(&lead.title)
+                    || numbered_series_stem(&lead.title).is_some_and(|(base, _)| base == stem))
+                && words(&row.title).concat() != query
+            {
+                return true;
+            }
+            if match_tier(lead, query, None).1 > 1 || depth(lead) < 2 {
+                return false;
+            }
+            if let Some((base, _)) = row.title.strip_suffix(']').and_then(|t| t.rsplit_once('['))
+                && key(base) == key(&lead.title)
+            {
+                return true;
+            }
+            if row.evidence.popularity <= 1
+                && query::byline(&query::tokens(&row.title), &lead.title, &lead.creators)
+            {
+                return true;
+            }
+            if strip(lead)
+                && words(&row.title).concat() == query
+                && !row
+                    .first_year
+                    .zip(lead.first_year)
+                    .is_some_and(|(b, a)| b < a)
+                && (row.cover_url.is_none() || row.subtitle().is_some_and(|s| s.starts_with('[')))
+            {
+                return true;
+            }
+            title == key(&lead.title)
+                && row.subtitle().is_none()
+                && (row.creators.is_empty()
+                    || row.evidence.popularity == 1 && !art(row)
+                    || words(&lead.title).concat() == query
+                        && words(&row.title).concat() != query
+                        && depth(row) < depth(lead))
+        });
+        if !redundant {
+            kept.push(card);
+        }
+    }
+    *cards = kept;
+}
+
 pub fn present(
     mut rows: Vec<WorkRecord>,
     query: &str,
@@ -727,7 +907,7 @@ pub fn present(
     // catalogue confirms the subtitle names a separate comic.
     let comics: HashSet<_> = rows
         .iter()
-        .filter(|r| r.family == Comic)
+        .filter(|r| r.family == Comic || strip(r))
         .map(|r| print_key(&r.title))
         .collect();
     for book in rows
@@ -761,10 +941,13 @@ pub fn present(
             !strip(r),
             r.family == Book,
             r.evidence.doujinshi,
+            r.creators.is_empty(),
             // Give an official alias the same chance to lead as the primary spelling.
             strip(r) && !card_has_title(r, &q),
-            r.creators.is_empty(),
             r.family == Comic && edition_base(&r.title) != r.title,
+            r.provider == Provider::OpenLibrary
+                && r.cover_url.is_none()
+                && credited_title(query, r).is_some(),
             Reverse(depth(r)),
             r.first_year,
         )
@@ -838,7 +1021,16 @@ pub fn present(
                     return false;
                 }
                 match a.family {
-                    Comic => comic_print(c, r, repeated_print),
+                    Comic => {
+                        comic_print(c, r, repeated_print)
+                            || (anchor(a)
+                                && a.creators.is_empty()
+                                && depth(a) > 1
+                                && credited_title(query, r).is_some()
+                                && a.first_year
+                                    .zip(r.first_year)
+                                    .is_some_and(|(a, b)| (0..=2).contains(&(b - a))))
+                    }
                     Book => {
                         r.creators.is_empty()
                             && !art(r)
@@ -893,6 +1085,9 @@ pub fn present(
         let title = key(&r.title);
         let rows = || c.iter().flatten();
         let mut tier = match_tier(r, &full_query, year);
+        if rows().any(|r| matches_byline(query, r)) {
+            tier.1 = 0;
+        }
         // A covered title with one extra leading word can stand ahead of
         // an uncredited, bare listing during presentation. Final server
         // ranking still awards exact status only to full titles and aliases.
@@ -912,6 +1107,13 @@ pub fn present(
             // A bare listing must not outrank a credited work just because it is a serial.
             !rows().any(|row| !row.creators.is_empty()),
             r.family == Book && (r.cover_url.is_none() || r.creators.is_empty()),
+            // A covered, credited run is stronger evidence than a single
+            // print with the same base title in the requested language.
+            !(strip(r)
+                && r.cover_url.is_some()
+                && !r.creators.is_empty()
+                && depth(r) > 1
+                && tier.1 == 0),
             unit.is_some_and(|u| !rows().any(|row| row.unit_kind == Some(u))),
             lang.is_some_and(|l| !rows().any(|row| language(row, l))),
             Reverse(rows().map(depth).max()),
@@ -921,6 +1123,9 @@ pub fn present(
     });
     if unit != Some(UnitKind::Volume) {
         collapse_editions(&mut cards, &full_query, year);
+    }
+    if year.is_none() && family.is_none() && unit.is_none() {
+        focus_editions(&mut cards, &full_query);
     }
     // Keep identity and edition grouping intact. Collapse only empty display cards,
     // after ranking, so the best matching run represents the stub.

@@ -1678,3 +1678,85 @@ fn one_edit_hints_are_attested_by_any_family_and_preserve_short_titles() {
         }
     }
 }
+
+#[test]
+fn numbered_subtitles_and_translations_match_without_losing_named_stories() {
+    let mut run = named(1, Manga, "Demon Slayer: Kimetsu no Yaiba");
+    run.evidence.native_creators.push("吾峠呼世晴".into());
+    run.aliases.push("鬼滅の刃".into());
+    run.creators = vec!["Koyoharu Gotouge".into()];
+    run.evidence.popularity = 200000;
+    run.cover_url = Some("cover".into());
+    let volumes: Vec<_> = ["Vol. 1", "Volume 2", "Book 3", "Part 4", "#5", "6"]
+        .iter()
+        .enumerate()
+        .map(|(i, suffix)| {
+            let mut r = named(2 + i as u64, Book, "Demon Slayer");
+            r.creators = vec!["Koyoharu Gotoge".into()];
+            r.evidence.native_creators = vec!["吾峠呼世晴".into()];
+            r.first_year = Some(2000 + i as i64);
+            if i % 2 == 0 {
+                r.evidence.subjects.push("Manga".into());
+            }
+            r.aliases = vec![format!("Demon Slayer: Kimetsu no Yaiba, {suffix}")];
+            r
+        })
+        .collect();
+    assert_eq!(
+        present(volumes.clone(), "Demon Slayer", None, None, None, None).len(),
+        1
+    );
+    let mut rows = volumes;
+    rows.push(run);
+    let out = present(rows, "Demon Slayer", None, None, None, None);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].len(), 7);
+    assert_eq!(out[0][0][0].family, Manga);
+    assert_ne!(
+        subtitle_key("Vol. 1: Hush"),
+        subtitle_key("Vol. 2: The Long Halloween")
+    );
+    let mut print = named(10, Book, "Tide");
+    print.aliases.push("Tide: The Return, Vol. 1".into());
+    let mut other = named(11, Book, "Tide");
+    other.aliases.push("Tide: Another Story, Vol. 2".into());
+    assert_eq!(cards(vec![print, other]).len(), 2);
+}
+
+#[test]
+fn a_shared_translation_and_debut_join_two_serial_catalogues_only() {
+    let mut first = named(1, Manga, "English");
+    first.aliases.push("Shared Alias".into());
+    let mut second = named(2, Manga, "Original");
+    second.provider = Provider::MangaUpdates;
+    second.creators.clear();
+    second.aliases.push("Shared-Alias".into());
+    assert!(matches(&first, &second));
+    second.first_year = Some(2001);
+    assert!(!matches(&first, &second));
+    let mut deluxe = named(3, Book, "English Deluxe Volume 1");
+    assert!(matches(&first, &deluxe));
+    deluxe.creators = vec!["Other".into()];
+    assert!(!matches(&first, &deluxe));
+}
+
+#[test]
+fn a_deep_exact_work_limits_unqualified_repeats_without_hiding_a_named_story() {
+    let mut original = named(1, Book, "Watchmen");
+    original.cover_url = Some("cover".into());
+    original.evidence.popularity = 150;
+    let mut other = named(2, Book, "The Watchmen");
+    other.creators = vec!["Other".into()];
+    other.evidence.popularity = 3;
+    let mut named_story = other.clone();
+    named_story.external_id = "3".into();
+    named_story.creators = vec!["Photographer".into()];
+    named_story.title = "Watchmen".into();
+    named_story.aliases = vec!["Watchmen: Portraits".into()];
+    let rows = vec![original, other.clone(), named_story];
+    let page = present(rows.clone(), "Watchmen", None, None, None, None);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1][0][0].subtitle(), Some("Portraits"));
+    let books = present(rows, "The Watchmen", None, None, Some(Book), None);
+    assert!(books.iter().any(|card| card[0][0] == other));
+}

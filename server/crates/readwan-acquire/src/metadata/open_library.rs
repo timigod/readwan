@@ -27,8 +27,8 @@ use crate::{
 
 const PROVIDER: Provider = Provider::OpenLibrary;
 const SITE: &str = "https://openlibrary.org";
-const FIELDS: &str = "key,title,subtitle,author_key,author_name,first_publish_year,cover_i,isbn,edition_count,language,subject,publisher,\
-     editions,editions.title,editions.subtitle,editions.author_key,editions.author_name,editions.cover_i,editions.language";
+const FIELDS: &str = "key,title,subtitle,author_key,author_name,first_publish_year,cover_i,cover_edition_key,isbn,edition_count,language,subject,publisher,\
+     editions,editions.title,editions.subtitle,editions.author_key,editions.author_name,editions.cover_i,editions.ia,editions.language";
 /// Merged works point to the one they became. Two in a row is already rare.
 const MAX_MERGES: u32 = 3;
 
@@ -114,6 +114,7 @@ struct Doc {
     author_key: Vec<String>,
     first_publish_year: Option<i64>,
     cover_i: Option<i64>,
+    cover_edition_key: Option<String>,
     editions: Option<MatchingEditions>,
     #[serde(default)]
     isbn: Vec<String>,
@@ -133,6 +134,8 @@ struct MatchingEditions {
 
 #[derive(Deserialize)]
 struct MatchingEdition {
+    #[serde(default)]
+    ia: Vec<String>,
     title: Option<String>,
     subtitle: Option<String>,
     cover_i: Option<i64>,
@@ -201,6 +204,7 @@ fn work_id(key: &str) -> Option<&str> {
 impl SearchAnswer {
     fn records(self, lang: &str, query: &str) -> Vec<SearchHit> {
         let mut names = HashMap::new();
+        let mut spellings = HashMap::<String, Vec<String>>::new();
         let mut titles = HashMap::new();
         let terms = words(query);
         for doc in &self.docs {
@@ -209,6 +213,10 @@ impl SearchAnswer {
             };
             if id.is_empty() || name.trim().is_empty() {
                 continue;
+            }
+            let variants = spellings.entry(id.clone()).or_default();
+            if !variants.contains(name) {
+                variants.push(name.clone());
             }
             let latin = words(name).concat().is_ascii();
             let score = (lang == "en" && latin, doc.edition_count.unwrap_or_default());
@@ -228,11 +236,18 @@ impl SearchAnswer {
                 let id = doc.author_key.first();
                 let local_title = id.and_then(|key| titles.get(key));
                 let name = id.and_then(|key| names.get(key));
+                let variants = id.and_then(|key| spellings.get(key));
                 let mut hit = doc.record(lang, query, &terms, local_title)?;
                 if let Some((_, name)) = name
                     && let Some(lead) = hit.work.creators.first_mut()
                 {
                     lead.clone_from(name);
+                    hit.work.evidence.native_creators = variants
+                        .into_iter()
+                        .flatten()
+                        .filter(|other| *other != name)
+                        .cloned()
+                        .collect();
                 }
                 Some(hit)
             })
@@ -282,9 +297,17 @@ impl Doc {
             let work_key = work.concat();
             // Some works carry a bare series name and name the story only
             // on the matching local edition. Prefer the work's own subtitle.
+            if let (Some(work_title), Some(edition_title)) = (
+                aliases.first(),
+                full_title(&local, edition.subtitle.clone()),
+            ) && parts == work
+                && words(work_title) != words(&edition_title)
+            {
+                continue;
+            }
             if aliases.is_empty()
                 && parts == work
-                && let Some(full) = full_title(&title, edition.subtitle)
+                && let Some(full) = full_title(&title, edition.subtitle.clone())
             {
                 aliases.push(full);
             }
@@ -330,8 +353,32 @@ impl Doc {
                 };
                 aliases.push(std::mem::replace(&mut title, translated));
                 shortened = short_title;
+                if let Some(full) = full_title(&title, edition.subtitle) {
+                    aliases.push(full);
+                }
             }
-            cover = edition.cover_i.filter(|id| *id > 0);
+            // A scan can carry the right catalogue fields but the wrong jacket.
+            // Prefer a local scan when its archive identifier independently spells
+            // the complete title before the numeric suffix. Otherwise defer to the
+            // designated work cover for an exact title in the same script.
+            let identified = edition.cover_i.is_some_and(|id| id > 0)
+                && !edition_key.is_empty()
+                && edition.ia.iter().any(|id| {
+                    id.strip_prefix(&edition_key)
+                        .is_some_and(|suffix| suffix.starts_with(|c: char| c.is_ascii_digit()))
+                });
+            cover = self
+                .cover_i
+                .filter(|id| {
+                    *id > 0
+                        && edition_key == work_key
+                        && !identified
+                        && self
+                            .cover_edition_key
+                            .as_deref()
+                            .is_some_and(|k| !k.is_empty())
+                })
+                .or_else(|| edition.cover_i.filter(|id| *id > 0));
             if cover.is_some() {
                 break;
             }

@@ -216,6 +216,7 @@ fn term(r: &WorkRecord) -> String {
 struct Listing {
     kind: String,
     track_name: String,
+    collection_name: String,
     artist_name: String,
     genres: Vec<String>,
     description: String,
@@ -236,7 +237,7 @@ impl Listing {
         if (r.family == Book) == comic || (r.family == Comic && manga) {
             return false;
         }
-        if r.family != Comic {
+        if !r.creators.is_empty() {
             let name = |s: &str| {
                 let mut parts = words(s);
                 if r.family == Manga {
@@ -257,14 +258,19 @@ impl Listing {
                 return false;
             }
         }
+        let name = if self.track_name.trim().is_empty() {
+            &self.collection_name
+        } else {
+            &self.track_name
+        };
         if r.family == Book {
-            return key(&self.track_name) == title;
+            return key(name) == title;
         }
-        let main = self.track_name.split(':').next().unwrap_or_default();
+        let main = name.split(':').next().unwrap_or_default();
         let track = key(main);
         let first = track == format!("{title}vol1") || track == format!("{title}volume1");
         if r.family != Comic {
-            return first || key(&self.track_name) == title;
+            return first || key(name) == title;
         }
         let Some(year) = r.first_year else { return false };
         let year = year.to_string();
@@ -276,7 +282,7 @@ impl Listing {
         if issue {
             return true;
         }
-        if !(first || by || key(&self.track_name) == title) {
+        if !(first || by || key(name) == title) {
             return false;
         }
         let description = self.description.to_lowercase();
@@ -498,9 +504,13 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
     });
     let mut urls: Vec<_> = rows.iter().filter_map(|r| r.cover_url.as_deref().and_then(allowed)).collect();
     // A work's unsorted ISBNs span every translation, including adaptations.
+    let mut unique = std::collections::HashSet::new();
     let mut numbers: Vec<_> = rows.iter()
         .filter(|r| r.provider != Provider::OpenLibrary || r.evidence.languages.len() <= 1)
-        .flat_map(|r| r.evidence.isbns.iter().filter_map(|n| isbn(n))).collect();
+        .flat_map(|r| r.evidence.isbns.iter().filter_map(|n| isbn(n)))
+        .filter(|n| unique.insert(n.clone()))
+        .take(10)
+        .collect();
     let mut tried = std::collections::HashSet::new();
     let mirror = service.books.as_ref().filter(|b| service.local_catalogue && loopback(&b.endpoint));
     for round in 0..3 {
@@ -668,6 +678,29 @@ mod tests {
             "creators":if author.is_empty(){vec![]}else{vec![author]},"attribution_url":""
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn artwork_requires_a_matching_title_and_known_creator() {
+        let novel = reference(FormatFamily::Book, "Gulliver's Travels", 1726, "Jonathan Swift");
+        let mut listing = Listing {
+            kind: "ebook".into(),
+            track_name: "Good Housekeeping Cookbook".into(),
+            collection_name: novel.title.clone(),
+            artist_name: "Jonathan Swift".into(),
+            ..Default::default()
+        };
+        assert!(!listing.matches(&novel));
+        listing.track_name.clear();
+        assert!(listing.matches(&novel));
+        listing.artist_name = "Someone Else".into();
+        assert!(!listing.matches(&novel));
+        let comic = reference(FormatFamily::Comic, "The Sandman", 1989, "Neil Gaiman");
+        listing.track_name = "The Sandman (1989-) #1".into();
+        listing.genres.push("Graphic Novels".into());
+        assert!(!listing.matches(&comic));
+        listing.artist_name = "Neil Gaiman".into();
+        assert!(listing.matches(&comic));
     }
 
     #[test]

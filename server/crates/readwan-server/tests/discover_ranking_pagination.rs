@@ -602,3 +602,183 @@ async fn hardcover_lead_uses_the_subtitle_from_its_open_library_member() {
         assert_eq!(cards[0]["subtitle"], "Hush");
     }
 }
+
+#[tokio::test]
+async fn every_recovery_reports_errors_and_interrupted_pages_without_losing_other_families() {
+    for (query, retry, witness) in [
+        ("Dracual", "Dracula", "Dracula"),
+        ("Ultimte+Spider-Man", "Spider-Man", "Other"),
+        ("Ultimte+Spider+Man", "Ultimate Spider Man", "Ultimate Spider Man"),
+    ] {
+        for interrupted in [false, true] {
+            let mirror = Router::new()
+                .route(
+                    "/search.json",
+                    get(move |Query(p): Query<HashMap<String, String>>| async move {
+                        if p["q"] != retry {
+                            return (StatusCode::OK, Json(json!({"docs":[]})));
+                        }
+                        if !interrupted || p.contains_key("page") {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({"numFound":2,"docs":[{
+                                "key":"/works/OL42W","title":retry,"author_name":["Writer"],"edition_count":40
+                            }]})),
+                        )
+                    }),
+                )
+                .route(
+                    "/series/search",
+                    post(move || async move { Json(json!({"results":[manga(1, witness, true)]})) }),
+                )
+                .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+            let app = catalogue(mirror, None).await;
+            let result = app.json(&format!("/api/discover?q={query}"), &[]).await;
+            assert_eq!(result["partial"], true, "{query}: {result}");
+            assert_eq!(result["failedFamilies"], json!(["book"]), "{query}: {result}");
+            let visible = interrupted && retry != "Spider-Man";
+            assert_eq!(
+                result["unansweredFamilies"],
+                if interrupted { json!([]) } else { json!(["book"]) }
+            );
+            assert_eq!(
+                result["partialFamilies"],
+                if visible { json!(["book"]) } else { json!([]) },
+                "{result}"
+            );
+            let cards = result["works"].as_array().unwrap();
+            assert_eq!(cards.iter().any(|c| c["formatFamily"] == "book"), visible);
+            if witness != "Other" {
+                assert!(
+                    cards
+                        .iter()
+                        .any(|c| c["formatFamily"] == "manga" && c["title"] == witness),
+                    "{result}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_catalogue_cannot_spend_a_second_timeout_on_the_correction() {
+    let mirror = Router::new()
+        .route(
+            "/search.json",
+            get(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Json(json!({"docs":[]}))
+            }),
+        )
+        .route(
+            "/series/search",
+            post(|| async { Json(json!({"results":[manga(1, "Dracula", true)]})) }),
+        )
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+    let app = catalogue(mirror, None).await;
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(7),
+        app.json("/api/discover?q=Dracual", &[]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["partial"], true);
+    assert!(reply["failedFamilies"].as_array().unwrap().contains(&json!("book")));
+    assert_eq!(reply["works"][0]["title"], "Dracula");
+}
+
+#[tokio::test]
+async fn trailing_creator_recovers_the_credited_comic_run() {
+    let mirror = Router::new()
+        .route("/search.json", get(|| async {
+            Json(json!({"docs":[
+                {"key":"/works/OL1W","title":"Dustcovers","author_name":["Neil Gaiman"],"edition_count":40,"cover_i":1},
+                {"key":"/works/OL2W","title":"Sandman","author_name":["Neil Gaiman"],"first_publish_year":1990,
+                 "edition_count":10,"cover_i":2},
+                {"key":"/works/OL3W","title":"Sandman","author_name":["Neil Gaiman"],"first_publish_year":2020,
+                 "edition_count":11}
+            ]}))
+        }))
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/series/name/{name}/", get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
+            Json(if name == "Sandman" {
+                json!([{"id":7,"name":"The Sandman","language":"en","year_began":1989,
+                    "country":"us","issue_descriptors":["1","2","3"]}])
+            } else { json!([]) })
+        }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=Sandman+Neil+Gaiman", &[]).await;
+    let cards = result["works"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "{result}");
+    assert_eq!(cards[0]["title"], "The Sandman");
+    assert_eq!(cards[0]["formatFamily"], "comic");
+    assert_eq!(cards[0]["creators"][0], "Neil Gaiman");
+}
+
+#[tokio::test]
+async fn a_popular_covered_series_leads_its_printings_and_namesakes() {
+    let mirror = Router::new()
+        .route(
+            "/search.json",
+            get(|| async {
+                Json(json!({"docs":[
+                    {"key":"/works/OL1W","title":"Wave","author_name":["Other"],"edition_count":2,"cover_i":1},
+                    {"key":"/works/OL2W","title":"Wave","subtitle":"The Tide, Vol. 1",
+                     "author_name":["Writer"],"edition_count":3,"cover_i":2},
+                    {"key":"/works/OL3W","title":"Wave","subtitle":"The Tide, Vol. 2",
+                     "author_name":["Writer"],"edition_count":3,"cover_i":3}
+                ]}))
+            }),
+        )
+        .route(
+            "/series/search",
+            post(|| async {
+                let mut run = manga(1, "Wave: The Tide", true);
+                run["record"]["authors"] = json!([{"name":"Writer"}]);
+                run["record"]["rating_votes"] = json!(5000);
+                Json(json!({"results":[run]}))
+            }),
+        )
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=Wave", &[]).await;
+    let cards = result["works"].as_array().unwrap();
+    assert_eq!(cards.len(), 2, "{result}");
+    assert_eq!(cards[0]["title"], "Wave: The Tide");
+    assert_eq!(cards[0]["formatFamily"], "manga");
+    assert_eq!(cards[0]["coverPresent"], true);
+    assert_eq!(cards[0]["sources"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_later_popular_adaptation_cannot_displace_the_credited_original() {
+    let mirror = Router::new()
+        .route(
+            "/search.json",
+            get(|| async {
+                Json(json!({"docs":[
+                    {"key":"/works/OL1W","title":"Moby Dick","author_name":["Herman Melville"],
+                     "first_publish_year":1851,"edition_count":400,"cover_i":1}
+                ]}))
+            }),
+        )
+        .route(
+            "/series/search",
+            post(|| async {
+                let mut run = manga(1, "Moby-Dick", true);
+                run["record"]["year"] = json!("2009");
+                run["record"]["authors"] = json!([{"name":"Artist"},{"name":"Melville, Herman"}]);
+                run["record"]["rating_votes"] = json!(5000);
+                Json(json!({"results":[run]}))
+            }),
+        )
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=Moby-Dick", &[]).await;
+    let cards = result["works"].as_array().unwrap();
+    assert_eq!(cards.len(), 2, "{result}");
+    assert_eq!(cards[0]["formatFamily"], "book");
+    assert_eq!(cards[1]["formatFamily"], "manga");
+}

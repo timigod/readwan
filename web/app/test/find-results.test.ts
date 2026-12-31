@@ -85,3 +85,13 @@ test('only repeated visible titles use the work subtitle or start year', () => {
     work('3', 'DUNE!', 'book', { subtitle: '  ', firstYear: 2020 }),
   ]), ['Absolute Batman', 'Dune (1965)', 'DUNE! (2020)']);
 });
+
+test('a failed corrected lookup keeps the attesting card and offers a book retry', () => {
+  const manga = work('1', 'Dracula', 'manga', { provider: 'mangaupdates' });
+  const failed = mergeResults({ works: [manga], failedFamilies: ['book'], partial: true });
+  assert.equal(searchNotice(failed, ''), 'Book catalogues did not answer.');
+  assert.equal(searchNotice(failed, 'manga'), '');
+  const retried = mergeResults({ works: [work('2', 'Dracula', 'book')] }, failed, 'book');
+  assert.equal(searchNotice(retried, ''), '');
+  assert.deepEqual(retried.works.map((card) => card.formatFamily), ['manga', 'book']);
+});

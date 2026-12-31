@@ -62,7 +62,7 @@ impl MetadataRouter {
         self.providers.iter().any(|p| p.provider() == name)
     }
     pub async fn search(&self, query: &SearchQuery) -> Result<Search> {
-        self.search_with_budget(query, Duration::from_millis(7500))
+        self.search_with_budget(query, Duration::from_millis(4800))
             .await
     }
     pub async fn search_with_budget(
@@ -153,11 +153,11 @@ impl MetadataRouter {
             query.year.unwrap_or(0),
             query.limit
         );
-        // Older Open Library searches did not request edition subtitles.
-        let version = if name == Provider::OpenLibrary {
-            "v10"
-        } else {
-            "v8"
+        // Refresh cached pages missing category filters, translated aliases or cover provenance.
+        let version = match name {
+            Provider::OpenLibrary => "v11",
+            Provider::MangaUpdates | Provider::AniList => "v9",
+            _ => "v8",
         };
         let asked = format!(
             "{version}|{}|{asked}",

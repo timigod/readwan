@@ -1861,3 +1861,23 @@ fn chapter_depth_identifies_a_series_ahead_of_its_later_printings() {
         assert_eq!(results, vec![vec![vec![series.clone()]]]);
     }
 }
+
+#[test]
+fn a_series_mention_inside_another_title_is_not_a_sequel() {
+    let mut series = named(1, Manga, "Morning Sun");
+    series.cover_url = Some("cover".into());
+    series.evidence.popularity = 100;
+    let mut anthology = series.clone();
+    anthology.external_id = "2".into();
+    anthology.title = "A Writer Before Morning Sun: 13-15".into();
+    let mut sequel = series.clone();
+    sequel.external_id = "3".into();
+    sequel.title = "Morning Sun: Tomorrow".into();
+    let mut cards = vec![
+        vec![vec![series.clone()]],
+        vec![vec![anthology]],
+        vec![vec![sequel.clone()]],
+    ];
+    refine(&mut cards, "Morning Sun");
+    assert_eq!(cards, vec![vec![vec![series]], vec![vec![sequel]]]);
+}

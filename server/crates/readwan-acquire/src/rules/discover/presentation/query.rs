@@ -438,10 +438,27 @@ pub fn relevant(rows: &mut Vec<WorkRecord>, query: &str) {
         return;
     }
     let terms = tokens(query);
+    let leads: Vec<_> = rows
+        .iter()
+        .filter(|r| super::key(&r.title) == wanted && depth(r) > 1)
+        .filter_map(|r| r.creators.first().map(|name| words(name)))
+        .collect();
     rows.retain(|r| {
-        super::titles(r).any(|t| super::key(t) == wanted)
-            || covers(r, &terms, false, false)
-            || matches_byline(query, r)
+        if super::titles(r).any(|t| super::key(t) == wanted) {
+            return true;
+        }
+        // A single word is especially prone to matching hundreds of unrelated
+        // store recommendations. Keep numbered printings, credited sequels
+        // and leading series names before comparing tracks pairwise.
+        if terms.len() == 1 {
+            return super::numbered_series_stem(&r.title).is_some_and(|(base, _)| base == wanted)
+                || super::strip(r) && tokens(&r.title).starts_with(&terms)
+                || r.creators.iter().any(|name| {
+                    let name = words(name);
+                    leads.iter().any(|lead| same_person(lead, &name))
+                }) && covers(r, &terms, false, false);
+        }
+        covers(r, &terms, false, false) || matches_byline(query, r)
     });
 }
 
@@ -510,15 +527,22 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
         if !exact(r) {
             // Preserve independently published sequels or related series with
             // the same author. An incidental mention alone is not sufficient.
+            let prefix = tokens(&r.title).starts_with(&tokens(title));
+            if prefix && lead.family == super::Comic && words(title).len() > 1 {
+                return r.family == super::Comic || super::illustrated(r) || shared;
+            }
+            if prefix && super::strip(r) && supported(c) {
+                return shared
+                    || !super::strip(&lead) && super::WorkRecord::is_base_title(&r.title, &full);
+            }
             return shared
                 && supported(c)
                 && r.family == lead.family
-                && (super::strip(r)
-                    || r.family == super::Book
-                        && r.subtitle().is_none()
-                        && c.iter().flatten().any(|m| {
-                            m.provider == super::Provider::OpenLibrary && m.evidence.popularity > 1
-                        }));
+                && r.family == super::Book
+                && r.subtitle().is_none()
+                && c.iter().flatten().any(|m| {
+                    m.provider == super::Provider::OpenLibrary && m.evidence.popularity > 1
+                });
         }
         if r.family == super::Book {
             if lead.family != super::Book

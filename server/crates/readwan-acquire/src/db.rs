@@ -542,26 +542,30 @@ impl Store {
     pub async fn cache_refs(&self, refs: &[NewRef]) -> Result<()> {
         let now = self.now();
         let mut tx = self.begin().await?;
-        for r in refs {
-            sqlx::query(
+        // A shared catalogue page can contain many editions. Keep their
+        // writes in one transaction without a round trip per listing.
+        for chunk in refs.chunks(100) {
+            let mut insert = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
                 "INSERT INTO work_external_refs
-                   (id, provider, external_id, attribution_url, payload_json, has_editions, fetched_at, expires_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (provider, external_id) DO UPDATE SET attribution_url = excluded.attribution_url,
+                   (id, provider, external_id, attribution_url, payload_json, has_editions, fetched_at, expires_at) ",
+            );
+            insert.push_values(chunk, |mut row, r| {
+                row.push_bind(new_id())
+                    .push_bind(r.provider)
+                    .push_bind(&r.external_id)
+                    .push_bind(&r.attribution_url)
+                    .push_bind(&r.payload_json)
+                    .push_bind(r.has_editions)
+                    .push_bind(now)
+                    .push_bind(now + r.ttl.as_millis() as i64);
+            });
+            insert.push(
+                " ON CONFLICT (provider, external_id) DO UPDATE SET attribution_url = excluded.attribution_url,
                    payload_json = excluded.payload_json, has_editions = excluded.has_editions,
                    fetched_at = excluded.fetched_at, expires_at = excluded.expires_at
                  WHERE excluded.has_editions OR NOT has_editions OR expires_at <= excluded.fetched_at",
-            )
-            .bind(new_id())
-            .bind(r.provider)
-            .bind(&r.external_id)
-            .bind(&r.attribution_url)
-            .bind(&r.payload_json)
-            .bind(r.has_editions)
-            .bind(now)
-            .bind(now + r.ttl.as_millis() as i64)
-            .execute(&mut *tx)
-            .await?;
+            );
+            insert.build().execute(&mut *tx).await?;
         }
         Ok(tx.commit().await?)
     }
@@ -625,15 +629,18 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         let Some(ids) = ids else { return Ok(None) };
-        let ids: Vec<String> = serde_json::from_str(&ids)?;
-        let mut refs = Vec::with_capacity(ids.len());
-        for id in ids {
-            match self.cached_ref(provider, &id).await? {
-                Some(found) => refs.push(found),
-                None => return Ok(None),
-            }
-        }
-        Ok(Some(refs))
+        let expected = serde_json::from_str::<Vec<String>>(&ids)?.len();
+        let refs = sqlx::query_as(
+            "SELECT r.* FROM json_each(?) j
+             JOIN work_external_refs r ON r.provider = ? AND r.external_id = j.value
+             WHERE r.expires_at > ? ORDER BY j.key",
+        )
+        .bind(ids)
+        .bind(provider)
+        .bind(self.now())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((refs.len() == expected).then_some(refs))
     }
 
     /// Throw away what has expired. Returns how many records went.

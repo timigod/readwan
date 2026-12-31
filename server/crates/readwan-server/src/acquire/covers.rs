@@ -533,10 +533,10 @@ async fn lookup_cover(app: &App, key: &str, refresh: bool, known: Option<&[WorkR
         let mut attempts = stream::iter(attempts)
             .map(|url| async move {
                 let _slot = FETCH.acquire().await.ok()?;
-                // Archived editions require two redirects before the image bytes.
-                // The shared first-screen deadline still bounds inline probes.
-                let seconds = if url.host_str() == Some("covers.openlibrary.org") { 9 } else { 4 };
-                tokio::time::timeout(Duration::from_secs(seconds), image(url, mirror)).await.ok().flatten()
+                // Each HTTP request already has a deadline. Let the blocking
+                // decoder finish inside the shared lookup budget, without
+                // counting time in its queue as a missing jacket.
+                image(url, mirror).await
             })
             .buffered(3);
         while let Some(result) = attempts.next().await {

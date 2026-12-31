@@ -6,6 +6,7 @@ use axum::{
     Json, Router,
     extract::Query,
     http::StatusCode,
+    response::IntoResponse,
     routing::{get, post},
 };
 use common::Instance;
@@ -26,7 +27,9 @@ async fn catalogue(mirror: Router, extra_provider: Option<&str>) -> Instance {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("catalogue.json");
     let mut config = json!({"local_catalogue":true, "gcd_url":base, "open_library_url":base, "mangaupdates_url":base});
-    if let Some(provider) = extra_provider {
+    if extra_provider == Some("apple_books_url") {
+        config["apple_books_url"] = json!(base);
+    } else if let Some(provider) = extra_provider {
         fs::write(dir.path().join("key"), "test").unwrap();
         config[provider] = json!({"url":base,"key_file":"key"});
     }
@@ -660,6 +663,65 @@ async fn every_recovery_reports_errors_and_interrupted_pages_without_losing_othe
             }
         }
     }
+}
+
+#[tokio::test]
+async fn corrected_ebook_outage_reports_both_failed_families() {
+    let result = corrected_ebook_search(false).await;
+    assert_eq!(result["partial"], true, "{result}");
+    assert_eq!(result["failedFamilies"], json!(["book", "comic"]), "{result}");
+    assert_eq!(result["unansweredFamilies"], json!(["book", "comic"]), "{result}");
+    assert_eq!(result["works"][0]["formatFamily"], "manga", "{result}");
+}
+
+#[tokio::test]
+async fn one_corrected_ebook_request_recovers_the_book_and_comic() {
+    let result = corrected_ebook_search(true).await;
+    assert_eq!(result["partial"], false, "{result}");
+    let cards = result["works"].as_array().unwrap();
+    for (family, id) in [("book", "7"), ("comic", "8")] {
+        assert!(
+            cards.iter().any(|card| card["formatFamily"] == family
+                && card["provider"] == "apple_books"
+                && card["externalId"] == id
+                && card["title"] == "Dracula"),
+            "{result}"
+        );
+    }
+}
+
+async fn corrected_ebook_search(available: bool) -> Value {
+    // Keep transport retries out of the count of shared catalogue requests.
+    let unavailable = || (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "300")]).into_response();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let searches = calls.clone();
+    let mirror = Router::new()
+        .route("/series/search", post(|| async { Json(json!({"results":[manga(1, "Dracula", true)]})) }))
+        .route("/series/name/Dracual/", get(|| async { Json(json!([])) }))
+        .route("/series/name/Dracula/", get(|| async { StatusCode::FORBIDDEN }))
+        .route("/search.json", get(move |Query(p): Query<HashMap<String, String>>| async move {
+            if p["q"] == "Dracula" {
+                return unavailable();
+            }
+            Json(json!({"docs":[]})).into_response()
+        }))
+        .route("/search", get(move |Query(p): Query<HashMap<String, String>>| async move {
+            searches.lock().unwrap().push(p["term"].clone());
+            if p["term"] != "Dracula" {
+                return Json(json!({"results":[]})).into_response();
+            }
+            if !available {
+                return unavailable();
+            }
+            Json(json!({"results":[
+                {"kind":"ebook","trackId":7,"trackName":"Dracula","artistName":"Bram Stoker","userRatingCount":900},
+                {"kind":"ebook","trackId":8,"trackName":"Dracula (2010-) #1","artistName":"Other Writer","genreIds":["9026"]}
+            ]})).into_response()
+        }));
+    let app = catalogue(mirror, Some("apple_books_url")).await;
+    let result = app.json("/api/discover?q=Dracual", &[]).await;
+    assert_eq!(*calls.lock().unwrap(), ["Dracual", "Dracula"], "{result}");
+    result
 }
 
 #[tokio::test]

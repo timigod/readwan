@@ -14,6 +14,6 @@
   follow()
   system.addEventListener('change', follow)
   document.addEventListener('click', function (event) {
-    if (event.target.closest('.themes button')) system.removeEventListener('change', follow)
+    if (event.target instanceof Element && event.target.closest('.themes button')) system.removeEventListener('change', follow)
   })
 })()

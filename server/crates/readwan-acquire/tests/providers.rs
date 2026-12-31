@@ -2424,14 +2424,19 @@ async fn vertical_format_uses_the_tag_and_explicit_filters_survive_retries_and_c
         store,
         _folder,
     } = fixture().await;
-    let dex=Server::start(&clock, |_,n|{
+    let dex=Server::start(&clock, |seen,n|{
         if n.is_multiple_of(2) { return Reply::status(503,""); }
         let entry=|n,rating,tag|json!({"id":format!("00000000-0000-0000-0000-{n:012}"),
             "attributes":{"title":{"en":"Wave"},"contentRating":rating,"tags":[{"id":tag}],"lastChapter":"280","originalLanguage":"en"},
             "relationships":[{"type":"author","attributes":{"name":"Rachel Smythe"}},{"type":"cover_art","attributes":{"fileName":"cover.jpg"}}]});
-        Reply::ok(json!({"result":"ok","total":4,"data":[
+        let entries = [
             entry(1,"safe","3e2b8dae-350e-4ab8-a8ce-016e844b9f0d"),
-            entry(2,"suggestive",""), entry(3,"erotica",""),entry(4,"safe","b13b2a48-c720-44a9-9c77-39c9979373fb")]}))
+            entry(2,"suggestive",""), entry(3,"erotica",""),entry(4,"safe","b13b2a48-c720-44a9-9c77-39c9979373fb")];
+        if let Some(id) = seen.path.strip_prefix("/base/manga/") {
+            let item = entries.iter().find(|item| item["id"] == id).unwrap();
+            return Reply::ok(json!({"result":"ok","data":item}));
+        }
+        Reply::ok(json!({"result":"ok","total":4,"data":entries}))
     }).await;
     let router = MetadataRouter::new(store, vec![make(Provider::MangaDex, &dex)]);
     for name in [
@@ -2478,5 +2483,14 @@ async fn vertical_format_uses_the_tag_and_explicit_filters_survive_retries_and_c
             assert_eq!(values("contentRating[]").len(), 4);
             assert!(call.param("excludedTags[]").is_none());
         }
+    }
+    // Search rows count as complete details until the search cache expires.
+    clock.advance(DAY + 1);
+    for n in [3, 4] {
+        let id = format!("00000000-0000-0000-0000-{n:012}");
+        let details = router.fetch(Provider::MangaDex, &id).await.unwrap();
+        assert_eq!(dex.seen().last().unwrap().path, format!("/base/manga/{id}"));
+        assert_eq!(details.work.external_id, id);
+        assert_eq!(details.work.evidence.doujinshi, n == 4);
     }
 }

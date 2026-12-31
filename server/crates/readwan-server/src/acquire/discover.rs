@@ -407,10 +407,9 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     }
     // Only a complete, attested spelling can trigger a second search.
     // A compound may supply the witness when the rest was misspelled.
-    let ebook_text = text;
     let retry = |family, text: String| async move {
         let query = SearchQuery { categories, family, language: lang.map(str::to_owned), text, year, limit: 25 };
-        service.metadata.search_for(&query, ebook_text, budget.saturating_sub(start.elapsed()), false).await
+        service.metadata.search_page(&query, budget.saturating_sub(start.elapsed()), false).await
     };
     // Each secondary request can lose a provider or a continuation, including
     // pages with no usable matches. Successful siblings cannot erase that gap.

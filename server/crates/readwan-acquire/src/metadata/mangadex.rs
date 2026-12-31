@@ -200,9 +200,15 @@ impl MetadataProvider for MangaDex {
                 .0
                 .json("manga", self.0.get(&["manga", &id])?.query(&INCLUDE))
                 .await?;
-            let work = record(&data["data"], SearchCategories::default())
-                .filter(|w| w.external_id == id)
-                .ok_or(MetadataError::Malformed(SOURCE))?;
+            let work = record(
+                &data["data"],
+                SearchCategories {
+                    adult: true,
+                    doujinshi: true,
+                },
+            )
+            .filter(|w| w.external_id == id)
+            .ok_or(MetadataError::Malformed(SOURCE))?;
             Ok(WorkDetails {
                 work,
                 editions: vec![],

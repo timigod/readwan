@@ -119,6 +119,16 @@ export class PagedReader {
     this.#manifest = manifest;
     this.#options = options;
     this.#probe = probe;
+    // The controls now appear on the first tap. Using one between two
+    // center taps must not combine those page gestures into a zoom.
+    host.ownerDocument.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.target !== this.#canvas && !this.#recogniser.active)
+          this.#recogniser = new GestureRecogniser(this.#vw);
+      },
+      { capture: true, signal: this.#events.signal },
+    );
     this.#resizes = new ResizeObserver(() => {
       // The observer always reports once at the start, by which time the reader may have moved on.
       if (this.#sizeNow() !== this.#size) this.#layout(this.page);
@@ -480,7 +490,10 @@ export class PagedReader {
     if (!g) return;
     switch (g.kind) {
       case 'tap':
-        if (this.#options.onBackCorner?.(e)) return;
+        if (this.#options.onBackCorner?.(e)) {
+          this.#recogniser = new GestureRecogniser(this.#vw);
+          return;
+        }
         this.#act(g, eventNow(e));
         return;
       case 'centre_tap_pending':

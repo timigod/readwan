@@ -249,6 +249,14 @@ export class PdfViewer {
       clearTimeout(this.#tapTimer);
       tap = undefined;
     };
+    // A toolbar action between two taps breaks the double-tap sequence.
+    el.ownerDocument.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (tap && !el.contains(event.target as Node)) cancelTap();
+      },
+      { capture: true, signal },
+    );
     const focus = (clientX: number, clientY: number) => {
       const rect = el.getBoundingClientRect();
       return { x: clientX - rect.left, y: clientY - rect.top };

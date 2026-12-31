@@ -25,6 +25,8 @@ fn saved_record(raw: &str) -> serde_json::Result<WorkRecord> {
 pub(super) fn source(r: &WorkRecord) -> Value {
     let name = match r.provider {
         Provider::OpenLibrary => "Open Library",
+        Provider::AppleBooks => "Apple Books",
+        Provider::MangaDex => "MangaDex",
         Provider::MangaUpdates => "MangaUpdates",
         Provider::AniList => "AniList",
         Provider::Gcd => "Grand Comics Database",

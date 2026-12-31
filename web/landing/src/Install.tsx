@@ -94,7 +94,7 @@ export function Install() {
         ))}
       </div>
       <div role="tabpanel" id="panel-agent" aria-labelledby="tab-agent" hidden={view !== 'agent'}>
-        <p>Paste this prompt into your coding agent. It will install Readwan on your machine or server and check that it works.</p>
+        <p>Paste this prompt into your coding agent. It will install Readwan on your computer or server and check that it works.</p>
         <div className="prompt">
           <p>{PROMPT}</p>
           <Copy text={PROMPT} what="Copy prompt" className="button" />
@@ -106,7 +106,7 @@ export function Install() {
         <p>Choose a password of at least 8 characters when prompted. Then open <code>http://localhost:8080</code>. In solo mode, Readwan can read your books folder but cannot change it.</p>
         <Command name="Run Readwan for yourself" text={SOLO} />
         <h3>With friends and family</h3>
-        <p>Point your domain at the server. Save this as <code>compose.yaml</code>, and replace <code>books.example.com</code> with your own address. In Friends & Family mode, Readwan can write to the <code>books</code> folder. It adds files, and an owner or admin can permanently delete them. <a href="/install#back-up-and-restore">Keep a backup</a>.</p>
+        <p>Point your domain at the server. Save this as <code>compose.yaml</code> and replace <code>books.example.com</code> with your own address. In Friends & Family mode, Readwan can write to the <code>books</code> folder. It adds files, and an owner or admin can permanently delete them. <a href="/install#back-up-and-restore">Keep a backup</a>.</p>
         <Command name="compose.yaml" text={COMPOSE} />
         <p>Run these commands to start Readwan. The last command prints your private sign-in link.</p>
         <Command name="Start Readwan with friends and family" text={OWNER} />

@@ -39,10 +39,10 @@ const NUMBERS = [
 ];
 
 const MORE: [string, ReactNode][] = [
-  ['Your files', 'Reads EPUB, PDF, and CBZ files. A CBR file that Readwan downloads is converted to CBZ.'],
+  ['Your files', 'Reads EPUB, PDF, CBZ, and CBR files. Readwan converts CBR files (RAR4 and RAR5) to CBZ on import and download.'],
   ['KOReader and OPDS', 'Keeps your place in step with KOReader. Other reading apps can browse your library over OPDS. Both are off until you turn them on.'],
   ['A page of downloads', <><code>readwan bake</code> turns a folder of books into a web page people can download from. It needs no server.</>],
-  ['Private', 'No tracking. Readwan only contacts the catalogues Find searches and the services you connect.'],
+  ['Private', 'No tracking. Readwan contacts only the catalogues Find searches and the services you connect.'],
   ['Free and open source', <>MIT or Apache 2.0. <a href={REPO}>Read the code on GitHub</a>.</>],
   ['Read-only if you want', 'Give Readwan your books folder read-only and it can never change a file. Your place, highlights, and notes are kept apart from your books.'],
 ];
@@ -62,7 +62,7 @@ export function App() {
         <section className="bounds opening">
           <div className="intro">
             <h1>Read your <em>library</em> anywhere.</h1>
-            <p>A free, open-source reader you host yourself, for your books, PDFs, comics, manga, and webtoons.</p>
+            <p>A free, open-source reader you host yourself, for books, PDFs, comics, manga, and webtoons.</p>
             <div className="actions">
               <a className="button try" href={TRY}>Try it live</a>
               <a className="button line" href="#install">Install</a>
@@ -74,8 +74,8 @@ export function App() {
         <section className="bounds split" id="find">
           <div className="words">
             <h2>Find your next read.</h2>
-            <p>Search Open Library, Apple Books, AniList, MangaUpdates, MangaDex, and the Grand Comics Database at once. It works from the first run, with no account or key.</p>
-            <p>Connect a download source and Readwan fetches the titles you choose into your library.</p>
+            <p>Search Open Library, Apple Books, AniList, MangaUpdates, MangaDex, and the Grand Comics Database at once. It works straight away, with no account or key.</p>
+            <p>Connect a download source and Readwan downloads the titles you pick into your library.</p>
           </div>
           <Find />
         </section>
@@ -83,8 +83,8 @@ export function App() {
         <section className="bounds wide" id="ask">
           <div className="words">
             <h2>Ask without spoilers.</h2>
-            <p>Ask about a word, a passage, or a panel. Readwan sends the book only up to your page, so an answer cannot give away what comes next.</p>
-            <p>Answers come from a model you connect. Sign in with a ChatGPT, Claude, or Google subscription you already pay for. Or use your own API key, or a model on your computer.</p>
+            <p>Ask about a word, a passage, or a panel. Readwan shares the book only as far as you have read, so an answer cannot spoil what comes next.</p>
+            <p>Answers come from a model you connect. Sign in with a ChatGPT, Claude, or Google subscription you already pay for. You can also use your own API key or a model on your computer.</p>
           </div>
           <Ask />
         </section>
@@ -92,7 +92,7 @@ export function App() {
         <section className="bounds split flip" id="offline">
           <div className="words">
             <h2>Read without a connection.</h2>
-            <p>Save a book while you are online. Later it opens with no signal, at the page you left.</p>
+            <p>Save a book while you are online. It opens later with no signal, where you left off.</p>
           </div>
           <Offline />
         </section>
@@ -101,7 +101,7 @@ export function App() {
           <div className="words">
             <h2>Share your library, not a password.</h2>
             <p>Send a friend a link that works once. They sign in with a passkey: their face, fingerprint, or screen lock.</p>
-            <p>You set how many devices each friend can use, and you can end their access at any time.</p>
+            <p>You choose how many devices each friend can use, and you can end their access at any time.</p>
           </div>
           <Friends />
         </section>
@@ -129,7 +129,7 @@ export function App() {
               ))}
             </dl>
             <p className="quiet">
-              Measured on {MEASURED} on a shared Linux machine, with the server held to {receipts.conditions.cpus} processors and {receipts.conditions.memoryLimitMiB / 1024} GB of memory. <a href={`${REPO}/blob/main/bench/rust/server-receipts.mjs`}>See how</a>.
+              Measured on {MEASURED}, on a shared Linux machine, with the server held to {receipts.conditions.cpus} processors and {receipts.conditions.memoryLimitMiB / 1024} GB of memory. <a href={`${REPO}/blob/main/bench/rust/server-receipts.mjs`}>See how</a>.
             </p>
           </div>
         </section>

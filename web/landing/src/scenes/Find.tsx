@@ -135,7 +135,7 @@ export function Find() {
                       </div>
                     </div>
                   </div>
-                  <p className="d-blurb">Sir Charles Baskerville is found dead on Dartmoor, and beside him the footprints of a gigantic hound. Sherlock Holmes and Dr. Watson are asked to protect his heir from an old family curse.</p>
+                  <p className="d-blurb">Sir Charles Baskerville is found dead on Dartmoor, with the footprints of a gigantic hound beside him. Sherlock Holmes and Dr. Watson are asked to protect his heir from an old family curse.</p>
                   <small className="d-source">Source: Open Library</small>
                 </div>
               </div>

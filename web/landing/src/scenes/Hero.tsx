@@ -22,7 +22,7 @@ import { Scene } from './Scene';
 const BOOKS = {
   manga: ['Manga', 'Give My Regards to Black Jack', 'Reads right to left and keeps double pages together. Night ink turns white pages dark.'],
   comic: ['Comic', 'Little Nemo in Slumberland', 'Guided View follows the page one panel at a time.'],
-  webtoon: ['Webtoon', 'The Potion of Flight', 'One continuous strip. The sides of the screen take the color of the art.'],
+  webtoon: ['Webtoon', 'The Potion of Flight', 'One continuous strip. The sides of the screen match the color of the art.'],
   book: ['Book', 'Frankenstein', 'Highlights, notes, and footnotes that open on the page.'],
   pdf: ['PDF', 'Calculus Made Easy', 'Stays sharp at any zoom, with text you can select.'],
 } as const;

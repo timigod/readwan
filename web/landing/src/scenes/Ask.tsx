@@ -195,7 +195,7 @@ function Slip({ s }: { s: Asking }) {
               ) : s.about === 'passage' ? (
                 <>
                   <span className="a-a">
-                    Not so far. He last saw it at his bedside, reaching for him <span className="a-cite">p. 86</span>. He ran down to the courtyard and has listened for it all night.
+                    Not so far. He last saw it at his bedside, reaching for him. He ran down to the courtyard and has listened for it all night. <span className="a-cite">p. 86</span>
                   </span>
 
                 </>

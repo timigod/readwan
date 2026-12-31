@@ -116,6 +116,7 @@ async fn mock() -> (Endpoints, Arc<Server>) {
             assert_eq!(request["generationConfig"]["thinkingConfig"]["thinkingLevel"],"MEDIUM");
             assert_eq!(request["contents"].as_array().unwrap().last().unwrap()["parts"][1]["inlineData"]["mimeType"],"image/png");
             assert_eq!(request["generationConfig"]["responseMimeType"],"application/json");
+            assert_eq!(request["tools"],json!([{"google_search":{}}]));
             let data=json!({"response":{"candidates":[{"content":{"parts":[{"thought":true,"text":"private"},{"text":note()}]}}]}});
             format!("data: {data}\n\ndata: {}\n\n",json!({"response":{"candidates":[{"finishReason":"STOP"}]}}))
         }))
@@ -130,6 +131,7 @@ async fn mock() -> (Endpoints, Arc<Server>) {
             assert_eq!(body["reasoning"]["effort"],"medium");
             assert_eq!(body["store"],false);
             assert_eq!(body["text"]["format"]["strict"],true);
+            assert_eq!(body["tools"],json!([{"type":"web_search"}]));
             assert_eq!(body["prompt_cache_key"],"hash");
             let data=json!({"type":"response.output_text.delta","delta":note()});
             format!("data: {data}\n\ndata: {}\n\n",json!({"type":"response.completed"}))

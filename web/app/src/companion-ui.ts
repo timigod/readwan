@@ -221,11 +221,11 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const { page, label } = pages.reading();
     const place = anchor.quote ? pageName(anchor) : '';
     if (!asks(book)) return esc(place);
-    const limit = 'No spoilers past ' + (page === undefined ? label : 'page ' + page);
+    const limit = 'No spoilers past ' + (page === undefined ? esc(label) : 'page ' + page);
     // A sample never gives anything away, so there is nothing to allow.
     if (sample || !canAsk()) return limit;
     const change = (words: string) => `<button type="button" class="limit" data-do="limit">${words}</button>`;
-    return allowed ? `Spoilers allowed · ${change(limit)}` : `${limit} · ${change('Allow spoilers')}`;
+    return allowed ? `<span>Spoilers allowed</span>${change(limit)}` : `<span>${limit}</span>${change('Allow spoilers')}`;
   }
   let shownCue = '';
   function drawHead() {
@@ -239,15 +239,15 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     if (subject === 'book') {
       head.className = 'about-book';
       const { fraction, label } = pages.reading();
-      head.innerHTML = `<div><h2 class="heading">${esc(book.title)}</h2>${under}</div>${shut}${edge(fraction, pages.direction() === 'rtl').replace('<span', `<span role="img" aria-label="${esc(label)}"`)}`;
+      head.innerHTML = `<div><h2 class="heading">${esc(book.title)}</h2></div>${shut}${under}${edge(fraction, pages.direction() === 'rtl').replace('<span', `<span role="img" aria-label="${esc(label)}"`)}`;
     } else if (anchor.quote) {
       head.className = '';
       const color = highlight?.color ?? thread.color ?? 'straw';
-      head.innerHTML = `${brace()}<div><h2 class="quote ${subject}"><mark data-hl="${esc(color)}">${esc(anchor.quote)}</mark></h2>${under}</div>${shut}`;
+      head.innerHTML = `${brace()}<div><h2 class="quote ${subject}"><mark data-hl="${esc(color)}">${esc(anchor.quote)}</mark></h2></div>${shut}${under}`;
     } else {
       const shown = pictures || anchor.normRect;
       head.className = shown ? 'about-panel' : 'about-page';
-      head.innerHTML = `${shown ? thumb(anchor) : ''}<div><h2 class="heading num">${esc(pageName(anchor))}</h2>${under}</div>${shut}`;
+      head.innerHTML = `${shown ? thumb(anchor) : ''}<div><h2 class="heading num">${esc(pageName(anchor))}</h2></div>${shut}${under}`;
       if (shown) void fill(head.querySelector('.crop'), anchor);
     }
   }
@@ -270,9 +270,9 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       )
       .join(' ');
     const interrupted = partial
-      ? `<p class="past">${finishReason === 'cancelled' ? 'Stopped' : 'Cut short'} · <button type="button" class="text-button" data-retry="${esc(turnId)}">Try again</button></p>`
+      ? `<p class="past action-row">${finishReason === 'cancelled' ? 'Stopped' : 'Cut short'} <button type="button" class="text-button" data-retry="${esc(turnId)}">Try again</button></p>`
       : '';
-    return `<div class="a">${pastLimit && limitLabel ? `<p class="past num">Spoilers past ${esc(limitLabel)}</p>` : ''}${markdown(answer)}${links}${interrupted}${sample ? `<p class="past sampled">${SAMPLE}</p>` : ''}</div>`;
+    return `<div class="a">${pastLimit && limitLabel ? `<p class="past num">Spoilers past ${esc(limitLabel)}</p>` : ''}${markdown(answer)}${links && `<div class="sources">${links}</div>`}${interrupted}${sample ? `<p class="past sampled">${SAMPLE}</p>` : ''}</div>`;
   };
   function drawTalk(scroll = false) {
     const open = now!;
@@ -294,9 +294,9 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     });
     const question = (words: string, again: boolean) => (again ? '' : `<p class="q">${esc(words)}</p>`);
     const doing = live
-      ? `<article class="turn ${live.again ? 'more' : ''}">${question(live.question, live.again)}<div class="live"></div><button type="button" class="text-button" data-do="stop">Stop</button></article>`
+      ? `<article class="turn ${live.again ? 'more' : ''}">${question(live.question, live.again)}<div class="live"><div class="a" hidden></div><div class="action-row"><span class="looking" role="status">Thinking…</span><button type="button" class="text-button" data-do="stop">Stop</button></div></div></article>`
       : failed
-        ? `<article class="turn"><p class="q">${esc(failed.question)}</p><div class="a"><p>${esc(failed.words)}</p></div><button type="button" class="text-button" data-do="again">Try again</button></article>`
+        ? `<article class="turn"><p class="q">${esc(failed.question)}</p><div class="action-row"><p role="alert">${esc(failed.words)}</p><button type="button" class="text-button" data-do="again">Try again</button></div></article>`
         : '';
     const asked = new Set(turns.filter((t) => !t.partial).map((turn) => turn.question));
     const offers =
@@ -344,10 +344,10 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const box = talk.querySelector('.live'),
       live = now?.live;
     if (!box || !live) return;
-    const looking = pictures ? 'Looking' : allowed ? 'Reading ahead' : 'Reading back';
-    box.innerHTML = live.text
-      ? `<div class="a">${markdown(live.text)}</div>`
-      : `<p class="looking" role="status">${looking}<i></i></p>`;
+    const prose = $('.a', box);
+    prose.hidden = !live.text;
+    prose.innerHTML = markdown(live.text);
+    $('.looking', box).hidden = !!live.text;
   }
   function drawForm() {
     const { thread, highlight, live } = now!;

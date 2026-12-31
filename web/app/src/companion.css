@@ -317,7 +317,13 @@ ol.senses.one {
   margin: -8px 0;
 }
 .slip > header .quiet {
-  margin-top: 5px;
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 4px 10px -6px 0;
+  overflow-wrap: anywhere;
 }
 .slip > header .quiet:empty {
   display: none;
@@ -340,6 +346,10 @@ ol.senses.one {
   grid-template-columns: auto minmax(0, 1fr) var(--touch);
   gap: 0 16px;
 }
+.slip > header .crop {
+  --w: 72px;
+  --h: 44px;
+}
 .slip > header.about-panel > div {
   align-self: center;
 }
@@ -349,7 +359,7 @@ ol.senses.one {
 }
 .slip > header.about-book .edge {
   grid-column: 1 / -1;
-  margin: 14px 10px 14px 0;
+  margin: 10px 10px 8px 0;
 }
 .slip > header .heading {
   overflow-wrap: anywhere;
@@ -402,22 +412,51 @@ ol.senses.one {
 .turn.own .text-button {
   margin: -9px 0;
 }
-.limit {
-  position: relative;
+/* The transparent border keeps the whole 44px button tappable around its smaller pill. */
+.slip :is(.limit, .cite, .text-button) {
+  display: inline-block;
+  flex-shrink: 0;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  max-width: 100%;
+  padding: 0 12px;
+  border-block: 7px solid transparent;
+  border-radius: 24px;
+  background: var(--well) padding-box;
   color: var(--ink);
-  font-weight: 600;
-  text-align: left;
-  text-decoration: underline var(--rule-strong);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
+  font: 600 var(--text-sm)/1.3 var(--font-ui);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
 }
-.limit::after,
-.cite::after {
-  content: '';
-  position: absolute;
-  inset: 50% 0 auto;
-  height: 44px;
-  transform: translateY(-50%);
+.slip .text-button::after {
+  content: none;
+}
+.slip .limit {
+  background-color: color-mix(in srgb, var(--ink) 9%, var(--sheet));
+}
+.slip .sources,
+.slip .action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.slip .sources {
+  flex-wrap: wrap;
+  row-gap: 0;
+  font-variant-numeric: tabular-nums;
+}
+.slip .action-row {
+  justify-content: space-between;
+  color: var(--ink-2);
+  font: 400 var(--text-sm)/1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.slip .action-row [data-do='stop'] {
+  margin-left: auto;
 }
 .turn .a .past {
   padding-bottom: 6px;
@@ -435,51 +474,10 @@ ol.senses.one {
   min-height: 44px;
   margin-top: 4px;
 }
-.cite {
-  position: relative;
-  margin: 0 -5px;
-  padding: 0 5px;
-  font: 600 0.875rem/1 var(--font-ui);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
 .looking {
-  position: relative;
-  margin-top: 8px;
-  padding-bottom: 8px;
   color: var(--ink-2);
-  font-size: var(--text-sm);
-}
-.looking i {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 96px;
-  height: 1.5px;
-  background: var(--ink-2);
-  transform-origin: left;
-  animation: draw 1.4s var(--ease) infinite;
-}
-@keyframes draw {
-  0% {
-    transform: scaleX(0);
-  }
-  70% {
-    transform: none;
-    opacity: 1;
-  }
-  100% {
-    transform: none;
-    opacity: 0;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .looking i {
-    animation: none;
-  }
   #stage {
     transition: none;
   }
@@ -511,8 +509,8 @@ ol.senses.one {
   margin-left: auto;
   font-size: var(--text-sm);
 }
-.keep .text-button:only-child {
-  margin-left: 0;
+.slip .keep .text-button {
+  color: var(--ink-2);
 }
 .write {
   padding: 10px 20px calc(var(--safe-b) + 14px);

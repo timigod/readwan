@@ -1002,6 +1002,7 @@ mod tests {
                         base,
                         Kind::ResponsesApi,
                         &Access::Key(String::new()),
+                        false,
                     )
                     .unwrap()
                     .build()

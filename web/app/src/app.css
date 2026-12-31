@@ -56,6 +56,14 @@
 dialog.sheet > header h2:focus {
   outline: 0;
 }
+.slip :is(.limit, .cite, .text-button):focus-visible {
+  outline-offset: -4px;
+}
+@media (hover: hover) {
+  .slip :is(.limit, .cite, .text-button):enabled:hover {
+    background-color: color-mix(in srgb, var(--ink) 15%, var(--sheet));
+  }
+}
 dialog.sheet > header .icon-button:focus-visible {
   outline-width: 1.5px;
   outline-offset: -4px;

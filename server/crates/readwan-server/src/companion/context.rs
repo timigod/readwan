@@ -50,7 +50,13 @@ impl Cache {
         if edition.content_hash != input.edition_hash || edition.format.name() != input.format() {
             return Err(ApiError::NOT_FOUND);
         }
+        if edition.series.is_some() && who.may(Scope::Browse, edition.format.name()) {
+            input.earlier_volume =
+                previous_volume(&app.library.db.read, who.account_id(), &edition.id).await?;
+        }
         input.book_title = Some(edition.title);
+        input.author = edition.creator;
+        input.series = edition.series;
         let index = input
             .locator
             .as_ref()
@@ -96,6 +102,51 @@ impl Cache {
         };
         units.attach(input, kind, index)
     }
+}
+
+// Match the catalog's track identity and numbering. A shared format inherits the
+// current edition's Browse and Download grants. Never send sibling titles or text.
+async fn previous_volume(db: &sqlx::SqlitePool, account: &str, id: &str) -> Result<Option<String>> {
+    #[derive(sqlx::FromRow)]
+    struct Unit {
+        id: String,
+        title: String,
+        unit_kind: Option<String>,
+        ordinal: Option<f64>,
+    }
+    impl Unit {
+        fn number(&self) -> Option<f64> {
+            let marked = catalog::marked_unit(&self.title);
+            let kind = self
+                .unit_kind
+                .as_deref()
+                .or_else(|| marked.map(|(k, _)| k.as_str()))?;
+            let n = self.ordinal.or_else(|| marked.map(|(_, n)| n))?;
+            (kind == "volume" && n.is_finite() && n >= 0.).then_some(n)
+        }
+    }
+    let units: Vec<Unit> = sqlx::query_as(
+        "SELECT e.id,e.title,t.unit_kind,t.ordinal FROM server_editions current
+         LEFT JOIN server_tracks c ON c.edition_id=current.id
+         JOIN server_editions e ON e.format=current.format AND e.series IS NOT NULL
+         LEFT JOIN server_tracks t ON t.edition_id=e.id
+         WHERE current.id=? AND coalesce(t.series_id,e.work_id)=coalesce(c.series_id,current.work_id)
+         AND EXISTS (SELECT 1 FROM server_files f WHERE f.edition_id=e.id AND f.missing=0)
+         AND NOT EXISTS (SELECT 1 FROM server_hidden h WHERE h.edition_id=e.id AND h.account_id=?)",
+    ).bind(id).bind(account).fetch_all(db).await?;
+    let Some(current) = units
+        .iter()
+        .find(|unit| unit.id == id)
+        .and_then(Unit::number)
+    else {
+        return Ok(None);
+    };
+    Ok(units
+        .iter()
+        .filter_map(Unit::number)
+        .filter(|n| *n < current)
+        .max_by(f64::total_cmp)
+        .map(|n| catalog::unit_label("volume", n)))
 }
 
 impl Index {
@@ -414,6 +465,41 @@ fn epub(file: File, position: usize) -> Option<Index> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn only_earlier_visible_volumes_in_the_same_series_are_identified() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "
+            CREATE TABLE server_editions(id TEXT,title TEXT,format TEXT,series TEXT,work_id TEXT);
+            CREATE TABLE server_tracks(edition_id TEXT,series_id TEXT,unit_kind TEXT,ordinal REAL);
+            CREATE TABLE server_files(edition_id TEXT,missing INTEGER);
+            CREATE TABLE server_hidden(edition_id TEXT,account_id TEXT);
+            INSERT INTO server_editions VALUES
+                ('a','Part A','comic','S','s'), ('b','S Volume 2','comic','S','s'),
+                ('c','S Volume 3','comic','S','s'), ('d','S #1','comic','S','s'),
+                ('e','S Volume 1','pdf','S','s'), ('f','S Volume 1','comic','S','other'),
+                ('g','S Volume 1','comic','S','s');
+            INSERT INTO server_files SELECT id,id='g' FROM server_editions;
+            INSERT INTO server_tracks VALUES ('a',NULL,'volume',1);
+            INSERT INTO server_hidden VALUES ('a','other');
+        ",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            previous_volume(&db, "me", "b").await.unwrap().as_deref(),
+            Some("Vol. 1")
+        );
+        assert_eq!(previous_volume(&db, "other", "b").await.unwrap(), None);
+        assert_eq!(previous_volume(&db, "me", "a").await.unwrap(), None);
+        assert_eq!(previous_volume(&db, "me", "d").await.unwrap(), None);
+    }
+
     #[test]
     fn screen_end_is_exclusive_even_in_oversized_sections_and_after_cache_reuse() {
         let first = "海".repeat(PREFIX_BYTES);

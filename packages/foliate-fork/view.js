@@ -194,20 +194,18 @@ export class View extends HTMLElement {
             && sections[this.resolveNavigation(m.href)?.index])
         if (landmark) return landmark
         if (this.isFixedLayout || first < 0) return
-        // Named chapters are the strongest signal. Only an actual picture plate
-        // warrants inferring a start from the prose when a TOC is missing.
+        // Inspect the spine only when the book has no explicit starting landmark.
+        const frontTypes = new Set(['frontmatter', 'toc', 'copyright-page', 'dedication',
+            'titlepage', 'halftitlepage', 'colophon'])
         const inspect = async section => {
             const doc = await section.createDocument()
             const root = doc.body ?? doc.documentElement
             for (const el of root.querySelectorAll('style, script, [hidden], nav')) el.remove()
             const text = root.textContent.replace(/\s+/g, ' ').trim()
             const heading = root.querySelector('h1,h2,h3')?.textContent.trim()
-            const type = [root, ...root.querySelectorAll('section,div,article')]
-                .map(node => node.getAttribute('epub:type')).join(' ')
-            const front = /\b(?:toc|copyright-page|dedication|titlepage|halftitlepage|colophon)\b/i.test(type)
-                || /^(?:(?:table of contents|copyright|all rights reserved|also by)\b|©)/i.test(text)
-                || root.querySelector('[role="doc-toc"]')
-                || /^(?:copyright|contents|dedication|titlepage|toc)\b/i.test(section.id?.split('/').pop())
+            const front = [root, ...root.querySelectorAll('section,div,article,[role="doc-toc"]')]
+                .some(node => node.matches('[role="doc-toc"]')
+                    || node.getAttribute('epub:type')?.split(/\s+/).some(type => frontTypes.has(type)))
             return { text, heading, front, picture: root.querySelector('img, image, svg') }
         }
         function* entries(items) {
@@ -218,14 +216,16 @@ export class View extends HTMLElement {
         }
         try {
             const plate = await inspect(sections[first])
-            if (plate.text.length >= 120) return
+            if (!plate.front && plate.text.length >= 120) return
             const names = new Map()
             let later
             for (const item of entries(toc)) {
                 if (!item.href) continue
                 const index = this.resolveNavigation(item.href)?.index
+                if (index === first && !plate.front && plate.text) return
                 if (!(index > first) || !sections[index] || sections[index].linear === 'no') continue
                 if (!names.has(index)) names.set(index, item)
+                if (plate.front) continue
                 if (!/^(?:prologue|introduction|(?:chapter|part|book)\s+(?:0*1|one|i)|0*1|one|i)\b/i.test(item.label?.trim())) continue
                 if (index >= 6 && !plate.picture) {
                     later = { ...item, offerOnly: true }
@@ -234,14 +234,18 @@ export class View extends HTMLElement {
                 const page = await inspect(sections[index]).catch(() => null)
                 if (page && !page.front && page.text.length >= 120) return { ...item, plate: first }
             }
-            if (plate.picture) {
-                for (let index = first + 1; index < Math.min(6, sections.length); index++) {
+            if (plate.front || plate.picture) {
+                // A marked plate can contain a whole page of legal text. Follow spine
+                // order so a later named chapter cannot displace the opening story.
+                for (let index = first + 1; index < Math.min(first + 6, sections.length); index++) {
                     const section = sections[index]
                     if (section.linear === 'no' || !section.id) continue
+                    const item = names.get(index)
+                    if (names.size && !item && !plate.front) continue
                     const page = await inspect(section).catch(() => null)
-                    if (!page || page.front || page.text.length < 120) continue
-                    return { href: section.id, plate: first,
-                        label: page.heading || names.get(index)?.label || 'Start reading' }
+                    if (!page?.text || page.front || (!item && page.text.length < 120)) continue
+                    return { href: item?.href ?? section.id, plate: first,
+                        label: page.heading || item?.label || 'Start reading' }
                 }
             }
             return later

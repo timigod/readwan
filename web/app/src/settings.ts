@@ -249,7 +249,9 @@ export async function settings(
     });
   };
   const installable = canPromptInstall();
-  const readers = [ui.showSendToKindle && 'Kindle', 'Apple Books', 'KOReader'].filter(Boolean).join(', ');
+  const readers = [ui.showSendToKindle && 'Kindle', 'Apple Books', 'KOReader', ui.showOpds && 'OPDS']
+    .filter(Boolean)
+    .join(', ');
   const shelves =
     (ui.showCompanion ? link('asking', 'ask', 'Asking') : '') +
     (canManage ? link('friends', 'friends', 'Friends & invites') : '') +

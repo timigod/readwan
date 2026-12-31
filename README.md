@@ -153,6 +153,7 @@ It makes a list of files with their details. It does not include the reader. The
 You need Node 22.23 or later, a current stable Rust, a C compiler and CMake.
 
 ```sh
+rustup target add wasm32-unknown-unknown
 npm ci --prefix web/app && npm run build --prefix web/app
 cargo build --release --locked -p readwan-server
 READWAN_WEB_DIR="$PWD/web/app/dist" READWAN_LIBRARY_DIR="$HOME/Books" ./target/release/readwan serve

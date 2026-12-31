@@ -1,3 +1,8 @@
+/// Luminance of one opaque pixel, shared by ingest and PDF previews.
+pub fn luma_of(r: u8, g: u8, b: u8) -> u8 {
+    ((r as u32 * 54 + g as u32 * 183 + b as u32 * 19 + 128) >> 8) as u8
+}
+
 /// 8-bit luminance image, row-major with no padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LumaImage {

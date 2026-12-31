@@ -1,3 +1,4 @@
+export { pdfPanels } from './pdf-panels';
 // Everything that needs PDF.js, in one file of the built app.
 import {
   getDocument,

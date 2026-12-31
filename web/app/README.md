@@ -1,8 +1,9 @@
 # Readwan web app
 
-Build with Node 22.23 or newer. Run these commands from the repository root.
+Build with Node 22.23 or newer and stable Rust. Run these commands from the repository root.
 
 ```sh
+rustup target add wasm32-unknown-unknown
 npm ci --prefix web/app
 npm run build --prefix web/app
 cargo run -p readwan-server -- serve --web-dir web/app/dist --library-dir ~/Books

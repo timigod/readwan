@@ -15,8 +15,10 @@ mod order;
 mod rules;
 mod score;
 mod segment;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
-pub use luma::LumaImage;
+pub use luma::{LumaImage, luma_of};
 pub use mask::{Paper, estimate_paper};
 pub use order::{OrderSolution, solve_order};
 

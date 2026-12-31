@@ -1,4 +1,5 @@
-import { tapZone } from '../reader-visual/rules/gestures.ts';
+import { framePanel } from '../reader-visual/rules/camera.ts';
+import { GestureRecogniser, commitsSwipe, tapZone } from '../reader-visual/rules/gestures.ts';
 import {
   AnnotationMode,
   OPS,
@@ -18,7 +19,10 @@ import { MAX_ZOOM, MIN_ZOOM, DOUBLE_TAP_MS, DOUBLE_TAP_RADIUS_PX } from '../core
 interface Display {
   skipMetadata?: boolean;
   pageWidth?: (width: number, height: number, shape: number) => number;
-  onCanvas?: (element: HTMLElement, canvas: HTMLCanvasElement) => void;
+  onCanvas?: (element: HTMLElement, canvas: HTMLCanvasElement, number: number) => void;
+  onFrame?: (width: number, height: number) => void;
+  onExitGuide?: () => void;
+  onSwipe?: (delta: number) => void;
 }
 
 const FULL_PAGE: Box = { x: 0, y: 0, w: 1, h: 1 };
@@ -161,6 +165,8 @@ export class PdfViewer {
   #document: PDFDocumentProxy | null = null;
   #pages: PageSlot[] = [];
   #zoom = 1;
+  #guided = false;
+  #focus?: { page: PageSlot; box: Box; z: number; left: number; top: number };
   #events = new AbortController();
   #animation?: Animation;
   #idleTimer = 0;
@@ -243,6 +249,19 @@ export class PdfViewer {
     el.style.touchAction = 'pan-x pan-y';
     for (const type of ['pointerdown', 'wheel'])
       el.addEventListener(type, this.#cancelTurn, { signal, passive: true });
+    const swipe = new GestureRecogniser(el.clientWidth);
+    let dragged = false;
+    for (const kind of ['down', 'move', 'up', 'cancel'] as const) {
+      el.addEventListener(`pointer${kind}`, (e) => {
+        if (kind === 'down') dragged = false;
+        if (!this.#guided || kind === 'cancel') return void swipe.cancel(e.pointerId);
+        swipe.viewportW = el.clientWidth;
+        const seen = swipe[kind]({ id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp });
+        if (seen?.kind === 'drag' || seen?.kind === 'pinch') dragged = true;
+        if (seen?.kind === 'drag_end' && seen.axis === 'horizontal' && commitsSwipe(seen.totalX, seen.vx, el.clientWidth))
+          this.#options.onSwipe?.(seen.totalX);
+      }, { signal });
+    }
     let pinch: { span: number; x: number; y: number; zoom: number } | undefined;
     let tap: MouseEvent | undefined;
     const cancelTap = () => {
@@ -288,6 +307,7 @@ export class PdfViewer {
         if (!a || !b || pinch) return;
         event.preventDefault();
         cancelTap();
+        if (this.#guided) return this.#options.onExitGuide?.();
         const { x, y } = focus((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
         pinch = { x, y, span: Math.max(1, measure(a, b)), zoom: this.#zoom };
         this.#column.style.transformOrigin = el.scrollLeft + x + 'px ' + (el.scrollTop + y) + 'px';
@@ -319,11 +339,12 @@ export class PdfViewer {
     el.addEventListener(
       'click',
       (event) => {
-        if (event.defaultPrevented || pinch || getSelection()?.type === 'Range') return cancelTap();
+        if (event.defaultPrevented || dragged || pinch || (!this.#guided && getSelection()?.type === 'Range')) return cancelTap();
         const center = tapZone(event.clientX, el.clientWidth) === 'center';
         const twice =
           center && tap && Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) <= DOUBLE_TAP_RADIUS_PX;
         cancelTap();
+        if (twice && this.#guided) return this.#options.onExitGuide?.();
         onTap?.(event);
         if (twice) {
           const { x, y } = focus(event.clientX, event.clientY);
@@ -540,16 +561,51 @@ export class PdfViewer {
     const target = slot.top + (this.#fit ? 0 : anchor.offset * parseFloat(slot.element.style.height));
     if (!this.#animation && !(resizingPage && this.#fit) && Math.abs(this.#scroller.scrollTop - target) > 0.5)
       this.#scroller.scrollTop = target;
+    if (this.#focus) this.#frame(this.#focus.page, this.#focus.box);
     this.#settle();
+  }
+
+  /** Keep page slots and reading progress fitted. Only the focused page moves,
+   * and PDF.js redraws the visible tiles at the final camera scale. */
+  guide(enabled: boolean, box?: Box): void {
+    if (enabled && !this.#guided) getSelection()?.removeAllRanges();
+    this.#guided = enabled;
+    const el = this.#scroller;
+    el.classList.toggle('guided', enabled);
+    el.style.touchAction = enabled ? 'none' : 'pan-x pan-y';
+    const page = this.#pages[this.getPosition().page - 1]!;
+    if (this.#focus && (!box || page !== this.#focus.page)) {
+      this.#focus.page.element.style.transform = '';
+      this.#focus = undefined;
+    }
+    if (enabled && box) this.#frame(page, box);
+    this.#settle();
+  }
+
+  #frame(page: PageSlot, box: Box): void {
+    const { clientWidth: w, clientHeight: h } = this.#scroller;
+    const scale = this.#scaleOf(page);
+    const width = page.width * scale, height = page.height * scale;
+    const source = page.crop;
+    const rect = { x: -width * source.w / 2, y: -height * source.h / 2, w: width * source.w, h: height * source.h };
+    const { x, y, z } = framePanel(box, { source, rect }, w, h);
+    page.element.style.transform = `translate(${-x * z}px, ${-y * z}px) scale(${z})`;
+    this.#focus = { page, box, z, left: (box.x + box.w / 2) * width * z - w / 2,
+      top: (box.y + box.h / 2) * height * z - h / 2 };
+    this.#options.onFrame?.(box.w * width * z, box.h * height * z);
+  }
+
+  #tileScale(page: PageSlot): number {
+    return this.#scaleOf(page) * (this.#focus?.page === page ? this.#focus.z : 1);
   }
 
   /** Until zooming stops, the preview and old tiles are stretched by CSS. */
   #settle(): void {
     for (const [task, { page, scale }] of this.#tasks) {
-      if (scale !== 0 && scale !== this.#scaleOf(page)) this.#cancel(task);
+      if (scale !== 0 && scale !== this.#tileScale(page)) this.#cancel(task);
     }
     this.#queue = this.#queue.filter((job) => {
-      const keep = job.scale === 0 || job.scale === this.#scaleOf(job.page);
+      const keep = job.scale === 0 || job.scale === this.#tileScale(job.page);
       if (!keep) job.page.pending.delete(job.key);
       return keep;
     });
@@ -707,7 +763,7 @@ export class PdfViewer {
     if (!page.preview) this.#enqueue('preview', page, 0, () => this.#renderPreview(page));
     if (!isVisible && !this.#fit) return;
     if (isVisible && !page.text) this.#enqueue('text', page, 0, () => this.#renderText(page));
-    const scale = this.#scaleOf(page);
+    const scale = this.#tileScale(page);
     for (const tile of this.#visibleTiles(page, scale)) {
       const placed = page.tiles.get(tile.key);
       if (placed?.scale === scale) placed.usedAt = performance.now();
@@ -717,6 +773,14 @@ export class PdfViewer {
 
   #visibleTiles(page: PageSlot, scale: number): Tile[] {
     const ratio = this.#devicePixelRatio * scale;
+    if (this.#focus?.page === page) {
+      // The DOM rectangle may still be mid-transition.
+      const { left, top } = this.#focus;
+      const dpr = this.#devicePixelRatio;
+      return planTiles({ w: Math.floor(page.width * ratio), h: Math.floor(page.height * ratio) }, {
+        x: left * dpr, y: top * dpr, w: this.#scroller.clientWidth * dpr, h: this.#scroller.clientHeight * dpr,
+      });
+    }
     if (this.#fit) {
       const w = page.width * ratio, h = page.height * ratio;
       return planTiles({ w: Math.floor(w), h: Math.floor(h) }, {
@@ -848,7 +912,7 @@ export class PdfViewer {
     canvas.className = 'preview';
     page.preview = canvas;
     page.sheet.prepend(canvas);
-    this.#options.onCanvas?.(page.element, canvas);
+    this.#options.onCanvas?.(page.element, canvas, page.number);
     if (this.#cropping && !this.#crop && this.visiblePages().includes(page)) {
       this.#crop = this.#measureCrop(canvas);
       for (const slot of this.#pages) slot.crop = this.#crop;
@@ -858,10 +922,10 @@ export class PdfViewer {
 
   async #renderTile(page: PageSlot, tile: Tile, scale: number): Promise<void> {
     const proxy = await this.#load(page);
-    if (!proxy || this.#animation || scale !== this.#scaleOf(page)) return;
+    if (!proxy || this.#animation || scale !== this.#tileScale(page)) return;
     const pixels = scale * this.#devicePixelRatio;
     const canvas = await this.#paint(page, proxy, pixels, scale, tile);
-    if (this.#destroyed || page.proxy !== proxy || scale !== this.#scaleOf(page))
+    if (this.#destroyed || page.proxy !== proxy || scale !== this.#tileScale(page))
       return this.#releaseCanvas(canvas);
     const percent = (value: number, whole: number) => `${(value / (whole * pixels)) * 100}%`;
     // relative to the sheet, so an old tile stretches correctly during a zoom

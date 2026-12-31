@@ -28,15 +28,18 @@ jobs:
       - run: npm ci
       # verify:task includes the app's tests, which skip what is not installed or built.
       - run: npm ci --prefix web/app
-      - run: npm run build --prefix web/app
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - run: npm run build --prefix web/app
       # test:companion replays the reading companion in a real browser.
       - run: npx playwright install --with-deps chromium webkit
         working-directory: web/app
       - run: npm run typecheck
       - run: npm run check:attribution
       - run: npm run verify:task
+      - run: node web/app/test/pdf-guided-view.mjs
 
   web-app:
     name: App
@@ -49,6 +52,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/app/package-lock.json
       - run: npm ci --prefix web/app
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - run: npm run build --prefix web/app
       - run: npm test --prefix web/app
 
@@ -83,6 +89,9 @@ jobs:
           node-version: 22
       - run: npm ci --prefix web/app
       - run: npm ci --prefix web/landing
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - run: npm run build --prefix web/app
       - run: npx playwright install --with-deps chromium webkit
         working-directory: web/landing
@@ -139,8 +148,9 @@ jobs:
             web/spikes/literary/package-lock.json
             bench/offline/package-lock.json
       - run: npm ci
-      - if: matrix.parts == 'rust'
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - if: matrix.parts == 'rust'
         uses: Swatinem/rust-cache@v2
       - if: matrix.parts != 'rust'

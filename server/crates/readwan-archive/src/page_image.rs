@@ -4,7 +4,7 @@ use std::io::Cursor;
 
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use readwan_core::NormRect;
-use readwan_panel_cv::{LumaImage, estimate_paper};
+use readwan_panel_cv::{LumaImage, estimate_paper, luma_of};
 
 /// Pages above this are indexed and served but not analysed. A 1440 x 24000 strip fits.
 pub const MAX_ANALYSED_PIXELS: u64 = 64_000_000;
@@ -79,10 +79,6 @@ fn to_pixels(image: DynamicImage) -> Option<PagePixels> {
     };
     let luma = rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| luma_of(r, g, b)).collect();
     Some(PagePixels { is_greyscale: is_greyscale(&rgb), luma: LumaImage::new(w, h, luma)? })
-}
-
-fn luma_of(r: u8, g: u8, b: u8) -> u8 {
-    ((r as u32 * 54 + g as u32 * 183 + b as u32 * 19 + 128) >> 8) as u8
 }
 
 /// Black ink on any pale paper is greyscale, including a yellowed scan. We measure how far pixels

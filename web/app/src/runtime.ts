@@ -4,6 +4,7 @@
 import controllerUrl from './controller.ts?worker&url';
 import controllerPage from '../controller.html?raw';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import panelUrl from '../target/wasm32-unknown-unknown/wasm/readwan_panel_cv.wasm?url';
 import { dataURL } from '../../../packages/reader-visual/worker/data-url.ts';
 import { packed } from './archive';
 import { request } from './network';
@@ -101,11 +102,15 @@ function hold(url: string) {
   return bytes;
 }
 export const pdfViewer = () => import('./pdf');
+export const panelDetector = () => hold(panelUrl);
 
 /** Get everything a kind of book needs to open. Pictures need nothing more than the app. */
 export async function prepare(format: ReadingFormat) {
   if (format === 'epub') await hold(controllerUrl);
-  if (format === 'pdf') await Promise.all([pdfViewer(), hold(pdfWorkerUrl), hold(PDF_PACK)]);
+  if (format === 'pdf') {
+    void panelDetector().catch(() => {});
+    await Promise.all([pdfViewer(), hold(pdfWorkerUrl), hold(PDF_PACK)]);
+  }
 }
 
 /** The trusted page that lays out an EPUB, whole. Its own script is the only one that may run. */

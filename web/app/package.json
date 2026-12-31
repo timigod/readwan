@@ -4,6 +4,7 @@
   "type": "module",
   "license": "MIT OR Apache-2.0",
   "scripts": {
+    "prebuild": "cargo rustc --locked --profile wasm --target wasm32-unknown-unknown --target-dir target -p readwan-panel-cv --crate-type cdylib",
     "build": "npm run typecheck && vite build && node build-assets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",

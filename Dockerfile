@@ -1,7 +1,12 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-bookworm-slim AS web
+FROM node:22-bookworm-slim AS node
+FROM rust:1.100-bookworm AS web
+COPY --from=node /usr/local/ /usr/local/
+RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY server server
 COPY packages/core packages/core
 COPY packages/foliate-fork packages/foliate-fork
 COPY web/design-system web/design-system
@@ -11,7 +16,8 @@ COPY packages/reader-visual packages/reader-visual
 COPY packages/reader-literary packages/reader-literary
 COPY packages/cli/pdf.ts packages/cli/pdf.ts
 COPY web/app web/app
-RUN --mount=type=cache,target=/root/.npm \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/root/.npm \
     npm ci --prefix web/app \
     && npm run build --prefix web/app
 

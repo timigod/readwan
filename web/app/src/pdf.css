@@ -17,12 +17,23 @@
   outline: none;
   overflow-anchor: none;
 }
+#pdf.guided {
+  overflow: hidden;
+}
+#pdf.guided,
+#pdf.guided .textLayer span {
+  -webkit-user-select: none;
+  user-select: none;
+}
+#pdf.guided .textLayer {
+  pointer-events: none;
+}
 .controls #pdf:not(.fitted) {
   transform: translateY(calc(var(--demo) + var(--pdf-header)));
 }
 /* Fitted pages stay whole while the toolbar is visible. The scroll container
    keeps its size, so revealing controls never changes the reading position. */
-.controls #pdf.fitted .pdf-page {
+.controls #pdf.fitted:not(.guided) .pdf-page {
   transform: translateY(var(--paper-shift)) scale(min(1, var(--paper-room) / var(--paper-height)));
 }
 /* Avoid starting a compositor animation on every empty page slot. */

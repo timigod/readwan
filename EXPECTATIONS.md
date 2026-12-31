@@ -12,6 +12,7 @@ Self-hosted solo reader and invited friends on iPhone Safari/PWA (primary), iPad
 ## What good looks like
 
 - Find and catalogue: Strimi. One canonical covered card per work, matching what was typed, zero bulk blank-box walls.
+- PDF comics: Guided View on detected panels, including local files. Covers and splash pages stay whole.
 - Literary reader (EPUB/PDF): Apple Books and Kindle. Opens on prose (not copyright boilerplate), smooth page turns, honest offline mode.
 - Comic/Manga/Webtoon reader: Panels. Clean Guided View with one-gesture exit straight into normal full-page swiping; right-to-left manga spreads; continuous webtoon scroll.
 - Ask companion: Direct provider models and native thinking levels with automatic spoiler protection up to the furthest page read.

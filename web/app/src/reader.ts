@@ -303,7 +303,11 @@ export async function reader(
       : format === 'epub' || strip
         ? percent(loc)
         : `p. ${pageIndex(loc, count) + 1}`;
-  const panelsOn = (i: number) => confidentPanels(pages[i]?.panels ?? null)?.length ?? 0;
+  let detection: ReturnType<typeof import('./pdf-panels').pdfPanels> | undefined;
+  let pdfPanel: number | null = null;
+  const panelsOn = (i: number) =>
+    (detection ? detection.boxes(i) : confidentPanels(pages[i]?.panels ?? null))?.length ?? 0;
+  const currentPanel = () => comic?.panel ?? pdfPanel;
   /** Quiets the page around the panel in view, which the engine always holds in the middle. */
   const shades = document.createElement('div');
   shades.className = 'shades';
@@ -316,8 +320,11 @@ export async function reader(
     shades.classList.toggle('on', !!at);
     if (!box || !at) return;
     const { z } = framePanel(box, at, w, h);
-    shades.style.setProperty('--across', (box.w / at.source.w) * at.rect.w * z * 0.5 + 1 + 'px');
-    shades.style.setProperty('--down', (box.h / at.source.h) * at.rect.h * z * 0.5 + 1 + 'px');
+    spotlight((box.w / at.source.w) * at.rect.w * z, (box.h / at.source.h) * at.rect.h * z);
+  }
+  function spotlight(width: number, height: number) {
+    shades.style.setProperty('--across', width * 0.5 + 1 + 'px');
+    shades.style.setProperty('--down', height * 0.5 + 1 + 'px');
   }
   /** The chapter of a PDF is in its outline. A book says its own. */
   const chapterHere = () =>
@@ -325,8 +332,8 @@ export async function reader(
   /** The page, and the panel on it when that is how it is being read. */
   const spot = () => {
     const page = format === 'epub' ? pageLabels.get(here.canonical) : strip ? undefined : index + 1;
-    const panel = comic?.panel;
-    const noPanels = paged && guided && !panelsOn(index);
+    const panel = currentPanel();
+    const noPanels = guided && !panelsOn(index);
     return [
       page ? `Page ${page} of ${count}` : percent(here),
       panel != null
@@ -385,10 +392,10 @@ export async function reader(
     });
   }
   function syncGuide() {
-    if (!paged || views.hidden) return;
+    if (views.hidden) return;
     const hasPanels = panelsOn(index) > 0;
-    guide.disabled = !hasPanels;
-    guide.ariaChecked = String(guided && hasPanels);
+    guide.disabled = !pdf && !hasPanels;
+    guide.ariaChecked = String(guided && (!!pdf || hasPanels));
     viewsLabel.textContent = hasPanels ? 'Guided view' : 'Guided view · No panels on this page';
   }
   function draw() {
@@ -544,7 +551,7 @@ export async function reader(
     } else if (
       reading &&
       previous.fraction < 1 &&
-      (comic?.panel == null || comic.panel === panelsOn(index) - 1)
+      (currentPanel() == null || currentPanel() === panelsOn(index) - 1)
     )
       finish();
     stage(here, completedHere);
@@ -649,7 +656,13 @@ export async function reader(
   function chooseView(view: PageView) {
     if (reconfiguring) return;
     guided = view === 'panels';
-    settings[viewKey] = view;
+    if (pdf) {
+      zoom = 1;
+      pdf.setZoom(1);
+      void pdf.setCropping(!guided && crop);
+      showPdfPanel(0);
+      $('#pdf').focus({ preventScroll: true });
+    } else settings[viewKey] = view;
     saveSettings();
     guide.ariaChecked = String(guided);
     host.dataset.guided = String(guided);
@@ -1054,7 +1067,7 @@ export async function reader(
       if (pdf) {
         userScroll = false;
         pdf.setZoom(zoom);
-        await pdf.setCropping(crop);
+        await pdf.setCropping(!guided && crop);
       }
       appearance();
     };
@@ -1084,7 +1097,10 @@ export async function reader(
           const diff = i ? 1 : -1;
           if (book) {
             size = Math.max(14, Math.min(36, size + diff));
-          } else zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom + diff * 0.25));
+          } else {
+            if (pdf && guided) chooseView('page');
+            zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom + diff * 0.25));
+          }
           return update();
         })),
     );
@@ -1530,25 +1546,45 @@ export async function reader(
   if ($('#find')) $('#find').onclick = find;
   $('.aa').onclick = appearance;
   $('.hud .title').onclick = contents;
+  let pdfStep = 0;
+  function showPdfPanel(at: number) {
+    pdfStep = at;
+    const boxes = guided && detection?.boxes(index);
+    pdfPanel = boxes ? (at < 0 ? boxes.length - 1 : at) : null;
+    pdf!.guide(guided, boxes && pdfPanel != null ? boxes[pdfPanel] : undefined);
+    host.dataset.panel = String(pdfPanel);
+    shades.classList.toggle('on', pdfPanel != null);
+    spotted.textContent = spot();
+    syncGuide();
+  }
   function pdfAction(input: Parameters<typeof resolveGesture>[1]) {
     const a = resolveGesture(
       {
         format: 'pdf',
-        mode: 'paged',
+        mode: guided ? 'guided' : 'paged',
         deviceClass: hardware.deviceClass,
         isFlinging: false,
         isZoomed: zoom > 1,
         hasTextSelection: !!getSelection()?.toString(),
         footnoteOpen: false,
-        direction: 'ltr',
-        hasConfidentPanels: false,
+        direction: guided ? direction() : 'ltr',
+        hasConfidentPanels: pdfPanel != null,
       },
       input,
     );
     if (a === 'toggle_chrome') toggle();
-    if (a === 'turn_next' || a === 'turn_prev') {
+    if (a === 'turn_next' || a === 'turn_prev' || a === 'panel_next' || a === 'panel_prev') {
       scrolling();
-      pdf?.turnPage(a === 'turn_next' ? 1 : -1);
+      const step = a === 'turn_next' || a === 'panel_next' ? 1 : -1;
+      const next = (pdfPanel ?? -1) + step;
+      if (pdfPanel != null && next >= 0 && next < panelsOn(index)) {
+        showPdfPanel(next);
+        if (step > 0 && index === count - 1 && next === panelsOn(index) - 1) {
+          finish();
+          void record().catch(() => {});
+        }
+      } else if (guided && step > 0 && index === count - 1) pastEnd();
+      else pdf?.turnPage(step);
     }
     if (a === 'toggle_zoom' || a === 'zoom_reset') {
       pdf?.setZoom((zoom = zoom === 1 ? 2 : 1));
@@ -1569,6 +1605,7 @@ export async function reader(
     if (leaveEnd() || pick?.drop() || pop?.dismiss()) return true;
     const dialog = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1);
     if (dialog) dialog.requestClose();
+    else if (pdf && guided) chooseView('page');
     else if ((pdf && zoom > 1) || (comic && comic.panel === null && comic.zoom > 1)) return false;
     else void back();
     return true;
@@ -1728,7 +1765,7 @@ export async function reader(
       await pictures();
     } else if (plan.engine === 'bounded-pdf-tiles') {
       const boot = pdfWorker();
-      const [file, { PdfViewer, pdfFrontMatter }, worker] = await Promise.all([pdfDocument(), pdfViewer(), boot])
+      const [file, { PdfViewer, pdfFrontMatter, pdfPanels }, worker] = await Promise.all([pdfDocument(), pdfViewer(), boot])
         .catch((error) => {
           void boot.then((port) => port.terminate(), () => {});
           throw error;
@@ -1747,11 +1784,25 @@ export async function reader(
       };
       fitControls();
       addEventListener('resize', fitControls, { signal: events.signal });
+      detection = pdfPanels(rtl, events.signal, (i) => {
+        if (disposed || locked) return;
+        if (views.hidden && panelsOn(i)) {
+          views.hidden = false;
+          fitControls();
+          syncGuide();
+        }
+        if (guided && i === index) showPdfPanel(pdfStep);
+      });
+      host.append(shades);
       pdf = new PdfViewer({
+        onFrame: spotlight,
+        onExitGuide: () => chooseView('page'),
+        onSwipe: (delta) => pdfAction({ kind: 'swipe', axis: 'horizontal', delta }),
         scroller: $('#pdf'),
         pageWidth: paperWidth,
         skipMetadata: remote || !!resume || !!b.described,
-        onCanvas: (element, canvas) => {
+        onCanvas: (element, canvas, number) => {
+          void detection!.probe(number - 1, canvas);
           const small = document.createElement('canvas');
           small.width = small.height = 32;
           const context = small.getContext('2d', { willReadFrequently: true })!;
@@ -1761,8 +1812,14 @@ export async function reader(
         worker,
         assetsUrl: location.origin + '/assets/pdf/',
         readAsset: apart ? pdfAsset : undefined,
-        onMove: (n, offset, fraction) =>
-          move({ canonical: 'p:' + (n - 1), fraction }, userScroll && fraction > here.fraction),
+        onMove: (n, offset, fraction) => {
+          if (guided && index !== n - 1) {
+            const backward = n - 1 < index;
+            index = n - 1;
+            showPdfPanel(backward ? -1 : 0);
+          }
+          move({ canonical: 'p:' + (n - 1), fraction }, userScroll && fraction > here.fraction);
+        },
         onZoom: (value) => {
           zoom = value;
           saveSettings();

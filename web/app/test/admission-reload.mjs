@@ -142,6 +142,46 @@ async function repair(p) {
   await p.reload();
   await prose(p);
 }
+// Fire teardown while pdfWorker() awaits its bytes. Keep the old document alive
+// long enough to observe any recovery before actually reloading it.
+async function interruptPdf(p, event) {
+  await p.evaluate((event) => {
+    const read = Response.prototype.arrayBuffer;
+    Response.prototype.arrayBuffer = async function () {
+      const bytes = await read.call(this);
+      if (this.url.includes('/pdf.worker.')) {
+        Response.prototype.arrayBuffer = read;
+        window.interruptedAt = location.hash;
+        dispatchEvent(new Event(event));
+      }
+      return bytes;
+    };
+  }, event);
+}
+async function pdfTeardown(p) {
+  await p.goto(site.origin + '/?demo=1#library');
+  await p.locator(shelf).waitFor();
+  await interruptPdf(p, 'beforeunload');
+  await p.locator('[data-book="demo-walden"]').first().click();
+  await p.waitForFunction(() => window.interruptedAt && !document.body.dataset.format);
+  assert.equal(await p.evaluate(() => window.interruptedAt), '#read/demo-walden');
+  assert.equal(new URL(p.url()).hash, '#read/demo-walden');
+  assert.equal(await p.locator('.notice').count(), 0);
+  await p.reload();
+  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+  assert.equal(new URL(p.url()).hash, '#read/demo-walden');
+  assert.equal(await p.locator('.notice').count(), 0);
+
+  await local(p);
+  await interruptPdf(p, 'pagehide');
+  await p.locator('input[type=file]').first().setInputFiles(
+    ['First.pdf', 'Second.pdf'].map((name) => ({ name, buffer: pdf, mimeType: 'application/pdf' })),
+  );
+  await p.waitForFunction(() => window.interruptedAt === '#library');
+  assert.deepEqual(await records(p), { rows: [], stored: [] });
+  assert.equal(new URL(p.url()).hash, '#library');
+  assert.equal(await p.locator('.notice').count(), 0);
+}
 async function papers(p) {
   await local(p);
   assert.equal(damaged.length, 118);
@@ -495,6 +535,7 @@ try {
       await check('direct URL and sheet', direct);
       await check('interrupted write, restart and Escape precedence', interrupted);
       await check('PDF', papers);
+      await check('PDF teardown during open and import', pdfTeardown);
       await check('PDF indirect length, comments and same-line objects', (p) =>
         openPdf(p, indirectPdf({ separator: ' ', comment: ' % comment\n' }), 1));
       const calculus = process.env.READWAN_CALCULUS_PDF;

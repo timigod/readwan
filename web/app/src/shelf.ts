@@ -1439,8 +1439,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (locked || token !== generation) await active();
       else dispose = active;
     } catch (e) {
-      if (locked || token !== generation) return;
+      if (leaving() || token !== generation) return;
       await back();
+      if (leaving()) return;
       notice(e instanceof Unavailable ? GONE : 'This file could not be opened.');
     }
   }
@@ -1470,6 +1471,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       unsaved = false;
     const unreadable: string[] = [];
     for (const file of files) {
+      if (leaving()) return;
       const inferred = inferFormatFromPath(file.name);
       if (!inferred) throw Error();
       let format = inferred.format;
@@ -1479,6 +1481,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         try {
           pageCount = await checkPdf(file);
         } catch {
+          if (leaving()) return;
           unreadable.push(file.name);
           continue;
         }
@@ -1494,7 +1497,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
           usualFormat.get(),
         );
       }
+      if (leaving()) return;
       const { hash, storage } = await saveFile(file);
+      if (leaving()) return;
       const fileStem = file.name.replace(/\.[^.]+$/, '');
       const book: Book = {
         editionId: 'local-' + hash,
@@ -1533,14 +1538,17 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       }
       first ??= existing ?? book;
     }
+    if (leaving()) return;
     if (first) {
       await keep();
+      if (leaving()) return;
       ready();
       await open(first);
-      if (unsaved && !locked) notice(UNSAVED);
+      if (leaving()) return;
+      if (unsaved) notice(UNSAVED);
       describe();
     }
-    if (unreadable.length && !locked)
+    if (unreadable.length && !leaving())
       notice(`Could not read ${unreadable.join(', ')}. Try another copy of the PDF.`);
   }
   /** The shelf can be drawn again while someone looks for a file. What they choose still arrives. */

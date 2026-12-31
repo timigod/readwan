@@ -93,7 +93,8 @@ struct Health {
     publication: incoming::ScanHealth,
     delivery: incoming::ScanHealth,
     queue: incoming::ScanHealth,
-    follows: incoming::ScanHealth,
+    follow_progress: incoming::ScanHealth,
+    follow_refresh: incoming::ScanHealth,
     workers: Mutex<Vec<(&'static str, AbortHandle)>>,
 }
 
@@ -121,8 +122,11 @@ impl Health {
         if self.queue.failing() {
             return Some("acquisition queue failing");
         }
-        if self.follows.failing() {
+        if self.follow_progress.failing() {
             return Some("follow progress failing");
+        }
+        if self.follow_refresh.failing() {
+            return Some("follow refresh storage failing");
         }
         None
     }

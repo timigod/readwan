@@ -479,6 +479,176 @@ async fn a_healthy_queue_cannot_mask_failed_follow_progress_writes() {
     }
 }
 
+// Create the follow through the same route a reader uses, then let only the
+// worker see the second catalogue response.
+async fn due_follow(
+    remote_failure: bool,
+) -> (Instance, sqlx::SqlitePool, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    use axum::{Json, Router, routing::get};
+    use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let first = Arc::new(AtomicBool::new(true));
+    let (sender, hits) = tokio::sync::mpsc::unbounded_channel();
+    let catalogue = Router::new().route(
+        "/series/7",
+        get(move || {
+            let initial = first.swap(false, Ordering::SeqCst);
+            let sender = sender.clone();
+            async move {
+                if !initial {
+                    sender.send(()).unwrap();
+                    if remote_failure {
+                        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                }
+                Ok(Json(json!({
+                    "series_id":7, "title":"Harbour Cat", "type":"Manga", "authors":[{"name":"Ada"}],
+                    "year":"2021", "status":"3 Volumes (Ongoing)",
+                    "description": if initial { "Original" } else { "Renewed" }
+                })))
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, catalogue).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("settings.json");
+    fs::write(
+        &config,
+        json!({
+            "local_catalogue":true, "mangaupdates_url":base, "anilist_url":base,
+            "open_library_url":base, "gcd_url":base
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let app = Instance::new(dir, &["--acquire-config", config.to_str().unwrap()]).await;
+    let target = json!({"provider":"mangaupdates","externalId":"7","policy":"ongoing_only"});
+    let follow = app.send("POST", "/api/acquire/follows", &[], Some(target)).await;
+    assert_eq!(follow.status, StatusCode::CREATED, "{}", follow.text());
+    assert_eq!(follow.json()["paused"], false);
+    let db = acquisition_database(&app).await;
+    let expired = sqlx::query("UPDATE work_external_refs SET expires_at=1").execute(&db).await.unwrap();
+    assert_eq!(expired.rows_affected(), 1);
+    (app, db, hits)
+}
+
+async fn refresh_storage_fault(
+    fault: &'static str,
+    repair: &'static str,
+    expected_hits: impl std::ops::RangeBounds<usize>,
+) {
+    let (app, db, mut hits) = due_follow(false).await;
+    let library = database(&app).await;
+    let (http, check) = serve_probe(&app).await;
+    sqlx::query(fault).execute(&db).await.unwrap();
+    let jobs = app.server.start_background();
+    wait_for_worker(&app, StatusCode::SERVICE_UNAVAILABLE).await;
+    check(1);
+
+    // The next progress pass must actually succeed without clearing the failure.
+    sqlx::query(
+        "INSERT INTO server_follow_progress(account_id,edition_id,revision,person) VALUES ('reader','old',1,1)",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            assert_eq!(health(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+            let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM server_follow_progress")
+                .fetch_one(&library)
+                .await
+                .unwrap();
+            if pending == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    check(1);
+    assert!(expected_hits.contains(&hits.len()), "catalogue calls: {}", hits.len());
+    let before: String = sqlx::query_scalar("SELECT description FROM works").fetch_one(&db).await.unwrap();
+    assert_eq!(before, "Original");
+    sqlx::query(repair).execute(&db).await.unwrap();
+    wait_for_worker(&app, StatusCode::OK).await;
+    let saved: (bool, String) = sqlx::query_as(
+        "SELECT r.expires_at > r.fetched_at AND r.has_editions, w.description
+         FROM work_external_refs r JOIN works w ON w.id=r.work_id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(saved, (true, "Renewed".into()));
+    assert_eq!(hits.try_recv(), Ok(()));
+    check(0);
+    for job in jobs {
+        job.abort();
+    }
+    http.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_refresh_select_failure_survives_a_healthy_progress_drain() {
+    refresh_storage_fault(
+        "ALTER TABLE work_external_refs RENAME COLUMN expires_at TO unavailable",
+        "ALTER TABLE work_external_refs RENAME COLUMN unavailable TO expires_at",
+        0..=0,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_refresh_retries_a_refused_cache_write_after_catalogue_success() {
+    refresh_storage_fault(
+        "CREATE TRIGGER fail_cache BEFORE UPDATE ON work_external_refs
+         BEGIN SELECT RAISE(ABORT, 'cache unavailable'); END",
+        "DROP TRIGGER fail_cache",
+        3..,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_refresh_retries_failed_adoption_even_when_the_cache_is_fresh() {
+    refresh_storage_fault(
+        "CREATE TRIGGER fail_member BEFORE UPDATE ON canonical_members
+         BEGIN SELECT RAISE(ABORT, 'catalogue unavailable'); END",
+        "DROP TRIGGER fail_member",
+        1..=1,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_refresh_remote_500_backs_off_without_failing_health() {
+    let (app, db, mut hits) = due_follow(true).await;
+    let (http, check) = serve_probe(&app).await;
+    let jobs = app.server.start_background();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), hits.recv()).await.unwrap(), Some(()));
+    // Stay in backoff past the local failure grace period and three worker passes.
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(health(&app).await, StatusCode::OK);
+        check(0);
+    }
+    assert!(hits.is_empty(), "a remote failure must not retry every five seconds");
+    let expiry: i64 =
+        sqlx::query_scalar("SELECT expires_at FROM work_external_refs").fetch_one(&db).await.unwrap();
+    assert_eq!(expiry, 1);
+    for job in jobs {
+        job.abort();
+    }
+    http.abort();
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publication_reports_unwritable_library_and_recovers_once_without_a_new_download() {

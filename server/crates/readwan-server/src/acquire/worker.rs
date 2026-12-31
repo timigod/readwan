@@ -13,7 +13,7 @@ use readwan_acquire::{
 };
 use sqlx::FromRow;
 
-use super::Acquisition;
+use super::{Acquisition, follows};
 use crate::{
     App, StartError,
     library::{Place, VerifiedBook, place_file},
@@ -24,6 +24,14 @@ const RETRY_AFTER_MS: i64 = 5 * 60 * 1000;
 // re-running the download or changing the backoff for remote services.
 const PUBLICATION_RETRY_MS: i64 = 5_000;
 pub(super) const PUBLICATION_CONFLICT: &str = "The file conflicts with an existing library entry.";
+
+#[derive(Default)]
+struct FollowRetries {
+    remote_until: HashMap<String, i64>,
+    // A cache write can succeed before canonical adoption or planning fails.
+    // Keep those references eligible even if their expiry is now in the future.
+    failed_at: HashMap<String, i64>,
+}
 
 #[derive(FromRow)]
 struct Published {
@@ -52,10 +60,18 @@ impl Acquisition {
         let mut failed = HashSet::new();
         const SLOTS: usize = 4;
         let mut refresh = Box::pin(async {
-            let mut retry = HashMap::new();
+            let mut retry = FollowRetries::default();
             loop {
                 self.drain_progress(&app).await;
-                let _ = self.refresh_follow(&app, &mut retry).await;
+                let health = &app.health.follow_refresh;
+                match self.refresh_follow(&app, &mut retry).await {
+                    Err(error) => {
+                        health.tick(false);
+                        tracing::warn!(%error, "Follow refresh storage failed. It will be retried.");
+                    }
+                    Ok(()) if retry.failed_at.is_empty() => health.tick(true),
+                    Ok(()) => health.waiting_for_retry(),
+                }
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         });
@@ -135,25 +151,44 @@ impl Acquisition {
 
     // One due work per pass, oldest first. Failed lookups must neither monopolise
     // the queue nor mark stale metadata fresh for a reader opening the title.
-    async fn refresh_follow(&self, app: &App, retry: &mut HashMap<String, i64>) -> Result<(), StartError> {
+    async fn refresh_follow(&self, app: &App, retry: &mut FollowRetries) -> Result<(), StartError> {
         let now = self.store.now();
-        retry.retain(|_, until| *until > now);
+        retry.remote_until.retain(|_, until| *until > now);
         let due: Option<(String, Provider, String)> = sqlx::query_as(
-            "SELECT r.id, r.provider, r.external_id FROM work_external_refs r
-             WHERE (r.expires_at <= ? OR NOT r.has_editions)
+            "WITH deferred AS (SELECT key FROM json_each(?))
+             SELECT r.id, r.provider, r.external_id FROM work_external_refs r
+             LEFT JOIN json_each(?) failed ON failed.key = r.id
+             WHERE (failed.key IS NOT NULL OR ((r.expires_at <= ? OR NOT r.has_editions) AND r.id NOT IN deferred))
                AND EXISTS (SELECT 1 FROM follows f WHERE f.work_id = r.work_id AND f.paused = 0)
-               AND r.id NOT IN (SELECT key FROM json_each(?))
-             ORDER BY r.expires_at, r.id LIMIT 1",
+             ORDER BY r.id IN deferred, coalesce(failed.value, r.expires_at), r.id LIMIT 1",
         )
+        .bind(serde_json::to_string(&retry.remote_until)?)
+        .bind(serde_json::to_string(&retry.failed_at)?)
         .bind(now)
-        .bind(serde_json::to_string(retry)?)
         .fetch_optional(&self.db)
         .await?;
-        if let Some((key, provider, id)) = due
-            && let Err(error) = self.adopt(app, provider, &id).await
-        {
-            retry.insert(key, now + RETRY_AFTER_MS);
-            return Err(error.into());
+        let Some((key, provider, id)) = due else {
+            // No active follow remains for any failed reference.
+            retry.failed_at.clear();
+            return Ok(());
+        };
+        // A provider outage after a storage error delays the retry, but
+        // cannot clear the failure. Such references sort after runnable work.
+        if retry.remote_until.contains_key(&key) {
+            return Ok(());
+        }
+        match self.renew_follow(app, provider, &id).await {
+            Ok(()) => {
+                retry.failed_at.remove(&key);
+            }
+            Err(error) if follows::storage_failure(&error) => {
+                retry.failed_at.insert(key, now);
+                return Err(error.into());
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Catalogue lookup failed. Follow refresh will be retried.");
+                retry.remote_until.insert(key, self.store.now() + RETRY_AFTER_MS);
+            }
         }
         Ok(())
     }
@@ -391,14 +426,9 @@ impl Acquisition {
             let id = indexed.edition().to_owned();
             tokio::spawn(async move {
                 if let Some(bytes) = super::covers::load(&app, &key).await
-                    && let Ok(mut tx) = app.library.db.begin().await
+                    && let Err(error) = save_cover(&app, &id, &bytes).await
                 {
-                    let changed=sqlx::query("UPDATE server_editions SET has_cover=1,manifest_revision=manifest_revision+1 WHERE id=? AND has_cover=0 AND EXISTS(SELECT 1 FROM server_files WHERE edition_id=? AND missing=0)").bind(&id).bind(&id).execute(&mut *tx).await;
-                    if changed.is_ok_and(|r| r.rows_affected() == 1)
-                        && crate::library::write_whole(&app.library.cover_path(&id), &bytes).is_ok()
-                    {
-                        let _ = tx.commit().await;
-                    }
+                    tracing::warn!(%error, "Could not save the optional cover.");
                 }
             });
         }
@@ -406,4 +436,21 @@ impl Acquisition {
         app.tell_ready(&file.intent_id, file.account_id, &title);
         Ok(())
     }
+}
+
+async fn save_cover(app: &App, id: &str, bytes: &[u8]) -> Result<(), StartError> {
+    let mut tx = app.library.db.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE server_editions SET has_cover=1, manifest_revision=manifest_revision+1
+         WHERE id=? AND has_cover=0 AND EXISTS(SELECT 1 FROM server_files WHERE edition_id=? AND missing=0)",
+    )
+    .bind(id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 1 {
+        crate::library::write_whole(&app.library.cover_path(id), bytes)?;
+        tx.commit().await?;
+    }
+    Ok(())
 }

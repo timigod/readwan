@@ -6,12 +6,13 @@ use axum::{
 };
 use readwan_acquire::{
     db::{Follow, FollowSettings, Work},
+    metadata::MetadataError,
     rules::{
         containment::ReadPoint,
         prefetch::{Series, plan, rolling_start},
     },
     state::Admission,
-    types::{FollowPolicy, FormatFamily},
+    types::{FollowPolicy, FormatFamily, Provider},
     worker::on_account_progress,
 };
 use readwan_auth::{Identity, Person, Role};
@@ -24,6 +25,19 @@ use crate::{
     error::{ApiError, Result, from_json},
     sync::Progress,
 };
+
+pub(super) fn storage_failure(error: &ApiError) -> bool {
+    matches!(error, ApiError::Internal(_) | ApiError::Auth(_) | ApiError::Refused(StatusCode::SERVICE_UNAVAILABLE, _))
+}
+
+// The public catalogue error hides cache failures behind the same response as
+// provider outages. Keep the distinction until the worker has recorded health.
+fn refresh_error(error: MetadataError) -> ApiError {
+    match error {
+        MetadataError::Cache(_) => ApiError::internal(error),
+        other => other.into(),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -273,10 +287,35 @@ impl Acquisition {
         Ok(())
     }
 
+    pub(super) async fn renew_follow(&self, app: &App, provider: Provider, id: &str) -> Result<()> {
+        let details = self.metadata.fetch(provider, id).await.map_err(refresh_error)?;
+        let record = &details.work;
+        let _guard = self.catalogue.lock().await;
+        self.remember(std::slice::from_ref(record)).await?;
+        // A failed handoff can leave either the cache or the work up to date.
+        // Preserve edition IDs on retry and finish planning even in that case.
+        let reference = self
+            .store
+            .cached_ref(provider, &record.external_id)
+            .await?
+            .filter(|reference| reference.has_editions)
+            .ok_or(readwan_acquire::Error::Storage)?;
+        let cached = match reference.work_id {
+            Some(id) => self.store.work(&id).await?,
+            None => None,
+        };
+        let work = match cached {
+            Some(work) if work.updated_at >= reference.fetched_at => work,
+            _ => self.metadata.adopt(provider, &record.external_id).await.map_err(refresh_error)?,
+        };
+        self.link_shelf(app, &work).await?;
+        self.replan(&work).await
+    }
+
     pub(crate) async fn drain_progress(&self, app: &App) {
         let Ok(_guard) = self.progress_lock.try_lock() else { return };
         let result = self.deliver_progress(app).await;
-        app.health.follows.tick(result.is_ok());
+        app.health.follow_progress.tick(result.is_ok());
         if let Err(error) = result {
             tracing::warn!(?error, "Saved reading progress will be retried.");
         }
@@ -297,10 +336,7 @@ impl Acquisition {
             {
                 // This path only plans from local state. A saved retry is
                 // not proof that the acquisition database was updated.
-                if matches!(
-                    error,
-                    ApiError::Internal(_) | ApiError::Auth(_) | ApiError::Refused(StatusCode::SERVICE_UNAVAILABLE, _)
-                ) {
+                if storage_failure(&error) {
                     result = Err(error);
                 }
                 retry = true;

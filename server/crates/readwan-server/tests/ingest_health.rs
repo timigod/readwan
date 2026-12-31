@@ -479,6 +479,140 @@ async fn a_healthy_queue_cannot_mask_failed_follow_progress_writes() {
     }
 }
 
+async fn mark_complete(app: &Instance, edition: &str, completed: bool) -> i64 {
+    let path = format!("/api/editions/{edition}/completion");
+    let reply = app.send("POST", &path, &[], Some(serde_json::json!({"completed":completed}))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    reply.json()["revision"].as_i64().unwrap()
+}
+
+async fn failed_progress(app: &Instance, db: &sqlx::SqlitePool, edition: &str) -> i64 {
+    let acquire = acquisition_database(app).await;
+    sqlx::query("ALTER TABLE editions RENAME COLUMN owned_library_edition_id TO unavailable")
+        .execute(&acquire)
+        .await
+        .unwrap();
+    let revision = mark_complete(app, edition, true).await;
+    // Extend a real scheduled retry so a worker pass cannot race the assertions.
+    let delayed = sqlx::query(
+        "UPDATE server_follow_progress SET retry_at=retry_at+300000
+         WHERE edition_id=? AND revision=? AND retry_at>unixepoch('subsec')*1000",
+    )
+    .bind(edition)
+    .bind(revision)
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(delayed.rows_affected(), 1);
+    sqlx::query("ALTER TABLE editions RENAME COLUMN unavailable TO owned_library_edition_id")
+        .execute(&acquire)
+        .await
+        .unwrap();
+    revision
+}
+
+async fn progress_queue(db: &sqlx::SqlitePool) -> Vec<(String, i64)> {
+    sqlx::query_as("SELECT edition_id,revision FROM server_follow_progress ORDER BY revision")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follow_progress_backoff_survives_idle_polls_and_an_unrelated_success() {
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let first = app.add("First.epub", &fixtures::epub("First", "en", "ltr")).await;
+    let other = app.add("Other.epub", &fixtures::epub("Other", "en", "ltr")).await;
+    let db = database(&app).await;
+    let revision = failed_progress(&app, &db, &first).await;
+    let (http, check) = serve_probe(&app).await;
+    let jobs = app.server.start_background();
+    // Leave a full worker interval with no due rows.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(health(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    check(1);
+    mark_complete(&app, &other, true).await;
+    assert_eq!(progress_queue(&db).await, [(first.clone(), revision)]);
+    assert_eq!(health(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    check(1);
+    // Put the replacement just outside the next batch. Enqueuing it resets
+    // retry_at, but only delivery should clear the failure.
+    sqlx::query(
+        "INSERT INTO server_follow_progress(account_id,edition_id,revision,person)
+         SELECT 'reader',value,0,1 FROM json_each(?)",
+    )
+    .bind(serde_json::json!((0..32).collect::<Vec<_>>()).to_string())
+    .execute(&db)
+    .await
+    .unwrap();
+    let replacement = mark_complete(&app, &first, false).await;
+    assert!(replacement > revision);
+    assert_eq!(progress_queue(&db).await, [(first, replacement)]);
+    assert_eq!(health(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    check(1);
+    wait_for_worker(&app, StatusCode::OK).await;
+    assert!(progress_queue(&db).await.is_empty());
+    assert_eq!(health(&app).await, StatusCode::OK);
+    check(0);
+    for job in jobs {
+        job.abort();
+    }
+    http.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarted_follow_progress_stays_unhealthy_until_every_retry_drains() {
+    let (dir, first, other, revision) = {
+        let app = Instance::local(&["--acquire-enabled"]).await;
+        let first = app.add("First.epub", &fixtures::epub("First", "en", "ltr")).await;
+        let other = app.add("Other.epub", &fixtures::epub("Other", "en", "ltr")).await;
+        let db = database(&app).await;
+        failed_progress(&app, &db, &first).await;
+        let revision = failed_progress(&app, &db, &other).await;
+        db.close().await;
+        (app.dir, first, other, revision)
+    };
+    let app = Instance::new(dir, &["--acquire-enabled"]).await;
+    let db = database(&app).await;
+    let (http, check) = serve_probe(&app).await;
+    let jobs = app.server.start_background();
+    tokio::time::timeout(Duration::from_secs(3), wait_for_health(&app, StatusCode::SERVICE_UNAVAILABLE))
+        .await
+        .unwrap();
+    check(1);
+    for edition in [&first, &other] {
+        sqlx::query("UPDATE server_follow_progress SET retry_at=1 WHERE edition_id=?")
+            .bind(edition)
+            .execute(&db)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let status = health(&app).await;
+                if !progress_queue(&db).await.iter().any(|(id, _)| id == edition) {
+                    break;
+                }
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if edition == &first {
+            assert_eq!(progress_queue(&db).await, [(other.clone(), revision)]);
+            assert_eq!(health(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+            check(1);
+        }
+    }
+    wait_for_worker(&app, StatusCode::OK).await;
+    assert!(progress_queue(&db).await.is_empty());
+    check(0);
+    for job in jobs {
+        job.abort();
+    }
+    http.abort();
+}
+
 // Create the follow through the same route a reader uses, then let only the
 // worker see the second catalogue response.
 async fn due_follow(

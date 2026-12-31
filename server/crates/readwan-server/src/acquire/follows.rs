@@ -314,17 +314,20 @@ impl Acquisition {
 
     pub(crate) async fn drain_progress(&self, app: &App) {
         let Ok(_guard) = self.progress_lock.try_lock() else { return };
-        let result = self.deliver_progress(app).await;
-        app.health.follow_progress.tick(result.is_ok());
-        if let Err(error) = result {
+        if let Err(error) = self.deliver_progress(app).await {
+            app.health.follow_progress.tick(false);
             tracing::warn!(?error, "Saved reading progress will be retried.");
         }
     }
 
     async fn deliver_progress(&self, app: &App) -> Result<()> {
-        let mut result = Ok(());
-        let pending:Vec<(String,String,i64,bool)>=sqlx::query_as("SELECT account_id,edition_id,revision,person FROM server_follow_progress WHERE retry_at<=? ORDER BY retry_at,revision LIMIT 32")
-            .bind(crate::db::now()).fetch_all(&app.library.db.read).await?;
+        let pending: Vec<(String, String, i64, bool)> = sqlx::query_as(
+            "SELECT account_id,edition_id,revision,person FROM server_follow_progress
+             WHERE retry_at<=? ORDER BY retry_at,revision LIMIT 32",
+        )
+        .bind(crate::db::now())
+        .fetch_all(&app.library.db.read)
+        .await?;
         for (account, edition, revision, person) in pending {
             let position =
                 crate::sync::progress(&mut *app.library.db.read.acquire().await?, &account, &edition).await?;
@@ -334,16 +337,11 @@ impl Acquisition {
                 && let Some(role) = self.auth.active_role(&account).await?
                 && let Err(error) = self.progress(&account, person.then_some(role), &p).await
             {
-                // This path only plans from local state. A saved retry is
-                // not proof that the acquisition database was updated.
-                if storage_failure(&error) {
-                    result = Err(error);
-                }
+                tracing::warn!(?error, "Could not update a follow. The saved revision will be retried.");
                 retry = true;
             }
             let mut tx = app.library.db.begin().await?;
             if retry {
-                tracing::warn!("Could not update a follow. The saved revision will be retried.");
                 sqlx::query(
                     "UPDATE server_follow_progress SET retry_at=? WHERE account_id=? AND edition_id=? AND revision=?",
                 )
@@ -363,7 +361,26 @@ impl Acquisition {
             }
             tx.commit().await?;
         }
-        result
+        // Only a failed delivery sets retry_at. A replacement resets it to zero
+        // before delivery, so an unhealthy queue must actually drain to recover.
+        let health = &app.health.follow_progress;
+        let failing = health.failing();
+        let unresolved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM server_follow_progress WHERE retry_at>0 OR ?)",
+        )
+        .bind(failing)
+        .fetch_one(&app.library.db.read)
+        .await?;
+        if !unresolved {
+            health.tick(true);
+        } else if !failing {
+            // A durable failure must survive a fresh tracker's three-error grace
+            // period. Once red, idle polls leave the tracker alone.
+            for _ in 0..3 {
+                health.tick(false);
+            }
+        }
+        Ok(())
     }
 
     async fn progress(&self, account: &str, person: Option<Role>, progress: &Progress) -> Result<()> {

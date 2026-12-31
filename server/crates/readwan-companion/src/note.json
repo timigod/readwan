@@ -7,13 +7,15 @@
     },
     "nextScope": {
       "type": "string",
+      "description": "Keep through_here unless the reader explicitly permits spoilers. Asking about an ending, twist or character's fate alone never grants permission. Keep an existing spoilers_allowed scope unless the reader requests a limit.",
       "enum": [
         "through_here",
         "spoilers_allowed"
       ]
     },
     "notSettledSoFar": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "True when answering would require going beyond the reader's limit. Withhold those details from the entire note."
     },
     "suggestions": {
       "type": "array",

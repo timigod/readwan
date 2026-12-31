@@ -489,6 +489,7 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
         .flatten()
         .find_map(|r| credited_title(query, r));
     let title = credited.unwrap_or(query);
+    let requested = tokens(title);
     let wanted = super::key(title);
     let full = words(title).concat();
     let exact = |r: &WorkRecord| {
@@ -527,8 +528,8 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
         if !exact(r) {
             // Preserve independently published sequels or related series with
             // the same author. An incidental mention alone is not sufficient.
-            let prefix = tokens(&r.title).starts_with(&tokens(title));
-            if prefix && lead.family == super::Comic && words(title).len() > 1 {
+            let prefix = tokens(&r.title).starts_with(&requested);
+            if prefix && lead.family == super::Comic && requested.len() > 1 {
                 return r.family == super::Comic || super::illustrated(r) || shared;
             }
             if prefix && super::strip(r) && supported(c) {

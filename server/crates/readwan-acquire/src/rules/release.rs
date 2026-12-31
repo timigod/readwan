@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    rules::title::{fold, is_silent, key, key_of, same_person, words},
+    rules::title::{fold, is_article, is_silent, key, key_of, same_person, words},
     types::EditionKind,
 };
 
@@ -23,6 +23,8 @@ pub enum FileFormat {
     Cbr,
     Mobi,
     Azw3,
+    /// An optional document variant, usable only alongside a readable format.
+    Document,
     /// A plain archive. What is inside is unknown.
     Archive,
     /// A document or recording Readwan does not open.
@@ -38,11 +40,11 @@ impl FileFormat {
             "pdf" => Self::Pdf,
             "cbz" => Self::Cbz,
             "cbr" => Self::Cbr,
-            "cb7" | "cbt" => Self::Other,
+            "cb7" | "cbt" => Self::Document,
             "mobi" => Self::Mobi,
             "azw" | "azw3" | "kfx" => Self::Azw3,
-            "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" | "m4b" | "mp3" | "flac"
-            | "audiobook" | "par2" => Self::Other,
+            "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" => Self::Document,
+            "m4b" | "mp3" | "flac" | "audiobook" | "par2" => Self::Other,
             _ => return None,
         })
     }
@@ -54,7 +56,11 @@ impl FileFormat {
             "txt" | "doc" | "html" | "acbf" => Self::Other,
             "exe" | "scr" | "bat" | "cmd" | "com" | "msi" | "vbs" | "js" | "jar" | "ps1"
             | "lnk" | "iso" | "img" | "dmg" | "apk" | "hta" | "pif" => Self::Executable,
-            word => return Self::from_word(word),
+            // A physical file in an unsupported format is not a list of alternatives.
+            word => match Self::from_word(word)? {
+                Self::Document => Self::Other,
+                format => format,
+            },
         })
     }
 
@@ -189,6 +195,7 @@ struct Token {
     text: String,
     /// What parts it from the token before.
     gap: Gap,
+    comma: bool,
     /// Written with a `#`.
     hash: bool,
     /// Which pair of brackets it is in. 0 is outside all of them.
@@ -232,6 +239,7 @@ fn tokens(name: &str) -> Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new();
     let mut text = String::new();
     let (mut dash, mut space, mut hash) = (false, false, false);
+    let mut comma = false;
     let (mut group, mut groups) = (0, 0);
     let mut parents = Vec::new();
     for i in 0..=chars.len() {
@@ -252,11 +260,13 @@ fn tokens(name: &str) -> Vec<Token> {
             tokens.push(Token {
                 text: std::mem::take(&mut text),
                 gap,
+                comma,
                 hash,
                 group,
                 at: tokens.len(),
             });
             (dash, space, hash) = (false, false, false);
+            comma = false;
         }
         match c {
             '(' | '[' | '{' => {
@@ -270,9 +280,14 @@ fn tokens(name: &str) -> Vec<Token> {
                 space = true;
             }
             '#' => hash = true,
+            ',' => {
+                comma = true;
+                space = true;
+            }
             '&' => tokens.push(Token {
                 text: "and".into(),
                 gap: Gap::Space,
+                comma: false,
                 hash: false,
                 group,
                 at: tokens.len(),
@@ -308,7 +323,7 @@ enum Unit {
 }
 
 impl Unit {
-    const WORDS: [(&'static str, Self); 18] = [
+    const WORDS: [(&'static str, Self); 19] = [
         ("books", Self::Volume),
         ("book", Self::Volume),
         ("volumes", Self::Volume),
@@ -327,6 +342,7 @@ impl Unit {
         ("ep", Self::Chapter),
         ("issues", Self::Issue),
         ("issue", Self::Issue),
+        ("no", Self::Issue),
     ];
 }
 
@@ -440,6 +456,15 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         .get(i + 1)
         .filter(|next| next.group == tokens[i].group)
         .map_or("", |next| &next.text);
+    // An article can introduce an edition tag, but cannot hide a subtitle.
+    if is_article(word)
+        && matches!(one_word_tag(next), Some(Tag::Noise))
+        && tokens
+            .get(i + 2)
+            .is_some_and(|t| t.group == tokens[i].group && t.text == "edition")
+    {
+        return Some((Tag::Noise, 3));
+    }
     let two = match (word, next) {
         ("study", "guide" | "guides") | ("cliffs", "notes") => Tag::Hint(Hint::Sample),
         ("web", "rip") => Tag::Hint(Hint::WebRip),
@@ -482,7 +507,6 @@ fn one_word_tag(word: &str) -> Option<Tag> {
     if ordinal.len() < word.len() && matches!(ordinal, "st" | "nd" | "rd" | "th") {
         return Some(Tag::Noise);
     }
-    let version = word.starts_with('v') && word.ends_with(".0");
     let isbn = matches!(word.len(), 10 | 13) && word.chars().all(|c| c.is_ascii_digit());
     Some(match word {
         "digital" | "digitalhd" | "comixology" | "retail" | "official" => Tag::Hint(Hint::Digital),
@@ -507,9 +531,15 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "unabridged" | "ebook" | "ebooks" | "edition" | "anniversary" | "illustrated"
         | "revised" | "updated" | "repack" | "proper" | "fixed" | "complete" | "drmfree"
         | "dedrm" | "comic" | "comics" | "manga" | "manhwa" | "novel" | "hybrid" => Tag::Noise,
-        _ if isbn || version => Tag::Noise,
+        _ if isbn || is_version(word) => Tag::Noise,
         _ => return None,
     })
+}
+
+fn is_version(word: &str) -> bool {
+    word.strip_prefix('v')
+        .and_then(|s| s.strip_suffix(".0"))
+        .is_some_and(|n| n.parse::<u32>().is_ok())
 }
 
 /// What is known so far while reading a name.
@@ -681,6 +711,13 @@ struct Group {
 }
 
 impl Group {
+    fn single_word(&self) -> Option<&str> {
+        match self.tokens.as_slice() {
+            [word] => Some(&word.text),
+            _ => None,
+        }
+    }
+
     fn parse(tokens: &[Token]) -> Self {
         // Short codes like "it" or "de" only name languages in a language-only group.
         let languages = tokens
@@ -748,6 +785,24 @@ impl Group {
                     .any(|(word, _)| *word == t.text && word.len() > 1)
         }) && position.len() == marked_unit(position, 0).map_or(1, |(_, _, len)| len)
     }
+
+    /// A bracket around only the ordinal can end a leading series label:
+    /// "Series [2] - Title - Author". The title and author must still follow.
+    fn prefix_end(&self, outside: &[Token]) -> Option<usize> {
+        let [position] = self.tokens.as_slice() else {
+            return None;
+        };
+        number(&position.text)?;
+        let end = outside
+            .iter()
+            .position(|t| t.at == position.at + 1 && t.gap == Gap::Dash)?;
+        if outside[..end].iter().any(|t| t.gap == Gap::Dash) {
+            return None;
+        }
+        let mut prefix = outside[..end].to_vec();
+        prefix.push(position.clone());
+        Group::parse(&prefix).is_series_position().then_some(end)
+    }
 }
 
 struct Name {
@@ -759,6 +814,19 @@ struct Name {
 
 fn split(name: &str) -> Name {
     let mut name = name.trim();
+    // Some cross-posts append a bracketed hex identifier after the scene group.
+    if let Some((scene, id)) = name
+        .strip_suffix("]-xpost")
+        .and_then(|s| s.rsplit_once(" ["))
+        && (8..=16).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && id.bytes().any(|b| b.is_ascii_digit())
+        && scene
+            .rsplit_once('-')
+            .is_some_and(|(stem, _)| stem.contains('.'))
+    {
+        name = scene;
+    }
     let mut extensions = Vec::new();
     while let Some((rest, extension)) = name.rsplit_once('.') {
         let extension = extension.to_ascii_lowercase();
@@ -790,6 +858,34 @@ fn split(name: &str) -> Name {
 }
 
 impl Name {
+    /// In a versioned listing, a padded series position can separate the
+    /// series from the title even when the second dash was omitted.
+    fn series_starts(&self, first: usize, titles: &[String]) -> impl Iterator<Item = usize> {
+        let tokens = &self.outside;
+        let versioned = self
+            .groups
+            .iter()
+            .any(|g| g.single_word().is_some_and(is_version));
+        (first + 1..tokens.len()).filter(move |&at| {
+            let prefix = &tokens[first..at];
+            let position = &tokens[at - 1].text;
+            let separated = tokens[at].gap == Gap::Dash;
+            if !number(position).is_some_and(|n| n.digits <= 3) {
+                return false;
+            }
+            if prefix.len() == 1 {
+                return separated
+                    || (prefix[0].gap == Gap::Dash
+                        && position.starts_with('0')
+                        && filed_title(&tokens[at..], titles));
+            }
+            (separated || (versioned && position.starts_with('0')))
+                && prefix[0].gap == Gap::Dash
+                && prefix[1..].iter().all(|t| t.gap != Gap::Dash)
+                && Group::parse(prefix).is_series_position()
+        })
+    }
+
     /// Read the name with a title from `start` to `end`. `None` when what follows does not fit.
     fn read(&self, start: usize, end: usize, after: usize) -> Option<Release> {
         let mut reading = Reading::default();
@@ -862,6 +958,57 @@ fn skip_creators(tokens: &[Token], mut at: usize, creators: &[Vec<String>]) -> u
     }
 }
 
+/// Some subjects repeat the exact catalogue title and byline before the
+/// filename. Only skip a complete credit followed by another credited name.
+fn repeated_byline(tokens: &[Token], titles: &[String], creators: &[Vec<String>]) -> Option<usize> {
+    let by = tokens.iter().position(|t| t.text == "by")?;
+    let dash = (by + 2..tokens.len()).find(|&i| tokens[i].gap == Gap::Dash)?;
+    if !titles.contains(&key_of(&tokens[..by]))
+        || skip_creators(&tokens[..dash], by, creators) != dash
+    {
+        return None;
+    }
+    let first = skip_creators(tokens, dash, creators);
+    (first > dash).then_some(first)
+}
+
+fn filed_title(tokens: &[Token], titles: &[String]) -> bool {
+    let (last, rest) = tokens.split_last().expect("nonempty title");
+    last.comma
+        && is_article(&last.text)
+        && titles.iter().any(|title| {
+            words(title)
+                .iter()
+                .map(String::as_str)
+                .eq(std::iter::once(last.as_ref()).chain(rest.iter().map(AsRef::as_ref)))
+        })
+}
+
+/// In a scene filename the year and format tags delimit a trailing series
+/// label. Leave the entire dated suffix for the ordinary format and year checks.
+fn scene_series_end(tail: &[Token]) -> Option<usize> {
+    let year = tail
+        .iter()
+        .position(|t| number(&t.text).is_some_and(|n| is_year(&n)))?;
+    let [_, retail, format, ebook, group, ..] = &tail[year..] else {
+        return None;
+    };
+    if !matches!(one_word_tag(&retail.text), Some(Tag::Hint(Hint::Digital)))
+        || FileFormat::from_word(&format.text).is_none()
+        || ebook.text != "ebook"
+        || group.gap != Gap::Hyphen
+    {
+        return None;
+    }
+    let series = Group::parse(&tail[..year]);
+    (series.tokens.len() >= 3
+        && is_article(&series.tokens[0].text)
+        && matches!(series.fields.last(), Some(Field::Number(_, None, _)))
+        && series.tokens.iter().all(|t| t.gap == Gap::Space)
+        && series.is_series_position())
+    .then_some(year)
+}
+
 /// Read a name as one of `names`. `None` when it is something else.
 pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     let mut name = split(name);
@@ -887,14 +1034,22 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
             .filter(|_| names.is_book),
     );
 
-    let first = skip_creators(tokens, 0, &creators);
+    let mut first = skip_creators(tokens, 0, &creators);
+    if names.is_book && first == 0 {
+        first = repeated_byline(tokens, &titles, &creators).unwrap_or(0);
+    }
     let mut starts = vec![first, 0];
     let mut series_group = None;
     let mut creator_group = false;
+    let mut edition_code = false;
     if names.is_book {
         for (i, group) in name.groups.iter().enumerate() {
             if skip_creators(&group.tokens, 0, &creators) == group.tokens.len() {
                 creator_group = true;
+                continue;
+            }
+            if matches!(group.single_word(), Some("uk" | "r" | "arc")) {
+                edition_code = true;
                 continue;
             }
             if !group.fields.iter().any(|f| matches!(f, Field::Unknown))
@@ -914,16 +1069,16 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
             // Neither creator evidence nor a unit of the requested book.
             name.groups.remove(i);
         } else if first > 0 {
-            let after_number = (first + 1..tokens.len()).filter(|&at| {
-                let prefix = &tokens[first..at];
-                tokens[at].gap == Gap::Dash
-                    && number(&tokens[at - 1].text).is_some_and(|n| n.digits <= 3)
-                    && (prefix.len() == 1
-                        || (prefix[0].gap == Gap::Dash
-                            && prefix[1..].iter().all(|t| t.gap != Gap::Dash)
-                            && Group::parse(prefix).is_series_position()))
-            });
-            starts.splice(0..0, after_number);
+            starts.splice(0..0, name.series_starts(first, &names.titles));
+        } else if let Some((i, end)) = name
+            .groups
+            .iter()
+            .enumerate()
+            .find_map(|(i, g)| Some((i, g.prefix_end(tokens)?)))
+        {
+            name.groups.remove(i);
+            series_group = Some(i);
+            starts = vec![end];
         }
     } else {
         creator_group = name.groups.iter().any(|g| named_in(&g.tokens));
@@ -947,17 +1102,38 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
         // The longest title first, so "Blade Runner 2049" is not read as number 2049.
         (start..tokens.len()).rev().find_map(|last| {
             let end = last + 1;
-            let after = skip_creators(tokens, end, &creators);
-            let names_creator = creator_group || after > end || named_in(&tokens[..start]);
+            let mut after = skip_creators(tokens, end, &creators);
+            let names_creator = creator_group
+                || after > end
+                || if names.is_book {
+                    first > 0 && start >= first
+                } else {
+                    named_in(&tokens[..start])
+                };
             let key = key_of(&tokens[start..end]);
-            if series_group.is_some() || (names.is_book && start > first) {
+            let credited = names.is_book && names_creator;
+            // A catalogue article may be filed last, after a comma.
+            let exact = titles.contains(&key)
+                || (credited && filed_title(&tokens[start..end], &names.titles));
+            if edition_code || series_group.is_some() || (names.is_book && start > first) {
                 // Only an independently credited, full title can explain a series position.
-                if !names_creator || !titles.contains(&key) {
+                if !credited || !exact {
                     return None;
                 }
-            } else if !titles.contains(&key) && !(names_creator && without_subtitle.contains(&key))
-            {
+            } else if !exact && !(names_creator && without_subtitle.contains(&key)) {
                 return None;
+            }
+            if credited && exact && matches!(&tokens[after..], [t] if t.text == "repost") {
+                after += 1;
+            }
+            if credited
+                && exact
+                && start == first
+                && first > 0
+                && series_group.is_none()
+                && let Some(len) = scene_series_end(&tokens[after..])
+            {
+                after += len;
             }
             Some(Release {
                 names_creator,
@@ -1570,6 +1746,26 @@ mod tests {
             publishers: vec![],
             is_book: true,
         }
+    }
+
+    #[test]
+    fn a_dated_scene_suffix_requires_all_of_its_fields() {
+        let label = "The Cycle 2.2023.Retail.EPUB.eBook-GROUP";
+        assert_eq!(scene_series_end(&tokens(label)), Some(3));
+        for malformed in [
+            "The Cycle 2.2023.Retail.EPUB.eBook",
+            "The Cycle 2.2023.Retail.EPUB.eBook GROUP",
+            "The Cycle 2.2023.Retail.EPUB.Other-GROUP",
+            "The Cycle 2.2023.Retail.Unknown.eBook-GROUP",
+            "The Cycle 2.2023.Unknown.EPUB.eBook-GROUP",
+            "The Cycle Book 2.2023.Retail.EPUB.eBook-GROUP",
+            "The Cycle #2.2023.Retail.EPUB.eBook-GROUP",
+            "The Cycle - 2.2023.Retail.EPUB.eBook-GROUP",
+            "Other Title 2.2023.Retail.EPUB.eBook-GROUP",
+        ] {
+            assert_eq!(scene_series_end(&tokens(malformed)), None, "{malformed}");
+        }
+        assert_eq!(tag(&tokens("The Illustrated (Edition)"), 0), None);
     }
 
     #[test]

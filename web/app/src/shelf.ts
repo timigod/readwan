@@ -78,7 +78,6 @@ import { settings } from './settings';
 import { reader } from './reader';
 import { pdfAsset, pdfFile, pdfViewer, pdfWorker, prepare, unloadSignal } from './runtime';
 import { ensureEnglishPack, holdDictionary } from './dictionary/index.ts';
-import { maybePromptInstall } from './install';
 import { home as dictionaryAccount, startAsking } from './asking';
 import type { Host } from './arrivals';
 
@@ -241,8 +240,12 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}><span class="pile">${cover(b)}</span><span class="cap"><strong>${broken(b.title)}</strong><span class="book-detail">${detail(b)}</span></span></a>${b.hidden ? `<button type="button" class="text-button again" data-show="${esc(b.editionId)}">Show again<span class="sr"> ${label(b.title)}</span></button>` : more(b.editionId, b.title)}</li>`;
   /** A series: its cover goes on with the part someone is in, and its name opens all of them. */
   function pile(stack: Stack<Book>) {
-    const { books: parts, title, key } = stack;
-    if (parts.length < 2) return single(parts[0]);
+    const { books, title, key } = stack;
+    if (books.length < 2) return single(books[0]);
+    const parts = status === 'saved' ? books.filter((b) => hasStatus(b, 'saved')) : books;
+    const line = status === 'saved'
+      ? `${parts.length} of ${books.length} saved`
+      : stackLine(parts, (b) => label(partName(b)), caption);
     const next = upNext(parts),
       front = next ?? parts[0],
       unread = parts.filter((b) => readState(b) === 'unread').length;
@@ -250,7 +253,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const inside = `${cover(front)}${unread ? `<b class="count num" title="${unread} unread">${unread}<span class="sr"> unread</span></b>` : ''}${far}`;
     const all = `href="#series" data-stack="${esc(key)}"`;
     const goes = next && !away(next);
-    return `<li class="stack ${parts.every(away) ? 'away' : ''}"><a class="pile" ${goes ? `${link(front)} aria-label="${readState(front) === 'reading' ? 'Continue' : 'Read'} ${label(title)}, ${label(partName(front))}${unread ? `, ${unread} unread` : ''}"` : `${all} data-edition="${esc(front.editionId)}" aria-label="${label(title)}"`}>${inside}</a><a class="cap" ${all}><strong>${broken(title)}</strong><span class="num book-detail">${stackLine(parts, (b) => label(partName(b)), caption)}</span></a><button type="button" class="icon-button manage" data-stack="${esc(key)}" aria-label="Manage ${label(title)}">${icon('more')}</button></li>`;
+    return `<li class="stack ${parts.every(away) ? 'away' : ''}"><a class="pile" ${goes ? `${link(front)} aria-label="${readState(front) === 'reading' ? 'Continue' : 'Read'} ${label(title)}, ${label(partName(front))}${unread ? `, ${unread} unread` : ''}"` : `${all} data-edition="${esc(front.editionId)}" aria-label="${label(title)}"`}>${inside}</a><a class="cap" ${all}><strong>${broken(title)}</strong><span class="num book-detail">${line}</span></a><button type="button" class="icon-button manage" data-stack="${esc(key)}" aria-label="Manage ${label(title)}">${icon('more')}</button></li>`;
   }
   /** Books that came in while this screen was open. They stay where their place was held. */
   const came = new Set<string>();
@@ -1589,5 +1592,4 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   await route(true);
   ready();
   describe();
-  if (state && !demo && !offline && !locked) maybePromptInstall(ui.showPushNotifications);
 }

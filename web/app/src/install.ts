@@ -1,13 +1,10 @@
-import { installGuide, shouldPromptInstall, type InstallGuide } from './rules';
+import { installGuide, type InstallGuide } from './rules';
 import { $, esc, icon } from './ui';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
-
-const LATER_KEY = 'readwan-install-later';
-const SIGNUP_KEY = 'readwan-just-signed-up';
 
 let deferredPrompt: BeforeInstallPromptEvent | undefined;
 let installed = false;
@@ -31,33 +28,6 @@ export function canPromptInstall() {
 
 function isIos(guide: InstallGuide) {
   return guide === 'ios27' || guide === 'ios26' || guide === 'safari' || guide === 'top';
-}
-
-function readDismissedAt(): number | null {
-  try {
-    const raw = localStorage.getItem(LATER_KEY);
-    if (!raw) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function consumeJustSignedUp() {
-  try {
-    const flag = sessionStorage.getItem(SIGNUP_KEY) === '1';
-    if (flag) sessionStorage.removeItem(SIGNUP_KEY);
-    return flag;
-  } catch {
-    return false;
-  }
-}
-
-function rememberDismissal() {
-  try {
-    localStorage.setItem(LATER_KEY, String(Date.now()));
-  } catch {}
 }
 
 function inlineGlyph(name: string) {
@@ -141,7 +111,6 @@ export function openInstallPrompt(hasAlerts = false) {
   </div>`;
 
   const finish = () => {
-    rememberDismissal();
     if (activeDialog === dialog) activeDialog = undefined;
     dialog.remove();
   };
@@ -171,11 +140,4 @@ export function openInstallPrompt(hasAlerts = false) {
   dialog.showModal();
   dialog.scrollTop = 0;
   $<HTMLElement>('#install-title', dialog).focus({ preventScroll: true });
-}
-
-export function maybePromptInstall(hasAlerts = false) {
-  const guide = currentInstallGuide();
-  const justSignedUp = consumeJustSignedUp();
-  if (!shouldPromptInstall(guide, isStandalone(), justSignedUp, readDismissedAt(), Date.now())) return;
-  openInstallPrompt(hasAlerts);
 }

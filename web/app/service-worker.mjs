@@ -22,7 +22,9 @@ export function writeServiceWorker(dir) {
   files.push('/manifest.webmanifest');
   const hash = createHash('sha256').update(source).update(PUBLICATION_CSP);
   for (const path of files) hash.update(path).update(readFileSync(join(dir, path.slice(1))));
-  let worker = once(source, 'PRECACHE_LIST', JSON.stringify(files));
+  // Demo edits still invalidate previously opened samples, without downloading them at install.
+  const shell = files.filter((path) => !path.startsWith('/assets/demo/'));
+  let worker = once(source, 'PRECACHE_LIST', JSON.stringify(shell));
   worker = once(worker, 'CACHE_HASH', hash.digest('hex').slice(0, 16));
   worker = once(worker, 'PUBLICATION_CSP', JSON.stringify(PUBLICATION_CSP + "; frame-ancestors 'self'"));
   writeFileSync(join(dir, 'sw.js'), worker);

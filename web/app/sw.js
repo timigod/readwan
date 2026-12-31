@@ -26,7 +26,19 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(url.pathname, { cacheName: version }).then((hit) => hit || fetch(request)),
     );
-  else if (request.mode === 'navigate' && !url.pathname.startsWith('/render-epub/')) {
+  else if (url.pathname.startsWith('/assets/demo/') && !url.search && request.mode !== 'navigate') {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(version);
+        const hit = await cache.match(request);
+        if (hit) return hit;
+        const reply = await fetch(request);
+        if (reply.status === 200 && !reply.redirected)
+          await cache.put(request, reply.clone()).catch(() => {});
+        return reply;
+      })(),
+    );
+  } else if (request.mode === 'navigate' && !url.pathname.startsWith('/render-epub/')) {
     event.respondWith(
       (async () => {
         let reply;

@@ -163,28 +163,27 @@ async function walk(browser, viewport) {
     await f.press('Search the catalogue for “Middlemarch”');
     await f.locator('#found[aria-busy=false]').waitFor();
     assert.equal(await f.locator('.finder input').inputValue(), 'Middlemarch');
-    await f.search('sea');
     const found = f.locator('#found li');
-    assert.equal(await found.count(), 12);
+    assert.equal(await found.count(), 1);
     const line = (title) => found.filter({ hasText: title });
-    await line('Moby-Dick').getByText('In library').waitFor();
-    assert.equal(await line('Harbour Cat').locator('.tag').getByText('In library').count(), 0);
-    await check(f);
     const asked = f.calls.filter((c) => c.includes('/api/discover')).length;
-    // Each format says how many it has, and shows as many.
-    for (const [family, many] of [
-      ['', 12],
-      ['manga', 3],
-      ['comic', 2],
+    // Search for the actual titles. The server filters out unrelated recommendations.
+    for (const [family, title] of [
+      ['book', 'Moby-Dick'],
+      ['manga', 'Harbour Cat'],
+      ['comic', 'Low Orbit'],
     ]) {
-      assert.match(
-        await f.locator(`.filters button[value="${family}"]`).textContent(),
-        new RegExp(` ${many}$`),
-      );
+      await f.search(title);
+      await line(title).waitFor();
+      assert.equal(await f.locator(`.filters button[value="${family}"] b`).textContent(), ' 1');
       await f.format(family);
-      assert.equal(await found.count(), many);
+      await f.locator('#found[aria-busy=false]').waitFor();
+      assert.equal(await found.count(), 1);
+      if (family === 'book') await line(title).getByText('In library').waitFor();
+      if (family === 'manga') assert.equal(await line(title).locator('.tag').count(), 0);
+      await check(f);
+      await f.format('');
     }
-    await f.format('');
     // Live debounced search-as-you-type runs without a Search button.
     const live = f.waitForResponse((r) => r.url().includes('/api/discover?') && r.url().includes('zzz'));
     await f.locator('.finder input').fill('zzz');
@@ -196,7 +195,7 @@ async function walk(browser, viewport) {
     await f.getByText('Could not search right now').waitFor();
     await check(f);
     world.down = false;
-    await f.locator('.finder input').fill('sea');
+    await f.locator('.finder input').fill('Moby-Dick');
     await f.keyboard.press('Enter');
     await found.first().waitFor();
 
@@ -210,6 +209,7 @@ async function walk(browser, viewport) {
     await sheet.getByRole('link', { name: 'Open Library' }).waitFor();
     await f.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached' });
+    await f.search('Middlemarch');
     sheet = await f.title('Middlemarch');
     await check(f);
     const created = f.reply('POST', 'acquire/requests');
@@ -259,7 +259,7 @@ async function walk(browser, viewport) {
 
     say('a series, and what a collection holds');
     await f.tab('Find');
-    await f.search('sea');
+    await f.search('Night Ferry');
     sheet = await f.title('Night Ferry');
     for (const n of [1, 2, 3])
       await f
@@ -335,6 +335,7 @@ async function walk(browser, viewport) {
 
     say('as many as one friend may ask for');
     await f.tab('Find');
+    await f.search('Low Orbit');
     await f.title('Low Orbit');
     sheet = f.locator('dialog.work');
     assert.equal(await sheet.locator('li').count(), 25);
@@ -370,12 +371,12 @@ async function walk(browser, viewport) {
     await o.entry('Issue #1', 'Earlier').getByText('Cancelled').waitFor();
     await o.press('Approve', o.entry('Night Ferry', 'Waiting for your answer'));
     // Nobody has this one, so it needs someone to look at it.
-    const stuck = o.entry('Vol. 5', 'On the way');
+    const stuck = o.entry('Vol. 5', 'Needs attention');
     await stuck.getByText('Needs attention').waitFor();
     await stuck.getByRole('button', { name: 'Try again' }).waitFor();
     await check(o);
     await f.requests();
-    await f.entry('Vol. 5', 'On the way').getByText('Needs attention').waitFor();
+    await f.entry('Vol. 5', 'Needs attention').getByText('Needs attention').waitFor();
     assert.equal(await f.getByRole('button', { name: 'Try again' }).count(), 0);
     const before = (await mine()).length;
     await f.press('Cancel', f.entry('Issue #2', 'On the way'));
@@ -391,7 +392,8 @@ async function walk(browser, viewport) {
     const trade = await o.title('The Salt Road');
     await trade.getByText(/^Gets the first volume,/).waitFor();
     await trade.locator('[data-key=follow]').click();
-    await o.part('Vol. 1').getByText('On the way').waitFor();
+    // This source has no copies of The Salt Road. Wait for the settled state.
+    await o.part('Vol. 1').getByText('Needs attention').waitFor();
     await trade.getByText(/^Gets the first volume,/).waitFor();
     await trade.getByLabel('How to follow', { exact: true }).selectOption('ongoing_only');
     await trade.getByText('Gets only the volumes that come out from now on.').waitFor();
@@ -485,7 +487,7 @@ async function walk(browser, viewport) {
     await f.locator('#devices .setting').first().waitFor();
     assert.equal(await f.locator('[data-key=arrivals], [data-key=requests]').count(), 0);
     await f.tab('Find');
-    await f.search('sea');
+    await f.search('Night Ferry');
     sheet = await f.title('Night Ferry');
     await f.part('Vol. 1').getByRole('button', { name: /^Open/ }).waitFor();
     assert.equal(await sheet.getByRole('button', { name: /Request|Follow/ }).count(), 0);

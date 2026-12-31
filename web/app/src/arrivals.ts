@@ -280,7 +280,7 @@ export function comingShelf(root: HTMLElement, host: Host) {
   ).filter((r) => !r.editionId || host.book(r.editionId));
   root.hidden = !items.length;
   if (!root.firstChild)
-    root.innerHTML = `<header><h2 class="heading">On the way</h2>${button('requests', 'See all', 'text-button')}</header><ul class="coming"></ul>`;
+    root.innerHTML = `<header><h2 class="heading">Requests</h2>${button('requests', 'See all', 'text-button')}</header><ul class="coming"></ul>`;
   $('[data-key=requests]', root).textContent = items.length > MOST ? `See all ${items.length}` : 'See all';
   deal(
     $('ul', root),
@@ -298,9 +298,12 @@ export function comingShelf(root: HTMLElement, host: Host) {
 
 /** One line for the account: whether someone waits for an answer, or what is on its way. */
 export function summary() {
-  const { asking, coming } = arrange(arrivals, Date.now());
-  if (asking.length) return `${asking.length} waiting for your answer`;
-  return coming.length ? `${coming.length} on the way` : '';
+  const { asking, attention, coming } = arrange(arrivals, Date.now());
+  return [
+    asking.length && `${asking.length} waiting for your answer`,
+    attention.length && `${attention.length} ${attention.length === 1 ? 'needs' : 'need'} attention`,
+    coming.length && `${coming.length} on the way`,
+  ].filter(Boolean).join(' · ');
 }
 
 /** How many are on their way for this person, for the mark on the library. */
@@ -383,10 +386,11 @@ export async function requestsScreen(
     return `<section><h2 class="heading">${title}</h2>${hint ? `<p class="quiet hint">${hint}</p>` : ''}<div class="card"><ul class="rows">${shown.join('')}</ul>${shown.length < items.length ? `<footer>${button('all ' + title, `Show all ${items.length}`)}</footer>` : ''}</div></section>`;
   };
   function fill() {
-    const { asking, coming, earlier } = arrange(arrivals, Date.now());
+    const { asking, attention, coming, earlier } = arrange(arrivals, Date.now());
     const held = (document.activeElement as HTMLElement | null)?.dataset.key;
     box.innerHTML =
       part('Waiting for your answer', asking.map(line), 'Books friends asked to add to this library.') +
+        part('Needs attention', attention.map(line)) +
         part('On the way', coming.map(line), 'Books and issues Readwan is getting for you right now.') +
         part(
           'Tracked series',

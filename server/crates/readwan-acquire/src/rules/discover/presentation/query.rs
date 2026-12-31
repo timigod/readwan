@@ -497,7 +497,10 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
             || super::full_key(r) == full
             || r.aliases.iter().any(|a| super::key(a) == wanted)
     };
-    let candidates = cards.iter().filter(|c| exact(&c[0][0]) && supported(c));
+    let candidates = cards.iter().filter(|c| {
+        let r = &c[0][0];
+        supported(c) && (exact(r) || super::strip(r) && WorkRecord::is_base_title(&r.title, &full))
+    });
     let leader = candidates.max_by_key(|c| {
         let r = &c[0][0];
         let publications = editions(c, &wanted);
@@ -530,7 +533,12 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
             // the same author. An incidental mention alone is not sufficient.
             let prefix = tokens(&r.title).starts_with(&requested);
             if prefix && lead.family == super::Comic && requested.len() > 1 {
-                return r.family == super::Comic || super::illustrated(r) || shared;
+                return r.family == super::Comic
+                    || super::illustrated(r)
+                    || shared
+                    || !r.creators.is_empty()
+                        && r.cover_url.is_some()
+                        && WorkRecord::is_base_title(&r.title, &full);
             }
             if prefix && super::strip(r) && supported(c) {
                 return shared

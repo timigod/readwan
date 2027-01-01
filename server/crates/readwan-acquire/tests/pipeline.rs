@@ -29,6 +29,9 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 const KEY: &str = "fixture-sensitive-value";
 const RSS: &str = r#"<rss xmlns:newznab="urn:newznab" xmlns:torznab="urn:torznab"><channel>
+    <item><guid>video</guid><title>Land &amp; Sea</title><newznab:attr name="category" value="5070"/></item>
+    <item><guid>movie</guid><title>Land &amp; Sea</title><category>2040</category></item>
+    <item><guid>audio</guid><title>Land &amp; Sea</title><torznab:attr name="category" value="3030"/></item>
     <item><guid>book-1</guid><title>Land &amp; Sea</title>
     <enclosure url="https://example.test/book?id=one&amp;apikey=fixture-sensitive-value" length="567"/>
     <newznab:attr name="category" value="7020"/></item>

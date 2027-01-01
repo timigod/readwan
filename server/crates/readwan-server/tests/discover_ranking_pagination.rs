@@ -1103,3 +1103,91 @@ async fn linked_searches_share_a_single_persisted_key_and_cover_on_cold_and_cach
         }
     }
 }
+
+#[tokio::test]
+async fn a_store_volume_does_not_block_a_corrected_series_or_hide_a_retry_outage() {
+    let mirror = Router::new()
+        .route(
+            "/search",
+            get(|| async {
+                Json(json!({"results":[{
+                    "kind":"ebook","trackId":9,"trackName":"Solo Levelling, Vol. 8",
+                    "artistName":"Writer","genreIds":["9026"],"userRatingCount":150,
+                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/1/100x100bb.jpg"
+                }]}))
+            }),
+        )
+        .route(
+            "/search.json",
+            get(|Query(p): Query<HashMap<String, String>>| async move {
+                let docs = match p["q"].as_str() {
+                    "Dracula" => json!([{"key":"/works/OL2W","title":"Dracula","edition_count":400,
+                    "author_name":["Bram Stoker"],"cover_i":42}]),
+                    q if q.starts_with("title:(") && q.contains("dracula") => json!([
+                        {"key":"/works/OL2W","title":"Dracula","edition_count":400,
+                         "author_name":["Bram Stoker"],"cover_i":42}
+                    ]),
+                    _ => json!([]),
+                };
+                Json(json!({"docs":docs}))
+            }),
+        )
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }))
+        .route(
+            "/series/search",
+            post(|Json(q): Json<Value>| async move {
+                let rows = match q["search"].as_str().unwrap() {
+                    "solo leveling" => json!([{"record":{"series_id":8,"type":"Webtoon","title":"Solo Leveling",
+                    "status":"201 Chapters (Complete)","rating_votes":3000,"authors":[{"name":"Writer"}],
+                    "image":{"url":{"original":"https://cdn.mangaupdates.com/image/8.jpg"}}}}]),
+                    "failing" => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))),
+                    _ => json!([]),
+                };
+                (StatusCode::OK, Json(json!({"results":rows})))
+            }),
+        );
+    for (query, title, family) in [
+        ("solo+levelling", "Solo Leveling", "webtoon"),
+        ("sollo+leveling", "Solo Leveling", "webtoon"),
+        ("dracual", "Dracula", "book"),
+    ] {
+        // A separate cold search for each spelling, including provider rate limits.
+        let app = catalogue(mirror.clone(), Some("apple_books_url")).await;
+        let answer = app.json(&format!("/api/discover?q={query}"), &[]).await;
+        let top = &answer["works"][0];
+        assert_eq!(top["title"], title, "{answer}");
+        assert_eq!(top["formatFamily"], family, "{answer}");
+        assert_eq!(top["coverPresent"], true);
+        assert_eq!(answer["partial"], false, "{answer}");
+    }
+    let app = catalogue(mirror, Some("apple_books_url")).await;
+    let failed = app.json("/api/discover?q=failling&format=webtoon", &[]).await;
+    assert_eq!(failed["failedFamilies"], json!(["webtoon"]), "{failed}");
+    assert_eq!(failed["partial"], true);
+    assert_eq!(failed["works"], json!([]));
+}
+
+#[tokio::test]
+#[ignore = "requires public catalogue access"]
+async fn live_keyless_spelling() {
+    let app = Instance::local(&[]).await;
+    let mut ok = true;
+    for (query, title) in
+        [("solo+levelling", "Solo Leveling"), ("sollo+leveling", "Solo Leveling"), ("dracual", "Dracula")]
+    {
+        let result = app.json(&format!("/api/discover?q={query}"), &[]).await;
+        let first = &result["works"][0];
+        let cover = if let Some(path) = first["coverUrl"].as_str() {
+            let image = app.get(path, &[]).await;
+            image.status.is_success() && image::load_from_memory(&image.body).is_ok()
+        } else {
+            false
+        };
+        println!(
+            "{query} => {} {} {} cover={cover} failed={}",
+            first["title"], first["formatFamily"], first["provider"], result["failedFamilies"]
+        );
+        ok &= first["title"] == title && cover && (title == "Dracula" || first["formatFamily"] == "webtoon");
+    }
+    assert!(ok);
+}

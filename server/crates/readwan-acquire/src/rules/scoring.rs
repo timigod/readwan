@@ -1439,6 +1439,90 @@ mod tests {
     }
 
     #[test]
+    fn uncredited_scene_imprints_require_the_whole_title_and_serial_unit() {
+        for (title, volume, listing) in [
+            ("Vinland Saga", 15., "Kodansha-Vinland.Saga.Vol.15"),
+            (
+                "Vinland Saga",
+                15.,
+                "Kodansha-Vinland.Saga.Vol.15.2026.HYBRID.MANGA",
+            ),
+            (
+                "One Piece",
+                113.,
+                "VIZ.Media-One.Piece.Vol.113.2026.HYBRID.MANGA",
+            ),
+            (
+                "Berserk",
+                41.,
+                "Dark.Horse-Berserk.Vol.41.2022.Hybrid.Comic.eBook-BitBook",
+            ),
+            (
+                "Solo Leveling",
+                12.,
+                "Yen.Press-Solo.Leveling.Vol.12.Comic.2025.Retail.Comic",
+            ),
+            (
+                "Solo Leveling",
+                14.,
+                "Yen.Press-Solo.Leveling.Vol.14.Comic.Side.Stories.1.2025.Retail.Comic",
+            ),
+            (
+                "Saga",
+                11.,
+                "Image Comics-Saga [2012]-Saga Vol 11-12 [61-72]",
+            ),
+        ] {
+            let request = wanted(
+                FormatFamily::Manga,
+                title,
+                1980,
+                span(UnitKind::Volume, volume, volume),
+            );
+            let (parsed, _) = judge(&request, &candidate(listing, None)).expect(listing);
+            assert_eq!(parsed.volume.unwrap().start, volume);
+            assert!(parsed.bare.is_none(), "{listing}");
+            assert!(!parsed.names_creator);
+        }
+        let request = wanted(
+            FormatFamily::Webtoon,
+            "Solo Leveling",
+            2018,
+            span(UnitKind::Volume, 2., 2.),
+        );
+        for listing in [
+            "Solo.Leveling.Ragnarok.Vol.02",
+            "Yen.Press-Solo.Leveling.Ragnarok.Vol.02.comic.2026.Retail.Comic",
+            "Solo.Leveling.Ragnarok-Solo.Leveling.Vol.02.Retail.Comic",
+            "Other.Vol.01-Solo.Leveling.Vol.02.Retail.Comic",
+            "Solo.Leveling.Vol.02.2024.ANiME.DUAL.COMPLETE.BLURAY-iFPD",
+            "Solo.Leveling.Vol.02 (BD 1080p)",
+            "Solo.Leveling.Vol.02.S01E01",
+            "Solo.Leveling.Vol.02.FLAC",
+            "Solo.Leveling.Vol.02.Audiobook",
+            "Solo.Leveling.Vol.02.vol00+01",
+            "Solo.Leveling.Vol.02.par2",
+        ] {
+            assert!(score(&request, listing).is_err(), "{listing}");
+        }
+        assert!(
+            score(
+                &berserk(1.),
+                "Dark.Horse-Berserker.Unbound.Vol.01.2020.Hybrid.Comic.eBook-BitBook"
+            )
+            .is_err()
+        );
+        let bat = wanted(
+            FormatFamily::Comic,
+            "Absolute Batman",
+            2024,
+            span(UnitKind::Issue, 1., 1.),
+        );
+        assert!(score(&bat, "Absolute Batman-Beyond Ark M 001 [2027] [Digital]").is_err());
+        assert!(score(&bat, "Absolute Batman 001 [2024] [Webrip]").is_ok());
+    }
+
+    #[test]
     fn a_publisher_prefix_requires_a_matching_catalogue_credit() {
         let mut saga = wanted(
             FormatFamily::Comic,

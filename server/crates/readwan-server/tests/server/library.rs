@@ -105,7 +105,7 @@ async fn split_spreads_and_webtoons_are_recognised() {
         list["items"].as_array().unwrap().iter().map(|i| [&i["title"], &i["format"], &i["defaultDirection"]]).collect();
     assert_eq!(
         json!(found),
-        json!([["saga", "comic", "ltr"], ["short", "webtoon", "ltr"], ["tower", "webtoon", "ltr"]])
+        json!([["saga", "comic", "ltr"], ["short", "comic", "ltr"], ["tower", "webtoon", "ltr"]])
     );
 
     // One wide drawing cut down the middle, after a cover.

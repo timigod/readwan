@@ -30,6 +30,13 @@ pub const CATEGORIES: &[Category] = &[
     Category::Manga,
 ];
 
+/// Newznab category families 2, 3 and 5 are movies, audio and TV.
+/// Some feeds ignore the requested category or return mixed search results.
+/// Missing and site-specific categories still go through title verification.
+pub fn permits_reading(categories: &[u32]) -> bool {
+    !categories.iter().any(|id| matches!(id / 1000, 2 | 3 | 5))
+}
+
 pub struct Query<'a> {
     pub text: &'a str,
     pub categories: &'a [Category],
@@ -150,6 +157,7 @@ impl Indexer {
     }
     pub async fn search(&self, query: &Query<'_>) -> Result<Vec<Hit>> {
         let mut hits = self.request(Some(query)).await?.1;
+        hits.retain(|hit| permits_reading(&hit.categories));
         hits.truncate(query.limit.into());
         Ok(hits)
     }

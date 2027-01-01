@@ -714,7 +714,8 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 
 mod query;
 pub use query::{
-    credited_title, focus, matches_byline, recovered_book, refine, spelling, transpositions,
+    credited_title, doubled_letters, focus, matches_byline, recovered_book, refine, spelling,
+    title_witness, transpositions,
 };
 
 // The cheap relevance pass works on individual titles. Preserve both ends

@@ -973,3 +973,110 @@ async fn a_saved_publication_retry_survives_idle_polls_and_an_unrelated_success(
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn acquired_webtoons_follow_the_pages_and_preserve_explicit_rtl() {
+    use readwan_acquire::{
+        Store, SystemClock,
+        db::NewWork,
+        state::Move,
+        types::{State, UnitKind},
+        verifier::Stage,
+        worker::{Sources, Worker},
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let data = app.dir.path().join("data");
+    let engine = Store::open(&data.join("acquire.db"), Arc::new(SystemClock::default())).await.unwrap();
+    let work = engine
+        .add_work(&NewWork { unit_kind: Some(UnitKind::Volume), ..NewWork::new(FormatFamily::Webtoon, "Harbour") })
+        .await
+        .unwrap();
+    let root = data.join("acquisition");
+    let (worker, _) = Worker::start(engine.clone(), &root, Sources::default()).await.unwrap();
+    let print = fixtures::page(1200, 1800, 12);
+    let strip = fixtures::page(800, 4000, 36);
+    for (number, page) in [(1, &strip), (2, &print), (3, &print)] {
+        let request = app
+            .send(
+                "POST",
+                "/api/acquire/requests",
+                &[],
+                Some(json!({
+                    "workId":work.id, "number":number, "unitKind":"volume"
+                })),
+            )
+            .await
+            .json();
+        let id = request["id"].as_str().unwrap();
+        let mut intent = engine.intent(id).await.unwrap();
+        for state in [State::Searching, State::Queued, State::Downloading] {
+            intent = engine.transition(id, intent.generation, &Move::to(state)).await.unwrap();
+        }
+        let job = &engine.jobs_of(id).await.unwrap()[0];
+        let stage = Stage::new(&root, &job.id).unwrap();
+        let mut entries: Vec<(&str, &[u8])> = vec![("1.png", &print), ("2.png", page), ("3.png", page)];
+        if number == 3 {
+            entries.push(("ComicInfo.xml", b"<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>"));
+        }
+        fs::write(stage.file(), fixtures::zip(&entries)).unwrap();
+        assert_eq!(worker.run(intent).await.unwrap().state, State::Imported);
+    }
+    let jobs = app.server.start_background();
+    let db = database(&app).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while app.json("/api/library", &[]).await["total"] != 3 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for task in jobs {
+        task.abort();
+    }
+    for (n, format, direction) in [(1, "webtoon", "ltr"), (2, "comic", "ltr"), (3, "manga", "rtl")] {
+        let (id, actual, order, detector): (String, String, String, String) = sqlx::query_as(
+            "SELECT e.id,e.format,e.direction,json_extract(p.geometry,'$.detector_version')
+             FROM server_editions e JOIN server_tracks t ON t.edition_id=e.id
+             JOIN pages p ON p.edition_id=e.archive_edition WHERE t.ordinal=? AND p.page_index=1",
+        )
+        .bind(n)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!((actual.as_str(), order.as_str()), (format, direction));
+        if format != "webtoon" {
+            assert_eq!(detector, "readwan-cv-3");
+            let manifest = app.json(&format!("/api/editions/{id}/manifest"), &[]).await;
+            let page = &manifest["chapters"][0]["pages"][1];
+            assert_eq!(page["panels"].as_array().unwrap().len(), 2);
+            let first = page["panels"].as_array().unwrap().iter().find(|p| p["id"] == page["readingOrder"][0]).unwrap();
+            assert_eq!(first["rect"]["x"].as_f64().unwrap() > 0.4, direction == "rtl");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rescan_repairs_a_print_volume_previously_saved_as_a_strip_once() {
+    let app = Instance::local(&[]).await;
+    let id = app.add("Book.cbz", &fixtures::comic(2, 31, None)).await;
+    let db = database(&app).await;
+    sqlx::query("UPDATE server_editions SET format='webtoon',display_version=5,title='Edited' WHERE id=?")
+        .bind(&id)
+        .execute(&db)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        app.server.app.scan_library().await.unwrap();
+        let list = app.json("/api/library", &[]).await;
+        assert_eq!(list["total"], 1);
+        let item = &list["items"][0];
+        assert_eq!(item["editionId"], id);
+        assert_eq!(item["title"], "Edited");
+        assert_eq!(item["format"], "comic");
+        assert_eq!(item["defaultDirection"], "ltr");
+        assert_eq!(item["manifestRevision"], 2);
+    }
+}

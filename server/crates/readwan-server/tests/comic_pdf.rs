@@ -15,24 +15,34 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 fn scans(last: &str, png: bool) -> (Vec<u8>, Vec<u8>) {
+    raster(last, png, None)
+}
+
+fn raster(last: &str, png: bool, channels: Option<i64>) -> (Vec<u8>, Vec<u8>) {
     let mut doc = Document::with_version("1.7");
     let root = doc.new_object_id();
     let mut kids = Vec::new();
-    let image = image::GrayImage::from_fn(400, 600, |x, y| {
-        image::Luma([if (50..550).contains(&y) && (50..350).contains(&x) {
-            42
-        } else {
-            255
-        }])
-    });
+    let page = image::load_from_memory(&fixtures::page(400, 600, 42)).unwrap();
+    let image = if channels == Some(3) {
+        image::DynamicImage::ImageRgb8(page.to_rgb8())
+    } else {
+        image::DynamicImage::ImageLuma8(page.to_luma8())
+    };
+    let color = if let Some(n) = channels {
+        let alternate = match n { 1 => "DeviceGray", 3 => "DeviceRGB", _ => "DeviceCMYK" };
+        let profile = doc.add_object(Stream::new(dictionary!{"N"=>n, "Alternate"=>alternate}, vec![0;128]));
+        Object::Array(vec!["ICCBased".into(), profile.into()])
+    } else {
+        Object::Name(b"DeviceGray".to_vec())
+    };
     let mut jpeg = vec![];
     image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
         .encode_image(&image)
         .unwrap();
     let mut picture = Stream::new(
         dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>400,"Height"=>600,
-        "BitsPerComponent"=>8,"ColorSpace"=>"DeviceGray"},
-        image.into_raw(),
+        "BitsPerComponent"=>8,"ColorSpace"=>color},
+        image.into_bytes(),
     );
     if png {
         picture.compress().unwrap()
@@ -42,13 +52,13 @@ fn scans(last: &str, png: bool) -> (Vec<u8>, Vec<u8>) {
     }
     let object = doc.add_object(picture);
     for suffix in ["", last] {
-        let ink = format!("q 400 0 0 600 0 0 cm /Page Do Q {suffix}");
+        let ink = format!("q 272.88 0 0 420 0 0 cm /Im0 Do Q {suffix}");
         let contents = doc.add_object(Stream::new(dictionary! {}, ink.into_bytes()));
         let page = doc.add_object(dictionary! {"Type"=>"Page","Parent"=>root,"Contents"=>contents});
         kids.push(Object::Reference(page));
     }
     doc.set_object(root,dictionary!{"Type"=>"Pages","Kids"=>kids,"Count"=>2,
-        "MediaBox"=>vec![0.into(),0.into(),400.into(),600.into()],"Resources"=>dictionary!{"XObject"=>dictionary!{"Page"=>object}}});
+        "MediaBox"=>vec![0.into(),0.into(),272.88.into(),420.into()],"Resources"=>dictionary!{"XObject"=>dictionary!{"Im0"=>object}}});
     let catalog = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>root});
     doc.trailer.set("Root", catalog);
     let mut bytes = vec![];
@@ -59,7 +69,7 @@ fn scans(last: &str, png: bool) -> (Vec<u8>, Vec<u8>) {
 #[tokio::test]
 async fn lossless_archive_and_rescan_preserve_the_shelf_entry() {
     let app = Instance::local(&[]).await;
-    let (pdf, jpeg) = scans("", false);
+    let (pdf, jpeg) = raster("", false, Some(3));
     let id = app.add("Pictures.pdf", &pdf).await;
     let url = format!("/api/editions/{id}");
     assert_eq!(app.get(&format!("{url}/pages/1"), &[]).await.body, jpeg);
@@ -86,7 +96,7 @@ async fn lossless_archive_and_rescan_preserve_the_shelf_entry() {
     )
     .await
     .unwrap();
-    sqlx::query("UPDATE server_editions SET format='pdf',content_hash=?,byte_length=?,archive_edition=NULL,display_version=3,title='Custom',series='Shelf'")
+    sqlx::query("UPDATE server_editions SET format='pdf',content_hash=?,byte_length=?,archive_edition=NULL,display_version=4,title='Custom',series='Shelf'")
         .bind(hash(&pdf)).bind(pdf.len() as i64).execute(&db).await.unwrap();
     sqlx::query(
         "INSERT INTO server_progress VALUES('reader',?,1,0.5,'p:1','event',1,0.5,'p:1',0,1,0)",
@@ -96,6 +106,8 @@ async fn lossless_archive_and_rescan_preserve_the_shelf_entry() {
     .await
     .unwrap();
     sqlx::query("INSERT INTO server_annotations VALUES('reader','bookmark',?,'p:1','','','',NULL,1,NULL,1,0,'[]')").bind(&id).execute(&db).await.unwrap();
+    let cover = app.get(&format!("{url}/cover"), &[]).await.body;
+    std::fs::remove_file(app.dir.path().join(format!("data/converted/{id}.cbz"))).unwrap();
     for _ in 0..2 {
         app.server.app.scan_library().await.unwrap();
     }
@@ -112,6 +124,21 @@ async fn lossless_archive_and_rescan_preserve_the_shelf_entry() {
     ] {
         assert_eq!(upgraded[key], row[key], "{key}");
     }
+    assert_eq!(app.get(&format!("{url}/cover"), &[]).await.body, cover);
+    let cbz = app.get(&format!("{url}/file"), &[]).await;
+    assert_eq!(cbz.header("content-type"), "application/vnd.comicbook+zip");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(cbz.body)).unwrap();
+    for i in 0..2 {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut archive.by_index(i).unwrap(), &mut bytes).unwrap();
+        assert_eq!(bytes, jpeg);
+    }
+    let panels: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pages p JOIN server_editions e ON p.edition_id=e.archive_edition
+         WHERE e.id=? AND e.display_version>5 AND json_extract(geometry,'$.detector_version')='readwan-cv-3'
+         AND json_array_length(geometry,'$.panels')=2"
+    ).bind(&id).fetch_one(&db).await.unwrap();
+    assert_eq!(panels, 2);
     assert_eq!(upgraded["title"], "Custom");
     assert_eq!(upgraded["series"], "Shelf");
     assert_eq!(upgraded["manifestRevision"], 2);
@@ -187,7 +214,7 @@ async fn lossless_flate_and_refusal_of_any_overlay() {
             .0,
         [42]
     );
-    for (i, extra) in ["BT (real words) Tj ET", "0 0 5 5 re f", "/Page Do"]
+    for (i, extra) in ["BT (real words) Tj ET", "0 0 5 5 re f", "/Im0 Do"]
         .iter()
         .enumerate()
     {
@@ -236,4 +263,25 @@ async fn display_width_rounds_up_and_keeps_original_and_legacy_routes() {
     }
     std::fs::write(app.library().join("Example.cbz"), b"changed").unwrap();
     assert!(!app.get(&get("?w=1179"), &[]).await.status.is_success());
+}
+
+#[tokio::test]
+async fn icc_gray_and_rgb_keep_pixels_while_cmyk_keeps_the_pdf() {
+    let app = Instance::local(&[]).await;
+    for n in [1, 3, 4] {
+        let (pdf, _) = raster("", true, Some(n));
+        let id = app.add(&format!("Flate{n}.pdf"), &pdf).await;
+        let url = format!("/api/editions/{id}");
+        if n == 4 {
+            assert_eq!(app.get(&format!("{url}/file"), &[]).await.body, pdf);
+        } else {
+            let bytes = app.get(&format!("{url}/pages/1"), &[]).await.body;
+            let image = image::load_from_memory(&bytes).unwrap();
+            assert_eq!(image.color().channel_count(), n as u8);
+            assert_eq!(image.to_luma8().get_pixel(123, 123).0, [42]);
+        }
+    }
+    let (pdf, _) = raster("", false, Some(4));
+    let id = app.add("Four.pdf", &pdf).await;
+    assert_eq!(app.get(&format!("/api/editions/{id}/file"), &[]).await.body, pdf);
 }

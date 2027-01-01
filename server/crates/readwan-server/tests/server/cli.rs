@@ -58,7 +58,7 @@ fn import_then_serve_then_lock() {
     let data = dir.path().join("data");
     let shelf = dir.path().join("Webtoons");
     std::fs::create_dir(&shelf).unwrap();
-    std::fs::write(shelf.join("Tower.cbz"), fixtures::comic(1, 10, None)).unwrap();
+    std::fs::write(shelf.join("Tower.cbz"), fixtures::zip(&[("1.png", &fixtures::page(200, 1200, 10))])).unwrap();
     std::fs::write(shelf.join("bad.pdf"), b"no").unwrap();
     let (ok, out, err) = run(readwan(&data).arg("import").arg(&shelf));
     assert!(!ok && out.contains("1 added, 1 refused") && err.contains("not a PDF"), "{out}{err}");

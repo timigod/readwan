@@ -236,6 +236,42 @@ fn covers(row: &WorkRecord, terms: &[String], fuzzy: bool, strong: bool) -> bool
         })
 }
 
+/// One deletion at a time. These are lookup keys, never display titles.
+/// Bound the fan-out even for a long query with many repeated letters.
+pub fn doubled_letters(query: &str) -> Vec<String> {
+    let mut alternatives = Vec::new();
+    if query.chars().filter(|c| c.is_alphabetic()).count() < 5 {
+        return alternatives;
+    }
+    let mut previous = None;
+    for (i, c) in query.char_indices() {
+        if c.is_alphabetic() && previous == Some(c) {
+            let mut candidate = query.to_owned();
+            candidate.remove(i);
+            if alternatives.last() != Some(&candidate) {
+                alternatives.push(candidate);
+                if alternatives.len() == 3 {
+                    break;
+                }
+            }
+        }
+        previous = Some(c);
+    }
+    alternatives
+}
+
+/// A single store listing can carry the bare series title as its display
+/// name. It does not answer a search for a run in a different catalogue.
+pub fn title_witness(row: &WorkRecord, query: &str, lang: Option<&str>) -> bool {
+    let title = words(query);
+    !row.creators.is_empty()
+        && !lang.is_some_and(|l| super::foreign_edition(row, l))
+        && words(&row.title) == title
+        && !row.aliases.iter().any(|alias| {
+            super::numbered_title(alias).is_some_and(|(base, _)| words(base) == title)
+        })
+}
+
 /// A spelling for one more catalogue lookup, witnessed by a complete title
 /// or the leading words of a print listing. Never invent a title from a typo.
 pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<String> {

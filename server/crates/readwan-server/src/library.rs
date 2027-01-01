@@ -31,6 +31,9 @@ use crate::{
     images,
 };
 
+// Revisit older PDFs and strip classifications once, preserving edition identity.
+const DISPLAY_VERSION: i64 = 6;
+
 /// Also the library an app password can be limited to: `library_ids: ["epub"]` opens books only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -486,9 +489,10 @@ impl Library {
             && version > 0
             && match kind {
                 Kind::Epub => format == Format::Epub,
-                Kind::Pdf => version >= 5 && pages.is_some_and(|n| n > 0)
+                Kind::Pdf => version >= DISPLAY_VERSION && pages.is_some_and(|n| n > 0)
                     && (format == Format::Pdf || self.converted_path(&id).is_file()),
-                Kind::Archive { .. } => !matches!(format, Format::Epub | Format::Pdf),
+                Kind::Archive { .. } => !matches!(format, Format::Epub | Format::Pdf)
+                    && (format != Format::Webtoon || version >= DISPLAY_VERSION),
             }
         {
             if matches!(place, Place::Into(_)) && runtime.block_on(self.has_live_file(&id))? {
@@ -536,7 +540,7 @@ impl Library {
         let facts = match kind {
             Kind::Archive { format, sure } => {
                 let (format, sure) = match verified.as_ref().map(|book| book.family) {
-                    Some(FormatFamily::Manga | FormatFamily::Webtoon)
+                    Some(FormatFamily::Manga)
                         if verified.as_ref().is_some_and(|b| b.layout_unknown) =>
                     {
                         (Format::Manga, false)
@@ -544,6 +548,7 @@ impl Library {
                     Some(FormatFamily::Comic) => (Format::Comic, true),
                     Some(FormatFamily::Webtoon) => (Format::Webtoon, true),
                     Some(FormatFamily::Manga) => (Format::Manga, true),
+                    _ if matches!(known, Some((_, Format::Webtoon, _))) => (Format::Webtoon, true),
                     _ => (format, sure),
                 };
                 self.picture_facts(runtime, path, index.as_ref().expect("archive index"), &content_hash, format, sure).map(|facts| (facts, None))
@@ -633,7 +638,10 @@ impl Library {
         if FileStamp::of(&File::open(path)?)? != stamp {
             return Err(ArchiveError::FileChanged.into());
         }
-        let upgrade = kind == Kind::Pdf && known.is_some_and(|(v, _, pages)| v >= 2 && pages.is_some_and(|n| n > 0));
+        let upgrade = known.is_some_and(|(v, old, pages)| {
+            v >= 2 && (kind == Kind::Pdf && pages.is_some_and(|n| n > 0)
+                || matches!(kind, Kind::Archive { .. }) && old == Format::Webtoon)
+        });
         if let Some(cover) = &facts.cover && !(upgrade && self.cover_path(&id).is_file()) {
             write_whole(&self.cover_path(&id), cover)?;
         }
@@ -670,18 +678,18 @@ impl Library {
         let mut write = self.db.begin().await?;
         if upgrade {
             // Preserve title edits, work, track, bookmarks, progress and added_at.
-            sqlx::query("UPDATE server_editions SET display_version=5, format=?, direction=?, content_hash=?,
+            sqlx::query("UPDATE server_editions SET display_version=?, format=?, direction=?, content_hash=?,
                 byte_length=?, archive_edition=?, has_cover=max(has_cover,?),
-                manifest_revision=manifest_revision+(archive_edition IS NOT ?)
+                manifest_revision=manifest_revision+(archive_edition IS NOT ? OR format<>? OR direction<>?)
                 WHERE id=? AND display_version>=2")
-                .bind(format).bind(direction_name(direction)).bind(content_hash).bind(served_len as i64)
-                .bind(archive).bind(cover.is_some()).bind(archive).bind(id).execute(&mut *write).await?;
+                .bind(DISPLAY_VERSION).bind(format).bind(direction_name(direction)).bind(content_hash).bind(served_len as i64)
+                .bind(archive).bind(cover.is_some()).bind(archive).bind(format).bind(direction_name(direction)).bind(id).execute(&mut *write).await?;
         } else {
             sqlx::query(
             "INSERT INTO server_editions (id, work_id, content_hash, partial_md5, format, direction, title, creator,
                series, language, search_text, sort_key, byte_length, page_count, sections, has_cover,
                archive_edition, added_at, display_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 5)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET content_hash=excluded.content_hash, byte_length=excluded.byte_length, format=excluded.format, direction=excluded.direction, sections=excluded.sections,
                 work_id=excluded.work_id, title=excluded.title, creator=excluded.creator,
                 series=excluded.series, language=excluded.language, page_count=excluded.page_count,
@@ -708,6 +716,7 @@ impl Library {
             .bind(cover.is_some())
             .bind(archive)
             .bind(now())
+            .bind(DISPLAY_VERSION)
             .execute(&mut *write)
             .await?;
         }
@@ -725,11 +734,13 @@ impl Library {
             "SELECT f.edition_id, e.has_cover, e.id<>substr(e.content_hash,1,32) FROM server_files f JOIN server_editions e ON f.edition_id=e.id
              WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND f.missing=0 AND e.display_version>=2
                AND EXISTS (SELECT 1 FROM server_sources s WHERE s.path=f.path AND s.removed=0)
-               AND (e.format != 'pdf' OR (e.page_count > 0 AND e.display_version>=5))",
+               AND (e.format != 'pdf' OR e.page_count > 0)
+               AND (e.format NOT IN ('pdf','webtoon') OR e.display_version>=?)",
         )
         .bind(path.to_string_lossy())
         .bind(stamp.len as i64)
         .bind(stamp.mtime_ns)
+        .bind(DISPLAY_VERSION)
         .fetch_optional(&self.db.read)
         .await?;
         Ok(row.and_then(|(id, cover, converted)| {
@@ -1016,12 +1027,14 @@ impl Kind {
     }
 }
 
-/// What the file says about itself beats a guess from its extension, but not a folder name.
+/// A webtoon can be sold as a paginated print volume. The catalogue identifies
+/// the work, while the actual archive determines how to turn its pages.
 fn classify(guess: Format, sure: bool, info: &ComicInfo, strip: bool) -> (Format, ReadingDirection) {
     use ReadingDirection::{Ltr, Rtl};
     match (guess, info.direction) {
-        (Format::Webtoon, _) => (Format::Webtoon, Ltr),
+        (Format::Webtoon, _) if strip => (Format::Webtoon, Ltr),
         (_, Some(Rtl)) => (Format::Manga, Rtl),
+        (Format::Webtoon, _) => (Format::Comic, Ltr),
         _ if strip && !sure => (Format::Webtoon, Ltr),
         (_, None) if info.manga == Some(true) => (Format::Manga, Rtl),
         (Format::Manga, None) => (Format::Manga, Rtl),
@@ -1352,7 +1365,9 @@ mod tests {
             (Format::Comic, false, Some(Rtl), false, (Format::Manga, Rtl)),
             (Format::Comic, false, None, true, (Format::Webtoon, Ltr)),
             (Format::Comic, true, None, true, (Format::Comic, Ltr)),
-            (Format::Webtoon, true, Some(Rtl), false, (Format::Webtoon, Ltr)),
+            (Format::Webtoon, true, Some(Rtl), false, (Format::Manga, Rtl)),
+            (Format::Webtoon, true, None, false, (Format::Comic, Ltr)),
+            (Format::Webtoon, true, None, true, (Format::Webtoon, Ltr)),
         ] {
             assert_eq!(classify(guess, sure, &says(info), strip), expected, "{guess:?} {sure} {info:?} {strip}");
         }

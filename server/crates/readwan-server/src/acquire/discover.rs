@@ -431,6 +431,9 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     // An explicit retry for one family has no sibling results to hold up.
     // Allow that catalogue its existing 2s and 4s service backoffs.
     let budget = Duration::from_millis(if fresh && !all { 6800 } else { 4800 });
+    // Leave time for the second lookup even if an unrelated catalogue stalls.
+    let variants = presentation::doubled_letters(series.title);
+    let initial_budget = if all && !variants.is_empty() { budget / 2 } else { budget };
     let searches = families.iter().copied().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
         let query = SearchQuery {
@@ -441,7 +444,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             year,
             limit: 25,
         };
-        service.metadata.search_for(&query, text, budget, fresh).await
+        service.metadata.search_for(&query, text, initial_budget, fresh).await
     });
     let mut records = Vec::new();
     let mut failed = None;
@@ -465,6 +468,43 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         service.metadata.search_page(&query, budget.saturating_sub(start.elapsed()), false).await
     };
     let mut spelling = presentation::spelling(&records, series.title, lang);
+    // A partial title or a volume from another family cannot veto recovery.
+    // Only promote a speculative lookup after a catalogue returns its full,
+    // credited title. Keep the first pass intact if none does.
+    let mut probed = false;
+    if spelling.is_none()
+        && !variants.is_empty()
+        // A confirmed byline is part of the search. Retrying a misspelled
+        // author can replace the chosen edition in the catalogue cache.
+        && !records.iter().any(|r| presentation::matches_byline(series.title, r))
+    {
+        let missing: Vec<_> = families
+            .iter()
+            .copied()
+            .filter(|&family| {
+                !records.iter().any(|r| r.family == family && presentation::title_witness(r, series.title, lang))
+            })
+            .collect();
+        let mut witnesses = Vec::new();
+        let probes: Vec<_> = variants.iter().flat_map(|v| missing.iter().map(move |&f| (f, v))).collect();
+        let lookups = probes.iter().map(|&(family, variant)| retry(family, variant.clone()));
+        for (&(family, variant), result) in probes.iter().zip(join_all(lookups).await) {
+            if let Ok(rows) = observe(family, result) {
+                witnesses.extend(rows.into_iter().filter(|row| presentation::title_witness(row, variant, lang)));
+            }
+        }
+        // Preserve an independently attested literal title. Otherwise rank
+        // the recovered run ahead of isolated store editions.
+        if missing.len() == families.len()
+            && let Some(winner) = witnesses.iter().max_by_key(|r| {
+                (r.unit_count.is_some_and(|n| n > 1), r.cover_url.is_some(), r.evidence.popularity)
+            })
+        {
+            spelling = Some(winner.title.clone());
+            probed = true;
+        }
+        records.extend(witnesses);
+    }
     if spelling.is_none()
         && families.contains(&FormatFamily::Book)
         && words(series.title).len() > 1
@@ -478,7 +518,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     }
     if spelling.is_none()
         && families.contains(&FormatFamily::Book)
-        && !records.iter().any(|r| words(&r.title) == words(series.title) && !r.creators.is_empty())
+        && !records.iter().any(|r| r.family == FormatFamily::Book && presentation::title_witness(r, series.title, lang))
         && let Some(expression) = presentation::transpositions(series.title)
     {
         let q = SearchQuery {
@@ -503,7 +543,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         .filter(|row| row.family == FormatFamily::Book)
         .find_map(|row| presentation::credited_title(series.title, row))
         .map(str::to_owned);
-    if let Some(hint) = spelling.as_ref().or(credit.as_ref()) {
+    if !probed && let Some(hint) = spelling.as_ref().or(credit.as_ref()) {
         let targets: Vec<_> = families
             .iter()
             .copied()

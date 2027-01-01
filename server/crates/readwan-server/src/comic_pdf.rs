@@ -83,7 +83,37 @@ fn image_on_page(doc: &Document, id: ObjectId) -> Option<&Stream> {
     image
 }
 
-fn picture(stream: &Stream) -> Option<(&'static str, Cow<'_, [u8]>)> {
+fn color_space(doc: &Document, dict: &Dictionary) -> Option<ExtendedColorType> {
+    let space = dict.get_deref(b"ColorSpace", doc).ok()?;
+    let device = |name: &[u8]| match name {
+        b"DeviceRGB" => Some(ExtendedColorType::Rgb8),
+        b"DeviceGray" => Some(ExtendedColorType::L8),
+        _ => None,
+    };
+    if let Object::Name(name) = space {
+        return device(name);
+    }
+    let [kind, profile] = space.as_array().ok()?.as_slice() else {
+        return None;
+    };
+    if kind.as_name().ok()? != b"ICCBased" {
+        return None;
+    }
+    let profile = &doc.dereference(profile).ok()?.1.as_stream().ok()?.dict;
+    let color = match profile.get_deref(b"N", doc).ok()?.as_i64().ok()? {
+        1 => ExtendedColorType::L8,
+        3 => ExtendedColorType::Rgb8,
+        _ => return None,
+    };
+    if profile.has(b"Alternate")
+        && device(profile.get_deref(b"Alternate", doc).ok()?.as_name().ok()?)? != color
+    {
+        return None;
+    }
+    Some(color)
+}
+
+fn picture<'a>(doc: &Document, stream: &'a Stream) -> Option<(&'static str, Cow<'a, [u8]>)> {
     let dict = &stream.dict;
     if dict.get(b"Subtype").ok()?.as_name().ok()? != b"Image"
         || dict.get(b"BitsPerComponent").ok()?.as_i64().ok()? != 8
@@ -106,13 +136,23 @@ fn picture(stream: &Stream) -> Option<(&'static str, Cow<'_, [u8]>)> {
     if pixels == 0 || pixels > MAX_ANALYSED_PIXELS {
         return None;
     }
-    let color = match dict.get(b"ColorSpace").ok()?.as_name().ok()? {
-        b"DeviceRGB" => ExtendedColorType::Rgb8,
-        b"DeviceGray" => ExtendedColorType::L8,
+    let color = color_space(doc, dict)?;
+    // Never discard an explicit JPEG transform. Flate predictors are handled
+    // by the bounded decoder, which accepts direct parameter dictionaries.
+    let params = match dict.get(b"DecodeParms").ok() {
+        Some(Object::Array(items)) => match items.as_slice() {
+            [item] => Some(item),
+            _ => return None,
+        },
+        other => other,
+    };
+    let params = match params {
+        None | Some(Object::Null) => None,
+        Some(Object::Dictionary(d)) => Some(d),
         _ => return None,
     };
     match stream.filters().ok()?.as_slice() {
-        [b"DCTDecode"] if !dict.has(b"DecodeParms") => {
+        [b"DCTDecode"] if params.is_none_or(Dictionary::is_empty) => {
             let bytes = &stream.content;
             let dims = image::ImageReader::with_format(
                 std::io::Cursor::new(bytes),
@@ -171,7 +211,7 @@ pub(super) fn extract(
     zip.set_comment(source_hash).map_err(ArchiveError::from)?;
     let mut total = 0;
     for (i, image) in images.into_iter().enumerate() {
-        let Some((ext, bytes)) = picture(image) else {
+        let Some((ext, bytes)) = picture(doc, image) else {
             return Ok(false);
         };
         total += bytes.len() as u64;
@@ -184,4 +224,33 @@ pub(super) fn extract(
     }
     zip.finish().map_err(ArchiveError::from)?.sync_all()?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::dictionary;
+
+    #[test]
+    fn an_indirect_icc_array_requires_a_compatible_profile() {
+        for (channels, alternate, expected) in [
+            (1, None, Some(ExtendedColorType::L8)),
+            (3, Some("DeviceRGB"), Some(ExtendedColorType::Rgb8)),
+            (1, Some("DeviceRGB"), None),
+            (3, Some("Lab"), None),
+            (4, None, None),
+        ] {
+            let mut doc = Document::new();
+            let mut profile = dictionary! {"N"=>channels};
+            if let Some(space) = alternate {
+                profile.set("Alternate", space);
+            }
+            let id = doc.add_object(Stream::new(profile, vec![]));
+            let array = doc.add_object(Object::Array(vec!["ICCBased".into(), id.into()]));
+            assert_eq!(
+                color_space(&doc, &dictionary! {"ColorSpace"=>array}),
+                expected
+            );
+        }
+    }
 }

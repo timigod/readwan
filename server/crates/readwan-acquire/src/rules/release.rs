@@ -33,6 +33,30 @@ pub enum FileFormat {
     Executable,
 }
 
+// Scene scan modes (1080p) and episode coordinates (S01E02).
+fn video_tag(word: &str) -> bool {
+    word.strip_suffix(['p', 'i'])
+        .is_some_and(|n| n.parse::<u16>().is_ok_and(|h| h >= 240))
+        || word
+            .strip_prefix('s')
+            .and_then(|s| s.split_once('e'))
+            .is_some_and(|(season, episode)| {
+                season.parse::<u16>().is_ok() && episode.parse::<u16>().is_ok()
+            })
+}
+
+// A PAR2 recovery volume can be listed without the final .par2 extension.
+fn recovery_volume(name: &str) -> bool {
+    name.rsplit_once('.')
+        .and_then(|(_, tail)| {
+            tail.get(..3)?
+                .eq_ignore_ascii_case("vol")
+                .then_some(&tail[3..])
+        })
+        .and_then(|tail| tail.split_once('+'))
+        .is_some_and(|(start, count)| start.parse::<u32>().is_ok() && count.parse::<u32>().is_ok())
+}
+
 impl FileFormat {
     fn from_word(word: &str) -> Option<Self> {
         Some(match word {
@@ -44,7 +68,9 @@ impl FileFormat {
             "mobi" => Self::Mobi,
             "azw" | "azw3" | "kfx" => Self::Azw3,
             "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" => Self::Document,
-            "m4b" | "mp3" | "flac" | "audiobook" | "par2" => Self::Other,
+            "m4b" | "mp3" | "flac" | "audiobook" | "par2" | "mkv" | "mp4" | "avi" | "bluray"
+            | "bdrip" | "bd" | "anime" | "hevc" | "x264" | "x265" => Self::Other,
+            _ if video_tag(word) => Self::Other,
             _ => return None,
         })
     }
@@ -195,6 +221,7 @@ struct Token {
     text: String,
     /// What parts it from the token before.
     gap: Gap,
+    dotted: bool,
     comma: bool,
     /// Written with a `#`.
     hash: bool,
@@ -240,6 +267,7 @@ fn tokens(name: &str) -> Vec<Token> {
     let mut text = String::new();
     let (mut dash, mut space, mut hash) = (false, false, false);
     let mut comma = false;
+    let mut dotted = false;
     let (mut group, mut groups) = (0, 0);
     let mut parents = Vec::new();
     for i in 0..=chars.len() {
@@ -260,6 +288,7 @@ fn tokens(name: &str) -> Vec<Token> {
             tokens.push(Token {
                 text: std::mem::take(&mut text),
                 gap,
+                dotted,
                 comma,
                 hash,
                 group,
@@ -267,6 +296,7 @@ fn tokens(name: &str) -> Vec<Token> {
             });
             (dash, space, hash) = (false, false, false);
             comma = false;
+            dotted = false;
         }
         match c {
             '(' | '[' | '{' => {
@@ -287,12 +317,17 @@ fn tokens(name: &str) -> Vec<Token> {
             '&' => tokens.push(Token {
                 text: "and".into(),
                 gap: Gap::Space,
+                dotted: false,
                 comma: false,
                 hash: false,
                 group,
                 at: tokens.len(),
             }),
             '.' if chars.get(i + 1) == Some(&'.') => dash = true,
+            '.' => {
+                dotted = true;
+                space = true;
+            }
             c if is_dash(c) => dash = true,
             _ => space = true,
         }
@@ -437,6 +472,8 @@ enum Tag {
     Collection(EditionKind),
     Bundle(EditionKind),
     Pixels(u32),
+    /// A publication medium or scene edition, independent of the container.
+    Edition,
     /// Says nothing that matters here.
     Noise,
 }
@@ -458,7 +495,7 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         .map_or("", |next| &next.text);
     // An article can introduce an edition tag, but cannot hide a subtitle.
     if is_article(word)
-        && matches!(one_word_tag(next), Some(Tag::Noise))
+        && matches!(one_word_tag(next), Some(Tag::Noise | Tag::Edition))
         && tokens
             .get(i + 2)
             .is_some_and(|t| t.group == tokens[i].group && t.text == "edition")
@@ -528,9 +565,11 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "collection" | "collected" => Tag::Bundle(EditionKind::Tpb),
         "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),
         "tankobon" | "tankoubon" => Tag::Collection(EditionKind::Tankobon),
-        "unabridged" | "ebook" | "ebooks" | "edition" | "anniversary" | "illustrated"
-        | "revised" | "updated" | "repack" | "proper" | "fixed" | "complete" | "drmfree"
-        | "dedrm" | "comic" | "comics" | "manga" | "manhwa" | "novel" | "hybrid" => Tag::Noise,
+        "ebook" | "ebooks" | "comic" | "comics" | "manga" | "manhwa" | "novel" | "hybrid" => {
+            Tag::Edition
+        }
+        "unabridged" | "edition" | "anniversary" | "illustrated" | "revised" | "updated"
+        | "repack" | "proper" | "fixed" | "complete" | "drmfree" | "dedrm" => Tag::Noise,
         _ if isbn || is_version(word) => Tag::Noise,
         _ => return None,
     })
@@ -591,7 +630,7 @@ impl Reading {
                 release.collection = Some(kind);
             }
             Tag::Pixels(height) => release.pixels = Some(height),
-            Tag::Noise => {}
+            Tag::Noise | Tag::Edition => {}
         }
     }
 
@@ -856,6 +895,9 @@ fn split(name: &str) -> Name {
         extensions.push(format);
         name = rest;
     }
+    if recovery_volume(name) {
+        extensions.push(FileFormat::Other);
+    }
     let (outside, inside): (Vec<_>, Vec<_>) =
         tokens(name).into_iter().partition(|token| token.group == 0);
     let groups = inside
@@ -1021,6 +1063,54 @@ fn scene_series_end(tail: &[Token]) -> Option<usize> {
     .then_some(year)
 }
 
+/// A catalogue may credit the original publisher but omit the local imprint.
+/// Only the first tight dash can introduce a complete serial title. Require an
+/// explicit unit, never a bare number or an arbitrary suffix of a franchise.
+fn scene_title(tokens: &[Token], titles: &[String]) -> Option<usize> {
+    let start = tokens.iter().position(|t| t.gap != Gap::Space)?;
+    let prefix = &tokens[..start];
+    if start == 0
+        || tokens[start].gap != Gap::Hyphen
+        || prefix.iter().enumerate().any(|(i, t)| {
+            numbered(prefix, i).is_some()
+                || FileFormat::from_word(&t.text).is_some()
+                || titles.contains(&key_of(&prefix[..=i]))
+        })
+    {
+        return None;
+    }
+    (start + 1..tokens.len()).rev().find_map(|end| {
+        if !titles.contains(&key_of(&tokens[start..end])) {
+            return None;
+        }
+        // Some listings repeat the name after a bracketed series year.
+        let repeated = end + (end - start);
+        if tokens[end].gap == Gap::Dash
+            && tokens[end].at > tokens[end - 1].at + 1
+            && tokens
+                .get(end..repeated)
+                .is_some_and(|next| key_of(next) == key_of(&tokens[start..end]))
+            && marked_unit(tokens, repeated).is_some()
+        {
+            return Some(end);
+        }
+        let (_, _, taken) = marked_unit(tokens, end)?;
+        // A plain shelf title such as "Other-Harbour v01" still needs a
+        // credited publisher. A scene listing has a dotted unit (".Vol.01")
+        // or supplies its own edition tags.
+        if taken == 2 && tokens[end].dotted && tokens[end + 1].dotted {
+            return Some(start);
+        }
+        let scene = tokens[end + taken..].iter().any(|t| {
+            matches!(
+                one_word_tag(&t.text),
+                Some(Tag::Edition | Tag::Hint(Hint::Digital))
+            )
+        });
+        scene.then_some(start)
+    })
+}
+
 /// Read a name as one of `names`. `None` when it is something else.
 pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     let mut name = split(name);
@@ -1108,6 +1198,7 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
                 }
             }
         }
+        starts.extend(scene_title(tokens, &titles));
         starts.dedup();
     }
     starts.into_iter().find_map(|start| {

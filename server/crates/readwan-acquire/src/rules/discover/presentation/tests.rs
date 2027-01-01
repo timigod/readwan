@@ -2090,3 +2090,24 @@ fn display_credits_repair_only_repeated_opening_fragments() {
         ["JIN(REDICE STUDIO)", "Daul", "Yo Yo Ma", "Lee (Lee)"]
     );
 }
+
+#[test]
+fn a_doubled_letter_is_one_lookup_edit_and_needs_a_real_title() {
+    for query in ["solo levelling", "sollo leveling"] {
+        assert_eq!(doubled_letters(query), ["solo leveling"]);
+    }
+    assert_eq!(
+        doubled_letters("Bookkeeper"),
+        ["Bokkeeper", "Bookeeper", "Bookkeper"]
+    );
+    assert_eq!(doubled_letters("running 11"), ["runing 11"]);
+    assert!(doubled_letters("dracual").is_empty());
+    let mut volume = named(1, Comic, "Solo Levelling");
+    volume.provider = Provider::AppleBooks;
+    volume.aliases.push("Solo Levelling, Vol. 8".into());
+    assert!(!title_witness(&volume, "solo levelling", Some("en")));
+    let mut series = named(2, Webtoon, "Solo Leveling");
+    assert!(title_witness(&series, "solo leveling", Some("en")));
+    series.creators.clear();
+    assert!(!title_witness(&series, "solo leveling", Some("en")));
+}

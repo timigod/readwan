@@ -249,7 +249,13 @@ export async function settings(
     });
   };
   const installable = canPromptInstall();
-  const readers = [ui.showSendToKindle && 'Kindle', 'Apple Books', 'KOReader', ui.showOpds && 'OPDS']
+  const readers = [
+    ui.showSendToKindle && 'Kindle',
+    ui.showKoboSync && 'Kobo',
+    'Apple Books',
+    'KOReader',
+    ui.showOpds && 'other apps',
+  ]
     .filter(Boolean)
     .join(', ');
   const shelves =

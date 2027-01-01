@@ -445,6 +445,15 @@ async function play({ page, problems, engine, view, where }, name, end) {
   return seconds;
 }
 
+async function withBrowser(type, check) {
+  const browser = await type.launch();
+  try {
+    return await check(browser);
+  } finally {
+    await browser.close();
+  }
+}
+
 const started = performance.now();
 try {
   for (const [file, type] of [['/install.md', /^text\/markdown/], ['/llms.txt', /^text\/plain/], ['/licenses.txt', /^text\/plain/], ['/og.png', /^image\/png/], ['/icon.svg', /^image\/svg/]]) {
@@ -464,37 +473,36 @@ try {
   assert(views.length, `No size is called ${size}`);
   await Promise.all(
     Object.entries({ chromium, webkit }).filter(([engine]) => !only || engine === only).map(async ([engine, type]) => {
-      const guideBrowser = await type.launch();
-      try {
-        await guide(guideBrowser, engine);
-      } finally {
-        await guideBrowser.close();
-      }
+      await withBrowser(type, (browser) => guide(browser, engine));
       for (const view of views) {
-        const browser = await type.launch();
+        // Release WebKit's graphics memory between the stills, the animated hero and each scene.
+        const together = engine !== 'webkit';
+        const shared = together ? await type.launch() : null;
+        const phase = (check) => shared ? check(shared) : withBrowser(type, check);
+        const stills = {};
         try {
-          const open = (options, test) => withPage(browser, engine, view, options, test);
-          // The same page four ways: each mode, read still. One page at a time, so a slow machine keeps up.
-          const stills = {};
-          for (const scheme of ['light', 'dark']) {
-            await open({ scheme, script: false }, first);
-            stills[scheme] = await open({ scheme }, still);
-            if (view[0] !== 'tablet') await open({ scheme, path: '/install' }, guideTop);
-          }
-          assert.deepEqual(stills.dark.ends, stills.light.ends, `${engine} ${view[0]}: the two modes rest on different pictures`);
-          // WebKit gets one page at a time: several of its pages animating at once can take the browser down on a busy machine.
-          const together = engine !== 'webkit';
-          const three = [() => open({}, install), () => open({}, places), () => open({}, (opened) => formats(opened, false))];
-          if (together) await Promise.all(three.map((run) => run()));
-          else for (const run of three) await run();
-          await open({ still: false }, (opened) => formats(opened, true));
+          await phase(async (browser) => {
+            const open = (options, test) => withPage(browser, engine, view, options, test);
+            // The same page four ways: each mode, read still. One page at a time, so a slow machine keeps up.
+            for (const scheme of ['light', 'dark']) {
+              await open({ scheme, script: false }, first);
+              stills[scheme] = await open({ scheme }, still);
+              if (view[0] !== 'tablet') await open({ scheme, path: '/install' }, guideTop);
+            }
+            assert.deepEqual(stills.dark.ends, stills.light.ends, `${engine} ${view[0]}: the two modes rest on different pictures`);
+            const three = [() => open({}, install), () => open({}, places), () => open({}, (opened) => formats(opened, false))];
+            if (together) await Promise.all(three.map((run) => run()));
+            else for (const run of three) await run();
+          });
+          const animated = (test) => phase((browser) => withPage(browser, engine, view, { still: false }, test));
+          await animated((opened) => formats(opened, true));
           // The other four, played.
           const others = SCENES.slice(1), limit = together ? others.length : 1, times = [];
           for (let i = 0; i < others.length; i += limit)
-            times.push(...await Promise.all(others.slice(i, i + limit).map((name) => open({ still: false }, (opened) => play(opened, name, stills.light.ends[name])))));
+            times.push(...await Promise.all(others.slice(i, i + limit).map((name) => animated((opened) => play(opened, name, stills.light.ends[name])))));
           console.log(`PASS ${engine} ${view[0]}: light and dark, lowest contrast ${Math.min(stills.light.worst, stills.dark.worst).toFixed(2)}, ${others.map((name, i) => `${name} ${times[i].toFixed(0)} s`).join(', ')}`);
         } finally {
-          await browser.close();
+          await shared?.close();
         }
       }
     }),

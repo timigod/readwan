@@ -162,6 +162,11 @@ export async function reader(
     lexicon: Lexicon | undefined;
   let landed: (() => void)[] = [];
   const viewKey = 'readwan-view-' + format;
+  const defaultView = (known: boolean, aspect?: number) => openingView(
+    format, known, typeof settings[viewKey] === 'string' ? settings[viewKey] : localStorage.getItem(viewKey),
+    aspect, hardware.deviceClass,
+  );
+  let guideAfterCover = false;
   const faces = ['literata', 'newsreader', 'atkinson', 'inter'] as const;
   const readingFace = (value: unknown) => faces.find((face) => face === value) ?? 'literata';
   let face = readingFace(settings.face ?? localStorage.getItem('face')),
@@ -663,7 +668,9 @@ export async function reader(
       void pdf.setCropping(!guided && crop);
       showPdfPanel(0);
       $('#pdf').focus({ preventScroll: true });
-    } else settings[viewKey] = view;
+    }
+    guideAfterCover = false;
+    settings[viewKey] = view;
     saveSettings();
     guide.ariaChecked = String(guided);
     host.dataset.guided = String(guided);
@@ -759,6 +766,12 @@ export async function reader(
           },
           onProgress: (n, total, forward) => {
             index = n;
+            if (guideAfterCover && n > 0 && comic) {
+              guideAfterCover = false;
+              guided = true;
+              host.dataset.guided = 'true';
+              comic.guide(true);
+            }
             const loc = page(n);
             if (comic?.view.includes(total - 1)) loc.fraction = 1;
             move(loc, forward);
@@ -1548,6 +1561,18 @@ export async function reader(
   $('.aa').onclick = appearance;
   $('.hud .title').onclick = contents;
   let pdfStep = 0;
+  // A neighboring preview can reveal the switch, but only the page being
+  // read can start Guided View. Later pages inherit the reader's choice.
+  function enterPdfPage(at: number) {
+    if (!guided && panelsOn(index) && defaultView(true) === 'panels') {
+      guided = true;
+      zoom = 1;
+      pdf!.setZoom(1);
+      void pdf!.setCropping(false);
+    }
+    host.dataset.guided = String(guided);
+    showPdfPanel(at);
+  }
   function showPdfPanel(at: number) {
     pdfStep = at;
     const boxes = guided && detection?.boxes(index);
@@ -1558,6 +1583,9 @@ export async function reader(
     spotted.textContent = spot();
     syncGuide();
   }
+  // Keep one early turn while the linearized cover is visible and PDF.js
+  // is still checking the full document. Replay against the real page.
+  let pendingTurn: Parameters<typeof resolveGesture>[1] | undefined;
   function pdfAction(input: Parameters<typeof resolveGesture>[1]) {
     const a = resolveGesture(
       {
@@ -1575,6 +1603,10 @@ export async function reader(
     );
     if (a === 'toggle_chrome') toggle();
     if (a === 'turn_next' || a === 'turn_prev' || a === 'panel_next' || a === 'panel_prev') {
+      if (!ready) {
+        pendingTurn = input;
+        return;
+      }
       scrolling();
       const step = a === 'turn_next' || a === 'panel_next' ? 1 : -1;
       const next = (pdfPanel ?? -1) + step;
@@ -1757,10 +1789,10 @@ export async function reader(
       if (paged) {
         const known = pages.some((_, i) => panelsOn(i));
         views.hidden = !known;
-        const preference = typeof settings[viewKey] === 'string' ? settings[viewKey] : localStorage.getItem(viewKey);
         const first = index === 0 && confidentPanels(pages[0]?.panels ?? null)?.[0];
         const aspect = first ? (first.w * pages[0].w) / (first.h * pages[0].h) : undefined;
-        guided = openingView(format, known, preference, aspect) === 'panels';
+        guided = defaultView(known, aspect) === 'panels';
+        guideAfterCover = !guided && defaultView(known) === 'panels';
         guide.ariaChecked = String(guided);
       }
       await pictures();
@@ -1792,10 +1824,13 @@ export async function reader(
           fitControls();
           syncGuide();
         }
-        if (guided && i === index) showPdfPanel(pdfStep);
+        if (i === index) enterPdfPage(pdfStep);
       });
       host.append(shades);
       pdf = new PdfViewer({
+        onPreview: () => {
+          if (!locked && host.isConnected) $('.busy')?.remove();
+        },
         onFrame: spotlight,
         onExitGuide: () => chooseView('page'),
         onSwipe: (delta) => pdfAction({ kind: 'swipe', axis: 'horizontal', delta }),
@@ -1814,10 +1849,10 @@ export async function reader(
         assetsUrl: location.origin + '/assets/pdf/',
         readAsset: apart ? pdfAsset : undefined,
         onMove: (n, offset, fraction) => {
-          if (guided && index !== n - 1) {
+          if (index !== n - 1) {
             const backward = n - 1 < index;
             index = n - 1;
-            showPdfPanel(backward ? -1 : 0);
+            enterPdfPage(backward ? -1 : 0);
           }
           move({ canonical: 'p:' + (n - 1), fraction }, userScroll && fraction > here.fraction);
         },
@@ -1840,11 +1875,15 @@ export async function reader(
           pdfAction({ kind: 'tap', zone, inInertEdgeGutter });
         },
       });
+      host.dataset.guided = 'false';
+      host.dataset.panel = 'null';
       const startPage = resume ? pageIndex(resume, count) + 1 : b.openingPage;
       const opened = await pdf.open(file, startPage);
+      if (locked || !host.isConnected) throw Error();
+      $('.busy')?.remove();
       count = b.pageCount = opened.pages;
       pdf.setZoom(zoom);
-      await pdf.setCropping(crop);
+      await pdf.setCropping(!guided && crop);
       putEnd($('#pdf'));
       if (resume) {
         resumePdf(resume);
@@ -1959,11 +1998,12 @@ export async function reader(
       }));
     if (locked || !host.isConnected) throw Error();
     ready = true;
+    $('.busy')?.remove();
     await startMargin();
     if (locked || !host.isConnected) throw Error();
     draw();
-    $('.busy')?.remove();
     host.dataset.ready = 'true';
+    if (pendingTurn) pdfAction(pendingTurn);
     if (format === 'manga' || (b.local && paged)) toggleChip();
     if (!resume) {
       controls(true);

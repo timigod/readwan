@@ -402,7 +402,7 @@ export async function askingScreens(
         )
         .join(
           '',
-        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', 'id="custom-model"')}</div><fieldset id="time"><legend>Thinking level</legend><div class="seg" id="levels"></div><div id="custom-level" hidden>${field('level', 'Level (optional)', '')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
+        )}${choice('', 'Another model', '', typed)}</fieldset><div class="fields" id="extra"><div id="named" ${typed ? '' : 'hidden'}>${field('name', 'Name', 'id="custom-model"')}</div><fieldset id="time"><legend></legend><div class="seg" id="levels"></div><div id="custom-level" hidden>${field('level', 'Level (optional)', '')}</div></fieldset>${note}<button class="button">Save</button></div></form>`,
       from,
       back,
     );
@@ -438,6 +438,8 @@ export async function askingScreens(
     };
     const look = () => {
       const other = !!form.querySelector('[name=model][value=""]:checked');
+      const info = models.find((one) => one.id === chosen());
+      $('legend', time).textContent = info?.thinkingControl === 'boolean' ? 'Thinking' : 'Thinking level';
       named.hidden = !other;
       customModel.required = other;
       if (other) {
@@ -447,7 +449,6 @@ export async function askingScreens(
         return;
       }
       customLevel.hidden = true;
-      const info = models.find((one) => one.id === chosen());
       const levels = info ? levelsOf(info) : [];
       time.hidden = !levels.length;
       levelsBox.hidden = !levels.length;

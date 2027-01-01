@@ -4,7 +4,7 @@ import {
   type ProgressState,
   type AnnotationState,
 } from '../../../packages/core/sync-contract.ts';
-import type { ReadingFormat } from '../../../packages/core/interaction-contract.ts';
+import type { DeviceClass, ReadingFormat } from '../../../packages/core/interaction-contract.ts';
 import type { SyncResponse } from '../../../packages/reader-literary/offline/protocol.ts';
 import type { PageManifest } from '../../../packages/core/source-adapter.ts';
 import type { VisualPage } from '../../../packages/reader-visual/manifest.ts';
@@ -165,11 +165,17 @@ export type PageView = 'panels' | 'page';
  * Establish the whole page when its first panel is a narrow strip (4:1 or
  * thinner). A saved preference always wins and every panel remains available.
  */
-export function openingView(format: ReadingFormat, known: boolean, chosen: string | null, firstAspect?: number): PageView {
-  if (!known) return 'page';
+export function openingView(
+  format: ReadingFormat,
+  known: boolean,
+  chosen: string | null,
+  firstAspect = 1,
+  deviceClass: DeviceClass,
+): PageView {
   if (chosen === 'page' || chosen === 'panels') return chosen;
-  if (firstAspect !== undefined && (firstAspect >= 4 || firstAspect <= 0.25)) return 'page';
-  return format === 'comic' ? 'panels' : 'page';
+  if (!known || deviceClass !== 'phone') return 'page';
+  if (firstAspect >= 4 || firstAspect <= 0.25) return 'page';
+  return format === 'comic' || format === 'pdf' ? 'panels' : 'page';
 }
 type Revision = { editionId: string; syncRevision: number };
 export type Reply = {

@@ -293,10 +293,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     }
     const places =
       tab === 'library' && status === 'all' && shared && comes()
-        ? shared
-            .awaiting(host!)
-            .filter((r) => (filter === 'all' || filter === r.formatFamily) && says(r.title))
-            .map((r) => shared!.kept(r))
+        ? shared.waitingCards(host!, (r) => (filter === 'all' || filter === r.formatFamily) && says(r.title))
         : [];
     let list = box.querySelector<HTMLElement>('.shelf');
     const stood = [...(list?.children ?? [])].map((li) => (li as HTMLElement).dataset.card);
@@ -619,7 +616,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     if (box && shared) shared.comingShelf(box, host!);
     else if (tab === 'library' && shared) {
       const list = maybe('#shelf');
-      if (list) shared.mend(list);
+      if (list) shared.bindWaiting(list, host!);
       fill();
     }
     badge();
@@ -1294,10 +1291,6 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         stack = target.closest<HTMLElement>('[data-stack]'),
         control = target.closest<HTMLButtonElement>('.filters button'),
         managed = target.closest<HTMLButtonElement>('[data-manage]');
-      if (target.closest('[data-requests]')) {
-        e.preventDefault();
-        void host!.requests();
-      }
       if (target.closest('[data-key=elsewhere]')) void host!.find(query.trim());
       const all = target.closest('[data-key=everything]');
       if (managed) manage(byId(managed.dataset.manage)!);

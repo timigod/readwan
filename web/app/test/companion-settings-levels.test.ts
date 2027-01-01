@@ -166,6 +166,7 @@ for (const audience of ['personal', 'friends'] as const) {
       ['reader-pro', 'levels', ['ponder', 'plan']],
     ] as const) {
       choose(modelId);
+      assert.equal(input('#time legend').textContent, thinkingControl === 'boolean' ? 'Thinking' : 'Thinking level');
       assert.deepEqual(Array.from(root.querySelectorAll('#levels button'), b => b.textContent), [...options].reverse());
       for (const thinkingDepth of options) {
         input(`#levels [value="${thinkingDepth}"]`).click();

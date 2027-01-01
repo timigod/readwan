@@ -97,7 +97,7 @@ export const needsAttention = (r: { stageCode?: string | null; phase?: string | 
   (r.stageCode ?? r.phase) === 'needs_attention';
 /** Which requests wait for an answer, which are on their way, and what came of the latest others. */
 export function arrange(requests: Arrival[], now: number) {
-  const over = (r: Arrival) => !!r.editionId || (r.stageCode ?? r.phase) === 'cancelled';
+  const over = (r: Arrival) => !!r.editionId || ['ready', 'cancelled'].includes(String(r.stageCode ?? r.phase));
   const pending = requests.filter((r) => !r.canApprove && !over(r));
   return {
     asking: requests.filter((r) => r.canApprove),
@@ -106,11 +106,18 @@ export function arrange(requests: Arrival[], now: number) {
     earlier: requests.filter((r) => over(r) && now - r.updatedAt < FORTNIGHT),
   };
 }
-/** What this person waits for, after what came in and was not opened yet. An owner sees everyone's. */
-export function expected(requests: Arrival[], me: string, opened: (id: string) => boolean, now: number) {
-  const { asking, attention, coming, earlier } = arrange(requests, now);
-  const ready = earlier.filter((r) => r.editionId && !opened(r.editionId));
-  return [...ready, ...asking, ...attention, ...coming].filter((r) => (r.accountId ?? me) === me);
+// A mixed series appears once, under Needs attention. Keep different readers'
+// requests separate so a bulk action never silently includes another reader.
+export function requestGroups(items: Arrival[], me: string) {
+  return [...Map.groupBy(items, (r) =>
+    r.workId ? JSON.stringify([r.accountId ?? me, r.workId]) : r.id,
+  ).values()];
+}
+
+/** Only outstanding requests for this reader belong on either shelf. */
+export function expected(requests: Arrival[], me: string, now: number) {
+  const { attention, coming } = arrange(requests, now);
+  return [...attention, ...coming].filter((r) => (r.accountId ?? me) === me);
 }
 
 // Catalogue tier identifiers, including the three webtoon grades.

@@ -631,6 +631,57 @@ dialog.sheet.work {
   }
 }
 
+/* Keep a series compact, with its cover and title linked beside the actions. */
+.arriving.request-series > .answers {
+  display: grid;
+  justify-items: start;
+}
+.arriving.request-series > .answers .text {
+  min-height: var(--touch);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-align: left;
+}
+.request-series > .volumes {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+:is(.shelf, .coming) .request-series {
+  grid-column: span 3;
+}
+.shelf .request-series:has(.volumes:not([hidden])) {
+  grid-column: 1 / -1;
+}
+
+.arriving.request-series {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--s3);
+  align-items: start;
+}
+.arriving.request-series > a:only-of-type {
+  display: flex;
+  gap: var(--s3);
+}
+.arriving.request-series .pile {
+  width: 64px;
+  align-self: start;
+  flex: none;
+}
+.arriving.request-series .volumes .arrival {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: var(--s2) var(--s3);
+  padding-block: var(--s3);
+}
+.arriving.request-series .volumes .arrival > div {
+  display: block;
+  grid-area: auto;
+}
+.arriving.request-series .volumes .arrival > .answers {
+  display: flex;
+  grid-column: 2;
+}
+
 /* What can be done with one book, and with a whole series. */
 .about-book {
   display: grid;

@@ -1061,6 +1061,10 @@ const walks = {
       const panels = visualPage(page, '').panels.boxes;
       await open(p, title);
       if (tag === 'comic') {
+        if (Math.min(width, height) >= 700) {
+          await controls(p);
+          await p.locator('#guided').click();
+        }
         // One panel at a time: Ask is about the one being read. Nothing of the next ones is sent.
         await p.locator('#stage[data-guided=true][data-panel="0"]').waitFor();
         await controls(p);

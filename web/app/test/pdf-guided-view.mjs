@@ -49,12 +49,70 @@ async function comic() {
   return Buffer.from(await doc.save());
 }
 
+async function openPdf(p) {
+  const item = book('moon', 'Moon', 'pdf', {
+    pageCount: 4,
+    byteLength: file.length,
+  });
+  await answer(p.context(), library({ books: [item] }));
+  await p.route('**/editions/moon/file', (route) =>
+    route.fulfill({
+      headers: { 'Content-Length': String(file.length) },
+      contentType: 'application/pdf',
+      body: file,
+    }),
+  );
+  await p.goto(site.origin + '/#library');
+  await p.locator('.shelf strong').getByText('Moon', { exact: true }).first().click();
+}
+
+async function defaults(browser, viewport, format) {
+  const phone = viewport.width === 393;
+  const p = await browser.newPage({ viewport, serviceWorkers: 'block' });
+  p.setDefaultTimeout(60000);
+  try {
+    if (format === 'pdf') await openPdf(p);
+    else {
+      // Keep the sample CBZ and let the manifest identify its first page as a cover.
+      await p.route('**/demo/books.json', async (route) => {
+        const books = await (await route.fetch()).json();
+        delete books.find((b) => b.format === 'comic').geometry[0].boxes;
+        await route.fulfill({ json: books });
+      });
+      await p.goto(site.origin + '/?demo=1#library');
+      await p.locator('.shelf strong').getByText('Low Orbit').first().click();
+    }
+    await p.locator('#stage[data-ready][data-page="0"][data-panel=null]').waitFor();
+    await p.locator('.views:not([hidden])').waitFor({ state: 'attached' });
+    await p.keyboard.press('ArrowRight');
+    const stage = p.locator('#stage[data-page="1"]');
+    await stage.waitFor();
+    await p.getByText('Guided view', { exact: true }).waitFor({ state: 'attached' });
+    assert.equal(await stage.getAttribute('data-panel'), phone ? '0' : 'null');
+    assert.equal(await p.locator('#guided').getAttribute('aria-checked'), String(phone));
+    if (!(await p.locator('body.controls').count())) await p.mouse.click(viewport.width / 2, viewport.height / 2);
+    await p.locator('#guided').click();
+    await p.locator(`#stage[data-panel="${phone ? 'null' : '0'}"]`).waitFor();
+    await p.reload();
+    await p.locator(`#stage[data-ready][data-page="1"][data-panel="${phone ? 'null' : '0'}"]`).waitFor();
+    await p.locator('.views:not([hidden])').waitFor({ state: 'attached' });
+    assert.equal(await p.locator('#guided').getAttribute('aria-checked'), String(!phone));
+    console.log('PASS', browser.browserType().name(), format, viewport, 'cover, panel page and saved choice');
+  } finally {
+    await p.close();
+  }
+}
+
 const file = await comic();
 const site = await host();
 try {
   for (const engine of [chromium, webkit]) {
     const browser = await engine.launch();
     try {
+      for (const [width, height] of [[393, 852], [820, 1180], [1440, 900]]) {
+        await defaults(browser, { width, height }, 'comic');
+        await defaults(browser, { width, height }, 'pdf');
+      }
       const p = await browser.newPage({
         viewport: { width: 393, height: 852 },
         hasTouch: true,
@@ -63,20 +121,7 @@ try {
         serviceWorkers: 'block',
       });
       p.setDefaultTimeout(60000);
-      const item = book('moon', 'Moon', 'pdf', {
-        pageCount: 4,
-        byteLength: file.length,
-      });
-      await answer(p.context(), library({ books: [item] }));
-      await p.route('**/editions/moon/file', (route) =>
-        route.fulfill({
-          headers: { 'Content-Length': String(file.length) },
-          contentType: 'application/pdf',
-          body: file,
-        }),
-      );
-      await p.goto(site.origin + '/#library');
-      await p.locator('.shelf strong').getByText('Moon', { exact: true }).first().tap();
+      await openPdf(p);
       const key = (code) => p.keyboard.press(code);
       const tap = () => p.touchscreen.tap(336, 380);
       const toggle = async () => {
@@ -95,9 +140,8 @@ try {
       await p.locator('#stage[data-ready] #pdf').waitFor();
       // The next preview alone must make the switch available on the cover.
       await p.locator('.views:not([hidden])').waitFor({ state: 'attached' });
-      // Let the opening timer expire before tapping the switch on a busy browser.
+      // The cover stays whole. Stepping onto the panels needs no switch.
       await p.locator('body.controls').waitFor({ state: 'hidden' });
-      await toggle();
       await check(1, null);
       await tap();
       await check(2, 1);

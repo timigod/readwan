@@ -1,12 +1,14 @@
 // What was asked for and is on its way, and the series someone follows. Only loaded where the server
 // can look for books.
 import type { UiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
-import { Refused, api, locked, request } from './network';
+import { Refused, Unavailable, api, locked, request } from './network';
 import {
   FAMILIES,
   POLICIES,
   arrange,
   expected,
+  needsAttention,
+  requestGroups,
   onlyMoved,
   reasonOf,
   transferOf,
@@ -248,52 +250,136 @@ const stage = (r: Arrival) =>
 
 /** Whether a request is this person's own. */
 export const mine = (host: Host) => (r: Arrival) => !r.accountId || r.accountId === host.account.account_id;
-/**
- * The place on the shelf of a book that is not here yet. Its cover takes on colour from the foot up
- * as the book comes in, and the card becomes the book when all of it is here.
- */
-export function kept(r: Arrival, book?: Book): Card {
+function requestLine(r: Arrival, host: Host, names?: Map<string, string>) {
+  const who = mine(host)(r) ? '' : names?.get(r.accountId!);
+  const book = r.editionId ? host.book(r.editionId) : undefined;
+  const controls = [
+    r.canApprove && button('approve ' + r.id, 'Approve', 'button small'),
+    r.canApprove && button('decline ' + r.id, 'Decline', 'button line small'),
+    book && button('open ' + r.id, 'Open', 'button line small'),
+    r.canRetry && button('retry ' + r.id, 'Try again', 'button line small'),
+    r.canRetry &&
+      !r.editionId &&
+      answers(host.account) &&
+      button('pick ' + r.id, 'Pick another release', 'button line small'),
+    r.canCancel && !r.canApprove && button('cancel ' + r.id, 'Cancel'),
+  ].filter(Boolean);
+  return `<li class="setting arrival"${of(book)}>${place(r, book)}<div><strong>${label(r.title)}</strong><small>${[about(r) || FAMILIES[r.formatFamily], who && 'Asked by ' + label(who)].filter(Boolean).join(' · ')}</small>${r.canApprove ? '' : stage(r) + (reasonOf(r) ? `<p class="why">${label(reasonOf(r))}</p>` : '') + progress(r)}</div>${controls.length ? `<div class="answers">${controls.join('')}</div>` : ''}</li>`;
+}
+
+function seriesUnits(items: Arrival[]) {
+  const kind = items[0].span?.kind;
+  if (!kind || !items.every((r) => r.span?.kind === kind && r.span.start === r.span.end)) return 'requests';
+  return kind + 's';
+}
+
+/** A series uses the same controls on both shelves and in the management list. */
+function seriesCard(items: Arrival[], host: Host, names?: Map<string, string>) {
+  const first = items[0];
+  const noun = esc(seriesUnits(items));
+  const stuck = items.filter(needsAttention).length;
+  const active = items.filter((r) => !needsAttention(r));
+  const downloading = active.every((r) => (r.phase ?? r.stageCode) === 'downloading');
+  const summary = [
+    items.length + ' ' + noun,
+    [
+      stuck && (stuck === 1 ? '1 needs attention' : stuck + ' need attention'),
+      active.length && active.length + (downloading ? ' downloading' : ' on the way'),
+    ].filter(Boolean).join(', '),
+  ].join(' · ');
+  const who = first.accountId && names?.get(first.accountId);
+  const title = `<strong>${label(first.title)}</strong>`;
+  const cover = place(items.find((r) => r.coverUrl) ?? first);
+  const heading = names
+    ? `${cover}<div>${title}<small>${summary}${who && !mine(host)(first) ? ' · Asked by ' + label(who) : ''}</small></div>`
+    : `<a href="#account" data-requests><span class="pile">${cover}</span><span class="cap">${title}<span>${summary}</span></span></a>`;
+  const actions = [
+    `<button type="button" class="text" data-key="volumes" aria-expanded="false">Show ${noun}</button>`,
+    items.some((r) => r.canRetry) && button('retry-all', 'Try all again'),
+    items.some((r) => r.canCancel) && button('cancel-all', 'Cancel all'),
+  ].filter(Boolean).join('');
+  return `<li class="request-series ${names ? 'setting arrival' : 'arriving stack'}" data-members="${esc(JSON.stringify(items.map((r) => r.id)))}">
+    ${heading}<footer class="answers">${actions}</footer><ul class="volumes rows" hidden></ul></li>`;
+}
+
+type Change = (control: HTMLElement, fn: () => Promise<unknown>) => Promise<void>;
+function seriesAction(control: HTMLElement, host: Host, change: Change, names?: Map<string, string>) {
+  const group = control.closest<HTMLElement>('[data-members]');
+  if (!group) return false;
+  const members = new Set<string>(JSON.parse(group.dataset.members!));
+  const items = arrivals.filter((r) => members.has(r.id));
+  if (!items.length || group.querySelector('[aria-busy=true]')) return true;
+  const [verb, id] = control.dataset.key!.split(' ');
+  if (verb === 'volumes') {
+    const list = $('.volumes', group);
+    const show = list.hidden;
+    list.hidden = !show;
+    control.ariaExpanded = String(show);
+    control.textContent = (show ? 'Hide ' : 'Show ') + seriesUnits(items);
+    list.innerHTML = show ? items.toSorted((a, b) => (a.span?.start ?? 0) - (b.span?.start ?? 0))
+      .map((r) => requestLine(r, host, names)).join('') : '';
+  } else if (verb === 'pick') {
+    const item = items.find((r) => r.id === id);
+    if (item) host.releases(item);
+  } else if (['retry', 'retry-all', 'cancel', 'cancel-all'].includes(verb)) {
+    const retry = verb === 'retry' || verb === 'retry-all';
+    const targets = items.filter((r) => (verb.endsWith('-all') || id === r.id) && (retry ? r.canRetry : r.canCancel));
+    void change(control, async () => {
+      const results = await Promise.allSettled(targets.map((r) => {
+        const path = 'acquire/requests/' + r.id;
+        return retry ? request(path + '/retry', { method: 'POST' }) : request(path, { method: 'DELETE' });
+      }));
+      const failed = results.filter((result) => result.status === 'rejected');
+      const refused = failed.find((result) => result.reason instanceof Unavailable);
+      if (refused && names) throw refused.reason;
+      if (failed.length) notice(`${failed.length} of ${targets.length} could not be ${retry ? 'retried' : 'cancelled'}.`);
+    });
+  }
+  return true;
+}
+
+function kept(items: Arrival[], host: Host): Card {
+  const [r] = items;
+  if (items.length > 1) return { key: 'series ' + r.workId, html: seriesCard(items, host) };
   const moving = transferOf(r);
-  const veil = book
-    ? ''
-    : `<span class="veil" ${moving ? `role="progressbar" aria-label="${esc(`${r.title}: ${moving.words}`)}" aria-valuemin="0" aria-valuemax="100"${moving.at === undefined ? '' : ` aria-valuenow="${moving.at}" style="--at:${moving.at / 100}"`}` : ''}><b class="num">${percent(moving?.at)}</b></span>`;
-  const why = book ? '' : reasonOf(r);
-  const inside = `<span class="pile">${place(r, book)}${veil}</span><span class="cap"><strong>${label(r.title)}</strong><span>${esc(r.stage)}</span>${why ? `<small class="why">${label(why)}</small>` : ''}<small class="num">${under(r)}</small></span>`;
+  const veil = `<span class="veil" ${moving ? `role="progressbar" aria-label="${esc(`${r.title}: ${moving.words}`)}" aria-valuemin="0" aria-valuemax="100"${moving.at === undefined ? '' : ` aria-valuenow="${moving.at}" style="--at:${moving.at / 100}"`}` : ''}><b class="num">${percent(moving?.at)}</b></span>`;
+  const why = reasonOf(r);
+  const inside = `<span class="pile">${place(r)}${veil}</span><span class="cap"><strong>${label(r.title)}</strong><span>${esc(r.stage)}</span>${why ? `<small class="why">${label(why)}</small>` : ''}<small class="num">${under(r)}</small></span>`;
   return {
     key: 'r ' + r.id,
-    html: book
-      ? `<li${of(book)}><div>${inside}</div><button type="button" class="text-button" data-open="${esc(book.editionId)}">Read<span class="sr"> ${label(book.title)}</span></button></li>`
-      : `<li class="arriving"${moving ? ` data-transfer="${esc(r.id)}"` : ''}><a href="#account" data-requests>${inside}</a></li>`,
+    html: `<li class="arriving"${moving ? ` data-transfer="${esc(r.id)}"` : ''}><a href="#account" data-requests>${inside}</a></li>`,
   };
 }
-/** What this person waits for that has no book yet, in the order it is shown. */
-export const awaiting = (host: Host) => expected(arrivals, host.account.account_id, () => true, Date.now());
 
-const MOST = 12;
-/** On the page where reading starts: what this person waits for. Nothing at all when that is nothing. */
-export function comingShelf(root: HTMLElement, host: Host) {
-  const items = expected(
-    arrivals,
-    host.account.account_id,
-    (id) => !!host.book(id)?.progress,
-    Date.now(),
-  ).filter((r) => !r.editionId || host.book(r.editionId));
-  root.hidden = !items.length;
-  if (!root.firstChild)
-    root.innerHTML = `<header><h2 class="heading">Requests</h2>${button('requests', 'See all', 'text-button')}</header><ul class="coming"></ul>`;
-  $('[data-key=requests]', root).textContent = items.length > MOST ? `See all ${items.length}` : 'See all';
-  deal(
-    $('ul', root),
-    items.slice(0, MOST).map((r) => kept(r, r.editionId ? host.book(r.editionId) : undefined)),
-  );
+export function waitingCards(host: Host, matches: (r: Arrival) => boolean = () => true) {
+  const me = host.account.account_id;
+  const items = expected(arrivals, me, Date.now()).filter(matches);
+  return requestGroups(items, me).map((group) => kept(group, host));
+}
+
+export function bindWaiting(root: HTMLElement, host: Host) {
   mend(root);
   root.onclick = (e) => {
-    const control = (e.target as Element).closest<HTMLElement>('button, a');
+    const control = (e.target as Element).closest<HTMLElement>('[data-key], [data-requests]');
     if (!control) return;
     e.preventDefault();
-    if (control.dataset.open) void host.open(host.book(control.dataset.open)!);
-    else void host.requests();
+    if (control.hasAttribute('data-requests') || control.dataset.key === 'requests') void host.requests();
+    else seriesAction(control, host, (el, fn) => busy(el, async () => {
+      await fn();
+      await look();
+    }));
   };
+}
+
+const MOST = 12;
+export function comingShelf(root: HTMLElement, host: Host) {
+  const cards = waitingCards(host);
+  root.hidden = !cards.length;
+  if (!root.firstChild)
+    root.innerHTML = `<header><h2 class="heading">On the way</h2>${button('requests', 'See all', 'text-button')}</header><ul class="coming"></ul>`;
+  $('[data-key=requests]', root).textContent = cards.length > MOST ? `See all ${cards.length}` : 'See all';
+  deal($('ul', root), cards.slice(0, MOST));
+  bindWaiting(root, host);
 }
 
 /** One line for the account: whether someone waits for an answer, or what is on its way. */
@@ -364,22 +450,8 @@ export async function requestsScreen(
     follows.splice(0, follows.length, ...latest.follows);
     fill();
   };
-  function line(r: Arrival) {
-    const who = mine(host)(r) ? '' : names.get(r.accountId!);
-    const book = r.editionId ? host.book(r.editionId) : undefined;
-    const controls = [
-      r.canApprove && button('approve ' + r.id, 'Approve', 'button small'),
-      r.canApprove && button('decline ' + r.id, 'Decline', 'button line small'),
-      book && button('open ' + r.id, 'Open', 'button line small'),
-      r.canRetry && button('retry ' + r.id, 'Try again', 'button line small'),
-      r.canRetry &&
-        !r.editionId &&
-        manager &&
-        button('pick ' + r.id, 'Pick another release', 'button line small'),
-      r.canCancel && !r.canApprove && button('cancel ' + r.id, 'Cancel'),
-    ].filter(Boolean);
-    return `<li class="setting arrival"${of(book)}>${place(r, book)}<div><strong>${label(r.title)}</strong><small>${[about(r) || FAMILIES[r.formatFamily], who && 'Asked by ' + label(who)].filter(Boolean).join(' · ')}</small>${r.canApprove ? '' : stage(r) + (reasonOf(r) ? `<p class="why">${label(reasonOf(r))}</p>` : '') + progress(r)}</div>${controls.length ? `<div class="answers">${controls.join('')}</div>` : ''}</li>`;
-  }
+  const line = (r: Arrival) => requestLine(r, host, names);
+  const grouped = (items: Arrival[]) => items.length === 1 ? line(items[0]) : seriesCard(items, host, names);
   const part = (title: string, items: string[], hint = '') => {
     if (!items.length) return '';
     const shown = long.has(title) ? items : items.slice(0, LONG);
@@ -387,11 +459,12 @@ export async function requestsScreen(
   };
   function fill() {
     const { asking, attention, coming, earlier } = arrange(arrivals, Date.now());
+    const groups = requestGroups([...attention, ...coming], host.account.account_id);
     const held = (document.activeElement as HTMLElement | null)?.dataset.key;
     box.innerHTML =
       part('Waiting for your answer', asking.map(line), 'Books friends asked to add to this library.') +
-        part('Needs attention', attention.map(line)) +
-        part('On the way', coming.map(line), 'Books and issues Readwan is getting for you right now.') +
+        part('Needs attention', groups.filter(([r]) => needsAttention(r)).map(grouped)) +
+        part('On the way', groups.filter(([r]) => !needsAttention(r)).map(grouped), 'Books and issues Readwan is getting for you right now.') +
         part(
           'Tracked series',
           follows.map(
@@ -437,7 +510,7 @@ export async function requestsScreen(
   }
   box.onclick = (e) => {
     const control = (e.target as Element).closest<HTMLElement>('[data-key]');
-    if (!control) return;
+    if (!control || seriesAction(control, host, change, names)) return;
     const [verb, ...rest] = control.dataset.key!.split(' ');
     const id = rest.join(' ');
     const path = 'acquire/requests/' + id;

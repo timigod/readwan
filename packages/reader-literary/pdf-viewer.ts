@@ -1,3 +1,4 @@
+import { previewSection } from './pdf-preview.ts';
 import { framePanel } from '../reader-visual/rules/camera.ts';
 import { GestureRecogniser, commitsSwipe, tapZone } from '../reader-visual/rules/gestures.ts';
 import {
@@ -17,6 +18,7 @@ import { findInkBox, planTiles, type Box, type Tile } from './pdf-geometry.ts';
 import { MAX_ZOOM, MIN_ZOOM, DOUBLE_TAP_MS, DOUBLE_TAP_RADIUS_PX } from '../core/reader-input.ts';
 interface Display {
   skipMetadata?: boolean;
+  onPreview?: () => void;
   pageWidth?: (width: number, height: number, shape: number) => number;
   onCanvas?: (element: HTMLElement, canvas: HTMLCanvasElement, number: number) => void;
   onFrame?: (width: number, height: number) => void;
@@ -27,6 +29,18 @@ interface Display {
 const FULL_PAGE: Box = { x: 0, y: 0, w: 1, h: 1 };
 const GAP = 12;
 const PREVIEW_SIZE = 512;
+
+// Let the browser present the canvas before the worker starts its next job.
+// Background tabs may not receive animation frames.
+function presentPreview() {
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(resolve, 250);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    }));
+  });
+}
 /** Pages kept ready on each side of the visible ones. */
 const OVERSCAN_PAGES = 1;
 const SETTLE_MS = 120;
@@ -35,6 +49,7 @@ export const MAX_TILE_BYTES = 64 * 1024 * 1024;
 
 export interface PdfSource {
   size: number;
+  initial?: Uint8Array;
   read(start: number, end: number): Promise<ArrayBuffer | null>;
 }
 
@@ -126,7 +141,7 @@ class ReaderTransport extends PDFDataRangeTransport {
   #onError: (error: Error) => void;
   #closed = false;
   constructor(source: PdfSource, onError: (error: Error) => void) {
-    super(source.size, null);
+    super(source.size, source.initial?.slice() ?? null);
     this.#source = source;
     this.#onError = onError;
   }
@@ -167,6 +182,8 @@ export class PdfViewer {
   #focus?: { page: PageSlot; box: Box; z: number; left: number; top: number };
   #events = new AbortController();
   #animation?: Animation;
+  #firstPaint = Promise.withResolvers<void>();
+  #opening = true;
   #idleTimer = 0;
   #snapTimer = 0;
   #touching = false;
@@ -437,9 +454,7 @@ export class PdfViewer {
   async open(source: PdfSource, startPage = 1) {
     const failed = Promise.withResolvers<never>();
     failed.promise.catch(() => {});
-    this.#transport = new ReaderTransport(source, failed.reject);
-    this.#task = getDocument({
-      range: this.#transport,
+    const options = {
       rangeChunkSize: 1 << 18,
       disableAutoFetch: true,
       disableStream: true,
@@ -454,7 +469,52 @@ export class PdfViewer {
       // a scan this large would take several hundred MB on its own
       maxImageSize: 64 * 1024 * 1024,
       verbosity: 0,
-    });
+    };
+    const prefix = startPage <= 1 && source.initial;
+    const section = prefix && previewSection(prefix, source.size);
+    let opening: HTMLCanvasElement | undefined;
+    if (section && prefix) {
+      // Larger covers may themselves span several chunks. Reuse those bytes
+      // as initial data when the full document takes over.
+      if (section.end > prefix.length) {
+        const end = Math.min(source.size, Math.ceil(section.end / options.rangeChunkSize) * options.rangeChunkSize);
+        const rest = await source.read(prefix.length, end);
+        if (rest) {
+          const initial = new Uint8Array(end);
+          initial.set(prefix);
+          initial.set(new Uint8Array(rest), prefix.length);
+          source = { size: source.size, read: source.read.bind(source), initial };
+        }
+      }
+      if (this.#destroyed) throw new Error('The document was closed');
+      const preview = this.#task = getDocument({ ...options, data: section.document(source.initial!), stopAtErrors: true });
+      const timeout = window.setTimeout(() => void preview.destroy().catch(() => {}), 4000);
+      try {
+        const page = await (await preview.promise).getPage(1);
+        const { width, height } = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: 1024 / Math.max(width, height) });
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvas, viewport, background: 'white' }).promise;
+        if (!this.#destroyed) {
+          opening = canvas;
+          canvas.className = 'opening-preview';
+          this.#scroller.append(canvas);
+          this.#scroller.classList.add('fitted');
+          this.#options.onPreview?.();
+          await presentPreview();
+        }
+      } catch {
+        // Unsupported resources or malformed hints fall back to the real page.
+      } finally {
+        clearTimeout(timeout);
+        void preview.destroy().catch(() => {});
+      }
+    }
+    if (this.#destroyed) throw new Error('The document was closed');
+    this.#transport = new ReaderTransport(source, failed.reject);
+    this.#task = getDocument({ ...options, range: this.#transport });
     this.#document = await Promise.race([this.#task.promise, failed.promise]);
     const start = Number.isInteger(startPage) && startPage >= 1 && startPage <= this.#document.numPages ? startPage : 1;
     const first = await Promise.race([this.#document.getPage(start), failed.promise]);
@@ -465,6 +525,18 @@ export class PdfViewer {
     if (this.#destroyed) throw new Error('The document was closed');
     this.#layout();
     this.#scrollTo(start, 0);
+    this.#update();
+    // Give the opening preview the worker to itself. A failed or slow preview
+    // must not strand the reader behind the opening screen.
+    const fallback = window.setTimeout(this.#firstPaint.resolve, 4000);
+    try {
+      await Promise.race([this.#firstPaint.promise, failed.promise]);
+    } finally {
+      clearTimeout(fallback);
+      this.#opening = false;
+      opening?.remove();
+    }
+    if (this.#destroyed) throw new Error('The document was closed');
     this.#update();
     const titles = this.#options.skipMetadata ? { infoTitle: '', xmpTitle: '' }
       : pdfTitles(await Promise.race([this.#document.getMetadata(), failed.promise]));
@@ -639,6 +711,7 @@ export class PdfViewer {
   }
 
   getPosition(): { page: number; offset: number } {
+    if (!this.#pages.length) return { page: 1, offset: 0 };
     const { scrollTop } = this.#scroller;
     const page = this.#pages[this.#at(scrollTop + (this.#fit ? this.#scroller.clientHeight / 2 : 1))]!;
     if (this.#fit) return { page: page.number, offset: 0 };
@@ -739,6 +812,11 @@ export class PdfViewer {
     for (const page of this.#near) if (!near.has(page)) this.#release(page);
     this.#near = near;
     const visible = this.#pages.slice(first, last + 1);
+    if (this.#opening) {
+      const page = visible[0]!;
+      if (!page.preview) this.#enqueue('preview', page, 0, () => this.#renderPreview(page));
+      return this.#pump();
+    }
     for (const page of visible) this.#fill(page, true);
     // A fast turn can overtake queued work for the previous page.
     const priority = (job: { page: PageSlot; key: string }) =>
@@ -910,6 +988,10 @@ export class PdfViewer {
     canvas.className = 'preview';
     page.preview = canvas;
     page.sheet.prepend(canvas);
+    if (this.#opening) {
+      this.#options.onPreview?.();
+      void presentPreview().then(this.#firstPaint.resolve);
+    }
     this.#options.onCanvas?.(page.element, canvas, page.number);
     if (this.#cropping && !this.#crop && this.visiblePages().includes(page)) {
       this.#crop = this.#measureCrop(canvas);
@@ -1024,6 +1106,7 @@ export class PdfViewer {
   async destroy(): Promise<void> {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#firstPaint.resolve();
     this.#clearMatch();
     this.#events.abort();
     this.#cancelTurn();

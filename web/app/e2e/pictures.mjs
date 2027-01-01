@@ -149,7 +149,7 @@ export async function capture({ folder, opened, visitor, api, sizes }) {
     await view('friend', 'reading-coming', async (p) => {
       await p.tab('Library');
       await p.tab('Reading');
-      await p.locator('#coming').getByText('Ready to read').waitFor();
+      await p.locator('#coming').getByText('Needs attention').waitFor();
       await p.locator('#coming').scrollIntoViewIfNeeded();
     });
     await view('owner', 'reading-coming-owner', async (p) => {

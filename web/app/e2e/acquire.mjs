@@ -240,10 +240,7 @@ async function walk(browser, viewport) {
     release.search();
     await coming.getByText('Downloading').waitFor();
     release.fetch();
-    await coming.getByText('Ready to read').waitFor();
-    await coming.getByRole('button', { name: 'Read Middlemarch' }).waitFor();
-    const cut = await coming.locator('.cap > span').evaluate((el) => el.scrollWidth > el.clientWidth);
-    assert.equal(cut, false, 'its stage is cut short');
+    await coming.waitFor({ state: 'detached' });
     // It stands on the shelf too, without a reload.
     await f.tab('Library');
     await f.locator('.shelf strong').getByText('Middlemarch', { exact: true }).waitFor();
@@ -379,7 +376,9 @@ async function walk(browser, viewport) {
     await f.entry('Vol. 5', 'Needs attention').getByText('Needs attention').waitFor();
     assert.equal(await f.getByRole('button', { name: 'Try again' }).count(), 0);
     const before = (await mine()).length;
-    await f.press('Cancel', f.entry('Issue #2', 'On the way'));
+    const issues = f.entry('Low Orbit', 'On the way').filter({ has: f.locator('[data-key=volumes]') });
+    if (await issues.count()) await f.press('Show issues', issues);
+    await f.press('Cancel', f.entry('Issue #2', 'On the way').last());
     await f.entry('Issue #2', 'Earlier').getByText('Cancelled').waitFor();
     assert.equal((await mine()).length, before - 1);
     world.copies.set('Night Ferry', [5]);

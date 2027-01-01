@@ -209,7 +209,11 @@ async function run(browser, viewport, url, friends) {
     await back();
     console.log(name, 'comic');
     await open(books[2]);
-    // The server found these panels. Every screen starts on the first, and one press brings back the page.
+    if (Math.min(viewport.width, viewport.height) >= 700) {
+      await wait('#stage[data-guided=false]');
+      await controls();
+      await p.locator('#guided').click();
+    }
     await wait('#stage[data-guided=true][data-panel="0"]');
     await controls();
     await p.locator('#guided').click();

@@ -1062,6 +1062,11 @@ const checks = {
       const p = await visit(size, undefined, '/?demo=1');
       await demo(p, 'Low Orbit');
       await rest(p);
+      if (size === 'desktop') {
+        await p.locator('#stage[data-guided=false]').waitFor();
+        await controls(p);
+        await p.locator('#guided').click();
+      }
       await p.locator('#stage[data-guided=true]').waitFor();
       await p.keyboard.press('ArrowRight');
       await p.waitForTimeout(180);

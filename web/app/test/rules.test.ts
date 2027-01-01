@@ -27,6 +27,7 @@ import {
   comparePlaces,
   creditsOf,
   expected,
+  requestGroups,
   followWords,
   aheadBy,
   alertState,
@@ -374,28 +375,26 @@ test('alerts need a signed-in device, then a browser that can and may show them'
   assert.equal(alertState('d1', true, 'granted', false), 'off');
   assert.equal(alertState('d1', true, 'default', false), 'off');
 });
-test('a comic opens on its panels wherever they are known', () => {
-  assert.equal(openingView('comic', true, null), 'panels');
-  assert.equal(openingView('comic', false, null), 'page');
-  // Manga is drawn to be read whole.
-  assert.equal(openingView('manga', true, null), 'page');
+test('phones guide detected comic and PDF panels, larger screens start whole', () => {
+  for (const format of ['comic', 'pdf'] as const) {
+    for (const device of ['phone', 'tablet', 'desktop'] as const) {
+      assert.equal(openingView(format, true, null, undefined, device), device === 'phone' ? 'panels' : 'page');
+      assert.equal(openingView(format, false, null, undefined, device), 'page');
+      assert.equal(openingView(format, true, 'page', undefined, device), 'page');
+      assert.equal(openingView(format, false, 'panels', undefined, device), 'panels');
+      assert.equal(openingView(format, true, 'panels', 4, device), 'panels');
+    }
+  }
+  assert.equal(openingView('manga', true, null, undefined, 'phone'), 'page');
+  assert.equal(openingView('manga', true, 'panels', undefined, 'tablet'), 'panels');
+  assert.equal(openingView('comic', true, 'other', undefined, 'phone'), 'panels');
 });
 
 test('a narrow first panel establishes the page unless the reader chose panels', () => {
-  assert.equal(openingView('comic', true, null, 1722 / 397), 'page');
-  assert.equal(openingView('comic', true, null, 4), 'page');
-  assert.equal(openingView('comic', true, null, 0.25), 'page');
-  assert.equal(openingView('comic', true, null, 3), 'panels');
-  assert.equal(openingView('comic', true, 'panels', 4), 'panels');
-});
-
-test('what someone chose decides how the next one opens, when its panels are known', () => {
-  assert.equal(openingView('comic', true, 'page'), 'page');
-  assert.equal(openingView('manga', true, 'panels'), 'panels');
-  assert.equal(openingView('comic', false, 'panels'), 'page');
-  // Anything else in storage is not a choice.
-  assert.equal(openingView('comic', true, 'other'), 'panels');
-  assert.equal(openingView('manga', true, 'other'), 'page');
+  for (const aspect of [1722 / 397, 4, 0.25, 0.1])
+    assert.equal(openingView('comic', true, null, aspect, 'phone'), 'page');
+  for (const aspect of [3, 0.3])
+    assert.equal(openingView('comic', true, null, aspect, 'phone'), 'panels');
 });
 
 test('a file says whether it is manga', () => {
@@ -979,21 +978,27 @@ test('requests are sorted by what they still need, and old ones leave', () => {
     request('opened', { ...ready, editionId: 'read', updatedAt: now }),
     request('old', { ...ready, updatedAt: now - 14 * day }),
     request('cancelled', { stage: 'Stopped', stageCode:'cancelled', updatedAt: now }),
+    request('done', { stageCode: 'ready' }),
+    request('other', { accountId: 'friend' }),
     request('own', { canApprove: true, stage: 'Requested', accountId: 'me' }),
   ];
   const ids = (list: Arrival[]) => list.map((r) => r.id);
   const { asking, attention, coming, earlier } = arrange(all, now);
   assert.deepEqual(ids(attention), ['stuck', 'legacy']);
   assert.deepEqual(ids(asking), ['ask', 'own']);
-  assert.deepEqual(ids(coming), ['mine', 'checking']);
+  assert.deepEqual(ids(coming), ['mine', 'checking', 'other']);
   assert.deepEqual(ids(earlier), ['ready', 'opened', 'cancelled']);
-  assert.deepEqual(ids(expected(all, 'me', (id) => id === 'read', now)), [
-    'ready',
-    'own',
+  assert.deepEqual(ids(expected(all, 'me', now)), [
     'stuck',
     'legacy',
     'mine',
     'checking',
+  ]);
+  assert.deepEqual(requestGroups([...attention, ...coming,
+    request('another', { workId: 'w2' }), request('missing', { workId: '' }),
+    request('missing2', { workId: '' }),
+  ], 'me').map(ids), [
+    ['stuck', 'legacy', 'mine', 'checking'], ['other'], ['another'], ['missing'], ['missing2'],
   ]);
 });
 

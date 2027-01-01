@@ -60,28 +60,18 @@ export async function remotePdf(path: string, length: number | undefined, lifeti
     return bytes;
   }
   const chunk = 1 << 18;
-  let first = await range(0, Math.min(size || Infinity, chunk));
+  const first = await range(0, Math.min(size || Infinity, chunk));
   if (!size || !Number.isSafeInteger(size)) throw Error('Invalid PDF length');
-  // The cross-reference table normally sits in the final chunk. Fetch it
-  // during worker initialization, once we know the host honors ranges.
-  const tail = Math.floor((size - 1) / chunk) * chunk;
-  let last = first && tail ? range(tail, size) : undefined;
-  last?.catch(() => {});
+  // Keep the prefix for later readers (e.g. Ask). Each worker owns its copy.
+  // Let PDF.js request the cross-reference only when it needs it.
+  const prefix = first ?? whole!.slice(0, chunk);
   return {
     size,
+    initial: new Uint8Array(prefix),
     async read(start, end) {
       signal.throwIfAborted();
-      if (!start && first?.byteLength === end) {
-        const bytes = first;
-        first = undefined;
-        return bytes;
-      }
+      if (end <= prefix.byteLength) return prefix.slice(start, end);
       if (whole) return whole.slice(start, end);
-      if (last && start === tail && end === size) {
-        const pending = last;
-        last = undefined;
-        return (await pending) ?? whole!.slice(start, end);
-      }
       return (await range(start, end)) ?? whole!.slice(start, end);
     },
   };

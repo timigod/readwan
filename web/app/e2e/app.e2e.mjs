@@ -359,7 +359,17 @@ async function run(browser, viewport, url, friends) {
     await p.waitForFunction(() => Number(document.querySelector('#stage').dataset.page) > 0);
     await back();
     console.log(name, 'offline');
-    await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await p.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      // Samples are cached on demand. Fetch the books and covers before going offline.
+      const samples = await (await fetch('/assets/demo/books.json')).json();
+      for (const { file, cover } of samples) {
+        for (const path of [file, cover]) {
+          const response = await fetch(path);
+          if (!response.ok || !(await response.arrayBuffer()).byteLength) throw Error(path);
+        }
+      }
+    });
     await stop(children.at(-1));
     if (browser === chromium) await context.setOffline(true);
     await p.goto(url + '/?cold=1', { waitUntil: 'domcontentloaded' });

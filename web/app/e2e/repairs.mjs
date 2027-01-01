@@ -3258,7 +3258,7 @@ async function lostWhileReading({ start, context }, temporary) {
   }
 }
 
-/** Someone's own comics open on the panels the server found, on every screen, until they choose otherwise. */
+/** A phone starts guided. Larger screens can choose the same detected panels. */
 async function foundPanels({ start, context }, device) {
   const answers = {};
   const url = await start({ answers });
@@ -3301,6 +3301,10 @@ async function foundPanels({ start, context }, device) {
   };
   await open(p, COMIC);
   assert(found > 1, 'the server found panels of its own');
+  if (viewport.width >= 700) {
+    await at({ guided: 'false', page: '0', panel: 'null' });
+    await swap(true);
+  }
   await at({ guided: 'true', page: '0', panel: 'null' });
   assert.equal(await chips(), 0);
   await press(p, ...next, touch);

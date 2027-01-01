@@ -210,7 +210,7 @@ async function spoilers(p) {
       await p.waitForTimeout(300);
       await limit.evaluate((button, y) => {
         const box = button.getBoundingClientRect();
-        button.closest('.slip').style.translate = '0 ' + (y - box.y - box.height / 2) + 'px';
+        button.closest('.slip').style.translate = (195 - box.x - box.width / 2) + 'px ' + (y - box.y - box.height / 2) + 'px';
       }, y);
       await p.waitForFunction((y) => document.elementFromPoint(195, y)?.matches('button.limit'), y);
       await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });

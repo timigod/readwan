@@ -405,6 +405,16 @@ const checks = {
     await p.locator('.stack').getByText('1 of 2 saved').waitFor();
     assert.equal(await p.locator('.stack .count').count(), 0);
     assert.equal(await p.locator('.stack .pile[data-book=two]').count(), 0);
+    for (const [status, id] of [['finished', 'one'], ['unread', 'two']]) {
+      await p.locator('select[data-pick=status]').selectOption(status);
+      await p.locator('.stack .cap').click();
+      const parts = p.locator('#series .part-row [data-book]');
+      await parts.first().waitFor();
+      assert.deepEqual(await parts.evaluateAll(rows => rows.map(r => r.dataset.book)), [id]);
+      await p.locator('#series [data-key=all-parts]').click();
+      assert.equal(await parts.count(), 2);
+      await p.locator('dialog.series > header button').click();
+    }
   },
 
   async 'catalogues that are silent are named calmly'({ visit }) {

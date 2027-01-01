@@ -176,3 +176,8 @@ details li { max-width: 60rem; padding: var(--s2) 0; }
 @media (max-width: 419.98px) {
   .bar nav a[href="#install"] { display: none; }
 }
+
+@media (max-width: 379px) {
+  .formats { grid-template-columns: repeat(5, minmax(max-content, 1fr)); padding: 2px; }
+  .formats button { padding-inline: 2px; font-size: 0.75rem; }
+}

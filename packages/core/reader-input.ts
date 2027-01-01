@@ -4,7 +4,7 @@ export const DOUBLE_TAP_MS = 250;
 export const DOUBLE_TAP_RADIUS_PX = 48;
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 4;
-export const backCorner = (x: number, y: number) => x < 88 && y < 100;
+export const backCorner = (x: number, y: number) => x <= 96 && y <= 64;
 
 const keys = ['Home', 'End', 'Space', 'PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight', 'Escape'] as const;
 export function readerKey(event: KeyboardEvent) {

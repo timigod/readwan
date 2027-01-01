@@ -249,10 +249,10 @@ test('a bar that moves is not news, and anything else is', () => {
     bytesTotal: 2,
     rateBps: 3,
     etaSeconds: 4,
-    stalled: true,
     updatedAt: 9,
   };
   assert.equal(rules.onlyMoved(before, [arrival(ticked)]), true);
+  assert.equal(rules.onlyMoved(before, [arrival({ ...ticked, stalled: true })]), false);
   assert.equal(rules.onlyMoved(before, [arrival({ ...ticked, phase: 'saving' })]), false);
   assert.equal(rules.onlyMoved(before, []), false);
 });
@@ -389,7 +389,7 @@ test('the line under a series says the open part, or how many there are', () => 
   assert.equal(line(series(undefined, undefined)), '2 volumes');
   assert.equal(line(series(at(1, 5, true), undefined)), '2 volumes');
   assert.equal(line(series(at(1, 5, true), at(1, 6, true))), '2 volumes · Done');
-  const words = { epub: 'books', pdf: 'files', comic: 'comics', webtoon: 'parts' } as const;
+  const words = { epub: 'books', pdf: 'books', comic: 'volumes', webtoon: 'chapters' } as const;
   for (const [format, name] of Object.entries(words) as [Shelved['format'], string][])
     assert.equal(line([book('v1', { format }), book('v2', { format })]), '2 ' + name);
 });
@@ -487,4 +487,37 @@ test('the quality of a copy is a word', () => {
 test('search keys fold accents and repeated punctuation', () => {
   assert.equal(rules.bare('  Wélcome!!!   Sea '), 'welcome sea');
   assert.equal(rules.tierWords(null), '');
+});
+
+test('range requests skip holdings, including parts inside a collection', () => {
+  const missing = unit('volume', 5);
+  const track = [
+    unit('volume', 1, { span: { kind: 'volume', start: 1, end: 2 }, alreadyOwned: true }),
+    unit('volume', 1), unit('volume', 2), unit('volume', 3, { activeRequestId: 'pending' }),
+    unit('volume', 4, { span: { kind: 'volume', start: 4, end: 6 } }), missing,
+  ];
+  assert.deepEqual(rules.missingSingles(track), [missing]);
+  assert.deepEqual(rules.missingSingles([missing]), [missing]);
+});
+
+test('an interrupted download is different from a search without a match', () => {
+  assert.equal(rules.reasonOf(arrival({ stalled: true })), 'Download interrupted');
+  assert.equal(rules.reasonOf(arrival({ phase: 'failed_retryable' })), 'Download interrupted');
+  assert.equal(rules.reasonOf(arrival({ reason: 'Download sources are temporarily busy.' })), 'Download interrupted');
+  assert.equal(rules.reasonOf(arrival({ reason: 'No matching copy was found yet.' })), 'No matching edition found yet');
+});
+
+test('stack labels follow the edition even if the pages are PDF', () => {
+  const pdf = book('a', { format: 'pdf', formatFamily: 'comic' });
+  assert.equal(rules.stackCount([pdf]), '1 volume');
+  assert.equal(rules.stackCount([pdf, book('b', { unitKind: 'issue' })]), '2 issues');
+  assert.equal(rules.stackCount([pdf], 7), '7 volumes');
+  assert.equal(rules.stackCount([book('c', { formatFamily: 'book' })]), '1 book');
+});
+
+test('numbered books keep separate range choices and action targets', () => {
+  const books = [unit('book', 3), unit('book', 2), unit('book', 1)];
+  const [parts] = rules.partsOf(books);
+  assert.deepEqual(parts.map(item => rules.seriesUnit(item.span)), ['Book 1', 'Book 2', 'Book 3']);
+  assert.equal(rules.seriesUnit({ kind: 'book', start: 1, end: 3 }), 'Books 1 to 3');
 });

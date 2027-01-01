@@ -497,6 +497,10 @@ export function startRenderer(options: Presenter = {}) {
       if (popoverOpen) return send({ type: 'dismiss' });
       if (selecting || doc.getSelection()?.type === 'Range') return;
       const pageX = event.clientX + doc.defaultView!.frameElement!.getBoundingClientRect().left;
+      if (backCorner(pageX, pointerPoint(event).y) && scrim.hidden) {
+        if (!chromeVisible) send({ type: 'toggle-chrome' });
+        return;
+      }
       const tap = tapAt(pageX, (event.target as Element).closest?.('a[href]') != null);
       // A full-width illustration may reach the page gutter. Only the single tap turns a page.
       if (
@@ -509,8 +513,6 @@ export function startRenderer(options: Presenter = {}) {
       )
         return;
       if (!tap.hitLink && !tap.inInertEdgeGutter && scrim.hidden) {
-        if (!chromeVisible && backCorner(pageX, pointerPoint(event).y) && opened.view.renderer.atStart)
-          return send({ type: 'toggle-chrome' });
         if (tap.zone !== 'center' && chromeVisible) send({ type: 'hide-chrome' });
       }
       if (event.pointerType !== 'mouse' || tap.hitLink || !overText(doc, event.clientX, event.clientY)) {
@@ -609,8 +611,10 @@ export function startRenderer(options: Presenter = {}) {
     if (popoverOpen) return send({ type: 'dismiss' });
     const { view } = current;
     const tap = tapAt(x);
-    if (!tap.inInertEdgeGutter && !chromeVisible && backCorner(x, y) && view.renderer.atStart)
-      return send({ type: 'toggle-chrome' });
+    if (backCorner(x, y)) {
+      if (!chromeVisible) send({ type: 'toggle-chrome' });
+      return;
+    }
     const doc = findContents(view.renderer.getContents(), view.lastLocation?.section.current)?.doc;
     if (doc) perform(doc, tap);
   }

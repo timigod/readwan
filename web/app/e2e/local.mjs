@@ -55,6 +55,11 @@ try {
       await p.goto(origin + '/?demo=1');
       await toLibrary(p);
       assert.equal(await p.locator('.shelf li').count(), 5);
+      const picker = p.locator('input[type=file]').first();
+      assert((await picker.getAttribute('accept')).split(',').includes('.cbr'));
+      await picker.setInputFiles({ name: 'Sample.CBR', mimeType: 'application/octet-stream', buffer: Buffer.from('test') });
+      await p.locator('.notice').filter({ hasText: 'library folder on your server' }).waitFor();
+      assert.equal(await p.locator('.shelf li').count(), 5);
       await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
       // These bundled pages have known panel boxes, independent of the server's detector.
       await p.locator('.shelf strong').getByText('Harbour Cat').click();

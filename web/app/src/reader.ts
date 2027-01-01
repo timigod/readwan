@@ -35,7 +35,6 @@ import {
   markName,
   paperWidth,
   pdfOpeningPage,
-  pdfTitle,
   printed,
   openingView,
   pageIndex,
@@ -77,6 +76,7 @@ export async function reader(
   /** Leaves the book for the place where asking is set up. */
   connect: () => Promise<void>,
   extra?: {
+    origin?: string;
     next?: { editionId: string; title: string };
     nextUnowned?: { label: string; action?: string } | string;
     onRequestNext?: () => void | Promise<void>;
@@ -161,7 +161,8 @@ export async function reader(
     pop: Pick<Popover<Words>, 'dismiss' | 'writing' | 'writingForm'> | undefined,
     lexicon: Lexicon | undefined;
   let landed: (() => void)[] = [];
-  const viewKey = 'readwan-view-' + format;
+  const origin = esc(extra?.origin ?? 'Library');
+  const viewKey = 'readwan-view-' + format + (format === 'pdf' ? '-' + hardware.deviceClass : '');
   const defaultView = (known: boolean, aspect?: number) => openingView(
     format, known, typeof settings[viewKey] === 'string' ? settings[viewKey] : localStorage.getItem(viewKey),
     aspect, hardware.deviceClass,
@@ -202,7 +203,7 @@ export async function reader(
  <main id="stage" data-engine="${plan.engine}"></main><section id="end" tabindex="-1" hidden></section><div class="busy" role="status">Opening…</div>
  <button class="reveal">Show controls</button><div class="ribbon" hidden></div>
  ${format === 'epub' ? '<div class="folio"></div>' : ''}
- <header class="hud top"><div><button id="back" class="icon-button back-button" aria-label="Back to library">${icon('back')}<span>Library</span></button></div>
+ <header class="hud top"><div><button id="back" class="icon-button back-button" aria-label="Back to ${origin.toLowerCase()}">${icon('back')}<span>${origin}</span></button></div>
  <button class="title" aria-label="Contents"><strong>${label(b.title)}</strong><span>Contents</span></button>
  <div class="tools">${paged || strip ? '' : `<button class="icon-button" id="find" aria-label="Search in book">${icon('search')}</button>`}<button class="icon-button" id="mark" aria-label="Bookmark">${icon('bookmark')}</button><button class="icon-button aa" aria-label="Appearance">Aa</button></div></header>
  <footer class="hud bottom"><div class="views setting" hidden><span class="views-label">Guided view</span><button id="guided" class="switch" role="switch" aria-label="Guided view" aria-checked="false"></button></div><div class="scrub">${edge(0, rtl)}<input type="range" min="0" max="1000" value="0" aria-label="Reading position"></div><div class="scrub-label num"><span></span><button class="way" hidden></button><span></span></div></footer>
@@ -267,10 +268,10 @@ export async function reader(
   // land just below the corner, including on a tablet with a safe-area inset.
   const topBar = $('.hud.top');
   function revealAtTop({ clientX, clientY }: MouseEvent) {
-    if (document.body.classList.contains('controls')) return false;
-    const y = clientY - topBar.offsetTop - (topBar.offsetHeight - 50);
-    if (y >= 50 && !backCorner(clientX, y - 12)) return false;
-    controls(true);
+    const safeTop = topBar.offsetTop + topBar.offsetHeight - 50;
+    if (!backCorner(clientX, clientY - safeTop)) return false;
+    if (document.body.classList.contains('controls')) $('#back').click();
+    else controls(true);
     return true;
   }
   let releasePicture: (() => void) | undefined;
@@ -465,7 +466,7 @@ export async function reader(
     card.ariaLabel = 'End of book';
     card.innerHTML = `<p class="quiet">The end</p><h2>${label(b.title)}</h2>
       ${primary ? `<button class="button" id="continue">${label(primary)}</button>` : ''}
-      <button class="button ${primary ? 'line' : ''}" id="back-to-library">Back to Library</button>`;
+      <button class="button ${primary ? 'line' : ''}" id="back-to-library">Back to ${origin}</button>`;
     const go = card.querySelector<HTMLButtonElement>('#continue'),
       library = card.querySelector<HTMLButtonElement>('#back-to-library')!;
     library.onclick = action(back);
@@ -705,6 +706,7 @@ export async function reader(
           ...pageSource,
           pageUrl: (page) => displayPage(page, Math.ceil(innerWidth * devicePixelRatio)),
           startPage: 0,
+          onBackCorner: revealAtTop,
           onToggleChrome: toggle,
           onProgress(anchor, _chapter, fraction, forward) {
             index = anchor.index;
@@ -985,7 +987,7 @@ export async function reader(
   }
   function contents() {
     const kept = b.storage && b.storage !== 'memory';
-    const soFar = (book || pdf) && canAsk(b);
+    const soFar = canAsk(b);
     const current = tocHere();
     sheet(
       'Contents',
@@ -1229,7 +1231,7 @@ export async function reader(
             ? [...furthestView]
             : [i];
     const page = strip ? undefined : format === 'epub' ? pageLabels.get(at.canonical) : Math.max(...near) + 1;
-    return { currentPage: pageLabels.get(here.canonical), canonical: at.canonical, page, near, fraction: at.fraction, seen: seen(at, near), label: place(at) };
+    return { currentPage: format === 'epub' ? pageLabels.get(here.canonical) : index + 1, canonical: at.canonical, page, near, fraction: at.fraction, seen: seen(at, near), label: place(at) };
   }
   const labelOf = (i: number) => (strip ? '' : 'p. ' + (i + 1));
   const panelAnchor = ({ page, box }: Picked): CompanionAnchor => {
@@ -1903,7 +1905,7 @@ export async function reader(
         if (!panel.hidden && panel.ariaLabel === 'Contents') contents();
       });
       if (!resume && !b.openingPage) {
-        const title = !b.local || b.described ? b.title : pdfTitle(opened, b.title, b.fileStem);
+        const title = b.title;
         const initial = here;
         const openingPage = pdfFrontMatter(title, count, viewer.pageText.bind(viewer)).then(async (front) => {
           if (!front) return;
@@ -2005,13 +2007,12 @@ export async function reader(
     host.dataset.ready = 'true';
     if (pendingTurn) pdfAction(pendingTurn);
     if (format === 'manga' || (b.local && paged)) toggleChip();
-    if (!resume) {
-      controls(true);
-      openingTimer = window.setTimeout(() => controls(false), 3000);
-      for (const hud of document.querySelectorAll('.hud'))
-        hud.addEventListener('pointerdown', () => clearTimeout(openingTimer), { signal: events.signal });
-      await record();
-    } else await put('time:' + id, Date.now());
+    controls(true);
+    openingTimer = window.setTimeout(() => controls(false), resume ? 1800 : 3000);
+    for (const hud of document.querySelectorAll('.hud'))
+      hud.addEventListener('pointerdown', () => clearTimeout(openingTimer), { signal: events.signal });
+    if (!resume) await record();
+    else await put('time:' + id, Date.now());
     return dispose;
   } catch (e) {
     await dispose();

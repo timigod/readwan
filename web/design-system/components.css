@@ -265,8 +265,8 @@ a.wordmark { display: inline-flex; align-items: center; min-width: var(--touch);
 /* One row of covers that goes on past the edge of the page. */
 .coming { grid-auto-flow: column; grid-auto-columns: 100px; margin: 0 calc(var(--gutter) * -1); padding: 10px var(--gutter) 6px; scroll-padding: 0 var(--gutter); overflow: auto hidden; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none; }
 .coming::-webkit-scrollbar { display: none; }
-.coming li { scroll-snap-align: start; }
-.coming li > .text-button { justify-self: start; }
+.coming li { position: relative; scroll-snap-align: start; }
+.coming li > .text-button { position: static; justify-self: start; }
 .coming li > .text-button::after { content: ""; position: absolute; inset: 0; }
 
 /* Something on its way. Without a number the bar moves and claims nothing. */

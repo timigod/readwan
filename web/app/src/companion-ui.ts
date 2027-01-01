@@ -244,7 +244,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     // A sample never gives anything away, so there is nothing to allow.
     if (sample || !canAsk()) return limit;
     const change = (words: string) => `<button type="button" class="limit" data-do="limit">${words}</button>`;
-    return allowed ? `<span>Spoilers allowed</span>${change(limit)}` : `<span>${limit}</span>${change('Allow spoilers')}`;
+    return allowed ? `<span>Spoilers allowed</span>${change('Hide spoilers')}` : `<span>${limit}</span>${change('Allow spoilers')}`;
   }
   // Keep the stored locator intact. Reflow changes the displayed page, and
   // the furthest page read can be ahead of the one currently in view.
@@ -314,7 +314,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       const offer = turn.turnId === open.unsettled && !live && !failed && canAsk();
       if (givesAway(turn.evidenceFraction, seen) && !revealed.has(turn.turnId))
         return `<article class="turn"><p class="q">${esc(turn.question)}</p><button type="button" class="text-button hidden-reply" data-reveal="${esc(turn.turnId)}">Spoiler reply · Reveal</button></article>`;
-      return `<article class="turn ${more ? 'more' : ''}">${more ? '' : `<p class="q">${esc(turn.question)}</p>`}${answer(turn)}${offer ? `<button type="button" class="text-button num" data-do="past">Allow spoilers</button>` : ''}</article>`;
+      return `<article class="turn ${more ? 'more' : ''}">${more ? '' : `<p class="q">${esc(turn.question)}</p>`}${answer(turn)}${offer ? `<div class="action-row"><button type="button" class="text-button num" data-do="past">Allow spoilers</button></div>` : ''}</article>`;
     });
     const question = (words: string, again: boolean) => (again ? '' : `<p class="q">${esc(words)}</p>`);
     const doing = live
@@ -514,7 +514,12 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const kept = threads.find((thread) => (id ? thread.id === id : plain(thread.anchor) === plain(anchor)));
     const thread = kept ?? fresh(anchor);
     if (!kept && highlight) Object.assign(thread, { id: highlight.id, color: highlight.color });
-    show({ thread, kept: !!kept, highlight, offers: starters(thread.anchor, pictures) });
+    const offers = starters(thread.anchor, pictures);
+    const page = pages.reading().currentPage;
+    if ((book.seriesOrdinal ?? 0) >= 2 && (!book.unitKind || book.unitKind === 'volume') &&
+        page && page <= 5 && !anchor.quote)
+      offers.unshift({ label: 'Recap earlier volumes', taskId: 'story_so_far' });
+    show({ thread, kept: !!kept, highlight, offers });
   }
   function close() {
     const open = now;

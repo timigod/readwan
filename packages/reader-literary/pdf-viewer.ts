@@ -59,31 +59,28 @@ export function pdfTitles({ info, metadata }: Awaited<ReturnType<PDFDocumentProx
 }
 
 // The shared structural pass has already resolved content and resources.
-// Confirm that the viewer can draw ink, with annotations disabled, and still
-// ask it to parse every later page before admitting the document.
+// Stop at the first rendered ink. An entirely blank document still visits every page.
 export async function readablePages(file: PDFDocumentProxy) {
-  let visible = false;
   const canvas = document.createElement('canvas');
   for (let number = 1; number <= file.numPages; number++) {
     const page = await file.getPage(number);
     try {
       const options = { annotationMode: AnnotationMode.DISABLE };
       const ops = await page.getOperatorList(options);
-      if (visible || !ops.fnArray.length) continue;
+      if (!ops.fnArray.length) continue;
       const { width, height } = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: 1024 / Math.max(width, height) });
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       await page.render({ ...options, canvas, viewport, background: 'white' }).promise;
       const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
-      visible = pixels.data.some(channel => channel !== 255);
+      if (pixels.data.some(channel => channel !== 255)) return file.numPages;
     } finally {
       page.cleanup();
       canvas.width = canvas.height = 0;
     }
   }
-  if (!visible) throw Error('No readable PDF page');
-  return file.numPages;
+  throw Error('No readable PDF page');
 }
 
 export async function pdfPageText(document: PDFDocumentProxy, number: number) {
@@ -186,6 +183,17 @@ export class PdfViewer {
   #opening = true;
   #idleTimer = 0;
   #snapTimer = 0;
+  #turnTimer = 0;
+  #deferredLayout = false;
+  #anchor(page: PageSlot) {
+    clearTimeout(this.#snapTimer);
+    clearTimeout(this.#turnTimer);
+    this.#scroller.scrollTop = page.top;
+    this.#turnTimer = window.setTimeout(() => {
+      this.#turnTimer = 0;
+      if (this.#deferredLayout) this.#layout(this.getPosition(), true);
+    }, 180);
+  }
   #touching = false;
   #cancelTurn = () => {
     this.#animation?.cancel();
@@ -217,7 +225,7 @@ export class PdfViewer {
 
   #snapAfterScroll() {
     clearTimeout(this.#snapTimer);
-    if (!this.#fit || this.#touching || !this.#pages.length) return;
+    if (this.#turnTimer || this.#animation || !this.#fit || this.#touching || !this.#pages.length) return;
     const el = this.#scroller;
     if (el.scrollTop > this.#pages.at(-1)!.top) return;
     const target = this.#pages[this.getPosition().page - 1]!.top;
@@ -529,20 +537,18 @@ export class PdfViewer {
     // Give the opening preview the worker to itself. A failed or slow preview
     // must not strand the reader behind the opening screen.
     const fallback = window.setTimeout(this.#firstPaint.resolve, 4000);
-    try {
-      await Promise.race([this.#firstPaint.promise, failed.promise]);
-    } finally {
+    void this.#firstPaint.promise.then(() => {
       clearTimeout(fallback);
       this.#opening = false;
       opening?.remove();
-    }
-    if (this.#destroyed) throw new Error('The document was closed');
-    this.#update();
-    const titles = this.#options.skipMetadata ? { infoTitle: '', xmpTitle: '' }
-      : pdfTitles(await Promise.race([this.#document.getMetadata(), failed.promise]));
+      this.#update();
+    });
+    const empty = { infoTitle: '', xmpTitle: '' };
+    const metadata = this.#options.skipMetadata ? Promise.resolve(empty)
+      : this.#document.getMetadata().then(pdfTitles).catch(() => empty);
     this.#resizeObserver.observe(this.#scroller);
     this.#reportPosition();
-    return { pages: this.#pages.length, ...titles, title: titles.infoTitle || titles.xmpTitle || null };
+    return { pages: this.#pages.length, metadata };
   }
 
   #createPage(number: number, width: number, height: number): PageSlot {
@@ -592,6 +598,7 @@ export class PdfViewer {
 
   #layout(anchor = this.#isLaidOut ? this.getPosition() : { page: 1, offset: 0 }, resizingPage = false): void {
     if (this.#destroyed || this.#pages.length === 0) return;
+    this.#deferredLayout = false;
     this.#size = this.#sizeOfScroller;
     this.#isLaidOut = true;
     this.#scroller.classList.toggle('fitted', this.#fit);
@@ -648,6 +655,7 @@ export class PdfViewer {
       this.#focus.page.element.style.transform = '';
       this.#focus = undefined;
     }
+    if (enabled && this.#fit) this.#anchor(page);
     if (enabled && box) this.#frame(page, box);
     this.#settle();
   }
@@ -757,9 +765,8 @@ export class PdfViewer {
     // Commit the destination once. Move the resident sheets on the compositor,
     // without running layout, position sync or a tile pump on every frame.
     this.#cancelTurn();
-    clearTimeout(this.#snapTimer);
     const delta = next.top - el.scrollTop;
-    el.scrollTop = next.top;
+    this.#anchor(next);
     this.#reportPosition();
     if (!next.preview || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return this.#update();
     const animation = this.#animation = this.#column.animate(
@@ -916,7 +923,8 @@ export class PdfViewer {
       if (width !== page.width || height !== page.height) {
         page.width = width;
         page.height = height;
-        this.#layout(this.getPosition(), true);
+        if (this.#turnTimer && this.#fit && !this.visiblePages().includes(page)) this.#deferredLayout = true;
+        else this.#layout(this.getPosition(), true);
       }
       return (page.proxy = proxy);
     });
@@ -1111,6 +1119,7 @@ export class PdfViewer {
     this.#events.abort();
     this.#cancelTurn();
     clearTimeout(this.#tapTimer);
+    clearTimeout(this.#turnTimer);
     clearTimeout(this.#snapTimer);
     clearTimeout(this.#idleTimer);
     this.#transport?.close();

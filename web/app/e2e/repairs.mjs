@@ -1342,15 +1342,15 @@ const walks = {
         config,
         `local_catalogue = true\ngcd_url = 'http://127.0.0.1:${mirror.address().port}/api'\n[[source_providers]]\nid = 'shelf'\nurl = 'http://127.0.0.1:${mirror.address().port}'\nkey_file = '${browser.name()}-source-key'\n`,
       );
-      const url = await start({ data, args: ['--acquire-config', config] });
+      const url = await start({ data, args: ['--acquire-enabled', '--acquire-config', config] });
       const p = await context(phone);
       await shelf(p, url);
       await p.locator('nav').getByText('Find', { exact: true }).click();
       await p.locator('.filters button[value=comic]').click();
-      await p.locator('.finder input').fill('Harbour');
-      await p.keyboard.press('Enter');
-      await p.locator('#found[aria-busy=false] li').first().waitFor();
       for (const run of runs) {
+        await p.locator('.finder input').fill(run.name);
+        await p.keyboard.press('Enter');
+        await p.locator('#found[aria-busy=false] li').filter({ hasText: run.name }).first().waitFor();
         const row = p.locator('#found li').filter({ hasText: run.name });
         const count = new RegExp(run.expected.length + '\\s+' + (run.id < 3 ? 'issues' : 'volumes'));
         await row.locator('h3 button').click();

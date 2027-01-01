@@ -63,6 +63,7 @@ import {
   sortStacks,
   apart,
   inPlace,
+  stackCount,
   stackLine,
   stacked,
   tierWords,
@@ -84,6 +85,7 @@ import type { Host } from './arrivals';
 export const names = { epub: 'Book', pdf: 'PDF', manga: 'Manga', comic: 'Comic', webtoon: 'Webtoon' };
 /** What the reader is told about the shelf it was opened from. */
 type ReaderExtra = {
+  origin: string;
   next?: { editionId: string; title: string };
   /** The part after this one, when it is out but not here, and what asks for it. */
   nextUnowned?: { label: string; action?: string };
@@ -108,7 +110,7 @@ const FORMATS = [
   ['comic', 'Comics'],
 ];
 const picker = (shared: boolean, look = 'button line small') =>
-  `<label class="${look}" title="Stays private on this device.${shared ? ' Never uploaded to the shared library.' : ''}">${icon('file')}<span>Open<span class="long"> on this device</span></span><input type="file" class="sr" multiple accept=".zip,.cbz,.epub,.pdf"></label>`;
+  `<label class="${look}" title="Stays private on this device.${shared ? ' Never uploaded to the shared library.' : ''}">${icon('file')}<span>Open<span class="long"> on this device</span></span><input type="file" class="sr" multiple accept=".zip,.cbz,.cbr,.epub,.pdf"></label>`;
 /** A choice that is one small button on a phone, and says what is chosen where there is room. */
 const pick = (key: string, mark: string, name: string, options: string[][], value: string, usual: string) =>
   `<span class="sift" ${value === usual ? '' : 'data-on'}>${icon(mark)}<b aria-hidden="true" data-name="${options.find(([id]) => id === value)?.[1]}"></b><select data-pick="${key}" aria-label="${name}">${options.map(([id, text]) => `<option value="${id}" ${id === value ? 'selected' : ''}>${text}</option>`).join('')}</select></span>`;
@@ -239,10 +241,13 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   const single = (b: Book) =>
     `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}><span class="pile">${cover(b)}</span><span class="cap"><strong>${broken(b.title)}</strong><span class="book-detail">${detail(b)}</span></span></a>${b.hidden ? `<button type="button" class="text-button again" data-show="${esc(b.editionId)}">Show again<span class="sr"> ${label(b.title)}</span></button>` : more(b.editionId, b.title)}</li>`;
   /** A series: its cover goes on with the part someone is in, and its name opens all of them. */
+  const fits = (b: Book) =>
+    (filter === 'all' || filter === (b.formatFamily ?? (['epub', 'pdf'].includes(b.format) ? 'book' : b.format))) &&
+    (status === 'hidden' || hasStatus(b, status));
   function pile(stack: Stack<Book>) {
     const { books, title, key } = stack;
     if (books.length < 2) return single(books[0]);
-    const parts = status === 'saved' ? books.filter((b) => hasStatus(b, 'saved')) : books;
+    const parts = books.filter(fits);
     const line = status === 'saved'
       ? `${parts.length} of ${books.length} saved`
       : stackLine(parts, (b) => label(partName(b)), caption);
@@ -263,11 +268,6 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const words = query.toLowerCase().trim();
     const says = (title: string, by?: string | null) =>
       (title + ' ' + (by ?? '')).toLowerCase().includes(words);
-    const fits = (b: Book) =>
-      (filter === 'all' ||
-        filter === b.format ||
-        (filter === 'book' && ['epub', 'pdf'].includes(b.format))) &&
-      (status === 'hidden' || hasStatus(b, status));
     const whole =
       status === 'hidden'
         ? books
@@ -1086,10 +1086,14 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const dialog = sheetDialog(found()!.title, '<div id="series"></div>');
     dialog.classList.add('work', 'series');
     const box = $('#series', dialog);
+    let showAll = false;
     function draw() {
       const stack = found();
       if (!stack) return dialog.close();
-      const { books: parts, creator, seriesId } = stack;
+      const { books, creator, seriesId } = stack;
+      const matching = books.filter(fits);
+      const parts = showAll ? books : matching;
+      if (!parts.length) return dialog.close();
       const next = upNext(parts),
         from = next ? parts.indexOf(next) : parts.length;
       const missed = parts.slice(0, from).filter((b) => readState(b) !== 'finished');
@@ -1099,9 +1103,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       const unread = parts.filter((b) => readState(b) !== 'finished').length;
       const front = next ?? parts[0];
       const last = parts.at(-1)!,
-        beyond = missing(last);
+        beyond = last === books.at(-1) && missing(last);
       box.innerHTML = `<div class="bookplate"><div data-edition="${esc(front.editionId)}">${cover(front)}</div><div class="facts">${creator ? `<p class="by">${label(creator)}</p>` : ''}<p class="quiet num">${parts.length} on your shelf<br>${unread ? `${unread} to read` : 'All finished'}</p>${next && !away(next) ? `<div class="act">${button('next', `${readState(next) === 'reading' ? 'Continue' : 'Read'} ${label(partName(next))}`, 'button')}</div>` : ''}</div></div>
-<div class="offers">${missed.length ? button('missed', 'Mark previous read', 'button line small') : ''}${unsaved && !saving.has(unsaved.editionId) ? button('save', `Save ${label(partName(unsaved))} offline`, 'button line small') : ''}${beyond ? button('get', `${state!.account.role === 'friend' ? 'Request' : 'Get'} ${label(beyond.label)}`, 'button line small') : ''}</div>
+<div class="offers">${matching.length < books.length ? button('all-parts', showAll ? 'Show matching' : 'Show all ' + books.length, 'button line small') : ''}${missed.length ? button('missed', 'Mark previous read', 'button line small') : ''}${unsaved && !saving.has(unsaved.editionId) ? button('save', `Save ${label(partName(unsaved))} offline`, 'button line small') : ''}${beyond ? button('get', `${state!.account.role === 'friend' ? 'Request' : 'Get'} ${label(beyond.label)}`, 'button line small') : ''}</div>
 <div class="card"><ul class="rows">${parts
         .map((b) => {
           const name = partName(b);
@@ -1113,6 +1117,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       bind(box, 'next', () => {
         dialog.close();
         return open(next!);
+      });
+      bind(box, 'all-parts', () => {
+        showAll = !showAll;
+        draw();
       });
       bind(box, 'missed', () => attempt(() => mark(missed, true).then(draw)));
       bind(box, 'get', () => getNext(last).then(draw));
@@ -1148,8 +1156,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     }>(path + '?preview=true', undefined, 'DELETE');
     const count = memberCount ?? titles?.length ?? parts.length;
     const sure = await confirmed(
-      `Remove ${title}?`,
-      `This deletes ${count === 1 ? 'one book' : `all ${count} books`} for everyone who reads here, with ${count === 1 ? 'its file' : 'their files'}.`,
+      count > 1 ? `Remove all ${stackCount(parts, count)} of ${title}?` : `Remove ${title}?`,
+      'This removes the series from everyone’s library and deletes the files from the server.',
       'Remove series',
     );
     if (!sure) return;
@@ -1200,7 +1208,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const library = tab === 'library',
       looking = tab === 'find';
     // Read before anything is drawn, so the page is whole the first time it is seen.
-    if (tab !== 'account' && !looking && books.length) await places();
+    if (tab !== 'account' && books.length) await places();
     if (locked || token !== generation) return;
     // Someone who hid every book still has a library to look through.
     const some = onShelf().length > 0 || (library && hiddenCount > 0);
@@ -1380,6 +1388,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     if (locked || token !== generation) return;
     const next = following(b, piles());
     const extra: ReaderExtra = {
+      origin: tabNames[tab],
       next: next && { editionId: next.editionId, title: next.title },
       nextUnowned: missing(b) && {
         label: missing(b)!.label,
@@ -1463,6 +1472,10 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const unreadable: string[] = [];
     for (const file of files) {
       if (leaving()) return;
+      if (file.name.toLowerCase().endsWith('.cbr')) {
+        notice('To read a CBR, add it to the library folder on your server. This browser can open CBZ files directly.');
+        continue;
+      }
       const inferred = inferFormatFromPath(file.name);
       if (!inferred) throw Error();
       const fileStem = file.name.replace(/\.[^.]+$/, '');

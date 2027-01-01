@@ -159,6 +159,11 @@ export async function askingScreens(
     const time = supportsThinkingDepth ? levelName(thinkingDepth) : '';
     return [modelName(modelId ?? '', status().models), time].filter(Boolean).join(' · ');
   }
+  function webSearch() {
+    const available = status().webSearchAvailable;
+    return available == null ? '' :
+      `<p class="quiet hint">${available ? 'Ask can search the web.' : 'Web search is unavailable for this connection.'}</p>`;
+  }
   function connected() {
     const { provider, hasKey, supportsVision } = status().personal;
     const shared = status().ownerSharing;
@@ -178,7 +183,7 @@ export async function askingScreens(
           way,
           button('disconnect', 'Disconnect'),
         ) + link('model', 'ask', 'Your model', esc(myModel())),
-      )}</div>${status().catalogUnavailable ? '<p class="quiet">The model list is unavailable. Your saved model is still selected.</p>' : ''}<p class="quiet hint" ${supportsVision ? 'hidden' : ''}>${WORDS_ONLY}</p></section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
+      )}</div>${webSearch()}${status().catalogUnavailable ? '<p class="quiet">The model list is unavailable. Your saved model is still selected.</p>' : ''}<p class="quiet hint" ${supportsVision ? 'hidden' : ''}>${WORDS_ONLY}</p></section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
       'Account',
       home,
     );
@@ -214,7 +219,7 @@ export async function askingScreens(
     const { retainsHistoryNote } = status().sharedByOwner;
     page(
       'Asking',
-      `<p class="lead">Included with this library.</p><div class="card"><ul class="rows notes"><li>When you ask, Readwan sends your question, what you chose, and the book up to your place. If you allow spoilers, it sends the whole book.</li><li>Your questions stay private to you. The owner sees how many you ask, not what they say.</li>${retainsHistoryNote ? `<li>${esc(retainsHistoryNote)}</li>` : ''}</ul></div><div class="cluster">${button('own', 'Use your own account or key', 'button line')}</div>`,
+      `<p class="lead">Included with this library.</p>${webSearch()}<div class="card"><ul class="rows notes"><li>When you ask, Readwan sends your question, what you chose, and the book up to your place. If you allow spoilers, it sends the whole book.</li><li>Your questions stay private to you. The owner sees how many you ask, not what they say.</li>${retainsHistoryNote ? `<li>${esc(retainsHistoryNote)}</li>` : ''}</ul></div><div class="cluster">${button('own', 'Use your own account or key', 'button line')}</div>`,
       'Account',
       home,
     );

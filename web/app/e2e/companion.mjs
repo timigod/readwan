@@ -346,7 +346,7 @@ const walks = {
       assert.equal(up.asked.at(-1).nextScope, allowed ? 'spoilers_allowed' : 'through_here');
       assert.match(
         await limit(p).innerText(),
-        allowed ? /^Spoilers allowed\s+No spoilers past/ : /^No spoilers past .+\s+Allow spoilers$/,
+        allowed ? /^Spoilers allowed\s+Hide spoilers/ : /^No spoilers past .+\s+Allow spoilers$/,
       );
       if (screens && allowed) await clean(p, p.context().browser().browserType().name() + '-spoiler-opt-in');
     }
@@ -836,14 +836,14 @@ const walks = {
       .waitFor();
     await answered(p);
     assert.equal(up.asked.at(-1).scope, 'spoilers_allowed');
-    assert.match(await limit(p).innerText(), /^Spoilers allowed\s+No spoilers past page \d$/);
+    assert.match(await limit(p).innerText(), /^Spoilers allowed\s+Hide spoilers$/);
     await clean(p, '3-past');
     // One tap takes it back, and closing does so by itself.
     await p.locator('.limit').click();
     await limit(p).getByText('Allow spoilers', { exact: true }).waitFor();
     await p.locator('.limit').click();
     await limit(p)
-      .getByText(/^No spoilers past/)
+      .getByText('Hide spoilers', { exact: true })
       .waitFor();
     await p.locator('[data-do=close]').click();
     await slip(p).waitFor({ state: 'hidden' });
@@ -877,7 +877,7 @@ const walks = {
     // Saying it in words opens it too, for as long as the slip is open.
     await ask(p, "I don't mind spoilers, just tell me the ending.");
     await limit(p)
-      .getByText(/^No spoilers past/)
+      .getByText('Hide spoilers', { exact: true })
       .waitFor();
     await until(
       () =>
@@ -1316,6 +1316,7 @@ const walks = {
       route.fulfill({
         json: {
           ...now,
+          webSearchAvailable: false,
           canAsk: true,
           source: 'personal',
           supportsVision: true,
@@ -1338,6 +1339,7 @@ const walks = {
     await p.locator('[data-key=back]').click();
     await p.getByText('ChatGPT', { exact: true }).waitFor();
     await p.getByText(/^Your own sign-in is never shared/).waitFor();
+    await p.getByText('Web search is unavailable for this connection.').waitFor();
     await clean(p, '6-connected-chatgpt');
     await p.unroute(status);
     await p.locator('[data-key=back]').click();

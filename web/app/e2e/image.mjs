@@ -29,13 +29,18 @@ const context = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], {
   .split('\n')
   .filter((file) => file && existsSync(join(root, file)) && sent(file));
 const stage = read('Dockerfile').match(/^FROM \S+ AS web$(.*?)^FROM /ms)[1];
-const copies = [...stage.matchAll(/^COPY (\S+) (\S+)$/gm)];
+const copies = [...stage.matchAll(/^COPY[ \t]+(?!-)(.+)$/gm)].flatMap(([, line]) => {
+  const sources = line.trim().split(/\s+/);
+  const destination = sources.pop();
+  assert(sources.length && (sources.length === 1 || destination.endsWith('/')), line);
+  return sources.map(from => [from, destination.endsWith('/') ? join(destination, from.split('/').at(-1)) : destination]);
+});
 for (const engine of ['reader-visual','reader-literary'])
-  assert(copies.some(([,from,to]) => from === 'packages/'+engine && to === from), 'Missing ' + engine);
+  assert(copies.some(([from,to]) => from === 'packages/'+engine && to === from), 'Missing ' + engine);
 
 const folder = mkdtempSync(join(tmpdir(), 'rw-image-'));
 try {
-  for (const [, from, to] of copies) {
+  for (const [from, to] of copies) {
     const files = context.filter((file) => file === from || file.startsWith(from + '/'));
     assert(files.length, `The image build cannot see ${from}`);
     for (const file of files) {

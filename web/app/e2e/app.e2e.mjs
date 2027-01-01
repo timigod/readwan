@@ -64,8 +64,14 @@ async function run(browser, viewport, url, friends) {
     await wait('.hud.top');
   };
   const back = async () => {
-    await controls();
-    await p.locator('#back').click();
+    // The opening controls can disappear between the visibility check and the click.
+    if (!(await p.locator('body.controls').count())) await p.mouse.click(28, 22);
+    await p.locator('#back').click({ timeout: 3500 }).catch(async error => {
+      if (error.name !== 'TimeoutError') throw error;
+      await p.locator('.hud.top').waitFor({ state: 'hidden' });
+      await p.mouse.click(28, 22);
+      await p.locator('#back').click();
+    });
     await toLibrary(p);
   };
   const open = async (title) => {
@@ -243,7 +249,7 @@ async function run(browser, viewport, url, friends) {
         ?.renderer.getContents()[0]
         ?.doc.body.innerText.includes('Lamatins'),
     );
-    await ctrl.locator('#note-scrim').click({ position: { x: 10, y: 10 } });
+    await ctrl.locator('#note-scrim').click({ position: { x: 6, y: 110 } });
     await ctrl.evaluate(() => {
       const doc = window.readwanRenderer.current.view.renderer.getContents()[0].doc;
       const range = doc.createRange();

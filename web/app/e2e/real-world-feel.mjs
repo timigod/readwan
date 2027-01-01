@@ -275,7 +275,7 @@ async function runBrowser(browser) {
       `${name}: bulky Search button still present`,
     );
     const searchRes = p.waitForResponse((r) => r.url().includes('/api/discover?'));
-    await p.locator('.finder input').pressSequentially('sea');
+    await p.locator('.finder input').pressSequentially('Middlemarch');
     await searchRes;
     await p.locator('#found[aria-busy=false] li').first().waitFor();
     assert.equal(
@@ -357,7 +357,7 @@ async function runBrowser(browser) {
         await p.locator('#shelf').waitFor();
         await inEach(label, 'library');
         await p.locator('nav').getByText('Find', { exact: true }).click();
-        await p.locator('.finder input').fill('sea');
+        await p.locator('.finder input').fill('Middlemarch');
         await p.locator('#found[aria-busy=false] li').first().waitFor();
         await inEach(label, 'discover');
       }

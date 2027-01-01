@@ -8,7 +8,9 @@
     "test:literary",
     "test:cli",
     "test:app",
-    "test:reader-reality"
+    "test:acquire-replay",
+    "test:commercial-media",
+    "test:app-e2e"
   ],
   "discoverNodeTests": false
 }

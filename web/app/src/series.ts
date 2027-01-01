@@ -41,7 +41,12 @@ export function unitTabs(groups: Unit[][], first?: Span['kind'] | null, counts: 
   });
   return [...tabs.filter(({ kind }) => kind === first), ...tabs.filter(({ kind }) => kind !== first)];
 }
-const ORDER = ['volume', 'issue', 'chapter'];
+const ORDER = ['volume', 'issue', 'chapter', 'book'];
+/** Number books within a run while keeping the standalone catalogue label unchanged. */
+export function seriesUnit(span: Span) {
+  if (span.kind !== 'book') return unitName(span);
+  return span.start === span.end ? 'Book ' + span.start : `Books ${span.start} to ${span.end}`;
+}
 /**
  * The parts of a series in the order they are read, each once: the shelf can add a part that the
  * catalogue lists too. A collection comes before the parts it holds. Volumes, issues and chapters
@@ -51,7 +56,7 @@ const ORDER = ['volume', 'issue', 'chapter'];
 export function partsOf(units: Unit[]) {
   const found = new Map<string, Unit>();
   for (const unit of units) {
-    const name = unitName(unit.span);
+    const name = seriesUnit(unit.span);
     const prior = found.get(name);
     if (!prior) {
       found.set(name, unit);
@@ -122,4 +127,11 @@ export function followWords(
   if (policy === 'all_released') return `${verb} every ${unit} that is out.`;
   if (policy === 'ongoing_only') return `${verb} only the ${unit}s that come out from now on.`;
   return `${verb} the first ${unit}, then the next one when you are past halfway.`;
+}
+
+/** Only request individually listed parts. A collection may already cover a gap. */
+export function missingSingles(track: Unit[]) {
+  const held = track.filter(item => unitState(item) !== 'missing');
+  return track.filter(({ span }) => span.start === span.end &&
+    !held.some(item => brings(item.span, span)));
 }

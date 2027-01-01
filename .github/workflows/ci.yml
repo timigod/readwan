@@ -38,7 +38,14 @@ jobs:
         working-directory: web/app
       - run: npm run typecheck
       - run: npm run check:attribution
-      - run: npm run verify:task
+      # verify:task runs test:acquire-replay, test:commercial-media and test:app-e2e via .bo-quality.json.
+      - name: Require the release gates on main and tags
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        run: |
+          test -f server/crates/readwan-acquire/tests/prowlarr_replay.rs
+          test -f bench/commercial-media-gate.mjs
+      - name: Verify rules, acquisition replay, commercial media and both browser suites
+        run: npm run verify:task
       - run: node web/app/test/pdf-guided-view.mjs
 
   web-app:

@@ -246,7 +246,7 @@ test('partial writes cannot skip other devices, tombstones survive pulls', () =>
     3,
   );
   assert.equal(push.cursor, 3);
-  assert.deepEqual(push.acked, ['a', 'b', 'c']);
+  assert.deepEqual(push.acked, ['a', 'b']);
 });
 test('every unsettled text of a note arrives, also from a server that keeps only one', () => {
   const { conflictBodies, ...note } = {

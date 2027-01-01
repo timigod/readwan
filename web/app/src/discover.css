@@ -387,6 +387,9 @@ dialog.sheet.work {
   text-wrap: pretty;
 }
 .facts .act {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: var(--s3);
 }
 .facts .act + .quiet {
@@ -803,3 +806,11 @@ dialog.sheet.work {
 .edit .choices {
   margin-top: 0;
 }
+
+.arrival h4 { margin: 0; font: inherit; font-weight: 600; }
+#requests .request-series, .arrival.readable { cursor: pointer; }
+.range-picker .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 16px; }
+.range-picker .limits { display: flex; gap: 16px; margin-bottom: 20px; }
+.range-picker label { flex: 1; display: grid; gap: 6px; }
+.range-picker .choose { width: 100%; }
+.range-picker .button { width: 100%; }

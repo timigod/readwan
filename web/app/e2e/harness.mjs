@@ -29,8 +29,10 @@ export const env = {
 export const dist = resolve('dist'),
   // Cargo reads a relative folder from where `build` starts it.
   bin = resolve('../..', env.CARGO_TARGET_DIR || 'target', 'debug/readwan');
-export const build = () =>
+export function build() {
+  if (process.env.READWAN_BUILT && existsSync(bin)) return;
   execFileSync('cargo', ['build', '-p', 'readwan-server'], { cwd: '../..', env, stdio: 'inherit' });
+}
 
 export const books = ['Harbour Cat', 'Moonlit Laundry', 'Low Orbit', 'Moby-Dick', 'Field Notes'];
 const files = ['harbour-cat.cbz', 'moonlit-laundry.cbz', 'low-orbit.cbz', 'moby-dick.epub', 'walden.pdf'];

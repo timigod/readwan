@@ -10,6 +10,7 @@ import {
   picture,
   progress,
   watch,
+  withLegacy,
   type Follow,
   type Host,
 } from './arrivals';
@@ -35,9 +36,10 @@ import {
   readState,
   standsAlone,
   stretches,
-  unitName,
+  seriesUnit,
   unitState,
   unitTabs,
+  missingSingles,
   upNext,
   workFacts,
   type Arrival,
@@ -472,7 +474,7 @@ function details(summary: Work, host: Host, closed: () => void) {
   let work: Work & Partial<Details> = summary;
   mend(dialog);
   /** One thing to read has one button. A series has parts, and can be followed. */
-  const alone = () => standsAlone({ ...summary, ...work });
+  const alone = () => standsAlone({ ...summary, ...work }) && (group()?.units.length ?? 0) <= 1;
   /** Which stretch of a long series is open, for each kind of part. */
   const at = new Map<string, number>();
   /** Which kind of part is shown, once someone chose. */
@@ -534,12 +536,84 @@ function details(summary: Work, host: Host, closed: () => void) {
   const body = (unit?: Unit) =>
     unit ? (unit.editionId ? { editionId: unit.editionId } : { span: unit.span }) : {};
 
+  function range(missing: Unit[]) {
+    const kind = missing[0].span.kind;
+    const verb = manager ? 'Add' : 'Request';
+    const options = missing.map(({ span }, i) => [String(i), String(span.start)]);
+    const presets = [5, 10, 15].filter(n => n < missing.length);
+    const cap = Math.min(50, missing.length);
+    const picker = sheetDialog(`${verb} ${kind}s`,
+      `<div class="range-picker"><p class="quiet">Only missing ${kind}s are included.</p>
+      <div class="pills">${[...presets, cap].map(n =>
+        `<button type="button" value="${n}">${n === missing.length ? 'All missing' : 'Next ' + n}</button>`).join('')}</div>
+      <div class="limits"><label>From${chooser(options, '0', 'From', 'range-from')}</label>
+      <label>To${chooser(options, String(cap - 1), 'To', 'range-to')}</label></div>
+      ${button('submit-range', verb, 'button')}<p role="status"></p></div>`);
+    const from = $<HTMLSelectElement>('#range-from', picker);
+    const to = $<HTMLSelectElement>('#range-to', picker);
+    const submit = $<HTMLButtonElement>('[data-key=submit-range]', picker);
+    function update() {
+      const count = +to.value - +from.value + 1;
+      submit.disabled = count < 1 || count > 50;
+      submit.textContent = submit.disabled ? 'Choose 1 to 50 ' + kind + 's' :
+        `${verb} ${count} ${kind}${count === 1 ? '' : 's'}`;
+    }
+    from.onchange = to.onchange = update;
+    picker.querySelectorAll<HTMLButtonElement>('.pills button').forEach(preset => {
+      preset.onclick = () => {
+        from.value = '0';
+        to.value = String(+preset.value - 1);
+        update();
+      };
+    });
+    update();
+    submit.onclick = () => busy(submit, async () => {
+      const selected = missing.slice(+from.value, +to.value + 1);
+      const message = $('[role=status]', picker);
+      let skipped = 0;
+      try {
+        for (const [workId, list] of Map.groupBy(selected, u => u.workId ?? work.workId)) {
+          const target = workId ? { workId } : { workKey: work.workKey };
+          const units = list.map(({ span }) => ({ kind, number: span.start }));
+          await withLegacy(async () => {
+            const result = await api<{ skipped: number | unknown[] }>('acquire/intents/batch', { ...target, units });
+            skipped += Array.isArray(result.skipped) ? result.skipped.length : result.skipped;
+          }, async () => {
+            for (const unit of list) {
+              try {
+                await withLegacy(
+                  () => api('acquire/intents', { ...target, kind, number: unit.span.start, language: LANGUAGE }),
+                  () => api('acquire/requests', { ...target, span: unit.span, language: LANGUAGE }),
+                );
+              } catch (error) {
+                if (!(error instanceof Refused)) throw error;
+                skipped++;
+              }
+            }
+          });
+          picture(workId, work.coverUrl);
+        }
+        await Promise.all([look(), load()]);
+        if (!skipped) picker.close();
+        else message.textContent = `${skipped} of ${selected.length} could not be added. Check the list for details.`;
+      } catch (error) {
+        message.textContent = error instanceof Refused ? error.message : 'Check On the way before trying again.';
+      } finally {
+        void watch();
+      }
+    });
+  }
+
   function head() {
     const single = alone(),
       unit = only();
     const span = unit?.span ?? { kind: 'book', start: 1, end: 1 };
     const own = single ? (ready(span, unit) ?? onShelf(work, host.books())) : undefined;
     const next = single ? undefined : upNext(shelved());
+    const track = group()?.units ?? [];
+    const nextUnit = next && track.find(unit => ready(unit.span, unit) === next);
+    const nextLabel = next?.unitLabel || (nextUnit && seriesUnit(nextUnit.span));
+    const missing = missingSingles(track);
     const under = single ? undefined : (group()?.units ?? []).find((part) => unitState(part) === 'coming');
     const coming = single && !own ? requestFor(span, unit) : under && !next && requestFor(under.span, under);
     // One thing to press for a series: go on reading, or have the part that is next.
@@ -553,7 +627,7 @@ function details(summary: Work, host: Host, closed: () => void) {
       own || next
         ? button(
             'open',
-            `${readState((own ?? next)!) === 'reading' ? 'Continue' : 'Read'}${next?.unitLabel ? ' ' + label(next.unitLabel) : ''}`,
+            `${readState((own ?? next)!) === 'reading' ? 'Continue' : 'Read'}${nextLabel ? ' ' + label(nextLabel) : ''}`,
             'button',
           )
         : wanted
@@ -561,16 +635,17 @@ function details(summary: Work, host: Host, closed: () => void) {
           : part
             ? button(
                 'part',
-                `${manager ? 'Add' : 'Request'} ${unitName(part.span).replace(/^Chapters? /, 'Ch. ')}`,
+                `${manager ? 'Add' : 'Request'} ${seriesUnit(part.span).replace(/^Chapters? /, 'Ch. ')}`,
                 'button',
               )
             : single && work.onTheWay && host.ui.showAcquire
               ? button('status', 'See requests', 'text-button')
               : ''
-    }</div>${also.length ? `<p class="quiet">Also as ${label(also.join(' and '))}</p>` : ''}<p class="refusal" role="status"></p>`;
+    }${host.ui.showAcquire && track.length >= 3 && missing.length ? button('range', manager ? 'Add range…' : 'Request range…', 'button line small') : ''}</div>${also.length ? `<p class="quiet">Also as ${label(also.join(' and '))}</p>` : ''}<p class="refusal" role="status"></p>`;
     const first = facts.querySelector<HTMLElement>('[data-key=part]');
     if (first && part)
       first.onclick = () => request(first, $('.refusal', facts), async () => body(part), part);
+    bind(facts, 'range', () => range(missing));
     bind(facts, 'open', () => read((own ?? next)!));
     bind(facts, 'status', () => {
       dialog.close();
@@ -617,9 +692,9 @@ function details(summary: Work, host: Host, closed: () => void) {
       settle(unit);
     });
   }
-  const same = (unit: Unit) => work.editions?.find(({ span }) => unitName(span) === unitName(unit.span));
+  const same = (unit: Unit) => work.editions?.find(({ span }) => seriesUnit(span) === seriesUnit(unit.span));
   const rowOf = (unit?: Unit) =>
-    unit ? parts.querySelector<HTMLElement>(`[data-part="${unitName(unit.span)}"]`) : facts;
+    unit ? parts.querySelector<HTMLElement>(`[data-part="${seriesUnit(unit.span)}"]`) : facts;
   /** The button that was pressed is gone, so what it did is read out instead. */
   function settle(unit?: Unit) {
     const row = rowOf(unit);
@@ -668,13 +743,14 @@ function details(summary: Work, host: Host, closed: () => void) {
     parts.querySelectorAll<HTMLButtonElement>('[data-unit]').forEach((el) => {
       el.onclick = () => {
         shownKind = el.dataset.unit as Span['kind'];
+        head();
         units();
         followed();
         parts.querySelector<HTMLElement>(`[data-unit=${shownKind}]`)?.focus({ preventScroll: true });
       };
     });
     parts.querySelectorAll<HTMLButtonElement>('[data-ask]').forEach((control) => {
-      const unit = now.units.find((u) => unitName(u.span) === control.dataset.ask)!;
+      const unit = now.units.find((u) => seriesUnit(u.span) === control.dataset.ask)!;
       control.onclick = () =>
         request(control, $('.refusal', control.closest('li')!), async () => body(unit), unit);
     });
@@ -683,7 +759,7 @@ function details(summary: Work, host: Host, closed: () => void) {
     });
   }
   function line(unit: Unit) {
-    const name = unitName(unit.span),
+    const name = seriesUnit(unit.span),
       state = unitState(unit),
       book = ready(unit.span, unit),
       coming = book ? undefined : state === 'coming' ? requestFor(unit.span, unit) : undefined;

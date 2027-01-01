@@ -21,7 +21,10 @@
     "check:attribution": "node scripts/quality/check-no-attribution.mjs",
     "verify:task": "node scripts/quality/verify.mjs",
     "coverage:task": "node scripts/quality/semantic.mjs coverage",
-    "mutation:task": "node scripts/quality/semantic.mjs mutation"
+    "mutation:task": "node scripts/quality/semantic.mjs mutation",
+    "test:acquire-replay": "if [ -f server/crates/readwan-acquire/tests/prowlarr_replay.rs ]; then cargo test -p readwan-acquire --test prowlarr_replay; else echo \"Gate A unavailable in this checkout\"; fi",
+    "test:commercial-media": "if [ -f bench/commercial-media-gate.mjs ]; then cargo build --release -p readwan-server && node bench/commercial-media-gate.mjs --fast; else echo \"Gate B unavailable in this checkout\"; fi",
+    "test:app-e2e": "node web/app/e2e/all.mjs"
   },
   "devDependencies": {
     "@stryker-mutator/core": "10.0.0",

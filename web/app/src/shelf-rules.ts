@@ -8,6 +8,8 @@ export type Shelved = {
   title: string;
   creator?: string | null;
   format: ReadingFormat;
+  formatFamily?: import('./catalogue.ts').Family;
+  unitKind?: import('./catalogue.ts').Span['kind'];
   pageCount?: number;
   /** How many pages the reader counted in a book of flowing text. */
   bookPages?: number;
@@ -111,6 +113,12 @@ export function upNext<T extends Shelved>(books: T[]): T | undefined {
  * The line under a series: the part someone is in the middle of, and otherwise how many there are.
  * `part` is what the open one is called.
  */
+export function stackCount(books: Shelved[], count = books.length) {
+  const first = books[0];
+  const unit = books.find(b => b.unitKind)?.unitKind ??
+    ({ epub: 'book', pdf: 'book', book: 'book', manga: 'volume', comic: 'volume', webtoon: 'chapter' })[first.formatFamily ?? first.format];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
 export function stackLine<T extends Shelved>(
   books: T[],
   part: (b: T) => string,
@@ -118,8 +126,7 @@ export function stackLine<T extends Shelved>(
 ) {
   const next = upNext(books);
   if (next && readState(next) === 'reading') return line(part(next), cardProgress(next));
-  const kind = { epub: 'books', pdf: 'files', manga: 'volumes', comic: 'comics', webtoon: 'parts' };
-  return line(`${books.length} ${kind[books[0].format]}`, next ? '' : 'Done');
+  return line(stackCount(books), next ? '' : 'Done');
 }
 /** The series with something that just came in, and the others. Both stay in order. */
 export function apart<T extends Shelved>(stacks: Stack<T>[], came: ReadonlySet<string>) {

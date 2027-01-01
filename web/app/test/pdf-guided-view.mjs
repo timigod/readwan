@@ -1,53 +1,8 @@
 // Exercise the built app, including the real detector, PDF.js worker and vector tiles.
 import assert from 'node:assert/strict';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { panelPdf } from '../e2e/panel-pdf.mjs';
 import { chromium, webkit } from 'playwright';
 import { answer, book, host, library } from '../e2e/stand-in.mjs';
-
-async function comic() {
-  const doc = await PDFDocument.create();
-  const ink = rgb(0.02, 0.04, 0.09);
-  for (const layout of ['cover', 'panels', 'panels', 'splash']) {
-    const page = doc.addPage([600, 900]);
-    if (layout !== 'panels') {
-      page.drawRectangle({ width: 600, height: 900, color: ink });
-      page.drawText(layout, { x: 80, y: 450, size: 42, color: rgb(1, 1, 1) });
-      continue;
-    }
-    for (const [i, [x, y, width]] of [
-      [24, 462, 264],
-      [312, 462, 264],
-      [24, 24, 552],
-    ].entries()) {
-      page.drawRectangle({
-        x,
-        y,
-        width,
-        height: 414,
-        borderWidth: 5,
-        borderColor: ink,
-        color: rgb(0.18, 0.35, 0.45 + i / 6),
-      });
-      page.drawCircle({ x: x + 130, y: y + 105, size: 74, color: ink });
-      page.drawEllipse({
-        x: x + 130,
-        y: y + 310,
-        xScale: 98,
-        yScale: 55,
-        color: rgb(1, 1, 1),
-        borderColor: ink,
-        borderWidth: 3,
-      });
-      page.drawText(['Can you see it?', 'There!', 'A new moon.'][i], {
-        x: x + 62,
-        y: y + 305,
-        size: 17,
-        color: ink,
-      });
-    }
-  }
-  return Buffer.from(await doc.save());
-}
 
 async function openPdf(p) {
   const item = book('moon', 'Moon', 'pdf', {
@@ -103,7 +58,7 @@ async function defaults(browser, viewport, format) {
   }
 }
 
-const file = await comic();
+const file = await panelPdf();
 const site = await host();
 try {
   for (const engine of [chromium, webkit]) {
@@ -199,6 +154,16 @@ try {
       await toggle();
       await key('ArrowLeft');
       await check(3, null);
+      // Consecutive turns reverse while the previous animation is still running.
+      for (let i = 0; i < 6; i++) {
+        await key('ArrowLeft');
+        await check(2, null);
+        await key('ArrowRight');
+        await check(3, null);
+        assert.equal(await p.locator('#pdf').evaluate(el => el.scrollTop - 2 * el.clientHeight), 0);
+      }
+      await p.waitForTimeout(300);
+      assert.equal(await p.locator('#pdf').evaluate(el => el.scrollTop - 2 * el.clientHeight), 0);
       console.log('PASS', engine.name(), 'PDF cover, vector text, sharp tiles, panel steps, exits and splash');
     } finally {
       await browser.close();

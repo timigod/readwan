@@ -85,8 +85,18 @@ async function prose(p) {
   );
 }
 async function leave(p) {
-  if (!(await p.locator('body.controls').count())) await p.locator('.reveal').evaluate((b) => b.click());
-  await p.locator('#back').click();
+  // Opening controls may be just about to disappear on a resumed book.
+  const back = p.locator('#back');
+  if (await p.locator('body.controls').count()) {
+    await back.click({ timeout: 2000 }).catch(error => {
+      if (error.name !== 'TimeoutError') throw error;
+    });
+  }
+  if (await p.locator('body.reader:not(.controls)').count()) {
+    await p.locator('.hud.top').waitFor({ state: 'hidden' });
+    await p.mouse.click(28, 22);
+    await back.click();
+  }
   await p.locator(shelf).waitFor();
   assert.equal(new URL(p.url()).hash, '#library');
   assert.equal(await p.evaluate(() => history.state?.readwanView), undefined);

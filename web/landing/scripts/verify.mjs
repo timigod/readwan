@@ -18,7 +18,7 @@ const screens = process.env.SCREENS ?? join(root, '.try-pack/screens');
 mkdirSync(screens, { recursive: true });
 const SCHEMES = { light: 'paper', dark: 'oled-dark' };
 const SCENES = ['hero', 'find', 'ask', 'offline', 'friends'];
-const VIEWS = [['desktop', 1440, 900], ['tablet', 768, 1024], ['phone', 390, 844]];
+const VIEWS = [['desktop', 1440, 900], ['tablet', 768, 1024], ['phone', 390, 844], ['small-phone', 320, 568], ['ipad-air', 820, 1180]];
 /** The sections, in the order the page has them, and what each is called. */
 const SECTIONS = [
   ['find', 'Find your next read.'],
@@ -152,7 +152,7 @@ function contrast() {
 async function withPage(browser, engine, view, { scheme = 'light', still = true, script = true, path = '' }, check) {
   const [size, width, height] = view;
   const context = await browser.newContext({
-    viewport: { width, height }, deviceScaleFactor: size === 'phone' ? 2 : 1, hasTouch: size === 'phone', colorScheme: scheme,
+    viewport: { width, height }, deviceScaleFactor: width < 700 ? 2 : 1, hasTouch: width < 700, colorScheme: scheme,
     reducedMotion: still ? 'reduce' : 'no-preference', javaScriptEnabled: script,
   });
   try {
@@ -248,7 +248,7 @@ async function still({ page, problems, engine, view, scheme, where }) {
     return (inside ? '' : 'the slip leaves the reader') + (cue.getClientRects().length === 1 && cue.scrollWidth <= cue.clientWidth ? '' : ' the spoiler line is broken');
   }), '', where);
   // Words beside a picture are level with it. Words over a picture are in the middle above it.
-  if (view[0] !== 'phone') {
+  if (view[1] >= 700) {
     const placed = await page.evaluate(() => [...document.querySelectorAll('main > section.split, main > section.wide')].map((section) => {
       const words = section.querySelector('.words').getBoundingClientRect();
       const room = section.querySelector('.scene-room').getBoundingClientRect();
@@ -393,11 +393,16 @@ async function formats({ page, problems, where }, moving) {
     const button = group.getByRole('button', { name, exact: true });
     const box = await button.boundingBox();
     assert(box.height >= 44, `${where}: ${name} is too small to press`);
+    assert(await button.evaluate(el => el.scrollWidth <= el.clientWidth &&
+      el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0),
+      `${where}: ${name} does not fit`);
     await button.click();
     assert.equal(await button.getAttribute('aria-pressed'), 'true', `${where}: ${name} is not marked`);
     assert.equal(await group.locator('[aria-pressed=true]').count(), 1, where);
     assert.match(await page.locator('.kind-says').innerText(), says, `${where}: ${name} does not say what it does`);
     if (moving) {
+      // On a short phone the buttons are visible before the scene can play.
+      await page.locator('[data-scene=hero]').evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
       await page.waitForFunction(() => !document.querySelector('[data-scene=hero]').hasAttribute('data-done'));
       if (name === 'Webtoon') await page.waitForTimeout(1500); // pressed again part of the way through
       else await page.waitForFunction(() => document.querySelector('[data-scene=hero][data-done]'), null, { timeout: 90_000 });

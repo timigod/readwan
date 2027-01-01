@@ -61,9 +61,14 @@ export function transferOf({ phase, stageCode, percent, etaSeconds, stalled }: A
  * Why a request stands still, where the server says so. What moves needs no reason, and one that only
  * repeats the stage says nothing.
  */
-export function reasonOf({ reason, stage, stageCode, phase, editionId }: Arrival) {
+export function reasonOf({ reason, stage, stageCode, phase, editionId, stalled }: Arrival) {
   const said = reason?.trim() ?? '';
-  return editionId || (stageCode ?? phase) === 'cancelled' || bare(said) === bare(stage) ? '' : said;
+  if (editionId || (stageCode ?? phase) === 'cancelled') return '';
+  if (stalled || phase === 'failed_retryable') return 'Download interrupted';
+  // Exact legacy values from readwan-acquire/src/rules/stages.rs.
+  if (said === 'No matching copy was found yet.') return 'No matching edition found yet';
+  if (said === 'Download sources are temporarily busy.') return 'Download interrupted';
+  return bare(said) === bare(stage) ? '' : said;
 }
 /** One copy that was found of a book. */
 export type Release = {
@@ -86,7 +91,7 @@ export function releaseState({ eligible, blocked, current, reason, rejectReason 
 /** What is left of a request once everything that ticks is taken off. */
 const standing = (requests: Arrival[]) =>
   JSON.stringify(requests, (key, value) =>
-    ['percent', 'bytesDone', 'bytesTotal', 'rateBps', 'etaSeconds', 'stalled', 'updatedAt'].includes(key)
+    ['percent', 'bytesDone', 'bytesTotal', 'rateBps', 'etaSeconds', 'updatedAt'].includes(key)
       ? undefined
       : value,
   );

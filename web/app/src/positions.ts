@@ -190,7 +190,7 @@ export function response(reply: Reply, cursor: number): SyncResponse {
     cursor: reply.results ? cursor : reply.revision,
     acked:
       reply.results
-        ?.filter((r) => ['applied', 'duplicate', 'rejected'].includes(r.status))
+        ?.filter((r) => ['applied', 'duplicate'].includes(r.status))
         .map((r) => r.opId) ?? [],
     changes: [
       ...reply.progress.map((state) => ({

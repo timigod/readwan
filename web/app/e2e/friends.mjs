@@ -27,9 +27,16 @@ export async function friendWalk({ temp, bin, server }) {
     await owner.getByText('Create invite').click();
     await owner.getByText('Enter a name to create an invite.').waitFor();
     await owner.locator('form input').fill('Test Friend');
+    await owner.evaluate(() => {
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ url }) => { window.sharedInvite = url; } });
+    });
     const invite = owner.waitForResponse((r) => r.url().endsWith('/api/owner/invites') && r.status() === 201);
     await owner.getByText('Create invite').click();
-    let friend = await register((await (await invite).json()).url, 'Test Friend');
+    const inviteLink = (await (await invite).json()).url;
+    await owner.locator('dialog [data-key=copy]').waitFor();
+    await owner.locator('dialog [data-key=share]').click();
+    assert(await owner.evaluate(url => window.sharedInvite === url, inviteLink));
+    let friend = await register(inviteLink, 'Test Friend');
     await owner.locator('dialog button').first().click();
     // The list follows what happened elsewhere, without a visit to another screen.
     await owner.getByText('Test Friend', { exact: true }).waitFor();

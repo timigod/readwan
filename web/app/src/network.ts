@@ -10,9 +10,11 @@ export function identify(value: LocalSessionSnapshot) {
 /** The server refused this one thing, or no longer has it. The reader is still welcome. */
 export class Unavailable extends Error {
   readonly account?: Account;
-  constructor(account?: Account) {
+  readonly status?: number;
+  constructor(account?: Account, status?: number) {
     super();
     this.account = account;
+    this.status = status;
   }
 }
 /** The server said no, or not now, and why, in words for the reader. */
@@ -72,7 +74,7 @@ export async function check(serverStatus: number) {
   if (![403, 404].includes(serverStatus)) return settle(serverStatus);
   const account = session && !locked ? await askAccount() : undefined;
   if (locked) throw Error();
-  throw new Unavailable(account);
+  throw new Unavailable(account, serverStatus);
 }
 export async function request(path: string, init?: RequestInit) {
   if (locked) throw Error();
@@ -158,7 +160,7 @@ export function sync(pull = false) {
 
       await store.applySyncResponse(answer);
       window.dispatchEvent(new Event('synced'));
-      if (reply.results?.some((r) => r.status === 'rejected')) notice('A change could not be synced.');
+      if (reply.results?.some((r) => r.status === 'rejected')) notice('A change is saved on this device. Sync will try again.');
     }
   });
   syncing = run.catch(() => {});

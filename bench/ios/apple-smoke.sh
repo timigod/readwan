@@ -8,13 +8,16 @@ umask 077
 
 export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
 
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+export READWAN_DIST="${READWAN_DIST:-$ROOT/web/app/dist}"
+test -f "$READWAN_DIST/index.html" || { echo "Build web/app first" >&2; exit 1; }
 D="${READWAN_APPLE_TMPDIR:-/tmp/readwan-apple-probe-$$}"
 mkdir "$D"
 cd "$D"
 
 export TMPDIR="$D"
 export PLAYWRIGHT_BROWSERS_PATH="${READWAN_PLAYWRIGHT_BROWSERS_PATH:-$D/pw}"
-export PW="${READWAN_PLAYWRIGHT_PATH:-playwright}"
+export PW="${READWAN_PLAYWRIGHT_PATH:-$ROOT/web/app/node_modules/playwright}"
 export IOS_DEVICE="${READWAN_IOS_DEVICE:-iPhone 16}"
 export IOS_RUNTIME="${READWAN_IOS_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-18-1}"
 
@@ -70,10 +73,26 @@ async function probe() {
     gpu: !!navigator.gpu,
     storage: !!navigator.storage,
   };
-  const c = document.querySelector('canvas').getContext('2d');
-  c.fillStyle = '#36dfa1';
-  c.fillRect(0, 0, 280, 64);
-  r.canvas = c.getImageData(0, 0, 1, 1).data.join();
+  const wait = async (selector) => {
+    for (let i = 0; i < 300; i++) {
+      const el = document.querySelector(selector);
+      if (el) return el;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw Error('Missing ' + selector);
+  };
+  const cover = await wait('.shelf [data-book="demo-low-orbit"]');
+  cover.click();
+  const stage = await wait('#stage[data-ready]');
+  r.engine = stage.dataset.engine;
+  r.format = document.body.dataset.format;
+  r.pages = !!stage.querySelector('canvas');
+  const back = await wait('body.controls #back');
+  r.back = back.innerText.trim();
+  back.click();
+  await wait('.shelf [data-book="demo-low-orbit"]');
+  r.returned = location.hash === '#library';
+  r.standalone = !!navigator.standalone;
 
   async function test(key, fn) {
     try {
@@ -130,18 +149,17 @@ async function probe() {
     return [t.length, t[30] - t[0], dt[14], dt[28]];
   });
 
-  document.querySelector('pre').textContent = JSON.stringify({ ...r, ua: undefined }, null, 2);
   await fetch(location.pathname, { method: 'POST', body: JSON.stringify(r) });
 }
 
-const html = `<!doctype html>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{font:18px system-ui;background:#13243a;color:white;padding:15px}pre{font-size:14px;white-space:pre-wrap}</style>
-<h2>Readwan / WebKit</h2>
-<canvas width="280" height="64"></canvas>
-<pre>Running</pre>
-<script>(${probe})()</script>`;
-
+const { join, extname, resolve, sep } = require('node:path');
+const root = resolve(process.env.READWAN_DIST);
+const html = fs.readFileSync(join(root, 'index.html'), 'utf8').replace('</body>',
+  `<script type="module">(${probe})().catch(error => fetch(location.pathname,
+    {method:'POST',body:JSON.stringify({error:error.message})}))</script></body>`);
+const types = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+  '.html': 'text/html', '.wasm': 'application/wasm', '.jpg': 'image/jpeg', '.webp': 'image/webp',
+  '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 let base;
 const got = new Map();
 
@@ -150,22 +168,30 @@ const server = http.createServer(async (q, s) => {
   if (q.url === '/worker.js') {
     return s.writeHead(200, { 'Content-Type': 'text/javascript' }).end('(' + worker + ')()');
   }
-  if (!['/mac', '/ios'].includes(q.url)) return s.writeHead(404).end();
+  const path = new URL(q.url, base).pathname;
+  if (!['/mac', '/ios'].includes(path)) {
+    const file = resolve(root, '.' + path);
+    if (q.method !== 'GET' || !file.startsWith(root + sep) || !fs.statSync(file, {throwIfNoEntry:false})?.isFile())
+      return s.writeHead(404).end();
+    s.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream' });
+    return fs.createReadStream(file).pipe(s);
+  }
   if (q.method === 'GET') return s.writeHead(200, { 'Content-Type': 'text/html' }).end(html);
   if (q.method !== 'POST' || q.headers.origin !== base) return s.writeHead(403).end();
   let body = '';
   for await (const b of q) body += b;
-  got.set(q.url, JSON.parse(body));
+  got.set(path, JSON.parse(body));
   s.writeHead(204).end();
 });
 
 async function check(path) {
-  for (let i = 0; i < 450 && !got.has(path); i++) await sleep(100);
+  for (let i = 0; i < 900 && !got.has(path); i++) await sleep(100);
   if (!got.has(path)) throw Error('missing POST ' + path);
   const r = got.get(path);
   console.log(path, JSON.stringify(r));
   if (
-    r.canvas !== '54,223,161,255' ||
+    !r.returned || r.engine !== 'gpu-canvas' || r.format !== 'comic' ||
+    !r.pages || r.back !== 'Library' ||
     r.raf[0] !== 31 ||
     !(r.raf[1] > 0) ||
     r.gl2 !== true ||
@@ -184,7 +210,7 @@ async function main() {
   const context = await webkit.launchPersistentContext(fs.realpathSync('.') + '/profile', { headless: true });
   try {
     const page = context.pages()[0] || (await context.newPage());
-    await page.goto(base + '/mac');
+    await page.goto(base + '/mac?demo=1#library');
     await check('/mac');
     await page.screenshot({ path: 'mac.png' });
   } finally {
@@ -195,7 +221,7 @@ async function main() {
   console.log('device', id);
   try {
     await sim('bootstatus', id, '-b');
-    await sim('openurl', id, base + '/ios');
+    await sim('openurl', id, base + '/ios?demo=1#library');
     try {
       await check('/ios');
     } finally {

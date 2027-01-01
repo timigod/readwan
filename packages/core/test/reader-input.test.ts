@@ -3,9 +3,9 @@ import test from 'node:test';
 import { backCorner, readerKey } from '../reader-input.ts';
 
 test('the reveal corner stops at the edges of the back control', () => {
-  assert(backCorner(87, 99));
-  assert(!backCorner(88, 99));
-  assert(!backCorner(87, 100));
+  assert(backCorner(96, 64));
+  assert(!backCorner(97, 64));
+  assert(!backCorner(96, 65));
 });
 
 test('reader keys preserve shortcuts and accept key or code', () => {

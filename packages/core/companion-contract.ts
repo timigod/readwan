@@ -94,6 +94,7 @@ export type CompanionAskEvent =
   | { type: 'error'; code: string; message: string };
 
 export interface CompanionAccountStatus {
+  webSearchAvailable?: boolean;
   canAsk: boolean;
   catalogUnavailable?: boolean;
   source: 'personal' | 'shared' | 'none';

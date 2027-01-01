@@ -18,6 +18,7 @@ export interface StripOptions extends PageSource {
   device: DeviceClass;
   startPage: number;
   onProgress(anchor: StripAnchor, chapter: number, fraction?: number, forward?: boolean): void;
+  onBackCorner?: (event: PointerEvent) => boolean;
   onToggleChrome(): void;
   /** Benchmark only: false draws every slice 1 px short, to prove the seam detector can see seams. */
   snap?: boolean;
@@ -197,7 +198,7 @@ export class StripReader {
       'pointerdown',
       (e) => {
         press =
-          e.isPrimary && !inEdgeGutter(e.clientX, el.clientWidth)
+          e.isPrimary
             ? { x: e.clientX, y: e.clientY, t: e.timeStamp, flinging: this.#isFlinging() }
             : null;
       },
@@ -212,6 +213,7 @@ export class StripReader {
         press = null;
         if (!from || e.timeStamp - from.t > TAP_MAX_MS) return;
         if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > TAP_SLOP_PX) return;
+        if (this.#options.onBackCorner?.(e) || inEdgeGutter(from.x, el.clientWidth)) return;
         const action = resolveGesture(
           {
             format: 'webtoon',

@@ -62,16 +62,17 @@ async function open(command: OpenPdf, port: MessagePort): Promise<void> {
   });
   current = { viewer, archive };
   try {
-    const { pages, title } = await viewer.open({
+    const { pages, metadata } = await viewer.open({
       size: command.size,
       read: (start, end) => archive.readRange(start, end),
     });
     if (command.position) goTo({ position: command.position });
     await painted();
+    const titles = await metadata;
     send({
       type: 'opened',
       requestId: command.requestId,
-      title: title ?? 'Untitled',
+      title: titles.infoTitle || titles.xmpTitle || 'Untitled',
       toc: Array.from({ length: Math.min(pages, 5_000) }, (_, i) => ({ label: `Page ${i + 1}`, href: `page:${i + 1}`, depth: 0 })),
     });
   } catch (error) {

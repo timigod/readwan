@@ -4,7 +4,9 @@ import { availableParallelism } from 'node:os';
 import { build, env } from './harness.mjs';
 
 build();
+env.READWAN_BUILT = '1';
 const parts = [
+  ['daily-driver-gate.mjs'],
   ...['chromium', 'webkit'].flatMap((browser) => [
     ['reader-reality.mjs', browser],
     ['repairs.mjs', browser],

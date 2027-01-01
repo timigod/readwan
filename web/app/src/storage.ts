@@ -18,6 +18,8 @@ export type Book = {
   fileStem?: string;
   creator?: string;
   format: ReadingFormat;
+  formatFamily?: import('./catalogue').Family;
+  unitKind?: import('./catalogue').Span['kind'];
   defaultDirection: string;
   contentHash: string;
   pageCount: number;

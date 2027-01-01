@@ -326,12 +326,17 @@ body.reader {
 }
 .slip > header .quiet {
   grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px 10px;
+  gap: 8px;
   margin: 4px 10px -6px 0;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.slip > header .quiet span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .slip > header .quiet:empty {
   display: none;
@@ -793,7 +798,7 @@ body.reader {
 
 /* Ask, beside the bookmark. The title moves to the left on a phone to give it room. */
 .hud.top:has(.ask-page) {
-  grid-template-columns: var(--touch) minmax(0, 1fr) auto;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
 }
 .hud.top:has(.ask-page) .title {
   justify-items: start;
@@ -801,10 +806,12 @@ body.reader {
   text-align: left;
 }
 @media (max-width: 699px) {
-  /* The name of the book needs the room more. The arrow says enough, and is named for who hears it. */
-  .hud.top:has(.ask-page) .back-button span {
-    display: none;
+  .hud.top:has(.ask-page) .back-button {
+    font-size: var(--text-sm);
+    padding-inline: 0 4px;
   }
+  .hud.top:has(.ask-page) .tools { gap: 0; }
+  .hud.top .ask-page { gap: 3px; padding-inline: 4px; }
 }
 .ask-page {
   display: inline-flex;

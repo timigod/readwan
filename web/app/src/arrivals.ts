@@ -264,7 +264,17 @@ function requestLine(r: Arrival, host: Host, names?: Map<string, string>) {
       button('pick ' + r.id, 'Pick another release', 'button line small'),
     r.canCancel && !r.canApprove && button('cancel ' + r.id, 'Cancel'),
   ].filter(Boolean);
-  return `<li class="setting arrival"${of(book)}>${place(r, book)}<div><strong>${label(r.title)}</strong><small>${[about(r) || FAMILIES[r.formatFamily], who && 'Asked by ' + label(who)].filter(Boolean).join(' · ')}</small>${r.canApprove ? '' : stage(r) + (reasonOf(r) ? `<p class="why">${label(reasonOf(r))}</p>` : '') + progress(r)}</div>${controls.length ? `<div class="answers">${controls.join('')}</div>` : ''}</li>`;
+  return `<li class="setting arrival${book ? ' readable' : ''}"${of(book)}>${place(r, book)}<div><h4>${label(r.title)}</h4><small>${[about(r) || FAMILIES[r.formatFamily], who && 'Asked by ' + label(who)].filter(Boolean).join(' · ')}</small>${r.canApprove ? '' : stage(r) + (reasonOf(r) ? `<p class="why">${label(reasonOf(r))}</p>` : '') + progress(r)}</div>${controls.length ? `<div class="answers">${controls.join('')}</div>` : ''}</li>`;
+}
+
+// Older servers expose single requests only. Only a missing route can fall back.
+export async function withLegacy<T>(send: () => Promise<T>, legacy: () => Promise<T>) {
+  try {
+    return await send();
+  } catch (error) {
+    if (!(error instanceof Unavailable && error.status === 404)) throw error;
+    return legacy();
+  }
 }
 
 function seriesUnits(items: Arrival[]) {
@@ -273,12 +283,19 @@ function seriesUnits(items: Arrival[]) {
   return kind + 's';
 }
 
+const expanded = new Set<string>();
+const seriesKey = (r: Arrival, host: Host) => JSON.stringify([r.accountId ?? host.account.account_id, r.workId]);
+const volumeRows = (items: Arrival[], host: Host, names?: Map<string, string>) =>
+  items.toSorted((a, b) => (a.span?.start ?? 0) - (b.span?.start ?? 0))
+    .map((r) => requestLine(r, host, names)).join('');
+
 /** A series uses the same controls on both shelves and in the management list. */
 function seriesCard(items: Arrival[], host: Host, names?: Map<string, string>) {
   const first = items[0];
   const noun = esc(seriesUnits(items));
-  const stuck = items.filter(needsAttention).length;
-  const active = items.filter((r) => !needsAttention(r));
+  const show = expanded.has(seriesKey(first, host));
+  const active = items.filter((r) => !r.stalled && !needsAttention(r));
+  const stuck = items.length - active.length;
   const downloading = active.every((r) => (r.phase ?? r.stageCode) === 'downloading');
   const summary = [
     items.length + ' ' + noun,
@@ -292,14 +309,14 @@ function seriesCard(items: Arrival[], host: Host, names?: Map<string, string>) {
   const cover = place(items.find((r) => r.coverUrl) ?? first);
   const heading = names
     ? `${cover}<div>${title}<small>${summary}${who && !mine(host)(first) ? ' · Asked by ' + label(who) : ''}</small></div>`
-    : `<a href="#account" data-requests><span class="pile">${cover}</span><span class="cap">${title}<span>${summary}</span></span></a>`;
+    : `<a href="#series" data-key="expand"><span class="pile">${cover}</span><span class="cap">${title}<span>${summary}</span></span></a>`;
   const actions = [
-    `<button type="button" class="text" data-key="volumes" aria-expanded="false">Show ${noun}</button>`,
+    `<button type="button" class="text" data-key="volumes" aria-expanded="${show}">${show ? 'Hide' : 'Show'} ${noun}</button>`,
     items.some((r) => r.canRetry) && button('retry-all', 'Try all again'),
     items.some((r) => r.canCancel) && button('cancel-all', 'Cancel all'),
   ].filter(Boolean).join('');
   return `<li class="request-series ${names ? 'setting arrival' : 'arriving stack'}" data-members="${esc(JSON.stringify(items.map((r) => r.id)))}">
-    ${heading}<footer class="answers">${actions}</footer><ul class="volumes rows" hidden></ul></li>`;
+    ${heading}<footer class="answers">${actions}</footer><ul class="volumes rows" ${show ? '' : 'hidden'}>${show ? volumeRows(items, host, names) : ''}</ul></li>`;
 }
 
 type Change = (control: HTMLElement, fn: () => Promise<unknown>) => Promise<void>;
@@ -310,14 +327,21 @@ function seriesAction(control: HTMLElement, host: Host, change: Change, names?: 
   const items = arrivals.filter((r) => members.has(r.id));
   if (!items.length || group.querySelector('[aria-busy=true]')) return true;
   const [verb, id] = control.dataset.key!.split(' ');
-  if (verb === 'volumes') {
+  if (verb === 'expand') {
+    const toggle = $('[data-key=volumes]', group);
+    if (toggle.ariaExpanded !== 'true') toggle.click();
+    toggle.focus({ preventScroll: true });
+    group.scrollIntoView({ block: 'nearest' });
+  } else if (verb === 'volumes') {
     const list = $('.volumes', group);
     const show = list.hidden;
     list.hidden = !show;
     control.ariaExpanded = String(show);
     control.textContent = (show ? 'Hide ' : 'Show ') + seriesUnits(items);
-    list.innerHTML = show ? items.toSorted((a, b) => (a.span?.start ?? 0) - (b.span?.start ?? 0))
-      .map((r) => requestLine(r, host, names)).join('') : '';
+    const key = seriesKey(items[0], host);
+    if (show) expanded.add(key);
+    else expanded.delete(key);
+    list.innerHTML = show ? volumeRows(items, host, names) : '';
   } else if (verb === 'pick') {
     const item = items.find((r) => r.id === id);
     if (item) host.releases(item);
@@ -325,10 +349,23 @@ function seriesAction(control: HTMLElement, host: Host, change: Change, names?: 
     const retry = verb === 'retry' || verb === 'retry-all';
     const targets = items.filter((r) => (verb.endsWith('-all') || id === r.id) && (retry ? r.canRetry : r.canCancel));
     void change(control, async () => {
-      const results = await Promise.allSettled(targets.map((r) => {
-        const path = 'acquire/requests/' + r.id;
-        return retry ? request(path + '/retry', { method: 'POST' }) : request(path, { method: 'DELETE' });
+      if (!targets.length) return;
+      const individual = () => Promise.allSettled(targets.map(({ id }) => {
+        const send = (path: string) => retry
+          ? request(path + '/' + id + '/retry', { method: 'POST' })
+          : request(path + '/' + id, { method: 'DELETE' });
+        return withLegacy(() => send('acquire/intents'), () => send('acquire/requests'));
       }));
+      const results = verb.endsWith('-all')
+        ? await withLegacy(async () => {
+            const result = await api<{ kept?: string[]; skipped?: string[] }>('acquire/intents/batch-' + (retry ? 'retry' : 'cancel'), {
+              intentIds: targets.map(r => r.id),
+            });
+            const unchanged = retry ? result?.skipped : result?.kept;
+            if (unchanged?.length) notice(`${unchanged.length} of ${targets.length} requests stayed unchanged.`);
+            return [];
+          }, individual)
+        : await individual();
       const failed = results.filter((result) => result.status === 'rejected');
       const refused = failed.find((result) => result.reason instanceof Unavailable);
       if (refused && names) throw refused.reason;
@@ -509,7 +546,10 @@ export async function requestsScreen(
     return busy(control, run);
   }
   box.onclick = (e) => {
-    const control = (e.target as Element).closest<HTMLElement>('[data-key]');
+    const target = e.target as Element;
+    const control = target.closest<HTMLElement>('[data-key]') ??
+      target.closest('.readable')?.querySelector<HTMLElement>('[data-key^="open "]') ??
+      target.closest('.request-series')?.querySelector<HTMLElement>('[data-key=volumes]');
     if (!control || seriesAction(control, host, change, names)) return;
     const [verb, ...rest] = control.dataset.key!.split(' ');
     const id = rest.join(' ');

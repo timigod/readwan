@@ -92,17 +92,24 @@ fn valid_flate(encoded: &[u8], plain: &[u8]) -> bool {
     encoded.ends_with(&(b << 16 | a).to_be_bytes())
 }
 
-fn append_content(bytes: &mut Vec<u8>, stream: &lopdf::Stream) -> Check<()> {
+fn stream_filters<'a>(doc: &'a lopdf::Document, stream: &'a lopdf::Stream) -> Check<Vec<&'a [u8]>> {
+    use lopdf::{Object, Stream};
+    if !stream.dict.has(b"Filter") {
+        return Ok(Vec::new());
+    }
+    match stream.dict.get_deref(b"Filter", doc).map_err(|_| Failure::Pdf)? {
+        Object::Name(name) => Ok(vec![name.as_slice()]),
+        Object::Array(names) if names.len() <= Stream::MAX_FILTERS => names.iter()
+            .map(|obj| doc.dereference(obj).and_then(|(_, v)| v.as_name()).map_err(|_| Failure::Pdf))
+            .collect(),
+        _ => Err(Failure::Pdf),
+    }
+}
+
+fn append_content(doc: &lopdf::Document, bytes: &mut Vec<u8>, stream: &lopdf::Stream) -> Check<()> {
     use lopdf::{Object, Stream, dictionary};
     let limit = (16_usize << 20).checked_sub(bytes.len()).ok_or(Failure::Pdf)?;
-    let filters = if stream.dict.has(b"Filter") {
-        stream.filters().map_err(|_| Failure::Pdf)?
-    } else {
-        Vec::new()
-    };
-    if filters.len() > Stream::MAX_FILTERS {
-        return Err(Failure::Pdf);
-    }
+    let filters = stream_filters(doc, stream)?;
     let mut data = std::borrow::Cow::Borrowed(stream.content.as_slice());
     for (i, filter) in filters.into_iter().enumerate() {
         let params = match stream.dict.get(b"DecodeParms") {
@@ -147,11 +154,11 @@ fn visible_page(doc: &lopdf::Document, page: lopdf::ObjectId) -> Check<bool> {
         // Only an actual null dictionary value is absent (ISO 32000-1 7.3.9).
         // Dereferencing must succeed, and every member of an array must be a stream.
         lopdf::Object::Null => return Ok(false),
-        lopdf::Object::Stream(stream) => append_content(&mut bytes, stream)?,
+        lopdf::Object::Stream(stream) => append_content(doc, &mut bytes, stream)?,
         lopdf::Object::Array(items) => {
             for item in items {
                 let stream = doc.dereference(item).and_then(|(_, obj)| obj.as_stream()).map_err(|_| Failure::Pdf)?;
-                append_content(&mut bytes, stream)?;
+                append_content(doc, &mut bytes, stream)?;
             }
         }
         _ => return Err(Failure::Pdf),
@@ -168,6 +175,7 @@ struct Paint {
     clear_fill: bool,
     clear_stroke: bool,
     text_mode: i64,
+    font: bool,
     collapsed: bool,
 }
 
@@ -198,12 +206,59 @@ fn has_glyph(value: &lopdf::Object) -> bool {
     }
 }
 
-fn image_ink(stream: &lopdf::Stream) -> bool {
-    let positive = |key: &[u8], short: &[u8]| {
-        stream.dict.get(key).or_else(|_| stream.dict.get(short))
-            .and_then(lopdf::Object::as_i64).is_ok_and(|n| n > 0)
+// Validate dimensions before allowing a renderer to allocate or repair an
+// image. get_deref follows references with lopdf's fixed recursion limit.
+fn image_candidate(doc: &lopdf::Document, stream: &lopdf::Stream) -> Check<bool> {
+    // A mask has its own dimensions and filters. Validate that stream too,
+    // without following nested masks (which cannot mask another mask).
+    for key in [b"SMask".as_slice(), b"Mask"] {
+        if stream.dict.has(key)
+            && let lopdf::Object::Stream(mask) = stream.dict.get_deref(key, doc).map_err(|_| Failure::Pdf)?
+        {
+            check_image_stream(doc, mask)?;
+        }
+    }
+    check_image_stream(doc, stream)?;
+    Ok(!stream.content.is_empty())
+}
+
+fn check_image_stream(doc: &lopdf::Document, stream: &lopdf::Stream) -> Check<()> {
+    let dimension = |key: &[u8], short: &[u8]| {
+        let dict = &stream.dict;
+        let value = dict.get_deref(if dict.has(key) { key } else { short }, doc)
+            .and_then(lopdf::Object::as_i64).map_err(|_| Failure::Pdf)?;
+        u64::try_from(value).map_err(|_| Failure::Pdf)
     };
-    positive(b"Width", b"W") && positive(b"Height", b"H") && !stream.content.is_empty()
+    let width = dimension(b"Width", b"W")?;
+    let height = dimension(b"Height", b"H")?;
+    let pixels = width.checked_mul(height).ok_or(Failure::Pdf)?;
+    if !(1..=readwan_archive::page_image::MAX_ANALYSED_PIXELS).contains(&pixels) {
+        return Err(Failure::Pdf);
+    }
+    // The renderer tolerates truncated Flate data and trusts JPEG headers.
+    // Bound the actual expansion and cross-check intrinsic dimensions first.
+    let filters = stream_filters(doc, stream)?;
+    match filters.as_slice() {
+        [b"DCTDecode" | b"DCT"] => {
+            let reader = image::ImageReader::with_format(
+                std::io::Cursor::new(&stream.content), image::ImageFormat::Jpeg,
+            );
+            let (w, h) = reader.into_dimensions().map_err(|_| Failure::Pdf)?;
+            if (u64::from(w), u64::from(h)) != (width, height) {
+                return Err(Failure::Pdf);
+            }
+        }
+        [b"FlateDecode" | b"Fl"] => {
+            let limit = (pixels * 8 + height).min(256 << 20) as usize;
+            let layer = lopdf::Stream::new(lopdf::dictionary! {"Filter"=>"FlateDecode"}, stream.content.clone());
+            let plain = layer.decompressed_content_with_limit(limit).map_err(|_| Failure::Pdf)?;
+            if !valid_flate(&layer.content, &plain) {
+                return Err(Failure::Pdf);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn coordinates<const N: usize>(doc: &lopdf::Document, dict: &lopdf::Dictionary, key: &[u8]) -> Option<[f32; N]> {
@@ -292,9 +347,11 @@ fn visible_content(
             }
             "cs" => paint.white_fill = false,
             "CS" => paint.white_stroke = false,
+            "Tf" => paint.font = resource(b"Font").is_some_and(|font| font.as_dict().is_ok())
+                && number(1).is_some_and(|size| size != 0.),
             "Tr" => paint.text_mode = number(0).unwrap_or_default() as i64,
             "Tj" | "TJ" | "'" | "\"" => {
-                content |= (fill && matches!(paint.text_mode, 0 | 2 | 4 | 6)
+                content |= paint.font && (fill && matches!(paint.text_mode, 0 | 2 | 4 | 6)
                     || stroke && matches!(paint.text_mode, 1 | 2 | 5 | 6))
                     && args.last().is_some_and(has_glyph);
             }
@@ -316,14 +373,16 @@ fn visible_content(
                     || stroke && path.line && matches!(operator, "S" | "s" | "B" | "B*" | "b" | "b*");
                 path = Drawing::default();
             }
-            "BI" => content |= !paint.collapsed && !paint.clear_fill && matches!(args.first(), Some(lopdf::Object::Stream(s)) if image_ink(s)),
+            "BI" => if let Some(lopdf::Object::Stream(s)) = args.first() {
+                content |= image_candidate(doc, s)? && !paint.collapsed && !paint.clear_fill;
+            },
             "sh" => content |= !paint.collapsed && !paint.clear_fill && resource(b"Shading").is_some_and(|obj| shading_ink(doc, obj)),
             "Do" => if let Some(lopdf::Object::Stream(stream)) = resource(b"XObject") {
-                match stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name) {
-                    Ok(b"Image") => content |= !paint.collapsed && !paint.clear_fill && image_ink(stream),
+                match stream.dict.get_deref(b"Subtype", doc).and_then(lopdf::Object::as_name) {
+                    Ok(b"Image") => content |= image_candidate(doc, stream)? && !paint.collapsed && !paint.clear_fill,
                     Ok(b"Form") if has_box(doc, &stream.dict) => {
                         let mut form = Vec::new();
-                        append_content(&mut form, stream)?;
+                        append_content(doc, &mut form, stream)?;
                         let nested = stream.dict.get_deref(b"Resources", doc).and_then(lopdf::Object::as_dict).ok();
                         content |= visible_content(doc, nested.or(resources), &form, paint, depth + 1, remaining)?;
                     }
@@ -363,18 +422,53 @@ impl BookDetails {
                 return Err(Failure::EncryptedPdf);
             }
             let pages = doc.get_pages();
-            let mut visible = false;
-            for &page in pages.values() {
-                visible |= visible_page(&doc, page)?;
-            }
-            if !visible {
-                return Err(Failure::Pdf);
-            }
+            let candidates = pages.values().map(|&page| visible_page(&doc, page)).collect::<Check<Vec<_>>>()?;
+            require_rendered_ink(path, &candidates)?;
             return Ok((pages.len(), Some(doc)));
         }
         // The renderer has its own recovery parser for older, non-standard files.
         Ok((renderable_pages(path)?, None))
     }
+}
+
+// A drawing instruction is only a candidate. Composite the page on white,
+// including image samples, masks, transforms, Form clips and later overpaint.
+// All streams have already been checked, so stop rendering at the first ink.
+fn require_rendered_ink(path: &Path, candidates: &[bool]) -> Check<()> {
+    if !candidates.contains(&true) {
+        return Err(Failure::Pdf);
+    }
+    let bytes = std::fs::read(path).map_err(|_| Failure::Pdf)?;
+    let pdf = hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| Failure::Pdf)?;
+    let pages = pdf.pages();
+    if pages.len() != candidates.len() || !pages.iter().zip(candidates)
+        .any(|(page, candidate)| *candidate && rendered_ink(page)) {
+        return Err(Failure::Pdf);
+    }
+    Ok(())
+}
+
+fn rendered_ink(page: &hayro::hayro_syntax::page::Page<'_>) -> bool {
+    let crop = page.intersected_crop_box();
+    if crop.width() <= 0. || crop.height() <= 0. {
+        return false;
+    }
+    let (w, h) = page.render_dimensions();
+    let scale = 1024. / w.max(h);
+    if (1.0..=1025.).contains(&(w * scale)) && (1.0..=1025.).contains(&(h * scale)) {
+        let bitmap = hayro::render(
+            page, &hayro::RenderCache::new(), &hayro::hayro_interpret::InterpreterSettings {
+                render_content: hayro::hayro_interpret::RenderContent::PAGE,
+                ..Default::default()
+            }, &Default::default(),
+            &hayro::PixmapSettings {
+                x_scale: scale, y_scale: scale,
+                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+            },
+        );
+        return bitmap.data_as_u8_slice().iter().any(|&channel| channel != 255);
+    }
+    false
 }
 
 fn renderable_pages(path: &Path) -> Check<usize> {
@@ -406,7 +500,7 @@ fn renderable_pages(path: &Path) -> Check<usize> {
                 };
                 fields.set("Filter", filters);
             }
-            append_content(&mut bytes, &lopdf::Stream::new(fields, stream.raw_data().into_owned()))
+            append_content(&lopdf::Document::new(), &mut bytes, &lopdf::Stream::new(fields, stream.raw_data().into_owned()))
         };
         match dict.get::<Object>(b"Contents") {
             Some(Object::Null(_)) => continue,
@@ -423,18 +517,7 @@ fn renderable_pages(path: &Path) -> Check<usize> {
         // resolve inherited resources, clipping and graphics state after the
         // strict stream checks, without loading a second copy of a large PDF.
         if !visible && !bytes.is_empty() {
-            let (w, h) = page.render_dimensions();
-            let scale = 1024. / w.max(h);
-            if (1.0..=1025.).contains(&(w * scale)) && (1.0..=1025.).contains(&(h * scale)) {
-                let bitmap = hayro::render(
-                    page, &hayro::RenderCache::new(), &Default::default(), &Default::default(),
-                    &hayro::PixmapSettings {
-                        x_scale: scale, y_scale: scale,
-                        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
-                    },
-                );
-                visible = bitmap.data_as_u8_slice().iter().any(|&channel| channel != 255);
-            }
+            visible = rendered_ink(page);
         }
     }
     if !visible {
@@ -465,10 +548,13 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
     if pages.len() != metadata.page_count as usize {
         return Err(Failure::Pdf);
     }
+    let mut candidates = Vec::with_capacity(pages.len());
     let mut visible = 0;
     let mut text_pages = 0;
     for (&number, &page) in &pages {
-        if visible_page(&doc, page)? {
+        let candidate = visible_page(&doc, page)?;
+        candidates.push(candidate);
+        if candidate {
             visible += 1;
             let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 doc.extract_text_with_limit(&[number], 1 << 20)
@@ -481,9 +567,7 @@ fn pdf(path: &Path, stem: &str) -> Check<BookDetails> {
             }
         }
     }
-    if visible == 0 {
-        return Err(Failure::Pdf);
-    }
+    require_rendered_ink(path, &candidates)?;
     let embedded_title = pdf_embedded_title(&doc, stem);
     let book = resolve(stem, embedded_title.as_deref(), BookDetails::pdf_author(&doc).as_deref());
     let cover_png = pdf_cover(path, doc, &book.title, metadata.page_count);
@@ -1185,6 +1269,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn image_masks_have_independent_allocation_limits() {
+        use lopdf::{Document, Stream, dictionary};
+        let mut doc = Document::new();
+        let width = doc.add_object(readwan_archive::page_image::MAX_ANALYSED_PIXELS as i64 + 1);
+        let mask = doc.add_object(Stream::new(dictionary! {"Width"=>width, "Height"=>1}, vec![255]));
+        let scan = Stream::new(dictionary! {"Width"=>1, "Height"=>1, "SMask"=>mask}, vec![0]);
+        assert_eq!(image_candidate(&doc, &scan), Err(Failure::Pdf));
+        doc.set_object(width, 1);
+        assert_eq!(image_candidate(&doc, &scan), Ok(true));
+    }
+
+    #[test]
     fn page_ink_requires_geometry_visible_paint_and_resolved_resources() {
         use lopdf::{Document, Stream, dictionary};
         let mut doc = Document::new();
@@ -1198,6 +1294,7 @@ mod tests {
             "Subtype"=>"Image", "Width"=>1, "Height"=>1, "ColorSpace"=>"DeviceGray", "BitsPerComponent"=>8
         }, vec![0]));
         let resources = dictionary! {
+            "Font"=>dictionary!{"F1"=>dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"}},
             "XObject"=>dictionary!{"Pixel"=>pixel, "Empty"=>empty, "Nested"=>nested},
             "ExtGState"=>dictionary!{"Gone"=>dictionary!{"ca"=>0, "CA"=>0}},
         };
@@ -1208,13 +1305,13 @@ mod tests {
             "q S Q", "0 0 0 0 re f", "1 g 0 0 300 400 re f", "q /Im0 Do Q", "0 0 m 10 10 l f",
             "1 1 1 RG 0 0 m 10 10 l S", "0 0 0 0 k 0 0 1 1 re f", "0 0 20 20 re n B",
             "BT 3 Tr (hidden) Tj ET", "BT 7 Tr (clip) ' ET", "BT [( ) 10 <2020>] TJ ET",
-            "BT 1 g (white) Tj ET", "/Gone gs 0 0 3 3 re B /Nested Do", "/Empty Do", "/Missing sh", "0 0 0 0 0 0 cm /Pixel Do",
+            "BT /Bad 12 Tf (unresolved) Tj ET", "BT /F1 12 Tf 1 g (white) Tj ET", "/Gone gs 0 0 3 3 re B /Nested Do", "/Empty Do", "/Missing sh", "0 0 0 0 0 0 cm /Pixel Do",
         ] {
             assert!(!ink(program), "{program}");
         }
         for program in [
             "q 1 g Q 0 0 5 5 re f", "q /Gone gs Q 0 0 m 0 8 l S", "0 0 m 1 1 l 3 0 l f",
-            "0 0 m 1 1 2 4 4 4 c B", "BT 1 g 1 Tr (visible) Tj ET", "BT [10 (a)] TJ ET",
+            "0 0 m 1 1 2 4 4 4 c B", "BT /F1 12 Tf 1 g 1 Tr (visible) Tj ET", "BT /F1 12 Tf [10 (a)] TJ ET",
             "/Nested Do", "BI /W 1 /H 1 /BPC 8 /CS /G ID x EI ",
         ] {
             assert!(ink(program), "{program}");

@@ -5,7 +5,7 @@ import { chromium, webkit } from 'playwright';
 import { answer, book, host, library } from '../e2e/stand-in.mjs';
 
 async function openPdf(p) {
-  const item = book('moon', 'Moon', 'pdf', {
+  const item = book('moon', 'Moon Panels', 'pdf', {
     pageCount: 4,
     byteLength: file.length,
   });
@@ -18,7 +18,70 @@ async function openPdf(p) {
     }),
   );
   await p.goto(site.origin + '/#library');
-  await p.locator('.shelf strong').getByText('Moon', { exact: true }).first().click();
+  await p.locator('.shelf strong').getByText('Moon Panels', { exact: true }).first().click();
+}
+
+async function swipe(p, reverse = false) {
+  const points = Array.from({ length: 9 }, (_, i) => reverse ? 76 + i * 30 : 316 - i * 30);
+  if (p.context().browser().browserType() === chromium) {
+    const session = await p.context().newCDPSession(p);
+    try {
+      for (const [i, x] of [...points, null].entries())
+        await session.send('Input.dispatchTouchEvent', {
+          type: x === null ? 'touchEnd' : i ? 'touchMove' : 'touchStart',
+          touchPoints: x === null ? [] : [{ x, y: 422 }],
+        });
+    } finally {
+      await session.detach();
+    }
+    return;
+  }
+  // Playwright exposes only taps on WebKit. Replay the same touch pointer samples.
+  await p.locator('#pdf').evaluate(async (el, points) => {
+    const target = document.elementFromPoint(points[0], 422);
+    const action = el.classList.contains('guided') ? 'none' : 'pan-y';
+    if (getComputedStyle(el).touchAction !== action) throw Error('Horizontal motion is reserved for native pan');
+    for (const [i, x] of [...points, points.at(-1)].entries()) {
+      target.dispatchEvent(new PointerEvent(i === points.length ? 'pointerup' : i ? 'pointermove' : 'pointerdown', {
+        bubbles: true, pointerType: 'touch', pointerId: 81, isPrimary: true, clientX: x, clientY: 422,
+        buttons: i === points.length ? 0 : 1,
+      }));
+      await new Promise(requestAnimationFrame);
+    }
+  }, points);
+}
+
+async function localSwipe(browser) {
+  const p = await browser.newPage({
+    viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true, serviceWorkers: 'block',
+  });
+  try {
+    await p.goto(site.origin + '/?local=1#library');
+    await p.locator('input[type=file]').first().setInputFiles({
+      name: 'Moon Panels.pdf', mimeType: 'application/pdf', buffer: file,
+    });
+    const check = async (page, panel) => {
+      await p.locator(`#stage[data-ready][data-page="${page - 1}"][data-panel="${panel ? panel - 1 : null}"]`).waitFor();
+      assert.equal(await p.locator('.shades.on').count(), Number(!!panel));
+    };
+    await check(1, null);
+    await p.locator('.views:not([hidden])').waitFor({ state: 'attached' });
+    await p.locator('body.controls').waitFor({ state: 'hidden' });
+    await p.touchscreen.tap(336, 380);
+    await check(2, 1);
+    await swipe(p);
+    await check(2, 2);
+    await p.mouse.dblclick(196, 410);
+    await check(2, null);
+    await swipe(p);
+    await check(3, null);
+    await swipe(p, true);
+    await check(2, null);
+    console.log('PASS', browser.browserType().name(), 'Moon Panels, exit on panel 2, swipe to page 3 and back');
+    assert.equal(await p.locator('#pdf').evaluate(el => el.scrollTop - el.clientHeight), 0);
+  } finally {
+    await p.close();
+  }
 }
 
 async function defaults(browser, viewport, format) {
@@ -64,6 +127,7 @@ try {
   for (const engine of [chromium, webkit]) {
     const browser = await engine.launch();
     try {
+      await localSwipe(browser);
       for (const [width, height] of [[393, 852], [820, 1180], [1440, 900]]) {
         await defaults(browser, { width, height }, 'comic');
         await defaults(browser, { width, height }, 'pdf');

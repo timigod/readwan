@@ -586,7 +586,6 @@ impl Library {
             }
             Kind::Epub => book_facts(path).map(|facts| (facts, None)),
             Kind::Pdf(_) => pdf_facts(
-                &self.covers,
                 path,
                 &mut file,
                 stamp.len,
@@ -607,6 +606,8 @@ impl Library {
         let mut served_md5 = None;
         let mut converted_mtime = None;
         if let Some(doc) = &mut pdf {
+            // Normalize the extraction copy only after shared admission succeeds.
+            comic_pdf::direct_dimensions(doc);
             let visual = family.is_some_and(|f| f != FormatFamily::Book);
             let scratch = ScratchComic::new(&self.covers, Path::new("pages.pdf"))?;
             if comic_pdf::extract(doc, &scratch.0, &content_hash, visual)? {
@@ -1012,7 +1013,6 @@ fn not_a_zip(file: &mut File) -> io::Result<Option<&'static str>> {
 
 /// Metadata and covers are optional. A readable page tree is required.
 fn pdf_facts(
-    scratch_dir: &Path,
     path: &Path,
     file: &mut File,
     len: u64,
@@ -1033,19 +1033,7 @@ fn pdf_facts(
         return Err(AddError::Unusable("the PDF is cut short".to_owned()));
     }
     let unusable = |error: verifier::Failure| AddError::Unusable(error.to_string());
-    let (pages, doc) = match BookDetails::local_pdf(path, len) {
-        Err(error @ verifier::Failure::Pdf) if len <= 512 << 20 => {
-            let mut doc = lopdf::Document::load(path).map_err(|_| unusable(error))?;
-            if doc.is_encrypted() || doc.was_encrypted() || !comic_pdf::direct_dimensions(&mut doc) {
-                return Err(unusable(error));
-            }
-            let scratch = ScratchComic::new(scratch_dir, Path::new("dimensions.pdf"))?;
-            let size = doc.save(&scratch.0)?.metadata()?.len();
-            drop(doc);
-            BookDetails::local_pdf(&scratch.0, size).map_err(unusable)?
-        }
-        result => result.map_err(unusable)?,
-    };
+    let (pages, doc) = BookDetails::local_pdf(path, len).map_err(unusable)?;
     let mut facts = Facts {
         format: Format::Pdf,
         direction: ReadingDirection::Ltr,

@@ -186,6 +186,58 @@ async fn every_stream_must_decode_before_import_or_acquisition_publication() {
     }
 }
 
+// Replay the exact same bytes as Browser Open and all standalone bake modes.
+// The optional directory also lets a panel replay its original PDF artifacts.
+#[tokio::test]
+async fn composited_pages_agree_at_staging_and_import() {
+    let generated = tempfile::tempdir().unwrap();
+    let cases = if let Some(path) = std::env::var_os("READWAN_PDF_CASES") {
+        std::path::PathBuf::from(path)
+    } else {
+        let result = Command::new("node")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/app/test"))
+            .args(["--input-type=module", "-e", r#"
+                import { admittedPaint, rejectedPaint } from './pdf-fixtures.mjs';
+                import { mkdirSync, writeFileSync } from 'node:fs';
+                for (const [dir, cases] of [['accept', admittedPaint], ['reject', rejectedPaint]]) {
+                    const target = process.argv[1] + '/' + dir;
+                    mkdirSync(target);
+                    for (const [name, bytes] of cases) writeFileSync(target + '/' + name, bytes);
+                }
+            "#])
+            .arg(generated.path())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        generated.path().to_owned()
+    };
+    let app = Instance::local(&[]).await;
+    let staging = tempfile::tempdir().unwrap();
+    let mut admitted = 0;
+    for (dir, accept) in [("accept", true), ("reject", false)] {
+        let mut paths: Vec<_> = fs::read_dir(cases.join(dir)).unwrap()
+            .map(|entry| entry.unwrap().path()).collect();
+        assert!(!paths.is_empty());
+        paths.sort();
+        for (index, path) in paths.iter().enumerate() {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let bytes = fs::read(path).unwrap();
+            let stage = Stage::new(staging.path(), &format!("{dir}{index}")).unwrap();
+            fs::write(stage.file(), &bytes).unwrap();
+            let result = stage.finish(name, Book, Some(Format::Pdf)).unwrap();
+            assert_eq!(matches!(result, Outcome::Imported(_)), accept, "{name}: {result:?}");
+            app.put(name, &bytes);
+            let report = app.server.import_incoming_once().await.unwrap();
+            assert_eq!(report.imported.len(), usize::from(accept), "{name}: {report:?}");
+            assert_eq!(report.quarantined.len(), usize::from(!accept), "{name}: {report:?}");
+            admitted += usize::from(accept);
+            assert_eq!(app.json("/api/library", &[]).await["total"], admitted, "{name}");
+            assert_eq!(fs::read_dir(staging.path().join("library")).unwrap().count(), admitted, "{name}");
+            println!("{dir} {name} at both gates");
+        }
+    }
+}
+
 fn no_cover() -> Vec<u8> {
     fixtures::zip(&[
         ("mimetype", b"application/epub+zip"),

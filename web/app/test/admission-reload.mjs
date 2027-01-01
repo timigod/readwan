@@ -7,9 +7,10 @@ import { chromium, webkit } from 'playwright';
 import sharp from 'sharp';
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { panelPdf } from '../e2e/panel-pdf.mjs';
 import { answer, host, library } from '../e2e/stand-in.mjs';
 import { serve } from '../../landing/scripts/serve.mjs';
-import { noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf } from './pdf-fixtures.mjs';
+import { jpegScan, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf } from './pdf-fixtures.mjs';
 
 const demo = 'dist/assets/demo/';
 const epub = readFileSync(demo + 'moby-dick.epub');
@@ -95,7 +96,9 @@ async function leave(p) {
   if (await p.locator('body.reader:not(.controls)').count()) {
     await p.locator('.hud.top').waitFor({ state: 'hidden' });
     await p.mouse.click(28, 22);
-    await back.click();
+    // The controls can reappear during the click, putting Back under the pointer.
+    await p.locator('body.controls #back, ' + shelf).first().waitFor();
+    if (await p.locator('body.controls #back').count()) await back.click();
   }
   await p.locator(shelf).waitFor();
   assert.equal(new URL(p.url()).hash, '#library');
@@ -249,7 +252,7 @@ async function papers(p) {
   c.delete(broken);
   const missing = Buffer.from(await mixed.save());
   for (const [name, bytes] of [
-    ['Damaged.pdf', damaged], ...damagedPages(pdf), ...noInk, ...invalidLeaves, ['Array.pdf', badArray], ['Missing.pdf', missing],
+    ['WhiteJpeg.pdf', await jpegScan('white')], ['Damaged.pdf', damaged], ...damagedPages(pdf), ...noInk, ...rejectedPaint, ...invalidLeaves, ['Array.pdf', badArray], ['Missing.pdf', missing],
   ]) {
     await add(p, name, bytes);
     await p.locator('.notice').filter({ hasText: 'Could not read ' + name }).waitFor();
@@ -338,7 +341,10 @@ async function publications(check) {
     ['Unrelated - Name.cbz', stated, 'manga', 'Notes', 'Jo Park'],
     ['Unrelated - Name.epub', epub, 'epub', 'Moby-Dick', 'Herman Melville'],
     ['Unrelated - Name.pdf', Buffer.from(await credited.save()), 'pdf', 'Sea', 'Jo Park'],
-    ...realInk.map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 1]),
+    ...[...realInk, ...admittedPaint].map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 1]),
+    ['Red.pdf', await jpegScan('red'), 'pdf', undefined, undefined, 1],
+    ['Black.pdf', await jpegScan('black'), 'pdf', undefined, undefined, 1],
+    ['Moon Panels.pdf', await panelPdf(), 'pdf', undefined, undefined, 4],
     ...blankLeaves.map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 2]),
   ];
   for (let i = 0; i < cases.length; i += 3) {

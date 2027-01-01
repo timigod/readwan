@@ -100,11 +100,11 @@ export const invalidLeaves = [
 
 // Classic single-page witnesses, byte-for-byte reproducible without a renderer.
 // Supplying resources puts them on the parent, exercising inheritance.
-export function paintedPdf(program, resources = '', extra = []) {
+export function paintedPdf(program, resources = '', extra = [], boxes = '/MediaBox [0 0 300 400]') {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1' + (resources ? ' /Resources ' + resources : '') + ' >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400]' + (resources ? '' : ' /Resources << >>') + ' /Contents 4 0 R >>',
+    '<< /Type /Page /Parent 2 0 R ' + boxes + (resources ? '' : ' /Resources << >>') + ' /Contents 4 0 R >>',
     '<< /Length ' + program.length + ' >>\nstream\n' + program + '\nendstream',
     ...extra,
   ];
@@ -141,3 +141,83 @@ export const realInk = [
   ['Stroke.pdf', paintedPdf('q 1 G Q 5 5 m 90 5 l S')],
   ['Form.pdf', form('0 0 40 40 re f')],
 ];
+
+// Scan bytes and layout match the direct and indirect admission witnesses.
+const scanProgram = 'q 300 0 0 400 0 0 cm /Scan Do Q';
+const scanResources = '<< /XObject << /Scan 5 0 R >> >>';
+function scan(value) {
+  return paintedPdf(scanProgram, scanResources, [
+    '<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 ' +
+      '/Length 10000 >>\nstream\n' + String.fromCharCode(value).repeat(10000) + '\nendstream',
+  ]);
+}
+const pixels = Buffer.alloc(300 * 400, 255);
+for (let y = 30; y < 350; y++) if (y % 20 < 6) pixels.fill(0, y * 300 + 35, y * 300 + 250);
+const compressed = deflateSync(pixels).toString('latin1');
+function dimensions(width, height, w = '300', h = '400', indirect = false) {
+  const samples = indirect ? '/ColorSpace 8 0 R /BitsPerComponent 9 0 R /Filter 10 0 R' :
+    '/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode';
+  return paintedPdf(scanProgram, indirect ? '12 0 R' : scanResources, [
+    '<< /Type /XObject /Subtype /Image /Width ' + width + ' /Height ' + height + ' ' + samples +
+      ' /Length ' + compressed.length + ' >>\nstream\n' + compressed + '\nendstream',
+    w, h, ...(indirect ? ['/DeviceGray', '8', '[11 0 R]', '/FlateDecode', '<< /XObject 13 0 R >>', '<< /Scan 5 0 R >>'] : []),
+  ]);
+}
+const nested = paintedPdf('/Art Do', '<< /XObject << /Art 5 0 R >> >>', [
+  '<< /Subtype /Form /BBox [0 0 90 90] /Resources << /XObject << /Line 6 0 R >> >> /Length 8 >>\nstream\n/Line Do\nendstream',
+  '<< /Subtype /Form /BBox [0 0 90 90] /Length 14 >>\nstream\n0 0 40 40 re f\nendstream',
+]);
+function maskedScan(alpha) {
+  const image = (value, mask = '') =>
+    '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 ' +
+    mask + '/Length 1 >>\nstream\n' + String.fromCharCode(value) + '\nendstream';
+  return paintedPdf(scanProgram, scanResources, [image(0, '/SMask 6 0 R '), image(alpha)]);
+}
+const cropped = (x) => paintedPdf(x + ' 5 20 20 re f', '', [
+  '[0 0 300 400]', '[0 0 7 0 R 400]', '50',
+], '/MediaBox 5 0 R /CropBox 6 0 R');
+export const rejectedPaint = [
+  ['WhiteScan.pdf', scan(255)],
+  ['Masked.pdf', maskedScan(0)],
+  ['Cropped.pdf', cropped(80)],
+  ['Clipped.pdf', paintedPdf('q 0 0 0 0 re W n 0 0 300 400 re f Q')],
+  ['OffPage.pdf', paintedPdf('320 20 40 40 re f')],
+  ['Covered.pdf', paintedPdf('0 0 40 40 re f 1 g 0 0 300 400 re f')],
+  ['MissingFont.pdf', paintedPdf('BT /F1 24 Tf 50 60 Td (A page of text) Tj ET')],
+  ['Translated.pdf', paintedPdf('q 1 0 0 1 450 0 cm 0 0 30 40 re f Q')],
+  ['PathClip.pdf', paintedPdf('0 0 m 30 0 l 30 30 l h W* n 70 70 40 40 re f')],
+  ['ClearScan.pdf', paintedPdf('/Fade gs ' + scanProgram, '<< /XObject << /Scan 5 0 R >> /ExtGState 6 0 R >>', [
+    '<< /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\0\nendstream',
+    '<< /Fade 7 0 R >>', '<< /ca 8 0 R >>', '0',
+  ])],
+  ['MissingWidth.pdf', dimensions('99 0 R', '400')],
+  ['CyclicHeight.pdf', dimensions('300', '7 0 R', '7 0 R', '6 0 R')],
+  ['ZeroWidth.pdf', dimensions('6 0 R', '400', '0')],
+  ['NegativeHeight.pdf', dimensions('300', '7 0 R', '300', '-400')],
+  ['BadWidth.pdf', dimensions('6 0 R', '400', '3.5')],
+];
+export const admittedPaint = [
+  ['BlackScan.pdf', scan(0)],
+  ['Opaque.pdf', maskedScan(255)],
+  ['CropInk.pdf', cropped(5)],
+  ['Direct.pdf', dimensions('300', '400')],
+  ['Indirect.pdf', dimensions('6 0 R', '7 0 R')],
+  ['Width.pdf', dimensions('6 0 R', '400')],
+  ['Height.pdf', dimensions('300', '7 0 R')],
+  ['Resources.pdf', dimensions('6 0 R', '7 0 R', '300', '400', true)],
+  ['Hairline.pdf', paintedPdf('0.1 w 10 10 m 80 70 l S')],
+  ['Nested.pdf', nested],
+  ['Partial.pdf', paintedPdf('0 0 40 40 re f 1 g 0 0 20 40 re f')],
+  ['Inherited.pdf', paintedPdf('BT /F1 24 Tf 50 60 Td (A page of text) Tj ET', '5 0 R', [
+    '<< /Font 6 0 R >>', '<< /F1 7 0 R >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ])],
+];
+
+export async function jpegScan(background) {
+  const { default: sharp } = await import('sharp');
+  const jpeg = await sharp({ create: { width: 32, height: 32, channels: 3, background } }).jpeg().toBuffer();
+  return paintedPdf(scanProgram, scanResources, [
+    '<< /Type /XObject /Subtype /Image /Width 32 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 ' +
+    '/Filter /DCTDecode /Length ' + jpeg.length + ' >>\nstream\n' + jpeg.toString('latin1') + '\nendstream',
+  ]);
+}

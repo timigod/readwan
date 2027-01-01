@@ -58,31 +58,6 @@ export function pdfTitles({ info, metadata }: Awaited<ReturnType<PDFDocumentProx
   return { infoTitle: text((info as { Title?: unknown }).Title), xmpTitle: text(metadata?.get('dc:title')) };
 }
 
-// The shared structural pass has already resolved content and resources.
-// Stop at the first rendered ink. An entirely blank document still visits every page.
-export async function readablePages(file: PDFDocumentProxy) {
-  const canvas = document.createElement('canvas');
-  for (let number = 1; number <= file.numPages; number++) {
-    const page = await file.getPage(number);
-    try {
-      const options = { annotationMode: AnnotationMode.DISABLE };
-      const ops = await page.getOperatorList(options);
-      if (!ops.fnArray.length) continue;
-      const { width, height } = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: 1024 / Math.max(width, height) });
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      await page.render({ ...options, canvas, viewport, background: 'white' }).promise;
-      const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
-      if (pixels.data.some(channel => channel !== 255)) return file.numPages;
-    } finally {
-      page.cleanup();
-      canvas.width = canvas.height = 0;
-    }
-  }
-  throw Error('No readable PDF page');
-}
-
 export async function pdfPageText(document: PDFDocumentProxy, number: number) {
   const page = await document.getPage(number);
   const content = await page.getTextContent();
@@ -266,10 +241,15 @@ export class PdfViewer {
     this.#gestures(options.onZoom, options.onTap);
   }
 
+  #touchAction() {
+    // Reserve horizontal motion for page turns only while the sheet fits.
+    this.#scroller.style.touchAction = this.#guided ? 'none' : this.#fit ? 'pan-y' : 'pan-x pan-y';
+  }
+
   #gestures(onZoom?: (zoom: number) => void, onTap?: (event: MouseEvent) => void) {
     const el = this.#scroller;
     const { signal } = this.#events;
-    el.style.touchAction = 'pan-x pan-y';
+    this.#touchAction();
     for (const type of ['pointerdown', 'wheel'])
       el.addEventListener(type, this.#cancelTurn, { signal, passive: true });
     const swipe = new GestureRecogniser(el.clientWidth);
@@ -277,7 +257,8 @@ export class PdfViewer {
     for (const kind of ['down', 'move', 'up', 'cancel'] as const) {
       el.addEventListener(`pointer${kind}`, (e) => {
         if (kind === 'down') dragged = false;
-        if (!this.#guided || kind === 'cancel') return void swipe.cancel(e.pointerId);
+        if (kind === 'cancel' || (!this.#guided && (!this.#fit || e.pointerType !== 'touch')))
+          return void swipe.cancel(e.pointerId);
         swipe.viewportW = el.clientWidth;
         const seen = swipe[kind]({ id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp });
         if (seen?.kind === 'drag' || seen?.kind === 'pinch') dragged = true;
@@ -649,7 +630,7 @@ export class PdfViewer {
     this.#guided = enabled;
     const el = this.#scroller;
     el.classList.toggle('guided', enabled);
-    el.style.touchAction = enabled ? 'none' : 'pan-x pan-y';
+    this.#touchAction();
     const page = this.#pages[this.getPosition().page - 1]!;
     if (this.#focus && (!box || page !== this.#focus.page)) {
       this.#focus.page.element.style.transform = '';
@@ -700,6 +681,7 @@ export class PdfViewer {
     this.#cancelTurn();
     const anchor = this.getPosition();
     this.#zoom = next;
+    this.#touchAction();
     this.#layout(anchor);
     this.#scroller.scrollLeft = middle * next - clientWidth / 2 + this.#column.offsetLeft;
   }

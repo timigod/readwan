@@ -1,6 +1,7 @@
 export { pdfPanels } from './pdf-panels';
 // Everything that needs PDF.js, in one file of the built app.
 import {
+  AnnotationMode,
   getDocument,
   PDFDataRangeTransport,
   PDFWorker,
@@ -8,11 +9,11 @@ import {
   type PageViewport,
   type PDFDocumentProxy,
 } from 'pdfjs-dist';
-import { structuralPdf } from '../../../packages/cli/pdf.ts';
+import { renderedPages, structuralPdf } from '../../../packages/cli/pdf.ts';
 import type { PdfPiece } from './companion/slice.ts';
 import { PDF_FRONT_PAGES, pdfDistributionNotice, pdfNoticePages } from './positions';
 import { bookDetails, pdfTitle } from './publication';
-import { readablePages as countReadablePages, pdfPageText, pdfTitles, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
+import { pdfPageText, pdfTitles, type PdfSource } from '../../../packages/reader-literary/pdf-viewer.ts';
 export { PdfViewer } from '../../../packages/reader-literary/pdf-viewer.ts';
 
 const FOLDERS = { cMapUrl: 'cmaps/', standardFontDataUrl: 'standard_fonts/', wasmUrl: 'wasm/' };
@@ -70,8 +71,8 @@ export async function readablePages(
   const late = setTimeout(failed.reject, 30_000);
   try {
     const check = async (file: PDFDocumentProxy) => {
-      if ((await structuralPdf(source)) !== file.numPages) throw Error('Invalid PDF contents');
-      const pageCount = await countReadablePages(file);
+      if ((await structuralPdf(source, { rasterize: true })) !== file.numPages) throw Error('Invalid PDF contents');
+      const pageCount = await renderedPages(file, document.createElement('canvas'), AnnotationMode.DISABLE);
       // Keep the credit with the first saved record, even if cover rendering fails later.
       const credits = await pdfCredits(file, fallback, fileStem).catch(() => ({ title: fallback }));
       return { pageCount, ...credits };

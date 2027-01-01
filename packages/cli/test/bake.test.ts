@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
-import { noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
+import { jpegScan, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
 import { structuralPdf } from '../pdf.ts';
 
@@ -380,13 +380,18 @@ test('pdfinfo timeout and output overflow skip that PDF and finish baking other 
   }
 });
 
-for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
-  test(mode + ' checks every stream before publishing and applies the file limit only with Node alone', t => {
+for (const mode of ['Node', 'pdfinfo', 'Poppler', 'pdfjs-dist']) {
+  test(mode + ' checks every stream before publishing and applies the file limit only with Node alone', async t => {
     const { root, input, output, run } = standalone(t);
-    if (mode === 'pdfinfo') {
+    if (mode === 'pdfinfo' || mode === 'Poppler') {
       const result = spawnSync('which', ['pdfinfo'], { encoding: 'utf8' });
       if (result.status !== 0) return t.skip('pdfinfo unavailable');
       symlinkSync(result.stdout.trim(), join(root, 'pdfinfo'));
+      if (mode === 'Poppler') {
+        const renderer = spawnSync('which', ['pdftoppm'], { encoding: 'utf8' });
+        if (renderer.status !== 0) return t.skip('pdftoppm unavailable');
+        symlinkSync(renderer.stdout.trim(), join(root, 'pdftoppm'));
+      }
     }
     if (mode === 'pdfjs-dist') {
       const parser = join(import.meta.dirname, '../../../web/app/node_modules/pdfjs-dist');
@@ -407,7 +412,10 @@ for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
     writeFileSync(path, control);
     writeFileSync(join(input, 'Blank.pdf'), pdf);
     const expected = ['Blank.pdf', 'Good.pdf'];
-    const valid = [...realInk, ...blankLeaves];
+    const valid = [...realInk, ...admittedPaint, ...blankLeaves];
+    const rendered = (mode === 'pdfjs-dist' || mode === 'Poppler') &&
+      existsSync(join(import.meta.dirname, '../../../web/app/node_modules/sharp'));
+    if (rendered) valid.push(['Red.pdf', await jpegScan('red')], ['Black.pdf', await jpegScan('black')]);
     if (process.env.READWAN_NULL_PDF) valid.push(['Original.pdf', readFileSync(process.env.READWAN_NULL_PDF)]);
     for (const [name, bytes] of valid) {
       writeFileSync(join(input, name), bytes);
@@ -420,9 +428,10 @@ for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
     }
     assert.deepEqual(run(), expected.sort());
     const before = snapshot(output);
-    for (const [name, bytes] of [...broken, ...noInk, ...invalidLeaves]) writeFileSync(join(input, name), bytes);
+    if (rendered) writeFileSync(join(input, 'WhiteJpeg.pdf'), await jpegScan('white'));
+    for (const [name, bytes] of [...broken, ...noInk, ...rejectedPaint, ...invalidLeaves]) writeFileSync(join(input, name), bytes);
     writeFileSync(join(input, 'Array.pdf'), makePdf('[9 0 R 7 0 R]', true));
-    writeFileSync(join(input, 'Indirect.pdf'), makePdf('8 0 R', true));
+    writeFileSync(join(input, 'LostIndirect.pdf'), makePdf('8 0 R', true));
     writeFileSync(join(input, 'Missing.pdf'), makePdf('[9 0 R 99 0 R]'));
     assert.deepEqual(run(), expected);
     assert.deepEqual(snapshot(output), before);

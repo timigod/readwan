@@ -1182,6 +1182,40 @@ const checks = {
     }
   },
 
+  async 'epub opens only with a rendered chapter'({ visit }) {
+    for (const persistent of [false, true]) {
+      const p = await visit('phone', undefined, '/?local=1');
+      // Interrupt the chapter navigation after the controller has already opened the archive.
+      await p.addInitScript((persistent) => {
+        if (window === top) return;
+        const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+        Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+          ...src,
+          set(url) {
+            if (this.getAttribute('part') === 'filter' && url.startsWith('blob:')) {
+              top.interrupted = (top.interrupted ?? 0) + 1;
+              if (persistent || top.interrupted === 1) return this.dispatchEvent(new Event('load'));
+            }
+            return src.set.call(this, url);
+          },
+        });
+      }, persistent);
+      await p.goto(site.origin + '/?local=1');
+      await tab(p, 'Library');
+      await p.locator('input[type=file]').first().setInputFiles(novel());
+      if (persistent) {
+        await p.getByText('This file could not be opened.', { exact: true }).waitFor();
+        assert.equal(await p.locator('#stage').count(), 0);
+      } else {
+        await p.locator('#stage[data-ready]').waitFor();
+        assert.equal(await p.locator('#stage > iframe').evaluate((frame) =>
+          frame.contentWindow.readwanRenderer.current.view.renderer.getContents()[0]?.doc.body.querySelector('h1')?.textContent,
+        ), 'Chapter 1');
+      }
+      assert(await p.evaluate(() => window.interrupted >= 2));
+    }
+  },
+
   async 'epub page counts agree after font change and reopen'({ visit }) {
     const p = await visit('phone', undefined, '/?local=1');
     await local(p, novel());
@@ -1189,11 +1223,22 @@ const checks = {
     await p.locator('.hud .title').click();
     await p.locator('.toc button').getByText('Chapter 2', { exact: true }).click();
     await p.locator('.panel').waitFor({ state: 'hidden' });
-    await until(async () => (await pageOf(p)) > 1, 'the jump to chapter two');
+    // The controller relocates first. Its message updates the visible folio separately.
+    const chapterPage = () => p.evaluate(() => {
+      const view = document.querySelector('#stage > iframe').contentWindow.readwanRenderer.current.view;
+      const { section, location } = view.lastLocation;
+      const { doc, index } = view.renderer.getContents()[0];
+      if (section.current !== 1 || index !== 1 || doc.fonts.status !== 'loaded') return;
+      if (document.activeElement.closest('.panel')) return;
+      const page = location.current + 1;
+      if (document.querySelector('.folio').textContent === `${page} of ${location.total}`) return page;
+    });
+    let before = await until(chapterPage, 'the jump to chapter two');
+    assert(before > 1);
     for (let i = 0; i < 2; i++) {
-      const before = await pageOf(p);
       await p.keyboard.press('ArrowRight');
-      await until(async () => (await pageOf(p)) === before + 1, 'the next page');
+      await until(async () => (await chapterPage()) === before + 1, 'the next page');
+      before++;
     }
     await controls(p);
     await p.locator('.aa').click();

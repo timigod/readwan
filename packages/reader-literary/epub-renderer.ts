@@ -184,6 +184,10 @@ export function startRenderer(options: Presenter = {}) {
       )
         send({ type: 'start-offer', href: target.href, label: target.label || 'Start reading' });
       await painted();
+      // Navigation reports failures as events and may resolve without displaying a chapter.
+      const page = findContents(view.renderer.getContents(), view.lastLocation?.section.current);
+      if (current?.view !== view || !page?.doc?.defaultView?.frameElement?.isConnected)
+        throw Error('No opening chapter');
       const { title } = book.metadata;
       send({
         type: 'opened',

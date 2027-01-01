@@ -23,6 +23,8 @@ const painted = () => nextFrame().then(nextFrame)
 const LOAD_TIMEOUT = 15000
 const FONT_WAIT = 400
 
+class ChapterLoadError extends Error {}
+
 const debounce = (f, wait, immediate) => {
     let timeout
     return (...args) => {
@@ -261,7 +263,7 @@ class View {
                 const doc = this.document
                 // an error page is not a chapter
                 if (this.#destroyed || !doc?.body || doc.URL !== src)
-                    return reject(new Error('Failed to load chapter'))
+                    return reject(new ChapterLoadError('Failed to load chapter'))
                 afterLoad?.(doc)
 
                 // it needs to be visible for Firefox to get computed style
@@ -927,7 +929,14 @@ export class Paginator extends HTMLElement {
             this.#preloaded = null
             return preloaded
         }
-        return this.#prepare(index, anchor)
+        try {
+            return await this.#prepare(index, anchor)
+        } catch (error) {
+            // A failed first frame leaves no page to turn back to. Prepare the same
+            // section once more with a fresh frame and a new one-use address.
+            if (!(error instanceof ChapterLoadError) || this.#chapter || this.#destroyed) throw error
+            return this.#prepare(index, anchor)
+        }
     }
     /** Raise a painted chapter. This is the only place the position changes. */
     #show(chapter) {

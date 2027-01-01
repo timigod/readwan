@@ -451,11 +451,17 @@ async function play({ page, problems, engine, view, where }, name, end) {
 }
 
 async function withBrowser(type, check) {
-  const browser = await type.launch();
-  try {
-    return await check(browser);
-  } finally {
-    await browser.close();
+  for (let attempt = 0; ; attempt++) {
+    const browser = await type.launch();
+    try {
+      return await check(browser);
+    } catch (error) {
+      if (type !== webkit || attempt !== 0 || error.name !== 'Error' ||
+          !/Target page, context or browser has been closed/i.test(error.message)) throw error;
+      console.warn('WebKit closed during a check. Repeating this phase once in a fresh browser.', error.message);
+    } finally {
+      await browser.close();
+    }
   }
 }
 

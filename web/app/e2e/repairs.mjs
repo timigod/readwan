@@ -64,7 +64,8 @@ async function contents(p, touch) {
   await p.locator('.panel .toc').waitFor();
 }
 const stage = (p) => p.locator('#stage').evaluate((el) => ({ ...el.dataset }));
-const book = (p) => p.frames().find((f) => f.url() === 'about:srcdoc');
+// Offline chapters may themselves be srcdoc frames. Use the controller on this stage.
+const book = (p) => p.frameLocator('#stage > iframe').locator('html');
 /** Wait until a value stops changing, for scrolling and layout that settle over some frames. */
 async function steady(read) {
   let last = await read();
@@ -109,11 +110,16 @@ async function until(read, done, what, seconds = 15) {
   throw Error('Timed out: ' + what);
 }
 async function highlight(p, body) {
-  const ctrl = book(p);
-  await ctrl.evaluate(() => {
-    const doc = window.readwanRenderer.current.view.renderer.getContents()[0].doc;
+  const paragraph = await p.waitForFunction(() => {
+    const view = document.querySelector('#stage > iframe')?.contentWindow.readwanRenderer?.current?.view;
+    const chapter = view?.renderer.getContents().find(({ index }) => index === view.lastLocation?.section.current);
+    const text = chapter?.doc?.querySelectorAll('p')[1];
+    return text?.getClientRects().length && text;
+  });
+  await paragraph.evaluate((text) => {
+    const doc = text.ownerDocument;
     const range = doc.createRange();
-    range.selectNodeContents(doc.querySelectorAll('p')[1]);
+    range.selectNodeContents(text);
     doc.getSelection().removeAllRanges();
     doc.getSelection().addRange(range);
   });
@@ -124,9 +130,8 @@ async function highlight(p, body) {
     await p.getByText('Save note', { exact: true }).click();
   } else await p.locator('.ink').first().click();
   await p.locator('#pop').waitFor({ state: 'hidden' });
-  await ctrl.evaluate(() =>
-    window.readwanRenderer.current.view.renderer.getContents()[0].doc.getSelection().removeAllRanges(),
-  );
+  await paragraph.evaluate((text) => text.ownerDocument.getSelection().removeAllRanges());
+  await paragraph.dispose();
   await p.waitForTimeout(250);
   return (
     await until(
@@ -403,7 +408,7 @@ const readings = {
     await p.waitForTimeout(1100);
   },
   [EPUB]: async (p, on) => {
-    await book(p).evaluate((on) => {
+    await book(p).evaluate((_, on) => {
       const { view } = window.readwanRenderer.current;
       return on ? view.next() : view.goToFraction(0);
     }, on);
@@ -554,7 +559,7 @@ async function apart(
   const at = async (p) => +(await stage(p)).fraction;
   const goTo = async (p, fraction) => {
     if (title === EPUB)
-      await book(p).evaluate((f) => window.readwanRenderer.current.view.goToFraction(f), fraction);
+      await book(p).evaluate((_, f) => window.readwanRenderer.current.view.goToFraction(f), fraction);
     else
       await p
         .locator('#pdf')
@@ -784,7 +789,7 @@ const walks = {
       const { x, y } = targets[2];
       if (pointer === 'pen') {
         await book(p).evaluate(
-          ({ x, y }) => {
+          (_, { x, y }) => {
             const { view } = window.readwanRenderer.current;
             const { doc } = view.renderer
               .getContents()
@@ -858,7 +863,7 @@ const walks = {
       }
       // WebKit has no pen input driver. Send both events to the document at the tap.
       await book(p).evaluate(
-        ({ x, y, inside }) => {
+        (_, { x, y, inside }) => {
           const { view } = window.readwanRenderer.current;
           const { doc } = view.renderer
             .getContents()
@@ -2096,7 +2101,7 @@ const walks = {
     const p = await context(desktop);
     await shelf(p, url);
     await open(p, EPUB);
-    const turn = (way) => book(p).evaluate((way) => window.readwanRenderer.current.view[way](), way);
+    const turn = (way) => book(p).evaluate((_, way) => window.readwanRenderer.current.view[way](), way);
     const at = async () => +(await stage(p)).fraction;
     await turn('next');
     await turn('next');
@@ -2755,7 +2760,7 @@ const walks = {
       const doubleTap = async () => {
         const [x, y] = await steady(where);
         // Dispatch both taps in one turn so a busy driver cannot split the gesture.
-        await ctrl.evaluate(({ x, y, touch }) => {
+        await ctrl.evaluate((_, { x, y, touch }) => {
           const [{ doc }] = window.readwanRenderer.current.view.renderer.getContents();
           const frame = doc.defaultView.frameElement.getBoundingClientRect();
           const clientX = x - frame.left, clientY = y - frame.top;
@@ -3293,7 +3298,7 @@ async function lostWhileReading({ start, context }, temporary) {
       what,
     ).catch(() => assert.deepEqual(last, right(index), what));
   };
-  const go = (index) => book(p).evaluate((index) => window.readwanRenderer.current.view.goTo(index), index);
+  const go = (index) => book(p).evaluate((_, index) => window.readwanRenderer.current.view.goTo(index), index);
   await add(p, await styledBook(), () => at(0, 'the first part'));
   await p.context().setOffline(true);
   // The second part may have been made ready before. The third was not.

@@ -69,14 +69,27 @@ async function read(engine, type, [view, width, height]) {
       const name = `${where} ${book.title}`;
       await page.locator(`[data-book="${book.editionId}"] .cover img`).first().waitFor();
       await page.waitForFunction((id) => !document.querySelector(`[data-book="${id}"] .cloth`), book.editionId); // the jacket fades out under the picture
-      const covers = await page.locator(`[data-book="${book.editionId}"] .cover img`).evaluateAll((images) => Promise.all(images.map(async (image) => {
-        await image.decode();
-        const { width, height } = image.getBoundingClientRect();
-        const canvas = Object.assign(document.createElement('canvas'), { width: 32, height: 48 }), pen = canvas.getContext('2d');
-        pen.drawImage(image, 0, 0, 32, 48);
-        const light = [...pen.getImageData(0, 0, 32, 48).data].filter((_, i) => i % 4 === 1), mean = light.reduce((a, b) => a + b) / light.length;
-        return { complete: image.complete, natural: image.naturalWidth, width, height, spread: Math.sqrt(light.reduce((sum, v) => sum + (v - mean) ** 2, 0) / light.length) };
-      })));
+      await page.locator(`[data-book="${book.editionId}"] .cover img`).evaluateAll((images) =>
+        Promise.all(images.map((image) => image.decode())));
+      // A decoded image can still draw blank in WebKit. Keep the predicate synchronous
+      // so Playwright samples every copy again on the next frame until it has pixels.
+      const painted = await page.waitForFunction((id) => {
+        const images = [...document.querySelectorAll(`[data-book="${id}"] .cover img`)];
+        if (!images.length || images.some((image) => !image.complete)) return false;
+        const covers = images.map((image) => {
+          const { width, height } = image.getBoundingClientRect();
+          const canvas = Object.assign(document.createElement('canvas'), { width: 32, height: 48 }), pen = canvas.getContext('2d');
+          pen.drawImage(image, 0, 0, 32, 48);
+          const light = [...pen.getImageData(0, 0, 32, 48).data].filter((_, i) => i % 4 === 1), mean = light.reduce((a, b) => a + b) / light.length;
+          return { complete: image.complete, natural: image.naturalWidth, width, height, spread: Math.sqrt(light.reduce((sum, v) => sum + (v - mean) ** 2, 0) / light.length) };
+        });
+        return covers.every((cover) => cover.spread > 4) && covers;
+      }, book.editionId, { timeout: 3000 }).catch((error) => {
+        if (error.name === 'TimeoutError') assert.fail(`${name} has a blank cover`);
+        throw error;
+      });
+      const covers = await painted.jsonValue();
+      await painted.dispose();
       assert(covers.length > 0, `${name} has no cover`);
       for (const cover of covers) {
         assert(cover.complete && cover.natural > 100, `${name} has a cover ${cover.natural} px wide`);
@@ -237,8 +250,11 @@ async function read(engine, type, [view, width, height]) {
 }
 
 const only = process.argv[2]; // `node scripts/verify-try-pack.mjs webkit` runs one engine
-const results = await Promise.allSettled(
-  Object.entries({ chromium, webkit }).filter(([engine]) => !only || engine === only).flatMap(([engine, type]) => [['desktop', 1280, 820], ['phone', 390, 844]].map((view) => read(engine, type, view))),
-);
+const results = [];
+const views = [['desktop', 1280, 820], ['phone', 390, 844]];
+for (const [engine, type] of Object.entries({ chromium, webkit })) {
+  if (only && engine !== only) continue;
+  results.push(...await Promise.allSettled(views.map((view) => read(engine, type, view))));
+}
 for (const result of results) if (result.status === 'rejected') console.error('FAIL', result.reason);
 process.exitCode = results.some((result) => result.status === 'rejected') ? 1 : 0;

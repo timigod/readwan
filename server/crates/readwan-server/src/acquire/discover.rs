@@ -467,12 +467,55 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let query = SearchQuery { categories, family, language: lang.map(str::to_owned), text, year, limit: 25 };
         service.metadata.search_page(&query, budget.saturating_sub(start.elapsed()), false).await
     };
-    let mut spelling = presentation::spelling(&records, series.title, lang);
+    // A catalogue abbreviation is already a match. A speculative spelling
+    // must not replace it before presentation can compare the whole cards.
+    let mut abbreviated = records.iter().any(|r| {
+        presentation::abbreviates(series.title, r)
+            && r.cover_url.is_some()
+            && !r.creators.is_empty()
+            && !lang.is_some_and(|l| presentation::foreign_edition(r, l))
+    });
+    if !abbreviated
+        && families.contains(&FormatFamily::Book)
+        && let Some(hint) = presentation::abbreviation_hint(&records, series.title, lang)
+    {
+        let q = SearchQuery {
+            categories,
+            family: FormatFamily::Book,
+            text: hint,
+            language: lang.map(str::to_owned),
+            year,
+            limit: 10,
+        };
+        let result = service
+            .metadata
+            .title_witnesses(&q, budget.saturating_sub(start.elapsed()), fresh)
+            .await;
+        if let Ok(rows) = observe(FormatFamily::Book, result) {
+            for row in rows {
+                if title_key(&row.title) == title_key(&q.text)
+                    && !row.creators.is_empty()
+                    && row.cover_url.is_some()
+                    && row.evidence.popularity > 1
+                    && !lang.is_some_and(|l| presentation::foreign_edition(&row, l))
+                {
+                    records.push(row);
+                    abbreviated = true;
+                }
+            }
+        }
+    }
+    let mut spelling = if abbreviated {
+        None
+    } else {
+        presentation::spelling(&records, series.title, lang)
+    };
     // A partial title or a volume from another family cannot veto recovery.
     // Only promote a speculative lookup after a catalogue returns its full,
     // credited title. Keep the first pass intact if none does.
     let mut probed = false;
-    if spelling.is_none()
+    if !abbreviated
+        && spelling.is_none()
         && !variants.is_empty()
         // A confirmed byline is part of the search. Retrying a misspelled
         // author can replace the chosen edition in the catalogue cache.
@@ -516,7 +559,8 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         spelling = presentation::spelling(&hints, series.title, lang);
         records.extend(hints.into_iter().filter(|r| presentation::matches_byline(series.title, r)));
     }
-    if spelling.is_none()
+    if !abbreviated
+        && spelling.is_none()
         && families.contains(&FormatFamily::Book)
         && !records.iter().any(|r| r.family == FormatFamily::Book && presentation::title_witness(r, series.title, lang))
         && let Some(expression) = presentation::transpositions(series.title)
@@ -641,6 +685,8 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let mut tier = presentation::match_tier(run, &q, year.map(i64::from));
         if group.iter().any(|r| presentation::matches_byline(series.title, r)) {
             tier.1 = 0;
+        } else if group.iter().any(|r| presentation::abbreviates(ranked_title, r)) {
+            tier.1 = tier.1.min(1);
         }
         let bare = !owned && !saved.active && group.iter().all(|r| r.creators.is_empty());
         // Among covered peers, distinguish established works from isolated namesakes.
@@ -689,6 +735,25 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         (tier.2, missing, !(*established && exact(tier)), *tier)
     });
     if all {
+        // A failed catalogue or cover lookup can leave only incidental
+        // mentions. Keep a small fallback while preserving numbered volumes
+        // of the requested series even when the catalogue lacks their art.
+        if presentation::short_query(ranked_title) {
+            let series_key = title_key(ranked_title);
+            let mut missing = 0;
+            works.retain(|(_, art, _, _, card)| {
+                if *art != Artwork::Missing
+                    || card["alreadyOwned"] == true
+                    || card["onTheWay"] == true
+                    || card["title"].as_str().and_then(presentation::numbered_series_stem)
+                        .is_some_and(|(stem, _)| stem == series_key)
+                {
+                    return true;
+                }
+                missing += 1;
+                missing <= 2
+            });
+        }
         works.truncate(12);
     }
     let works: Vec<_> = works.into_iter().map(|(_, _, _, _, card)| card).collect();

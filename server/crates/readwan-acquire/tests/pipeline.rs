@@ -2415,3 +2415,144 @@ async fn resolved_identity_survives_the_snapshot_and_reaches_verification() {
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM candidate_snapshots WHERE json_extract(snapshot,'$.current') AND json_extract(snapshot,'$.identityResolved')").fetch_one(&db).await.unwrap();
     assert_eq!(count, 1);
 }
+
+#[tokio::test]
+async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
+    use readwan_acquire::{
+        clock::BoxFuture,
+        selector::{CandidateSelector, Scope},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct CountingSelector(Arc<AtomicUsize>);
+    impl CandidateSelector for CountingSelector {
+        fn scope<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Scope>> {
+            Box::pin(async {
+                Some(Scope {
+                    revision: "1".into(),
+                    model: "test".into(),
+                })
+            })
+        }
+        fn pick<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Scope,
+            _: serde_json::Value,
+        ) -> BoxFuture<'a, Option<String>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some(r#"{"pick":"c01"}"#.into()) })
+        }
+    }
+
+    for control in [
+        None,
+        Some("Tide v01.cbz"),
+        Some("Tide v01"),
+        Some("Juniper House - Tide v01.cbz"),
+        Some("Tide.epub"),
+    ] {
+        let root = tempdir().unwrap();
+        let clock = ManualClock::new();
+        let store = common::store(root.path(), &clock).await;
+        let book = control == Some("Tide.epub");
+        let work = store
+            .add_work(&NewWork::new(if book { Book } else { Manga }, "Tide"))
+            .await
+            .unwrap();
+        let span = if book {
+            Span::BOOK
+        } else {
+            Span::one(UnitKind::Volume, 1.).unwrap()
+        };
+        let intent = request(&store, &work.id, span).await;
+        let spool = root.path().join("spool");
+        let job = spool.join("job");
+        fs::create_dir_all(&job).unwrap();
+        if book {
+            fs::write(job.join("Tide.epub"), epub()).unwrap();
+        } else {
+            fs::write(job.join("Tide v01.cbz"), comic()).unwrap();
+        }
+        let mut items = Vec::new();
+        let mut add = |name: &str, category: &str| {
+            let id = items.len();
+            items.push(format!("<item><guid>item-{id}</guid><title>{name}</title>{category}<link>https://example.test/{id}</link></item>"));
+        };
+        for category in ["", "<category>7020</category>"] {
+            for ext in [
+                "WebM", "M4A", "ogg", "wAv", "Opus", "flac", "mpeg", "flv", "MKV", "mp4", "mp3",
+                "m4b", "par2", "exe",
+            ] {
+                add(&format!("Tide v01.{ext}"), category);
+                add(&format!("Juniper House - Tide v01 [{ext}].cbz"), category);
+            }
+        }
+        if let Some(name) = control {
+            add(name, "<category>7020</category>");
+        }
+        let count = items.len();
+        let feed = format!("<rss><channel>{}</channel></rss>", items.concat());
+        let server = Server::start(&clock, move |r, _| match r.param("mode") {
+            None if r.param("t") == Some("caps") => Reply::ok("<caps/>"),
+            None => Reply::ok(feed.clone()),
+            Some("queue") => Reply::ok(json!({"queue":{"diskspace1":"200","slots":[]}})),
+            Some("addurl") => Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
+            Some("history") => Reply::ok(
+                json!({"history":{"slots":[{"nzo_id":"one","status":"Completed","storage":job}]}}),
+            ),
+            _ => Reply::status(400, ""),
+        })
+        .await;
+        let sources = Sources {
+            indexers: vec![
+                Indexer::paced(
+                    "test".into(),
+                    server.base.clone(),
+                    Secret::new(KEY),
+                    clock,
+                    Limit::spaced(100, Duration::from_secs(1)),
+                )
+                .unwrap(),
+            ],
+            sab: Some((
+                Client::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+                spool,
+            )),
+            ..Default::default()
+        };
+        let (mut worker, _) = Worker::start(store.clone(), root.path(), sources)
+            .await
+            .unwrap();
+        let picks = Arc::new(AtomicUsize::new(0));
+        worker.set_selector(Box::new(CountingSelector(picks.clone())));
+        let out = worker.run(intent).await.unwrap();
+        assert_eq!(
+            picks.load(Ordering::SeqCst),
+            usize::from(control == Some("Juniper House - Tide v01.cbz")),
+            "{control:?}"
+        );
+        let seen = server.seen();
+        let calls: Vec<_> = seen.iter().filter(|r| r.param("mode").is_some()).collect();
+        if control.is_none() {
+            assert!(calls.is_empty());
+            assert_eq!(out.state, NeedsManual);
+            let db = sqlx::SqlitePool::connect(root.path().join("acquire.db").to_str().unwrap())
+                .await
+                .unwrap();
+            let rejected: i64 = sqlx::query_scalar("SELECT count(*) FROM candidate_snapshots WHERE json_extract(snapshot,'$.eligible')=0").fetch_one(&db).await.unwrap();
+            assert_eq!(rejected, count as i64);
+        } else {
+            let urls: Vec<_> = calls
+                .iter()
+                .filter(|r| r.param("mode") == Some("addurl"))
+                .map(|r| r.param("name").unwrap())
+                .collect();
+            assert_eq!(urls, [format!("https://example.test/{}", count - 1)]);
+            assert_eq!(out.state, Imported, "{control:?}");
+        }
+    }
+}

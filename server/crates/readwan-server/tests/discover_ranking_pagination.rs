@@ -1191,3 +1191,63 @@ async fn live_keyless_spelling() {
     }
     assert!(ok);
 }
+
+#[tokio::test]
+async fn covered_initials_beat_literal_mentions_on_cold_and_cached_pages() {
+    for direct in [true, false] {
+        let mirror = Router::new()
+            .route("/search.json", get(move |Query(p): Query<HashMap<String, String>>| async move {
+                let mut docs = vec![
+                    json!({"key":"/works/OL1W","title":"Mrtvý lotr","author_name":["Other"],"cover_i":2}),
+                    json!({"key":"/works/OL2W","title":"Lord of the Rings Guide","author_name":["Other"]}),
+                    json!({"key":"/works/OL3W","title":"Lord of the Rings Coloring Book","author_name":["Other"]}),
+                ];
+                for n in 4..20 {
+                    docs.push(json!({"key":format!("/works/OL{n}W"),"title":format!("LOTR Planner {n}"),"author_name":["Other"]}));
+                }
+                if !direct && p["q"] == "lord of the rings" {
+                    docs.push(json!({"key":"/works/OL20W","title":"The Lord of the Rings","edition_count":254,
+                        "author_name":["J. R. R. Tolkien"],"cover_i":5}));
+                }
+                Json(json!({"docs":docs}))
+            }))
+            .route("/search", get(move || async move {
+                let rows = if direct { vec![json!({"kind":"ebook","trackId":7,"trackName":"The Lord of the Rings",
+                    "artistName":"J. R. R. Tolkien","userRatingCount":615,
+                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/100x100bb.jpg"})] } else { vec![] };
+                Json(json!({"results":rows}))
+            }))
+            .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+            .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+        let app = catalogue(mirror, Some("apple_books_url")).await;
+        for query in ["LOTR", "lotr"] {
+            let page = app.json(&format!("/api/discover?q={query}"), &[]).await;
+            let cards = page["works"].as_array().unwrap();
+            assert_eq!(cards.len(), 1, "{page}");
+            assert_eq!(cards[0]["title"], "The Lord of the Rings");
+            assert_eq!(cards[0]["coverPresent"], true);
+        }
+    }
+}
+
+#[tokio::test]
+async fn short_queries_without_a_confirmed_work_bound_missing_art() {
+    let mirror = Router::new()
+        .route(
+            "/search.json",
+            get(|| async {
+                let docs: Vec<_> = (1..=16)
+                    .map(|n| {
+                        json!({"key":format!("/works/OL{n}W"),
+                "title":format!("XYZ Notes {n}"),"author_name":["Other"]})
+                    })
+                    .collect();
+                Json(json!({"docs":docs}))
+            }),
+        )
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+    let app = catalogue(mirror, None).await;
+    let page = app.json("/api/discover?q=XYZ", &[]).await;
+    assert!(page["works"].as_array().unwrap().len() <= 2);
+}

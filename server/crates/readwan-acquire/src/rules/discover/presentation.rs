@@ -508,7 +508,7 @@ fn depth(r: &WorkRecord) -> usize {
 /// If a book title names a single issue or volume of a series (e.g. "Absolute Batman #4",
 /// "Absolute Batman Vol. 1", "Solo Leveling, Vol. 4 (comic)", "ONE PIECE 1",
 /// "Omniscient Reader's Viewpoint, Vol. 1"), returns the base key and whether the unit was explicit.
-fn numbered_series_stem(title: &str) -> Option<(String, bool)> {
+pub fn numbered_series_stem(title: &str) -> Option<(String, bool)> {
     let (base, explicit) = series_base(title)?;
     Some((key(base), explicit))
 }
@@ -714,8 +714,8 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 
 mod query;
 pub use query::{
-    credited_title, doubled_letters, focus, matches_byline, recovered_book, refine, spelling,
-    title_witness, transpositions,
+    abbreviates, abbreviation_hint, credited_title, doubled_letters, focus, matches_byline,
+    recovered_book, refine, short_query, spelling, title_witness, transpositions,
 };
 
 // The cheap relevance pass works on individual titles. Preserve both ends

@@ -2130,3 +2130,98 @@ fn whole_work_spelling_survives_a_literal_numbered_printing() {
         assert_eq!(cards[0][0][0].title, "Solo Leveling");
     }
 }
+
+#[test]
+fn abbreviations_use_complete_titles_and_catalogue_aliases() {
+    for (query, title) in [
+        ("LOTR", "The Lord of the Rings"),
+        ("tLotR", "The Lord of the Rings"),
+        ("AOT", "Attack on Titan"),
+        ("orv", "Omniscient Reader's Viewpoint"),
+        ("nw", "A New World"),
+        ("us", "An Unlikely Story"),
+        ("ABCDEF", "Alpha Bravo Charlie Delta Echo Foxtrot"),
+    ] {
+        assert!(abbreviates(query, &named(1, Book, title)));
+        assert!(!abbreviates(
+            query,
+            &named(2, Book, &format!("{title} Guide"))
+        ));
+    }
+    let mut run = named(1, Manga, "Fullmetal Alchemist");
+    assert!(!abbreviates("FMA", &run));
+    run.aliases.push("Full Metal Alchemist".into());
+    assert!(abbreviates("FMA", &run));
+    let mut run = named(2, Manga, "Jujutsu Kaisen");
+    run.aliases.push("JJK".into());
+    assert!(abbreviates("jjk", &run));
+    for bad in ["J", "J J K", "J3K", "JJKKKKK", "JJK 0", "J.J.K.", "JĴK"] {
+        assert!(!abbreviates(bad, &run));
+    }
+    let mut unrelated = named(3, Comic, "Light Over");
+    unrelated.aliases.push("The River".into());
+    assert!(!abbreviates("LOTR", &unrelated));
+}
+
+#[test]
+fn supported_abbreviations_beat_mentions_but_do_not_replace_literal_titles() {
+    let mut run = named(1, Webtoon, "Omniscient Reader");
+    run.aliases.push("Omniscient Reader's Viewpoint".into());
+    run.evidence.popularity = 500;
+    run.cover_url = Some("cover".into());
+    let mut other = named(2, Book, "ORV Planner");
+    other.evidence.popularity = 10;
+    for rows in [vec![run.clone(), other.clone()], vec![other, run]] {
+        let mut results = present(rows, "orv", Some("en"), None, None, None);
+        focus(&mut results, "orv");
+        refine(&mut results, "orv");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0][0][0].title, "Omniscient Reader");
+    }
+    for (title, expansion) in [
+        ("It", "Invisible Towns"),
+        ("Dune", "Down Under Northern Earth"),
+    ] {
+        let mut literal = named(3, Book, title);
+        literal.evidence.popularity = 100;
+        literal.cover_url = Some("cover".into());
+        let mut alternative = named(4, Manga, expansion);
+        alternative.evidence.popularity = 900;
+        alternative.cover_url = Some("cover".into());
+        let mut results = present(vec![alternative, literal], title, None, None, None, None);
+        focus(&mut results, title);
+        refine(&mut results, title);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0][0][0].title, title);
+    }
+}
+
+#[test]
+fn abbreviation_hints_need_distinct_titles_and_cannot_be_hits_themselves() {
+    let a = named(1, Book, "The Lord of the Rings Guide");
+    let b = named(2, Book, "Lord of the Rings Maps");
+    assert_eq!(
+        abbreviation_hint(&[a.clone(), a.clone()], "LOTR", None),
+        None
+    );
+    assert_eq!(
+        abbreviation_hint(&[a, b], "lotr", None).as_deref(),
+        Some("lord of the rings")
+    );
+}
+
+#[test]
+fn catalogue_abbreviations_survive_missing_rating_counts() {
+    for (query, title, alias) in [
+        ("aot", "Attack on Titan", None),
+        ("FMA", "Fullmetal Alchemist", Some("FMA")),
+        ("JJK", "Jujutsu Kaisen", Some("JJK")),
+    ] {
+        let mut hit = named(1, Manga, title);
+        hit.cover_url = Some("cover".into());
+        hit.aliases.extend(alias.map(str::to_owned));
+        let mut results = vec![vec![vec![hit]]];
+        focus(&mut results, query);
+        assert_eq!(results[0][0][0].title, title);
+    }
+}

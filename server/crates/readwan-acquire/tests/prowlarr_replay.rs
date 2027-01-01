@@ -836,3 +836,54 @@ async fn access_is_rechecked_on_cache_hits_and_on_return() {
         assert_eq!(grant.calls.load(Ordering::SeqCst), calls);
     }
 }
+
+#[tokio::test]
+async fn containers_never_enter_either_identity_tier() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = common::store(dir.path(), &common::ManualClock::new()).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let selector = Reply(r#"{"pick":"c01"}"#, AtomicUsize::new(0));
+    let target = wanted("Breakwater", Webtoon, Volume, 1);
+    for categories in [vec![], vec![7020]] {
+        let mut rows = Vec::new();
+        for ext in [
+            "webm", "m4a", "ogg", "oga", "ogv", "opus", "wav", "wma", "aiff", "aif", "alac", "ape",
+            "wv", "mpeg", "mpg", "flv", "f4v", "vob", "m2ts", "mts", "divx", "xvid", "3gp", "3g2",
+            "rmvb", "asf", "ogm", "mka", "flac", "mkv", "mp4", "mp3", "m4b", "par2", "exe", "scr",
+            "js", "bat", "msi", "jar", "ps1", "apk", "iso", "aax", "aaxc", "weba", "3gpp2", "appx",
+        ] {
+            for prefix in ["", "Night Editions - "] {
+                for suffix in [
+                    format!(".{ext}"),
+                    format!(" {}", ext.to_uppercase()),
+                    format!(" [cbz {ext}].cbz"),
+                    format!(".{ext}.epub"),
+                ] {
+                    let mut row = listing(&format!("{prefix}Breakwater v01{suffix}"));
+                    row.categories.clone_from(&categories);
+                    row.id = rows.len().to_string();
+                    assert!(row.check_media().is_err(), "{}", row.name);
+                    assert!(judge(&target, &row).is_err(), "{}", row.name);
+                    rows.push(row);
+                }
+            }
+        }
+        assert!(rank(&target, rows.clone()).is_empty());
+        assert!(
+            picker
+                .choose(&store, &selector, "reader", "formats", &target, &rows)
+                .await
+                .is_none()
+        );
+        assert_eq!(selector.1.load(Ordering::SeqCst), 0);
+        for suffix in ["", ".cbz", ".cbr", ".pdf"] {
+            let mut row = listing(&format!("Breakwater v01{suffix}"));
+            row.categories.clone_from(&categories);
+            judge(&target, &row).unwrap();
+        }
+        let mut book = listing("The Bat.epub");
+        book.categories = categories;
+        judge(&wanted("The Bat", Book, UnitKind::Book, 1), &book).unwrap();
+    }
+}

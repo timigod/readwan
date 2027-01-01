@@ -68,9 +68,48 @@ impl FileFormat {
             "mobi" => Self::Mobi,
             "azw" | "azw3" | "kfx" => Self::Azw3,
             "fb2" | "djvu" | "lit" | "lrf" | "rtf" | "docx" => Self::Document,
-            "m4b" | "mp3" | "flac" | "audiobook" | "par2" | "mkv" | "mp4" | "avi" | "bluray"
-            | "bdrip" | "bd" | "anime" | "hevc" | "x264" | "x265" => Self::Other,
-            _ if video_tag(word) => Self::Other,
+            "bd" | "anime" => Self::Other,
+            _ if Self::container(word, false) == Some(Self::Other) || video_tag(word) => {
+                Self::Other
+            }
+            _ => return None,
+        })
+    }
+
+    // One classification for transport tags and physical file extensions.
+    fn container(word: &str, tagged: bool) -> Option<Self> {
+        Some(match word {
+            // Extensions that can be ordinary words need a suffix or tag boundary.
+            "bat" | "com" | "jar" | "sh" | "app" | "run" | "bin" | "command" | "py" | "deb"
+                if tagged =>
+            {
+                Self::Executable
+            }
+            "ape" | "wave" | "au" | "mid" | "ra" | "rm" | "par" | "opus" | "aa" | "ram" | "rv"
+                if tagged =>
+            {
+                Self::Other
+            }
+            "exe" | "scr" | "cmd" | "msi" | "msp" | "msix" | "vbs" | "vbe" | "js" | "jse"
+            | "ps1" | "lnk" | "iso" | "img" | "dmg" | "apk" | "hta" | "pif" | "dll" | "cpl"
+            | "wsf" | "wsh" | "appimage" | "appx" | "pkg" | "psm1" | "reg" | "rpm" => {
+                Self::Executable
+            }
+            // Audio streams, recordings and playlists.
+            "aac" | "ac3" | "eac3" | "dts" | "flac" | "mp3" | "mp2" | "m4a" | "m4b" | "m4p"
+            | "mka" | "ogg" | "oga" | "wav" | "wma" | "aiff" | "aif" | "aifc" | "alac" | "wv"
+            | "amr" | "caf" | "midi" | "mpc" | "spx" | "dsf" | "dff" | "m3u" | "m3u8" | "pls"
+            | "weba" | "aacp" | "aax" | "aaxc" | "m4r" | "mpa" | "mpga" | "mp1" | "adts"
+            | "tta" | "w64" | "dsd" | "f4a" | "f4b" => Self::Other,
+            // Video streams and containers.
+            "mkv" | "mp4" | "avi" | "mov" | "m4v" | "wmv" | "ts" | "webm" | "ogv" | "ogm"
+            | "mpeg" | "mpg" | "mpe" | "m2v" | "mpv" | "flv" | "f4v" | "vob" | "m2ts" | "mts"
+            | "m2t" | "divx" | "xvid" | "3gp" | "3g2" | "3gpp" | "rmvb" | "asf" | "qt" | "mxf"
+            | "mks" | "m4s" | "avchd" | "ogx" | "3gpp2" | "m1v" | "mp4v" | "mjpeg" | "mjpg"
+            | "vro" | "asx" | "yuv" => Self::Other,
+            "par2" | "par3" | "audiobook" | "bluray" | "bdrip" | "hevc" | "x264" | "x265" => {
+                Self::Other
+            }
             _ => return None,
         })
     }
@@ -80,10 +119,8 @@ impl FileFormat {
             "zip" | "rar" | "7z" | "tar" | "gz" => Self::Archive,
             // On its own this is a page list. Inside a comic archive it is where the panels are.
             "txt" | "doc" | "html" | "acbf" => Self::Other,
-            "exe" | "scr" | "bat" | "cmd" | "com" | "msi" | "vbs" | "js" | "jar" | "ps1"
-            | "lnk" | "iso" | "img" | "dmg" | "apk" | "hta" | "pif" => Self::Executable,
             // A physical file in an unsupported format is not a list of alternatives.
-            word => match Self::from_word(word)? {
+            word => match Self::container(word, true).or_else(|| Self::from_word(word))? {
                 Self::Document => Self::Other,
                 format => format,
             },
@@ -1269,54 +1306,18 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
 /// could otherwise consume as part of the title or discard as a release group.
 pub(super) fn media(name: &str) -> Option<FileFormat> {
     let lower = name.to_ascii_lowercase();
-    let fields: Vec<_> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if lower
-        .trim_end()
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| FileFormat::from_extension(ext) == Some(FileFormat::Executable))
-        || lower.split('.').skip(1).any(|s| {
-            matches!(
-                s.split(|c: char| !c.is_ascii_alphanumeric()).next(),
-                Some("exe" | "scr")
-            )
-        })
-    {
-        return Some(FileFormat::Executable);
+    let parts = tokens(&lower);
+    for part in &parts {
+        let tagged = part.dotted || part.group != 0 || part.at + 1 == parts.len();
+        if let Some(format) = FileFormat::container(&part.text, tagged) {
+            return Some(format);
+        }
     }
+    let fields: Vec<&str> = parts.iter().map(AsRef::as_ref).collect();
     if fields.iter().any(|s| {
         matches!(
             *s,
-            "mkv"
-                | "mp4"
-                | "avi"
-                | "mov"
-                | "m4v"
-                | "wmv"
-                | "ts"
-                | "bluray"
-                | "bdrip"
-                | "brrip"
-                | "webdl"
-                | "webrip"
-                | "dvdrip"
-                | "h264"
-                | "h265"
-                | "x264"
-                | "hevc"
-                | "hevc2"
-                | "x265"
-                | "av1"
-                | "ac3"
-                | "aac"
-                | "dts"
-                | "flac"
-                | "mp3"
-                | "m4b"
-                | "audiobook"
-                | "par2"
+            "brrip" | "webdl" | "webrip" | "dvdrip" | "h264" | "h265" | "hevc2" | "av1"
         ) || video_tag(s)
     }) || fields.windows(2).any(|w| {
         matches!(

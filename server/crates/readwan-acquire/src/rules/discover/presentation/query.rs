@@ -1,7 +1,7 @@
 //! Search identity is stricter than shelf sorting. Keep every word, including
 //! articles. A hyphen inside a compound is not a boundary for a partial hit.
 use super::{Card, WorkRecord, depth, words};
-use crate::rules::title::{is_silent, same_person};
+use crate::rules::title::{is_article, is_silent, same_person};
 
 pub(super) fn tokens(text: &str) -> Vec<String> {
     let mut folded = String::new();
@@ -18,6 +18,60 @@ pub(super) fn tokens(text: &str) -> Vec<String> {
         }
     }
     words(&folded)
+}
+
+pub fn short_query(query: &str) -> bool {
+    (2..=6).contains(&query.len()) && query.bytes().all(|c| c.is_ascii_alphabetic())
+}
+
+// Use every word of one catalogue title. Internal capitals and syllables
+// are not word boundaries, so other contractions need an explicit alias.
+fn initials(query: &str, title: &str) -> bool {
+    let parts = words(title);
+    let matches = |parts: &[String]| {
+        parts.len() == query.len()
+            && parts
+                .iter()
+                .zip(query.bytes())
+                .all(|(word, letter)| word.as_bytes()[0] == letter.to_ascii_lowercase())
+    };
+    matches(&parts) || parts.first().is_some_and(|p| is_article(p)) && matches(&parts[1..])
+}
+
+pub fn abbreviates(query: &str, row: &WorkRecord) -> bool {
+    short_query(query)
+        && (super::titles(row).any(|title| initials(query, title))
+            || row.aliases.iter().any(|a| a.eq_ignore_ascii_case(query)))
+}
+
+// Different listings can repeat the same full series name followed by
+// different subtitles. Use that prefix only as a lookup, never as a hit.
+pub fn abbreviation_hint(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<String> {
+    if !short_query(query) || query.len() < 3 {
+        return None;
+    }
+    let mut prefixes = std::collections::BTreeMap::<String, std::collections::BTreeSet<_>>::new();
+    for row in rows
+        .iter()
+        .filter(|r| r.family == super::Book && !lang.is_some_and(|l| super::foreign_edition(r, l)))
+    {
+        if title_witness(row, query, lang) && depth(row) > 1 {
+            return None;
+        }
+        let parts = words(&row.title);
+        let start = usize::from(parts.first().is_some_and(|s| is_article(s)));
+        if parts.len() > start + query.len() {
+            let prefix = parts[start..start + query.len()].join(" ");
+            if initials(query, &prefix) {
+                prefixes.entry(prefix).or_default().insert(parts);
+            }
+        }
+    }
+    prefixes
+        .into_iter()
+        .filter(|(_, names)| names.len() >= 2)
+        .max_by_key(|(_, names)| names.len())
+        .map(|(prefix, _)| prefix)
 }
 
 pub(super) fn one_edit(a: &str, b: &str) -> bool {
@@ -372,10 +426,23 @@ pub fn focus(cards: &mut Vec<Card>, query: &str) {
         cards.retain(credited);
         return;
     }
+    // A whole, credited work with artwork and independent evidence can
+    // answer a short query even when dozens of titles mention it verbatim.
+    // Preserve ordinary short titles when they have their own evidence.
+    if short_query(query) {
+        let literal = |c: &Card| c[0][0].title.eq_ignore_ascii_case(query) && supported(c);
+        let confirmed = |c: &Card| supported(c) && c.iter().flatten().any(|r| abbreviates(query, r));
+        if !cards.iter().any(literal) && cards.iter().any(confirmed) {
+            cards.retain(confirmed);
+            cards.sort_by_key(|c| std::cmp::Reverse(c.iter().flatten().map(depth).max()));
+            return;
+        }
+    }
     let matches = |card: &Card, fuzzy, strong| {
-        card.iter()
-            .flatten()
-            .any(|r| covers(r, &terms, fuzzy, strong))
+        card.iter().flatten().any(|r| {
+            covers(r, &terms, fuzzy, strong)
+                || !strong && r.cover_url.is_some() && !r.creators.is_empty() && abbreviates(query, r)
+        })
     };
     // A numbered printing is not a literal whole-work match.
     let corrected = |card: &Card| {
@@ -497,7 +564,7 @@ pub fn relevant(rows: &mut Vec<WorkRecord>, query: &str) {
         .filter_map(|r| r.creators.first().map(|name| words(name)))
         .collect();
     rows.retain(|r| {
-        if super::titles(r).any(|t| super::key(t) == wanted) {
+        if super::titles(r).any(|t| super::key(t) == wanted) || abbreviates(query, r) {
             return true;
         }
         // A single word is especially prone to matching hundreds of unrelated

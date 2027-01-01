@@ -1190,8 +1190,10 @@ const walks = {
 
     const strip = await pageOf(p, WEBTOON);
     await open(p, WEBTOON);
-    // Measure the visible panel before the slip moves the page.
-    const canvas = await box(p.locator('.strip canvas').first());
+    // Measure the visible panel on slice 0 before the slip moves the page.
+    const firstSlice = p.locator('.strip canvas[style*="z-index: 0;"], .strip canvas[style*="z-index:0;"]').first();
+    await firstSlice.waitFor();
+    const canvas = await box(firstSlice);
     const panels = visualPage(strip.page, '').panels.boxes;
     const selected = panels.find(rect => {
       const top = canvas.top + rect.y * canvas.height;
@@ -1214,10 +1216,7 @@ const walks = {
     await p.locator('.suggest').first().click();
     await answered(p);
     const part = await box(p.locator('.strip'));
-    const wideness = await p
-      .locator('.strip canvas')
-      .first()
-      .evaluate((el) => el.getBoundingClientRect().width);
+    const wideness = await firstSlice.evaluate((el) => el.getBoundingClientRect().width);
     const { info } = await shown(up.asked.at(-1).image);
     assert(
       Math.abs(info.width / info.height - wideness / part.height) < 0.05,

@@ -2,6 +2,7 @@
 import { TurnMotion } from './turn-motion.ts'
 import { swipeStep, touchPoint } from './viewport.js'
 import { getSandboxTokens } from './sandbox.js'
+import { ChapterLoadError, loadChapter } from './chapter.js'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -20,10 +21,7 @@ const nextFrame = () => document.hidden ? wait(0)
 // one frame to paint what changed, one more to be sure it was presented
 const painted = () => nextFrame().then(nextFrame)
 
-const LOAD_TIMEOUT = 15000
 const FONT_WAIT = 400
-
-class ChapterLoadError extends Error {}
 
 const debounce = (f, wait, immediate) => {
     let timeout
@@ -252,47 +250,33 @@ class View {
         return this.#iframe.contentDocument
     }
     async load(chapter, afterLoad, beforeRender) {
-        const src = chapter.url
-        if (typeof src !== 'string') throw new Error(`${src} is not string`)
         this.#iframe.setAttribute('sandbox', await getSandboxTokens())
-        return new Promise((resolve, reject) => {
-            const timer = setTimeout(() =>
-                reject(new Error('Timed out loading chapter')), LOAD_TIMEOUT)
-            this.#iframe.addEventListener('load', () => {
-                clearTimeout(timer)
-                const doc = this.document
-                // an error page is not a chapter
-                if (this.#destroyed || !doc?.body || doc.URL !== src)
-                    return reject(new ChapterLoadError('Failed to load chapter'))
-                afterLoad?.(doc)
+        const doc = await loadChapter(this.#iframe, chapter)
+        if (this.#destroyed || !doc.body) throw new ChapterLoadError('Failed to load chapter')
+        afterLoad?.(doc)
 
-                // it needs to be visible for Firefox to get computed style
-                this.#iframe.style.display = 'block'
-                const { vertical, rtl } = getDirection(doc)
-                const background = getBackground(doc)
-                this.#iframe.style.display = 'none'
+        // it needs to be visible for Firefox to get computed style
+        this.#iframe.style.display = 'block'
+        const { vertical, rtl } = getDirection(doc)
+        const background = getBackground(doc)
+        this.#iframe.style.display = 'none'
 
-                this.#vertical = vertical
-                this.#rtl = rtl
+        this.#vertical = vertical
+        this.#rtl = rtl
 
-                this.#contentRange.selectNodeContents(doc.body)
-                const layout = beforeRender?.({ vertical, rtl, background })
-                this.#iframe.style.display = 'block'
-                this.render(layout)
-                this.#observer.observe(doc.body)
+        this.#contentRange.selectNodeContents(doc.body)
+        const layout = beforeRender?.({ vertical, rtl, background })
+        this.#iframe.style.display = 'block'
+        this.render(layout)
+        this.#observer.observe(doc.body)
 
-                // the resize observer above doesn't work in Firefox
-                // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
-                // until the bug is fixed we can at least account for font load
-                doc.fonts.ready.then(() => this.expand())
-                // Readwan patch: `ready` settles once; a face that is first used
-                // later (or arrives late) reflows the text again
-                doc.fonts.addEventListener('loadingdone', this.#onFontsLoaded)
-
-                resolve()
-            }, { once: true })
-            chapter.show(this.#iframe)
-        })
+        // the resize observer above doesn't work in Firefox
+        // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
+        // until the bug is fixed we can at least account for font load
+        doc.fonts.ready.then(() => this.expand())
+        // Readwan patch: `ready` settles once; a face that is first used
+        // later (or arrives late) reflows the text again
+        doc.fonts.addEventListener('loadingdone', this.#onFontsLoaded)
     }
     render(layout) {
         if (!layout) return
@@ -932,8 +916,7 @@ export class Paginator extends HTMLElement {
         try {
             return await this.#prepare(index, anchor)
         } catch (error) {
-            // A failed first frame leaves no page to turn back to. Prepare the same
-            // section once more with a fresh frame and a new one-use address.
+            // A direct opening navigation can itself be interrupted. Try a fresh frame once.
             if (!(error instanceof ChapterLoadError) || this.#chapter || this.#destroyed) throw error
             return this.#prepare(index, anchor)
         }

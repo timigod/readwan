@@ -1,6 +1,7 @@
 // One walk for each defect that once reached a reader. Every walk has its own server, library
 // state and browser profile, so they run side by side.
 // Usage: node e2e/repairs.mjs [pattern matched against "browser walk"]
+import { PUBLICATION_CSP } from '../../../packages/foliate-fork/sanitize.js';
 import { catalogue } from './catalogue.mjs';
 import { bin, bookPath, books, build, fill, serve, stop, toLibrary } from './harness.mjs';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -3102,6 +3103,65 @@ const walks = {
         await p.locator('.controls .hud.top').waitFor();
       }
       await p.locator('.chip', { hasText: /^Back to \d+%$/ }).waitFor({ state: 'attached' });
+    }
+  },
+
+  async 'epub worker delivery and lost chapters'({ start, context, browser }) {
+    const p = await context(desktop);
+    await p.addInitScript(() => {
+      const post = ServiceWorker.prototype.postMessage;
+      ServiceWorker.prototype.postMessage = function (message, ...rest) {
+        if (message?.path?.startsWith('/render-epub/')) {
+          top.sentBytes = Object.prototype.toString.call(message.bytes) === '[object ArrayBuffer]';
+          // Acknowledge the upload but leave the requested address without an entry.
+          if (top.delivery === 'missing') message.path = '/render-epub/' + crypto.randomUUID();
+        }
+        return post.call(this, message, ...rest);
+      };
+      // WebKit can receive the 200 headers but never finish loading the body.
+      const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+      Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+        ...src,
+        set(url) {
+          if (top.delivery === 'stalled' && url.includes('/render-epub/'))
+            this.addEventListener('load', (e) => e.stopImmediatePropagation(), { capture: true, once: true });
+          return src.set.call(this, url);
+        },
+      });
+    });
+    await shelf(p, await start());
+    await p.waitForFunction(() => !!navigator.serviceWorker.controller);
+    for (const delivery of ['missing', 'stalled', 'normal']) {
+      await p.evaluate((delivery) => {
+        window.delivery = delivery;
+        window.sentBytes = false;
+      }, delivery);
+      const [response] = await Promise.all([
+        p.waitForResponse((r) => r.url().includes('/render-epub/')),
+        open(p, EPUB),
+      ]);
+      assert.equal(response.status(), delivery === 'missing' ? 404 : 200);
+      assert(await p.evaluate(() => window.sentBytes));
+      const chapters = await book(p).evaluate(async () => {
+        await window.readwanRenderer.whenPreloaded();
+        return window.readwanRenderer.current.view.renderer.getContents().map(({ doc }) => ({
+          title: doc.querySelector('h1')?.textContent,
+          url: doc.URL,
+          policy: doc.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content,
+          sandbox: doc.defaultView.frameElement.getAttribute('sandbox'),
+        }));
+      });
+      assert.deepEqual(chapters.map((c) => c.title), ['Cetology', 'Notes']);
+      for (const chapter of chapters) {
+        assert(delivery === 'normal' ? chapter.url.includes('/render-epub/') : chapter.url.startsWith('blob:'));
+        assert.equal(chapter.policy, PUBLICATION_CSP);
+        assert.equal(chapter.sandbox, browser === webkit ? 'allow-same-origin allow-scripts' : 'allow-same-origin');
+      }
+      if (delivery === 'normal') {
+        assert.equal(chapters[0].url, response.url());
+        assert.equal(response.headers()['content-security-policy'], PUBLICATION_CSP + "; frame-ancestors 'self'");
+      }
+      await back(p);
     }
   },
 

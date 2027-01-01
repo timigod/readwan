@@ -75,13 +75,13 @@ self.addEventListener('notificationclick', (event) => {
 });
 const chapters = new Map();
 self.addEventListener('message', (event) => {
-  const { path, blob } = event.data ?? {};
+  const { path, bytes, type } = event.data ?? {};
   if (path === 'lock') {
     chapters.clear();
     return;
   }
-  if (!/^\/render-epub\/[0-9a-f-]{36}$/.test(path) || !(blob instanceof Blob)) return;
-  chapters.set(path, blob);
+  if (!/^\/render-epub\/[0-9a-f-]{36}$/.test(path) || !(bytes instanceof ArrayBuffer)) return;
+  chapters.set(path, { bytes, type });
   setTimeout(() => chapters.delete(path), 15000);
   event.ports[0].postMessage(true);
 });
@@ -89,12 +89,12 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== location.origin || !chapters.has(url.pathname) || event.request.destination !== 'iframe')
     return;
-  const blob = chapters.get(url.pathname);
+  const { bytes, type } = chapters.get(url.pathname);
   chapters.delete(url.pathname);
   event.respondWith(
-    new Response(blob, {
+    new Response(bytes, {
       headers: {
-        'Content-Type': blob.type === 'text/html' ? 'text/html; charset=utf-8' : 'application/xhtml+xml',
+        'Content-Type': type === 'text/html' ? 'text/html; charset=utf-8' : 'application/xhtml+xml',
         'Cache-Control': 'no-store',
         'Content-Security-Policy': PUBLICATION_CSP,
       },

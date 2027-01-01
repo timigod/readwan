@@ -9,7 +9,12 @@ async function chapterURL(src: string) {
   const worker = navigator.serviceWorker?.controller;
   if (!worker || !src?.startsWith('blob:')) return src;
   const path = '/render-epub/' + crypto.randomUUID();
-  const blob = await (await fetch(src)).blob();
+  // Transfer the bytes. A Blob response in the worker makes WebKit open a
+  // second blob URL, which can fail after it has sent the 200 headers.
+  const response = await fetch(src, { signal: AbortSignal.timeout(1500) });
+  if (!response.ok) return src;
+  const bytes = await response.arrayBuffer();
+  const type = response.headers.get('Content-Type');
   const { port1, port2 } = new MessageChannel();
   const ready = new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => resolve(false), 1500);
@@ -18,10 +23,12 @@ async function chapterURL(src: string) {
       resolve(true);
     };
   });
-  worker.postMessage({ path, blob }, [port2]);
-  const received = await ready;
-  port1.close();
-  return received ? new URL(path, document.baseURI).href : src;
+  try {
+    worker.postMessage({ path, bytes, type }, [port2, bytes]);
+    return (await ready) ? new URL(path, document.baseURI).href : src;
+  } finally {
+    port1.close();
+  }
 }
 
 // A disconnected WebKit opens no blob: address. Then a chapter and all it uses travel as data:,
@@ -71,8 +78,12 @@ function styled(doc: Document) {
 export async function chapterFor(src: string) {
   const type = src?.match(isData)?.[1] as DOMParserSupportedType | undefined;
   if (!type) {
-    const url = await chapterURL(src);
-    return { url, show: (frame: HTMLIFrameElement) => void (frame.src = url) };
+    const url = await chapterURL(src).catch(() => src);
+    return {
+      url,
+      fallback: url === src ? undefined : src,
+      show: (frame: HTMLIFrameElement) => void (frame.src = url),
+    };
   }
   const root = styled(new DOMParser().parseFromString(textOf(src), type));
   const show = (frame: HTMLIFrameElement) => {

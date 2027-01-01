@@ -41,7 +41,7 @@ interface Presenter {
     readBytes(blob: Blob): Promise<ArrayBuffer>;
     makeURL(data: Blob | string, type: string): Promise<string>;
     addressesChanged(): Promise<boolean>;
-    resolveChapter(url: string): Promise<{ url: string; show(frame: HTMLIFrameElement): void }>;
+    resolveChapter(url: string): Promise<{ url: string; fallback?: string; show(frame: HTMLIFrameElement): void }>;
   };
 }
 
@@ -135,19 +135,7 @@ export function startRenderer(options: Presenter = {}) {
       const io = options.io;
       const book: any = await new (EPUB as any)({
         ...makeEpubLoader(archive, command.entries, io?.makeBlob),
-        io: io && {
-          ...io,
-          async resolveChapter(url: string) {
-            try {
-              return await io.resolveChapter(url);
-            } catch (error) {
-              // WebKit can reject the first fetch of a fresh blob during reload.
-              // Retry the same sanitized chapter before navigation falls back to page one.
-              if (!(error instanceof TypeError) || !url.startsWith('blob:') || current?.view !== view) throw error;
-              return io.resolveChapter(url);
-            }
-          },
-        },
+        io,
       }).init();
       const highlights = new HighlightLayer((spineHref) => {
         const index = book.sections.findIndex((section: any) => section.id === spineHref);

@@ -1,5 +1,6 @@
 // Modified from foliate-js 78914ae (MIT, (c) 2022 John Factotum). See LICENSE and README.md.
 import { getSandboxTokens } from './sandbox.js'
+import { loadChapter } from './chapter.js'
 import { getViewport } from './viewport.js'
 
 export class FixedLayout extends HTMLElement {
@@ -66,23 +67,15 @@ export class FixedLayout extends HTMLElement {
         element.style.display = 'none'
         this.#root.append(element)
         if (!src) return { blank: true, element, iframe }
-        return new Promise((resolve, reject) => {
-            iframe.addEventListener('load', () => {
-                const doc = iframe.contentDocument
-                if (!doc?.documentElement || doc.URL !== src) {
-                    element.remove()
-                    return reject(new Error(`Failed to load page ${index}`))
-                }
-                this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
-                const { width, height } = getViewport(doc, this.defaultViewport)
-                resolve({
-                    element, iframe,
-                    width, height,
-                    onZoom,
-                })
-            }, { once: true })
-            page.show(iframe)
-        })
+        try {
+            const doc = await loadChapter(iframe, page)
+            this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
+            const { width, height } = getViewport(doc, this.defaultViewport)
+            return { element, iframe, width, height, onZoom }
+        } catch (error) {
+            element.remove()
+            throw error
+        }
     }
     #render(side = this.#side) {
         if (!side) return

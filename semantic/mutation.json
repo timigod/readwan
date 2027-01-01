@@ -160,6 +160,11 @@
       "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],
       "runner": "node"
     },
+    "intent-batches": {
+      "source": "web/app/src/intent-batches.ts",
+      "tests": ["web/app/test/intent-batches.test.ts"],
+      "runner": "node"
+    },
     "app-arrivals": {
       "source": "web/app/src/arrivals-rules.ts",
       "tests": ["web/app/test/rules.test.ts", "web/app/src/app.test.ts"],

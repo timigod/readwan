@@ -353,7 +353,7 @@ async function lte() {
     res.once('close', () => pending.delete(res));
     const upstream = http.request(
       new URL(req.url, proxy.target),
-      { method: req.method, headers: req.headers },
+      { method: req.method, headers: req.headers, agent: false },
       async (response) => {
         const row = {
           url: req.url,
@@ -402,6 +402,8 @@ async function lte() {
     res.on('close', () => upstream.destroy());
     req.pipe(upstream);
   });
+  proxy.keepAliveTimeout = 60_000;
+  proxy.headersTimeout = 65_000;
   proxy.listen(0, '127.0.0.1');
   await once(proxy, 'listening');
   // A page's networkidle can fire before another shelf starts loading its
@@ -709,14 +711,10 @@ try {
   for (const type of [chromium, webkit]) {
     const browser = await type.launch();
     try {
-      // CI overlaps only shelf setup. At full scale keep one tab open at a
-      // time so cover decoding and background tabs cannot delay the reader.
-      // The turn sequence starts speculative page downloads. Run it last.
-      const cases = [0, 1, 7, 2];
-      const pages = large ? [] : await Promise.all(cases.map((i) => shelf(browser, proxy, rows[i])));
-      for (const [j, i] of cases.entries()) {
+      // Keep one cold tab at a time. The last case starts speculative page downloads.
+      for (const i of [0, 1, 7, 2]) {
         try {
-          await open(browser, proxy, rows[i], i, pages[j] ?? (await shelf(browser, proxy, rows[i])));
+          await open(browser, proxy, rows[i], i, await shelf(browser, proxy, rows[i]));
         } catch (error) {
           failures.push(type.name() + ' ' + names[i] + ' ' + error.message);
           console.error('FAIL', failures.at(-1));

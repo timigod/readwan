@@ -1,5 +1,5 @@
 // The real reader, server, catalogue matching, queue, import and removal preview.
-// Only upstream services and the explicit family of a legacy PDF are fixtures.
+// Only upstream services are fixtures.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -97,15 +97,9 @@ async function walk(engine) {
     const context = await browser.newContext({ viewport: phone, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
     await context.route('**/api/discover/cover/*', route =>
       route.fulfill({ path: 'dist/assets/demo/harbour-cat.jpg', contentType: 'image/jpeg' }));
-    await context.route(/\/api\/library(\?.*)?$/, async route => {
-      const response = await route.fetch();
-      const body = await response.json();
-      for (const item of body.items) if (item.title === 'Moon Panels') {
-        assert.equal(item.format, 'pdf');
-        item.formatFamily ??= 'comic';
-      }
-      await route.fulfill({ response, json: body });
-    });
+    const panels = (await api('library')).items.find(item => item.title === 'Moon Panels');
+    assert.equal(panels.format, 'pdf');
+    assert.equal(panels.formatFamily, 'comic');
     p = await context.newPage();
     p.setDefaultTimeout(30000);
     p.on('pageerror', error => errors.push(error.message));
@@ -115,7 +109,10 @@ async function walk(engine) {
       if (r.url().includes('/api/acquire/intents/batch')) batchStatus.push(r.status());
     });
     p.on('request', req => {
-      if (req.url().includes('/api/acquire/intents/batch')) batches.push([req.url().split('/').pop(), req.postDataJSON()]);
+      if (req.url().includes('/api/acquire/intents/batch')) {
+        assert.equal(req.method(), 'POST');
+        batches.push([req.url().split('/').pop(), req.postDataJSON()]);
+      }
     });
     await p.goto(server.url + '/#find');
     await p.locator('.finder input').fill('solo levelling');
@@ -135,6 +132,8 @@ async function walk(engine) {
     await shot('range');
     await tap('[data-key=submit-range]');
     await p.locator('.range-picker').waitFor({ state: 'detached' });
+    assert.equal(batches[0][0], 'batch');
+    assert.equal(batches[0][1].language, 'en');
     assert.deepEqual(batches[0][1].units, [1,2,3,4,5].map(number => ({ kind: 'volume', number })));
     await tap('dialog.work > header button');
     await tab('reading');

@@ -1,6 +1,7 @@
 // What was asked for and is on its way, and the series someone follows. Only loaded where the server
 // can look for books.
 import type { UiSurfaceCapabilities } from '../../../packages/core/capabilities-contract.ts';
+import { intentBatches } from './intent-batches';
 import { Refused, Unavailable, api, locked, request } from './network';
 import {
   FAMILIES,
@@ -358,11 +359,13 @@ function seriesAction(control: HTMLElement, host: Host, change: Change, names?: 
       }));
       const results = verb.endsWith('-all')
         ? await withLegacy(async () => {
-            const result = await api<{ kept?: string[]; skipped?: string[] }>('acquire/intents/batch-' + (retry ? 'retry' : 'cancel'), {
-              intentIds: targets.map(r => r.id),
-            });
-            const unchanged = retry ? result?.skipped : result?.kept;
-            if (unchanged?.length) notice(`${unchanged.length} of ${targets.length} requests stayed unchanged.`);
+            const path = 'acquire/intents/batch-' + (retry ? 'retry' : 'cancel');
+            let unchanged = 0;
+            for (const intentIds of intentBatches(targets.map(r => r.id))) {
+              const result = await api<{ kept?: string[]; skipped?: string[] }>(path, { intentIds });
+              unchanged += (retry ? result?.skipped : result?.kept)?.length ?? 0;
+            }
+            if (unchanged) notice(`${unchanged} of ${targets.length} requests stayed unchanged.`);
             return [];
           }, individual)
         : await individual();

@@ -45,7 +45,11 @@ async function read(engine, type, [view, width, height]) {
       }
     };
     const controls = async (on) => {
-      if ((await page.locator('body.controls').count()) !== Number(on)) await page.locator('.reveal').evaluate((button) => button.click());
+      await page.locator('.reveal').evaluate((button, on) => {
+        if (document.body.classList.contains('controls') !== on) button.click();
+        // Focus in the same turn so the opening timer cannot hide the bar before the next click.
+        if (on) document.querySelector('.demo button[aria-pressed=true]').focus({ preventScroll: true });
+      }, on);
       if (on) await page.locator('.hud.top .aa').waitFor();
     };
     const choose = async (format) => {

@@ -120,7 +120,7 @@ const partName = (b: Book) =>
   b.unitLabel ||
   (b.seriesOrdinal
     ? unitName({
-        kind: b.format === 'comic' ? 'issue' : b.format === 'webtoon' ? 'chapter' : 'volume',
+        kind: b.unitKind ?? (b.format === 'comic' ? 'issue' : b.format === 'webtoon' ? 'chapter' : 'volume'),
         start: b.seriesOrdinal,
         end: b.seriesOrdinal,
       })
@@ -1376,6 +1376,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   async function open(asked: Book, replace = false) {
     // The reader can name the next book without knowing all that this shelf does.
     const b = byId(asked.editionId) ?? asked;
+    // Fetch the EPUB renderer alongside the book and its saved position.
+    if (b.format === 'epub') void prepare('epub').catch(() => {});
     const scroll = maybe('.shell > .scroll');
     if (scroll) spot = { tab, top: scroll.scrollTop };
     await closeSheets();

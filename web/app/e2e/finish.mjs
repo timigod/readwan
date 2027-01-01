@@ -288,12 +288,9 @@ const checks = {
   },
 
   async 'mobile installation is available in Account after an unobstructed launch'({ visit }) {
-    const p = await visit('phone', library());
-    await p.addInitScript(() => Object.defineProperty(navigator, 'userAgent', {
-      value: 'Mozilla/5.0 (iPhone) Version/18.1 Mobile/15E148 Safari/604.1',
-    }));
-    await p.reload();
-    await p.locator('nav').waitFor();
+    const p = await visit('phone', library(), '/', undefined, {
+      userAgent: 'Mozilla/5.0 (iPhone) Version/18.1 Mobile/15E148 Safari/604.1',
+    });
     assert.equal(await p.locator('.install-gate').count(), 0);
     await tab(p, 'Account');
     await p.locator('[data-key=install]').click();
@@ -390,6 +387,20 @@ const checks = {
     await control.click();
     await p.locator('#found h3').nth(2).waitFor();
     assert.equal(await control.textContent(), 'Comics 3');
+  },
+
+  async 'series parts use their declared units before the file format'({ visit }) {
+    const series = { series: 'Low Orbit', art: 'low-orbit' };
+    const p = await visit('phone', library({ books: [
+      book('one', 'Low Orbit 1', 'comic', { ...series, seriesOrdinal: 1, unitKind: 'volume' }),
+      book('two', 'Low Orbit 2', 'comic', { ...series, seriesOrdinal: 2 }),
+      book('three', 'Low Orbit 3', 'comic', { ...series, seriesOrdinal: 3, unitKind: 'volume', unitLabel: 'Finale' }),
+    ] }));
+    await tab(p, 'Library');
+    await p.locator('.stack .cap').click();
+    const parts = p.locator('#series .part-row [data-book] strong');
+    await parts.first().waitFor();
+    assert.deepEqual(await parts.allTextContents(), ['Vol. 1', 'Issue #2', 'Finale']);
   },
 
   async 'Saved offline excludes the unread volume still on the server'({ visit }) {
@@ -1102,9 +1113,7 @@ const checks = {
         const box = await p.locator('#stage').boundingBox();
         const cx = box.x + box.width / 2;
         const cy = box.y + box.height / 2;
-        await p.mouse.click(cx, cy);
-        await p.waitForTimeout(60);
-        await p.mouse.click(cx, cy);
+        await p.mouse.dblclick(cx, cy);
         await p.locator('#stage[data-guided=false][data-panel=null]').waitFor();
         await p.waitForTimeout(260);
         await p.mouse.move(box.x + box.width * 0.8, cy);
@@ -1225,11 +1234,12 @@ async function run(kind, name) {
   const began = Date.now(),
     contexts = [],
     errors = [];
-  const visit = async (size, world, path = '/', theme) => {
+  const visit = async (size, world, path = '/', theme, options) => {
     const [width, height] = SIZES[size];
     const context = await open.get(kind).newContext({
       viewport: { width, height },
       ...(size !== 'desktop' && { hasTouch: true }),
+      ...options,
       serviceWorkers: 'block',
     });
     contexts.push(context);

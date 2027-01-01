@@ -121,6 +121,50 @@ fn raster(last: &str, png: bool, channels: Option<i64>) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[tokio::test]
+async fn local_pdf_folders_set_the_family_without_changing_the_container() {
+    let app = Instance::local(&[]).await;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(app.dir.path().join("data/library.db")),
+    )
+    .await
+    .unwrap();
+    for (path, family) in [
+        ("Comics/foo.pdf", "comic"),
+        ("Manga/Series/foo.PDF", "manga"),
+        ("webtoons/foo.pdf", "webtoon"),
+        ("Books/foo.pdf", "book"),
+        ("foo.pdf", "book"),
+    ] {
+        let pdf = scans(&format!("BT ({path}) Tj ET"), false).0;
+        let id = app.add(path, &pdf).await;
+        let stored: String = sqlx::query_scalar("SELECT format_family FROM server_editions WHERE id=?")
+            .bind(&id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(stored, family, "{path}");
+        let list = app.json("/api/library", &[]).await;
+        let row = list["items"].as_array().unwrap().iter().find(|r| r["editionId"] == id).unwrap();
+        assert_eq!(row["format"], "pdf", "{path}");
+        assert_eq!(row["formatFamily"], family, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn visual_folder_allows_a_single_scanned_page() {
+    let mut doc = Document::load_mem(&scans("", false).0).unwrap();
+    doc.delete_pages(&[2]);
+    let mut pdf = vec![];
+    doc.save_to(&mut pdf).unwrap();
+    for (path, format) in [("Books/page.pdf", "pdf"), ("Comics/page.pdf", "comic")] {
+        let app = Instance::local(&[]).await;
+        app.add(path, &pdf).await;
+        let list = app.json("/api/library", &[]).await;
+        assert_eq!(list["items"][0]["format"], format, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn lossless_archive_and_rescan_preserve_the_shelf_entry() {
     let app = Instance::local(&[]).await;
     let (pdf, jpeg) = raster("", false, Some(3));

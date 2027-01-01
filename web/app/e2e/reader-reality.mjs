@@ -19,12 +19,6 @@ async function open(p, title) {
   await p.locator('#stage[data-ready]').waitFor();
   await p.waitForFunction(() => !document.body.matches('.controls'));
 }
-const tapTwice = async (p) => {
-  await p.touchscreen.tap(195, 422);
-  await p.waitForTimeout(30);
-  await p.touchscreen.tap(195, 422);
-  await p.waitForTimeout(750);
-};
 async function at(p, page, guided = false) {
   const state = await p.evaluate(() => {
     const { guided, page, panel } = document.querySelector('#stage').dataset;
@@ -50,7 +44,7 @@ async function gesture(p, mode) {
     const d = mode === 'fit' ? 154 - (145 * i) / 8 : 40 + (110 * i) / 8;
     return pinch ? [195 - d, 195 + d] : [310 - i * 30];
   });
-  if (p.context().browser().browserType() === chromium) {
+  if (mode !== 'double' && p.context().browser().browserType() === chromium) {
     const c = await p.context().newCDPSession(p);
     for (const [i, xs] of [...frames, []].entries())
       await c.send('Input.dispatchTouchEvent', {
@@ -59,7 +53,7 @@ async function gesture(p, mode) {
       });
     await c.detach();
   } else {
-    await p.locator('canvas.paged').evaluate(async (canvas, frames) => {
+    await p.locator('canvas.paged').evaluate(async (canvas, { mode, frames }) => {
       const emit = (type, xs) =>
         xs.forEach((x, i) =>
           canvas.dispatchEvent(
@@ -77,6 +71,14 @@ async function gesture(p, mode) {
         );
       canvas.setPointerCapture = () => {};
       try {
+        if (mode === 'double') {
+          // Keep both taps inside the gesture window even if the driver stalls.
+          for (let tap = 0; tap < 2; tap++) {
+            emit('pointerdown', [195]);
+            emit('pointerup', [195]);
+          }
+          return;
+        }
         for (const [i, xs] of frames.entries()) {
           emit(i ? 'pointermove' : 'pointerdown', xs);
           await new Promise(requestAnimationFrame);
@@ -85,9 +87,9 @@ async function gesture(p, mode) {
       } finally {
         delete canvas.setPointerCapture;
       }
-    }, frames);
+    }, { mode, frames });
   }
-  await p.waitForTimeout(450);
+  await p.waitForTimeout(mode === 'double' ? 750 : 450);
 }
 
 async function guided(p, mode) {
@@ -103,11 +105,11 @@ async function guided(p, mode) {
     await at(p, 0);
     await p.waitForTimeout(500);
     const fit = await picture(p);
-    await tapTwice(p);
+    await gesture(p, 'double');
     assert(difference(fit, await picture(p)) > 4, 'double tap zooms');
-    await tapTwice(p);
+    await gesture(p, 'double');
     assert(difference(fit, await picture(p)) < 4, 'double tap returns to fit');
-  } else if (mode === 'double') await tapTwice(p);
+  } else if (mode === 'double') await gesture(p, 'double');
   else {
     await gesture(p, mode);
     await at(p, 0);
@@ -116,7 +118,7 @@ async function guided(p, mode) {
       await gesture(p, 'swipe');
       await at(p, 0);
       assert(difference(zoom, await picture(p)) > 4, 'manual zoom pans');
-      await tapTwice(p);
+      await gesture(p, 'double');
     }
   }
   await at(p, 0);
@@ -154,7 +156,7 @@ async function offline(p) {
     await p.locator('input[type=file]').first().setInputFiles('dist/assets/demo/low-orbit.cbz');
     await p.locator('#stage[data-ready]').waitFor();
     await p.waitForFunction(() => !document.body.matches('.controls'));
-    if ((await p.locator('#stage').getAttribute('data-guided')) === 'true') await tapTwice(p);
+    if ((await p.locator('#stage').getAttribute('data-guided')) === 'true') await gesture(p, 'double');
     await gesture(p, 'swipe');
     await at(p, 1);
     page = await picture(p);

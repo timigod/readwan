@@ -310,12 +310,13 @@ async function run(browser, viewport, url, friends) {
       };
       img.dispatchEvent(new PointerEvent('pointerdown', opts));
       img.dispatchEvent(new PointerEvent('pointerup', opts));
-      await new Promise((done) => setTimeout(done, 60));
       img.dispatchEvent(new PointerEvent('pointerdown', opts));
       img.dispatchEvent(new PointerEvent('pointerup', opts));
     });
     await ctrl.locator('dialog[open] img').waitFor();
     await ctrl.locator('dialog button').click();
+    await ctrl.locator('dialog').waitFor({ state: 'detached' });
+    await p.locator('body.viewing').waitFor({ state: 'detached' });
     await ctrl.evaluate(async () => {
       await window.readwanRenderer.current.view.goTo(0);
       await window.readwanRenderer.current.view.next();
@@ -324,11 +325,8 @@ async function run(browser, viewport, url, friends) {
     assert(
       await ctrl.evaluate(async () => {
         const view = window.readwanRenderer.current.view;
-        // The chapter after this one is laid out ahead of time, as soon as there is time for it.
-        for (const end = performance.now() + 10000; view.renderer.getContents().length < 2;) {
-          if (performance.now() > end) throw Error('Nothing was laid out ahead of time');
-          await new Promise(requestAnimationFrame);
-        }
+        // getContents also includes chapters still being laid out.
+        await window.readwanRenderer.whenPreloaded();
         const next = view.renderer.getContents()[1].doc;
         await view.goTo('note.xhtml');
         const current = view.renderer.getContents()[0];

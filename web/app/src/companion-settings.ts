@@ -159,10 +159,12 @@ export async function askingScreens(
     const time = supportsThinkingDepth ? levelName(thinkingDepth) : '';
     return [modelName(modelId ?? '', status().models), time].filter(Boolean).join(' · ');
   }
+  function searchHint(available?: boolean) {
+    return available == null ? '' : available ? 'Ask can search the web.' : 'Web search is unavailable for this connection.';
+  }
   function webSearch() {
-    const available = status().webSearchAvailable;
-    return available == null ? '' :
-      `<p class="quiet hint">${available ? 'Ask can search the web.' : 'Web search is unavailable for this connection.'}</p>`;
+    const hint = searchHint(status().webSearchAvailable);
+    return `<p class="quiet hint" data-web-search ${hint ? '' : 'hidden'}>${hint}</p>`;
   }
   function connected() {
     const { provider, hasKey, supportsVision } = status().personal;
@@ -183,7 +185,7 @@ export async function askingScreens(
           way,
           button('disconnect', 'Disconnect'),
         ) + link('model', 'ask', 'Your model', esc(myModel())),
-      )}</div>${webSearch()}${status().catalogUnavailable ? '<p class="quiet">The model list is unavailable. Your saved model is still selected.</p>' : ''}<p class="quiet hint" ${supportsVision ? 'hidden' : ''}>${WORDS_ONLY}</p></section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
+      )}</div>${webSearch()}${status().catalogUnavailable ? '<p class="quiet">The model list is unavailable. Your saved model is still selected.</p>' : ''}<p class="quiet hint" data-words-only ${supportsVision ? 'hidden' : ''}>${WORDS_ONLY}</p></section>${sharing()}<div class="cluster">${button('change', 'Use something else', 'button line')}</div>`,
       'Account',
       home,
     );
@@ -195,7 +197,10 @@ export async function askingScreens(
       if (!mine.connected || mine.provider !== provider || mine.hasKey !== hasKey || !!current !== !!shared)
         return first();
       $('[data-key=model] small', summary).textContent = myModel();
-      $('section:first-child .hint', summary).hidden = !!mine.supportsVision;
+      $('[data-words-only]', summary).hidden = !!mine.supportsVision;
+      const search = $('[data-web-search]', summary);
+      search.textContent = searchHint(known.status.webSearchAvailable);
+      search.hidden = !search.textContent;
       if (owner && current) {
         $('[data-key=friends-model] small', summary).textContent = friendsModelSummary(current);
         if (friends)

@@ -485,7 +485,7 @@ impl Library {
             let container = match kind {
                 Kind::Archive { .. } => verifier::Format::Cbz,
                 Kind::Epub => verifier::Format::Epub,
-                Kind::Pdf => verifier::Format::Pdf,
+                Kind::Pdf(_) => verifier::Format::Pdf,
             };
             container.check(book.family, None).map_err(|e| AddError::Unusable(e.to_string()))?;
         }
@@ -506,12 +506,18 @@ impl Library {
         let repack = original.as_ref().map(|_| PathBuf::from(format!("{id}.cbz")));
         let destination = repack.as_deref().unwrap_or(relative);
         let known = runtime.block_on(self.cached_format(&id))?;
-        let family = verified.as_ref().map(|v| v.family).or_else(|| known.and_then(|k| k.format_family));
+        let is_pdf = matches!(kind, Kind::Pdf(_));
+        let family = verified.as_ref().map(|v| v.family)
+            .or_else(|| known.and_then(|k| k.format_family))
+            .or(match kind {
+                Kind::Pdf(folder) => folder,
+                _ => None,
+            });
         if let Some(CachedFormat { display_version: version, format, page_count: pages, converted, .. }) = known
             && version > 0
             && match kind {
                 Kind::Epub => format == Format::Epub,
-                Kind::Pdf => version >= DISPLAY_VERSION && pages.is_some_and(|n| n > 0)
+                Kind::Pdf(_) => version >= DISPLAY_VERSION && pages.is_some_and(|n| n > 0)
                     && (!converted || !content_hash.starts_with(&id) || self.converted_path(&id).is_file()),
                 Kind::Archive { .. } => !matches!(format, Format::Epub | Format::Pdf)
                     && (version >= DISPLAY_VERSION || !content_hash.starts_with(&id)),
@@ -559,7 +565,7 @@ impl Library {
 
         let source_md5 = partial_md5(&mut file)?;
         // Keep the parsed PDF under the shared memory permit through cover rendering.
-        let mut pdf_permit = (kind == Kind::Pdf).then(readwan_archive::import::heavy_import);
+        let mut pdf_permit = is_pdf.then(readwan_archive::import::heavy_import);
         let stem = relative.file_stem().unwrap_or_default().to_string_lossy();
         let facts = match kind {
             Kind::Archive { format, sure } => {
@@ -579,7 +585,7 @@ impl Library {
                 self.picture_facts(runtime, path, index.as_ref().expect("archive index"), &content_hash, format, sure).map(|facts| (facts, None))
             }
             Kind::Epub => book_facts(path).map(|facts| (facts, None)),
-            Kind::Pdf => pdf_facts(
+            Kind::Pdf(_) => pdf_facts(
                 &self.covers,
                 path,
                 &mut file,
@@ -588,7 +594,7 @@ impl Library {
             ),
         };
         let (mut facts, mut pdf) = match facts {
-            Err(AddError::Unusable(reason)) if kind != Kind::Pdf => {
+            Err(AddError::Unusable(reason)) if !is_pdf => {
                 Err(AddError::Unusable(not_a_zip(&mut file)?.map_or(reason, str::to_owned)))
             }
             facts => facts,
@@ -681,7 +687,7 @@ impl Library {
             return Err(ArchiveError::FileChanged.into());
         }
         let upgrade = known.is_some_and(|k| {
-            k.display_version >= 2 && (kind == Kind::Pdf && k.page_count.is_some_and(|n| n > 0)
+            k.display_version >= 2 && (is_pdf && k.page_count.is_some_and(|n| n > 0)
                 || matches!(kind, Kind::Archive { .. }))
         });
         if let Some(cover) = &facts.cover && !(upgrade && self.cover_path(&id).is_file()) {
@@ -694,7 +700,7 @@ impl Library {
         let archive = facts.archive.is_some();
         runtime.block_on(self.insert(&id, &served_hash, served_len, &source_md5, served_md5, converted_mtime,
             family, &title, facts, &path, stamp, track, upgrade, &content_hash, original))?;
-        if kind == Kind::Pdf && upgrade {
+        if is_pdf && upgrade {
             let ext = if archive { "pdf" } else { "cbz" };
             let _ = fs::remove_file(self.converted_dir().join(format!("{id}.{ext}")));
         }
@@ -1076,7 +1082,7 @@ enum Kind {
         sure: bool,
     },
     Epub,
-    Pdf,
+    Pdf(Option<FormatFamily>),
 }
 
 impl Kind {
@@ -1089,14 +1095,25 @@ impl Kind {
                 names.contains(&folder.as_str())
             })
         };
+        let visual_folder = || {
+            if inside(&["webtoon", "webtoons", "manhwa", "strip"]) {
+                Some(Format::Webtoon)
+            } else if inside(&["comic", "comics", "western", "gn"]) {
+                Some(Format::Comic)
+            } else {
+                None
+            }
+        };
         let archive = |format, sure| Some(Self::Archive { format, sure });
         match extension.as_str() {
             "epub" => Some(Self::Epub),
-            "pdf" => Some(Self::Pdf),
+            "pdf" => Some(Self::Pdf(visual_folder().map(Format::family)
+                .or_else(|| inside(&["manga"]).then_some(FormatFamily::Manga)))),
             "zip" => archive(Format::Comic, false),
-            "cbz" | "cbr" if inside(&["webtoon", "webtoons", "manhwa", "strip"]) => archive(Format::Webtoon, true),
-            "cbz" | "cbr" if inside(&["comic", "comics", "western", "gn"]) => archive(Format::Comic, true),
-            "cbz" | "cbr" => archive(Format::Manga, false),
+            "cbz" | "cbr" => match visual_folder() {
+                Some(format) => archive(format, true),
+                None => archive(Format::Manga, false),
+            },
             _ => None,
         }
     }
@@ -1419,7 +1436,7 @@ mod tests {
             ("comics.cbz", archive(Format::Manga, false)),
             ("webtoon/a.zip", archive(Format::Comic, false)),
             ("a.epub", Some(Kind::Epub)),
-            ("a.PDF", Some(Kind::Pdf)),
+            ("a.PDF", Some(Kind::Pdf(None))),
             ("a.cbr", archive(Format::Manga, false)),
             ("Comics/a.CBR", archive(Format::Comic, true)),
             ("cbz", None),

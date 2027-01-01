@@ -262,7 +262,9 @@ export async function catalogue(folder) {
       };
     if (run && rest === '/issue_list/') {
       const at = Number(query.get('page') ?? 1);
-      const size = 100;
+      // Keep 500 issues on multiple pages without exhausting the search rate limit
+      // before the detail request's deadline on fast runs.
+      const size = 250;
       return {
         next: at * size < run.count ? 'more' : null,
         results: Array.from({ length: Math.min(size, run.count - (at - 1) * size) }, (_, i) => {

@@ -488,6 +488,7 @@ async function savedThenOffline({ start, context, halt }, title, temporary) {
   await p.getByText('Save offline', { exact: true }).click();
   await p.getByText('Saved offline', { exact: true }).waitFor();
   await p.locator('.panel header button').click();
+  await p.waitForFunction(() => !history.state?.sheetDepth);
   await p.evaluate(() => history.back());
   await toLibrary(p);
 
@@ -826,9 +827,7 @@ const walks = {
         assert.equal(await book(p).evaluate(() => window.atRelease), before + count);
       };
       await margin(1);
-      await p.waitForTimeout(350);
-      const second = await page();
-      assert(+second > +first);
+      const second = await until(page, (n) => +n > +first, 'first margin click');
       await margin(2);
       await until(page, (n) => +n > +second, 'second margin click');
       await steady(page);
@@ -836,6 +835,7 @@ const walks = {
       for (const target of [second, first]) {
         await p.keyboard.press('ArrowLeft');
         assert.equal((await turns()).at(-1), 'prev');
+        await until(page, (n) => n === target, 'reverse margin turn');
         assert.equal(await steady(page), target);
       }
     }
@@ -904,6 +904,7 @@ const walks = {
             ],
             label,
           );
+          if (!inert) await until(page, (n) => direction === 'prev' ? n === first : +n > +first, label);
           const position = await steady(page);
           if (inert || direction === 'prev') assert.equal(position, first, label);
           else assert(+position > +first, label);
@@ -925,15 +926,14 @@ const walks = {
     {
       const before = (await turns()).length;
       await p.mouse.click(1248, 410);
-      await p.waitForTimeout(350);
-      const second = await page();
-      assert(+second > +first, 'first outer-margin click after definition Escape must advance');
+      const second = await until(page, (n) => +n > +first, 'first outer-margin click after definition Escape');
       await p.mouse.click(1248, 410);
       await until(page, (n) => +n > +second, 'second outer-margin click after definition Escape');
       await steady(page);
       assert.deepEqual((await turns()).slice(before), ['next', 'next']);
       for (const target of [second, first]) {
         await p.keyboard.press('ArrowLeft');
+        await until(page, (n) => n === target, 'reverse outer-margin turn');
         assert.equal(await steady(page), target);
       }
     }
@@ -2683,7 +2683,11 @@ const walks = {
       const pop = p.locator('#pop'),
         hidden = () => pop.waitFor({ state: 'hidden' });
       const chrome = () => p.locator('.controls').count();
-      if (await chrome()) await press(p, ...middle(p), touch);
+      // On a phone the highlight itself can cover the centre of the page.
+      await p.locator('.reveal').evaluate(button => {
+        if (document.body.classList.contains('controls')) button.click();
+      });
+      await p.locator('.hud.top').waitFor({ state: 'hidden' });
       const place = (await stage(p)).fraction;
 
       // A tap in the text only closes the menu.
@@ -2748,6 +2752,25 @@ const walks = {
             r = doc.querySelector('img').getBoundingClientRect();
           return [frame.left + r.left + r.width / 2, frame.top + r.top + r.height / 2];
         });
+      const doubleTap = async () => {
+        const [x, y] = await steady(where);
+        // Dispatch both taps in one turn so a busy driver cannot split the gesture.
+        await ctrl.evaluate(({ x, y, touch }) => {
+          const [{ doc }] = window.readwanRenderer.current.view.renderer.getContents();
+          const frame = doc.defaultView.frameElement.getBoundingClientRect();
+          const clientX = x - frame.left, clientY = y - frame.top;
+          const target = doc.elementFromPoint(clientX, clientY);
+          if (target?.localName !== 'img') throw Error('Illustration is covered');
+          for (const pointerId of [1, 2]) {
+            for (const type of ['pointerdown', 'pointerup']) {
+              target.dispatchEvent(new doc.defaultView.PointerEvent(type, {
+                bubbles: true, isPrimary: true, pointerType: touch ? 'touch' : 'mouse',
+                pointerId, clientX, clientY, button: 0, buttons: type === 'pointerdown' ? 1 : 0,
+              }));
+            }
+          }
+        }, { x, y, touch });
+      };
       const dialog = ctrl.locator('dialog[open]');
       const { width, height } = device.viewport;
       await p.locator('.hud.top').waitFor({ state: 'hidden' });
@@ -2755,11 +2778,7 @@ const walks = {
         if ((await p.locator('.controls').count()) !== Number(shown))
           await p.locator('.reveal').evaluate((el) => el.click());
         assert.equal(await p.locator('.controls').count(), Number(shown));
-        const [ix, iy] = await steady(where);
-        // Single tap on an image does not hijack with a modal; double tap opens zoom.
-        await press(p, ix, iy, touch);
-        await p.waitForTimeout(20);
-        await press(p, ix, iy, touch);
+        await doubleTap();
         await dialog.waitFor();
         await p.waitForTimeout(400);
         // Whole, inside the screen, with a Close button that nothing covers.
@@ -2799,12 +2818,11 @@ const walks = {
       }
       await p.locator('.reveal').evaluate((el) => el.click());
       await p.locator('.controls').waitFor({ state: 'detached' });
-      const [jx, jy] = await steady(where);
-      await press(p, jx, jy, touch);
-      await p.waitForTimeout(80);
-      await press(p, jx, jy, touch);
+      await doubleTap();
       await dialog.locator('button').click();
       await ctrl.locator('dialog').waitFor({ state: 'detached' });
+      await p.locator('body.viewing').waitFor({ state: 'detached' });
+      await p.locator('.reveal').focus();
       await p.keyboard.press('Escape');
       await toLibrary(p);
     }

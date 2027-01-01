@@ -107,8 +107,8 @@ async function reach(p, words) {
   for (let i = 0; i < 24; i++) {
     const there = await select(p, words).catch(() => undefined);
     if (there) return there;
-    await p.keyboard.press('ArrowRight');
-    await p.waitForTimeout(350);
+    // An unfinished turn still reports the old chapter and can skip the target.
+    await book(p).evaluate(() => window.readwanRenderer.current.view.next());
   }
   throw Error('Never reached: ' + words);
 }
@@ -502,6 +502,20 @@ const walks = {
       false,
     );
     assert.equal(await other.locator('[data-key=model] small').textContent(), 'Harbour Pro · xhigh');
+    const search = other.locator('.asking [data-web-search]');
+    assert(await search.isVisible());
+    const status = '**/api/account/companion/status';
+    for (const available of [false, undefined, true]) {
+      await other.route(status, async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        await route.fulfill({ response, json: { ...json, webSearchAvailable: available } });
+      }, { times: 1 });
+      await refresh('pageshow');
+      assert.equal(await search.isVisible(), available != null);
+      if (available != null) assert.equal(await search.textContent(),
+        available ? 'Ask can search the web.' : 'Web search is unavailable for this connection.');
+    }
     assert(await original.evaluate((el) => el.isConnected));
     await clean(other, engine + '-asking-refresh');
     for (let i = 0; i < 2; i++) {
@@ -916,6 +930,7 @@ const walks = {
     assert(!(await p.locator('.talk').innerText()).includes('He says so himself'));
     up.held = false;
     await p.keyboard.press('Escape');
+    await slip(p).waitFor({ state: 'hidden' });
 
     // Later in the book: a name, and a page to look back at.
     await reach(p, 'Queequeg');
@@ -1035,9 +1050,11 @@ const walks = {
     await p.evaluate(() => fetch('/api/account').catch(() => dispatchEvent(new Event('offline'))));
     await p.evaluate(() => (document.body.dataset.offline = '1'));
     await reach(p, 'father');
-    await pop(p).waitFor();
-    await select(p, 'sea').catch(() => reach(p, 'wives'));
-    await pop(p).locator('.headword').waitFor();
+    await pop(p).locator('ol.senses li').first().waitFor();
+    await p.keyboard.press('Escape');
+    await pop(p).waitFor({ state: 'hidden' });
+    await reach(p, 'wives');
+    await pop(p).locator('.headword').getByText('wife', { exact: true }).waitFor();
     assert.equal(await pop(p).locator('#ask, [data-first]').count(), 0);
     await clean(p, '1-offline');
   },
@@ -2011,7 +2028,7 @@ async function run(browser, width, name) {
       viewport: { width, height: SIZES[width] },
       deviceScaleFactor: screens ? 2 : 1,
       // One browser lets a service worker's requests past the stand-ins this walk relies on.
-      ...(name === 'asking' && { serviceWorkers: 'block' }),
+      ...(['asking', 'refresh'].includes(name) && { serviceWorkers: 'block' }),
     };
     let context;
     if (['dictionary', 'savedDictionary', 'retryDictionary'].includes(name)) {

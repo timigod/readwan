@@ -576,7 +576,7 @@ function details(summary: Work, host: Host, closed: () => void) {
           const target = workId ? { workId } : { workKey: work.workKey };
           const units = list.map(({ span }) => ({ kind, number: span.start }));
           await withLegacy(async () => {
-            const result = await api<{ skipped: number | unknown[] }>('acquire/intents/batch', { ...target, units });
+            const result = await api<{ skipped: number | unknown[] }>('acquire/intents/batch', { ...target, units, language: LANGUAGE });
             skipped += Array.isArray(result.skipped) ? result.skipped.length : result.skipped;
           }, async () => {
             for (const unit of list) {

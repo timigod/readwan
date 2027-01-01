@@ -2009,8 +2009,11 @@ export async function reader(
     if (format === 'manga' || (b.local && paged)) toggleChip();
     controls(true);
     openingTimer = window.setTimeout(() => controls(false), resume ? 1800 : 3000);
-    for (const hud of document.querySelectorAll('.hud'))
-      hud.addEventListener('pointerdown', () => clearTimeout(openingTimer), { signal: events.signal });
+    const keepOpen = () => clearTimeout(openingTimer);
+    for (const bar of document.querySelectorAll('.hud, .demo')) {
+      bar.addEventListener('pointerdown', keepOpen, { signal: events.signal });
+      bar.addEventListener('focusin', keepOpen, { signal: events.signal });
+    }
     if (!resume) await record();
     else await put('time:' + id, Date.now());
     return dispose;

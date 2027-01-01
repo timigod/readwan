@@ -156,31 +156,182 @@ fn visible_page(doc: &lopdf::Document, page: lopdf::ObjectId) -> Check<bool> {
         }
         _ => return Err(Failure::Pdf),
     }
-    visible_content(&bytes)
+    let (direct, ids) = doc.get_page_resources(page).map_err(|_| Failure::Pdf)?;
+    let resources = direct.or_else(|| doc.get_dictionary(*ids.first()?).ok());
+    visible_content(doc, resources, &bytes, Paint::default(), 0, &mut (32 << 20))
 }
 
-fn visible_content(bytes: &[u8]) -> Check<bool> {
+#[derive(Clone, Copy, Default)]
+struct Paint {
+    white_fill: bool,
+    white_stroke: bool,
+    clear_fill: bool,
+    clear_stroke: bool,
+    text_mode: i64,
+    collapsed: bool,
+}
+
+#[derive(Default)]
+struct Drawing {
+    start: Option<(f32, f32)>,
+    second: Option<(f32, f32)>,
+    line: bool,
+    area: bool,
+}
+
+impl Drawing {
+    fn extend(&mut self, point: (f32, f32)) {
+        let Some((x, y)) = self.start else { return };
+        if point != (x, y) {
+            self.line = true;
+            let (a, b) = *self.second.get_or_insert(point);
+            self.area |= (a - x) * (point.1 - y) != (b - y) * (point.0 - x);
+        }
+    }
+}
+
+fn has_glyph(value: &lopdf::Object) -> bool {
+    match value {
+        lopdf::Object::String(bytes, _) => bytes.iter().any(|c| !c.is_ascii_whitespace() && *c != 0),
+        lopdf::Object::Array(items) => items.iter().any(has_glyph),
+        _ => false,
+    }
+}
+
+fn image_ink(stream: &lopdf::Stream) -> bool {
+    let positive = |key: &[u8], short: &[u8]| {
+        stream.dict.get(key).or_else(|_| stream.dict.get(short))
+            .and_then(lopdf::Object::as_i64).is_ok_and(|n| n > 0)
+    };
+    positive(b"Width", b"W") && positive(b"Height", b"H") && !stream.content.is_empty()
+}
+
+fn coordinates<const N: usize>(doc: &lopdf::Document, dict: &lopdf::Dictionary, key: &[u8]) -> Option<[f32; N]> {
+    let values = dict.get_deref(key, doc).ok()?.as_array().ok()?;
+    if values.len() != N { return None; }
+    let mut out = [0.; N];
+    for (n, value) in out.iter_mut().zip(values) {
+        *n = doc.dereference(value).ok()?.1.as_float().ok()?;
+    }
+    Some(out)
+}
+
+fn has_box(doc: &lopdf::Document, dict: &lopdf::Dictionary) -> bool {
+    coordinates(doc, dict, b"BBox").is_some_and(|[x, y, right, top]| x != right && y != top)
+}
+
+fn shading_ink(doc: &lopdf::Document, obj: &lopdf::Object) -> bool {
+    let dict = match obj {
+        lopdf::Object::Dictionary(d) => d,
+        lopdf::Object::Stream(s) if !s.content.is_empty() => &s.dict,
+        _ => return false,
+    };
+    if !dict.has(b"ColorSpace") || (dict.has(b"BBox") && !has_box(doc, dict)) { return false; }
+    match dict.get(b"ShadingType").and_then(lopdf::Object::as_i64) {
+        Ok(1) => dict.has(b"Function"),
+        Ok(2) => dict.has(b"Function") && coordinates(doc, dict, b"Coords")
+            .is_some_and(|[x, y, a, b]| x != a || y != b),
+        Ok(3) => dict.has(b"Function") && coordinates(doc, dict, b"Coords")
+            .is_some_and(|[x, y, r, a, b, s]| r >= 0. && s >= 0. && (r > 0. || s > 0.) && (x, y, r) != (a, b, s)),
+        Ok(4..=7) => matches!(obj, lopdf::Object::Stream(_)) && dict.has(b"Decode"),
+        _ => false,
+    }
+}
+
+// The current path is independent of the saved graphics state. Form invocations
+// get a private path and inherit the caller's colours, rendering mode and alpha.
+fn visible_content(
+    doc: &lopdf::Document,
+    resources: Option<&lopdf::Dictionary>,
+    bytes: &[u8],
+    mut paint: Paint,
+    depth: usize,
+    remaining: &mut usize,
+) -> Check<bool> {
+    if depth > 24 { return Err(Failure::Pdf); }
+    *remaining = remaining.checked_sub(bytes.len()).ok_or(Failure::Pdf)?;
     let mut content = false;
+    let mut path = Drawing::default();
+    let mut saved = Vec::new();
     for op in lopdf::content::Content::decode_iter(bytes) {
         let op = op.map_err(|_| Failure::Pdf)?;
-        content |= matches!(
-            op.operator.as_str(),
-            "Tj" | "TJ"
-                | "'"
-                | "\""
-                | "Do"
-                | "BI"
-                | "sh"
-                | "S"
-                | "s"
-                | "F"
-                | "f"
-                | "f*"
-                | "B"
-                | "B*"
-                | "b"
-                | "b*"
-        );
+        let args = &op.operands;
+        let number = |i: usize| args.get(i)?.as_float().ok();
+        let resource = |key: &[u8]| {
+            let name = args.first()?.as_name().ok()?;
+            resources?.get_deref(key, doc).ok()?.as_dict().ok()?.get_deref(name, doc).ok()
+        };
+        let fill = !paint.collapsed && !paint.white_fill && !paint.clear_fill;
+        let stroke = !paint.collapsed && !paint.white_stroke && !paint.clear_stroke;
+        let operator = op.operator.as_str();
+        match operator {
+            "cm" => if let (Some(a), Some(b), Some(c), Some(d)) = (number(0), number(1), number(2), number(3)) {
+                paint.collapsed |= a * d == b * c;
+            },
+            "q" => saved.push(paint),
+            "Q" => paint = saved.pop().unwrap_or_default(),
+            "gs" => if let Some(lopdf::Object::Dictionary(state)) = resource(b"ExtGState") {
+                if let Ok(alpha) = state.get_deref(b"ca", doc).and_then(lopdf::Object::as_float) {
+                    paint.clear_fill = alpha <= 0.;
+                }
+                if let Ok(alpha) = state.get_deref(b"CA", doc).and_then(lopdf::Object::as_float) {
+                    paint.clear_stroke = alpha <= 0.;
+                }
+            },
+            "g" | "G" | "rg" | "RG" | "k" | "K" | "sc" | "SC" | "scn" | "SCN" => {
+                let white = match args.len() {
+                    1 | 3 => (0..args.len()).all(|i| number(i) == Some(1.)),
+                    4 => (0..4).all(|i| number(i) == Some(0.)),
+                    _ => false,
+                };
+                if operator.as_bytes()[0].is_ascii_uppercase() {
+                    paint.white_stroke = white;
+                } else {
+                    paint.white_fill = white;
+                }
+            }
+            "cs" => paint.white_fill = false,
+            "CS" => paint.white_stroke = false,
+            "Tr" => paint.text_mode = number(0).unwrap_or_default() as i64,
+            "Tj" | "TJ" | "'" | "\"" => {
+                content |= (fill && matches!(paint.text_mode, 0 | 2 | 4 | 6)
+                    || stroke && matches!(paint.text_mode, 1 | 2 | 5 | 6))
+                    && args.last().is_some_and(has_glyph);
+            }
+            "m" | "re" => {
+                path.start = number(0).zip(number(1));
+                path.second = None;
+                if operator == "re" && let Some((w, h)) = number(2).zip(number(3)) {
+                    path.area |= w != 0. && h != 0.;
+                    path.line |= w != 0. || h != 0.;
+                }
+            }
+            "l" | "c" | "v" | "y" => {
+                for i in (0..args.len()).step_by(2) {
+                    if let Some(point) = number(i).zip(number(i + 1)) { path.extend(point); }
+                }
+            }
+            "n" | "S" | "s" | "F" | "f" | "f*" | "B" | "B*" | "b" | "b*" => {
+                content |= fill && path.area && matches!(operator, "F" | "f" | "f*" | "B" | "B*" | "b" | "b*")
+                    || stroke && path.line && matches!(operator, "S" | "s" | "B" | "B*" | "b" | "b*");
+                path = Drawing::default();
+            }
+            "BI" => content |= !paint.collapsed && !paint.clear_fill && matches!(args.first(), Some(lopdf::Object::Stream(s)) if image_ink(s)),
+            "sh" => content |= !paint.collapsed && !paint.clear_fill && resource(b"Shading").is_some_and(|obj| shading_ink(doc, obj)),
+            "Do" => if let Some(lopdf::Object::Stream(stream)) = resource(b"XObject") {
+                match stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name) {
+                    Ok(b"Image") => content |= !paint.collapsed && !paint.clear_fill && image_ink(stream),
+                    Ok(b"Form") if has_box(doc, &stream.dict) => {
+                        let mut form = Vec::new();
+                        append_content(&mut form, stream)?;
+                        let nested = stream.dict.get_deref(b"Resources", doc).and_then(lopdf::Object::as_dict).ok();
+                        content |= visible_content(doc, nested.or(resources), &form, paint, depth + 1, remaining)?;
+                    }
+                    _ => {}
+                }
+            },
+            _ => {}
+        }
     }
     Ok(content)
 }
@@ -268,7 +419,23 @@ fn renderable_pages(path: &Path) -> Check<usize> {
             }
             _ => return Err(Failure::Pdf),
         }
-        visible |= visible_content(&bytes)?;
+        // This recovery parser owns its own object graph. Let its renderer
+        // resolve inherited resources, clipping and graphics state after the
+        // strict stream checks, without loading a second copy of a large PDF.
+        if !visible && !bytes.is_empty() {
+            let (w, h) = page.render_dimensions();
+            let scale = 1024. / w.max(h);
+            if (1.0..=1025.).contains(&(w * scale)) && (1.0..=1025.).contains(&(h * scale)) {
+                let bitmap = hayro::render(
+                    page, &hayro::RenderCache::new(), &Default::default(), &Default::default(),
+                    &hayro::PixmapSettings {
+                        x_scale: scale, y_scale: scale,
+                        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+                    },
+                );
+                visible = bitmap.data_as_u8_slice().iter().any(|&channel| channel != 255);
+            }
+        }
     }
     if !visible {
         return Err(Failure::Pdf);
@@ -1016,6 +1183,43 @@ fn resource(opf: &str, href: &str) -> Check<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_ink_requires_geometry_visible_paint_and_resolved_resources() {
+        use lopdf::{Document, Stream, dictionary};
+        let mut doc = Document::new();
+        let form = |program: &[u8]| Stream::new(
+            dictionary! {"Subtype"=>"Form", "BBox"=>vec![0.into(),0.into(),10.into(),10.into()]},
+            program.to_vec(),
+        );
+        let empty = doc.add_object(form(b"q S Q"));
+        let nested = doc.add_object(form(b"/Pixel Do"));
+        let pixel = doc.add_object(Stream::new(dictionary! {
+            "Subtype"=>"Image", "Width"=>1, "Height"=>1, "ColorSpace"=>"DeviceGray", "BitsPerComponent"=>8
+        }, vec![0]));
+        let resources = dictionary! {
+            "XObject"=>dictionary!{"Pixel"=>pixel, "Empty"=>empty, "Nested"=>nested},
+            "ExtGState"=>dictionary!{"Gone"=>dictionary!{"ca"=>0, "CA"=>0}},
+        };
+        let ink = |program: &str| visible_content(
+            &doc, Some(&resources), program.as_bytes(), Paint::default(), 0, &mut (32 << 20),
+        ).unwrap();
+        for program in [
+            "q S Q", "0 0 0 0 re f", "1 g 0 0 300 400 re f", "q /Im0 Do Q", "0 0 m 10 10 l f",
+            "1 1 1 RG 0 0 m 10 10 l S", "0 0 0 0 k 0 0 1 1 re f", "0 0 20 20 re n B",
+            "BT 3 Tr (hidden) Tj ET", "BT 7 Tr (clip) ' ET", "BT [( ) 10 <2020>] TJ ET",
+            "BT 1 g (white) Tj ET", "/Gone gs 0 0 3 3 re B /Nested Do", "/Empty Do", "/Missing sh", "0 0 0 0 0 0 cm /Pixel Do",
+        ] {
+            assert!(!ink(program), "{program}");
+        }
+        for program in [
+            "q 1 g Q 0 0 5 5 re f", "q /Gone gs Q 0 0 m 0 8 l S", "0 0 m 1 1 l 3 0 l f",
+            "0 0 m 1 1 2 4 4 4 c B", "BT 1 g 1 Tr (visible) Tj ET", "BT [10 (a)] TJ ET",
+            "/Nested Do", "BI /W 1 /H 1 /BPC 8 /CS /G ID x EI ",
+        ] {
+            assert!(ink(program), "{program}");
+        }
+    }
 
     #[test]
     fn pdf_titles_decode_indirect_text_strings_in_both_encodings() {

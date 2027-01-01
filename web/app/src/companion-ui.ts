@@ -44,6 +44,7 @@ import { $, busy, edge, esc, icon, notice } from './ui';
 
 type Highlight = Awaited<ReturnType<typeof store.listHighlights>>[number];
 export type Reading = {
+  currentPage?: number;
   page?: number;
   /** The pages in view there, counted from nought. */
   near: number[];
@@ -245,15 +246,20 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     const change = (words: string) => `<button type="button" class="limit" data-do="limit">${words}</button>`;
     return allowed ? `<span>Spoilers allowed</span>${change(limit)}` : `<span>${limit}</span>${change('Allow spoilers')}`;
   }
-  let shownCue = '';
+  // Keep the stored locator intact. Reflow changes the displayed page, and
+  // the furthest page read can be ahead of the one currently in view.
+  let shownCue = '', shownPage: number | undefined;
   function drawHead() {
     const { thread, highlight } = now!;
     const { anchor } = thread,
       subject = subjectOf(anchor);
     const shut = `<button type="button" class="icon-button" data-do="close" aria-label="Close">${icon('close')}</button>`;
     shownCue = cue();
+    shownPage = pages.reading().currentPage;
+    const heading = book.format === 'epub' && subject === 'page' && shownPage
+      ? 'Page ' + shownPage : pageName(anchor);
     const under = `<p class="quiet num">${shownCue}</p>`;
-    slip.ariaLabel = anchor.quote ?? (subject === 'book' ? book.title : pageName(anchor));
+    slip.ariaLabel = anchor.quote ?? (subject === 'book' ? book.title : heading);
     if (subject === 'book') {
       head.className = 'about-book';
       const { fraction, label } = pages.reading();
@@ -265,7 +271,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     } else {
       const shown = pictures || anchor.normRect;
       head.className = shown ? 'about-panel' : 'about-page';
-      head.innerHTML = `${shown ? thumb(anchor) : ''}<div><h2 class="heading num">${esc(pageName(anchor))}</h2></div>${shut}${under}`;
+      head.innerHTML = `${shown ? thumb(anchor) : ''}<div><h2 class="heading num">${esc(heading)}</h2></div>${shut}${under}`;
       if (shown) void fill(head.querySelector('.crop'), anchor);
     }
   }
@@ -989,7 +995,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
   return {
     about,
     readingChanged() {
-      if (now && shownCue !== cue()) drawHead();
+      if (now && (shownCue !== cue() || shownPage !== pages.reading().currentPage)) drawHead();
     },
     /** Asks at once. */
     ask(anchor: CompanionAnchor, id: string | undefined, question: string) {

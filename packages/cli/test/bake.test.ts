@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
-import { blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
+import { noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
 import { structuralPdf } from '../pdf.ts';
 
@@ -407,7 +407,7 @@ for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
     writeFileSync(path, control);
     writeFileSync(join(input, 'Blank.pdf'), pdf);
     const expected = ['Blank.pdf', 'Good.pdf'];
-    const valid = [...blankLeaves];
+    const valid = [...realInk, ...blankLeaves];
     if (process.env.READWAN_NULL_PDF) valid.push(['Original.pdf', readFileSync(process.env.READWAN_NULL_PDF)]);
     for (const [name, bytes] of valid) {
       writeFileSync(join(input, name), bytes);
@@ -420,7 +420,7 @@ for (const mode of ['Node', 'pdfinfo', 'pdfjs-dist']) {
     }
     assert.deepEqual(run(), expected.sort());
     const before = snapshot(output);
-    for (const [name, bytes] of [...broken, ...invalidLeaves]) writeFileSync(join(input, name), bytes);
+    for (const [name, bytes] of [...broken, ...noInk, ...invalidLeaves]) writeFileSync(join(input, name), bytes);
     writeFileSync(join(input, 'Array.pdf'), makePdf('[9 0 R 7 0 R]', true));
     writeFileSync(join(input, 'Indirect.pdf'), makePdf('8 0 R', true));
     writeFileSync(join(input, 'Missing.pdf'), makePdf('[9 0 R 99 0 R]'));

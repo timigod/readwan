@@ -97,3 +97,47 @@ export const invalidLeaves = [
   ['Broken last.pdf', blankLeaf('[5 0 R 6 0 R]')],
   ['Broken indirect.pdf', blankLeaf('8 0 R')],
 ];
+
+// Classic single-page witnesses, byte-for-byte reproducible without a renderer.
+// Supplying resources puts them on the parent, exercising inheritance.
+export function paintedPdf(program, resources = '', extra = []) {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1' + (resources ? ' /Resources ' + resources : '') + ' >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400]' + (resources ? '' : ' /Resources << >>') + ' /Contents 4 0 R >>',
+    '<< /Length ' + program.length + ' >>\nstream\n' + program + '\nendstream',
+    ...extra,
+  ];
+  let data = '%PDF-1.7\n';
+  const rows = objects.map((body, i) => {
+    const offset = data.length;
+    data += (i + 1) + ' 0 obj\n' + body + '\nendobj\n';
+    return String(offset).padStart(10, '0') + ' 00000 n \n';
+  });
+  const start = data.length, size = objects.length + 1;
+  data += 'xref\n0 ' + size + '\n0000000000 65535 f \n' + rows.join('');
+  return Buffer.from(data + 'trailer\n<< /Size ' + size + ' /Root 1 0 R >>\nstartxref\n' + start + '\n%%EOF\n', 'latin1');
+}
+
+const form = program => paintedPdf('/Art Do', '5 0 R', [
+  '<< /XObject << /Art 6 0 R >> >>',
+  '<< /Type /XObject /Subtype /Form /BBox [0 0 90 90] /Length ' + program.length +
+    ' >>\nstream\n' + program + '\nendstream',
+]);
+export const noInk = [
+  ['EmptyPath.pdf', paintedPdf('q S Q')],
+  ['Zero.pdf', paintedPdf('0 0 0 0 re f')],
+  ['White.pdf', paintedPdf('1 g 0 0 300 400 re f')],
+  ['MissingImage.pdf', paintedPdf('q /Im0 Do Q')],
+  ['WhiteStroke.pdf', paintedPdf('1 1 1 RG 0 0 m 40 50 l S')],
+  ['Reset.pdf', paintedPdf('0 0 40 40 re n f')],
+  ['Invisible.pdf', paintedPdf('BT 3 Tr (ABC) Tj ET')],
+  ['Spaces.pdf', paintedPdf('BT [( ) -30 <2020>] TJ ET')],
+  ['Clear.pdf', paintedPdf('/Fade gs 0 0 40 40 re B', '<< /ExtGState << /Fade << /ca 0 /CA 0 >> >> >>')],
+  ['EmptyForm.pdf', form('0 0 0 0 k 0 0 40 40 re f')],
+];
+export const realInk = [
+  ['BlackRect.pdf', paintedPdf('0 0 40 40 re f')],
+  ['Stroke.pdf', paintedPdf('q 1 G Q 5 5 m 90 5 l S')],
+  ['Form.pdf', form('0 0 40 40 re f')],
+];

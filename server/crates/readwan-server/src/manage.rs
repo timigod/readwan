@@ -229,6 +229,20 @@ pub(crate) async fn retire(
             .execute(&mut *db)
             .await?;
     }
+    // Pre-migration links have only the edition's source hash prefix and
+    // served hash. Do not fingerprint whatever happens to occupy a path now.
+    sqlx::query(
+        "INSERT OR IGNORE INTO server_sources(path,edition_id,content_hash,preserved)
+         SELECT f.path,e.id,CASE WHEN lower(substr(f.path,-4))='.pdf' THEN e.id ELSE e.content_hash END,0
+         FROM server_files f JOIN server_editions e ON e.id=f.edition_id WHERE e.id=?",
+    ).bind(id).execute(&mut *db).await?;
+    sqlx::query("UPDATE server_sources SET removed=1 WHERE edition_id=?")
+        .bind(id).execute(&mut *db).await?;
+    // An explicit re-add must only serve newly verified copies. Stale archive
+    // locations would also make a later backup expect a deleted derivative.
+    sqlx::query("DELETE FROM files WHERE edition_id=(
+        SELECT archive_edition FROM server_editions WHERE id=? AND id<>substr(content_hash,1,32)
+    )").bind(id).execute(&mut *db).await?;
     sqlx::query("DELETE FROM server_files WHERE edition_id=?").bind(id).execute(&mut *db).await?;
     sqlx::query(
         "UPDATE server_editions SET has_cover=0,display_version=0,manifest_revision=manifest_revision+1 WHERE id=?",
@@ -286,10 +300,17 @@ pub(crate) async fn recover(app: &App) -> Result<()> {
         let cover = app.library.cover_path(&id);
         let converted_dir = app.library.converted_dir();
         let converted = app.library.converted_path(&id);
+        let hashes: Vec<(String, String)> = sqlx::query_as(
+            "SELECT path,content_hash FROM server_sources WHERE edition_id=? AND removed AND NOT preserved",
+        ).bind(&id).fetch_all(&app.library.db.read).await?;
+        let hashes: std::collections::HashMap<PathBuf, String> =
+            hashes.into_iter().map(|(path, hash)| (path.into(), hash)).collect();
         let expected = id.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            // A recorded repack gets the same byte check as its aliases.
+            let derived = (!paths.contains(&converted)).then_some(converted);
             for path in paths {
-                // In-place RAR imports record the repacked copy under its original stem.
+                // Older in-place repacks can also have a title-based path.
                 if !(path.starts_with(&root) || path.starts_with(&converted_dir))
                     || !path.try_exists()?
                     || !path.symlink_metadata()?.is_file()
@@ -297,12 +318,13 @@ pub(crate) async fn recover(app: &App) -> Result<()> {
                 {
                     continue;
                 }
-                if library::sha256(&mut std::fs::File::open(&path)?)?.starts_with(&expected) {
+                let hash = hashes.get(&path).unwrap_or(&expected);
+                if library::sha256(&mut std::fs::File::open(&path)?)?.starts_with(hash) {
                     std::fs::remove_file(&path)?
                 }
             }
             // PDF conversions are derived files, separate from the recorded source.
-            for path in [cover, converted] {
+            for path in std::iter::once(cover).chain(derived) {
                 if let Err(error) = std::fs::remove_file(path)
                     && error.kind() != std::io::ErrorKind::NotFound
                 {

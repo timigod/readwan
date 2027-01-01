@@ -236,6 +236,28 @@ async function account(p) {
 
 const managedNote = 'Managed by this server.';
 const walks = {
+  async rotation({ p, server }) {
+    await signIn(p, server.url);
+    await open(p, TITLE);
+    await controls(p);
+    await p.locator('.hud .title').click();
+    await p.locator('.toc button').getByText('Epilogue', { exact: true }).click();
+    await book(p).waitForFunction(() => window.readwanRenderer.current.view.lastLocation.section.current === 3);
+    await controls(p);
+    await p.locator('.ask-page').click();
+    const heading = p.locator('.slip header h2');
+    await heading.waitFor();
+    const before = await limit(p).innerText();
+    assert.match(before, /^No spoilers past page [1-9]/);
+    await p.setViewportSize({ width: 844, height: 390 });
+    await p.waitForFunction((before) => {
+      const cue = document.querySelector('.slip header .quiet').innerText;
+      return cue !== before && /^No spoilers past page [1-9]/.test(cue);
+    }, before);
+    const page = (await limit(p).innerText()).match(/page (\d+)/)[1];
+    assert.equal(await heading.innerText(), 'Page ' + page);
+    assert.equal(await slip(p).getAttribute('aria-label'), 'Page ' + page);
+  },
   async sheets({ p, server }) {
     await signIn(p, server.url);
     await open(p, COMIC);
@@ -324,7 +346,7 @@ const walks = {
       assert.equal(up.asked.at(-1).nextScope, allowed ? 'spoilers_allowed' : 'through_here');
       assert.match(
         await limit(p).innerText(),
-        allowed ? /^Spoilers allowed · No spoilers past/ : /^No spoilers past .+ · Allow spoilers$/,
+        allowed ? /^Spoilers allowed\s+No spoilers past/ : /^No spoilers past .+\s+Allow spoilers$/,
       );
       if (screens && allowed) await clean(p, p.context().browser().browserType().name() + '-spoiler-opt-in');
     }
@@ -577,7 +599,7 @@ const walks = {
     await stop(server.child);
     if (context.browser().browserType() === chromium) await context.setOffline(true);
     await p.reload();
-    await open(p, 'Moby-Dick');
+    await p.locator('#stage[data-ready] iframe').waitFor();
     await reach(p, 'Already');
     await pop(p)
       .getByText(/Prior to a specified or implied time/i)
@@ -609,6 +631,8 @@ const walks = {
     const response = await download;
     assert.equal(response.status(), 200);
     await response.finished();
+    await p.locator('#stage[data-ready] #pdf').waitFor();
+    await back(p);
     await open(p, 'Moby-Dick');
     p.offline = true;
     await stop(server.child);
@@ -776,8 +800,8 @@ const walks = {
     await p.locator('.suggest').first().click();
     // The answer stays provisional until the service confirms the reading limit.
     await until(() => up.asked.length, 'the first question');
-    await p.locator('.live [role=status]', { hasText: 'Reading back' }).waitFor();
-    assert.equal(await p.locator('.live .a').count(), 0);
+    await p.locator('.live [role=status]', { hasText: 'Thinking…' }).waitFor();
+    assert.equal(await p.locator('.live .a[hidden]').count(), 1);
     assert.equal(await p.locator('.live').count(), 1);
     await slip(p).getByText('Stop', { exact: true }).waitFor();
     await clean(p, '3-streaming');
@@ -802,6 +826,7 @@ const walks = {
     // Nothing past the page, until the reader says so.
     await ask(p, 'Does he survive to the ending?');
     await p.locator('[data-do=past]').getByText('Allow spoilers', { exact: true }).waitFor();
+    await answered(p);
     await clean(p, '3-not-settled');
     assert.equal(up.asked.at(-1).nextScope, 'through_here');
     await p.locator('[data-do=past]').click();
@@ -811,7 +836,7 @@ const walks = {
       .waitFor();
     await answered(p);
     assert.equal(up.asked.at(-1).scope, 'spoilers_allowed');
-    assert.match(await limit(p).innerText(), /^Spoilers allowed · No spoilers past page \d$/);
+    assert.match(await limit(p).innerText(), /^Spoilers allowed\s+No spoilers past page \d$/);
     await clean(p, '3-past');
     // One tap takes it back, and closing does so by itself.
     await p.locator('.limit').click();
@@ -984,7 +1009,9 @@ const walks = {
       await other.close();
     }
     await p.reload();
-    await toLibrary(p);
+    // Reload restores the open book. Leave it through the reader before using the shelf.
+    await p.locator('#stage[data-ready]').waitFor();
+    await back(p);
     await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await open(p, TITLE);
     await controls(p);
@@ -1147,7 +1174,14 @@ const walks = {
     await pop(p).getByText('Read text', { exact: true }).click();
     await answered(p);
     await clean(p, '4-webtoon-asked');
-    assert.equal(up.asked.at(-1).focus.kind, 'region');
+    const held = up.asked.at(-1);
+    assert.equal(held.focus.kind, 'panel');
+    const panels = visualPage(strip.page, '').panels.boxes;
+    const canvas = await box(p.locator('.strip canvas').first());
+    const y = (height * 0.4 - canvas.top) / canvas.height;
+    const selected = panels.find((rect) => rect.y <= y && y < rect.y + rect.h);
+    assert(selected, 'the held point is inside a detected panel');
+    await same(held.image, Buffer.from(strip.bytes), selected);
     await p.keyboard.press('Escape');
     await controls(p);
     await p.locator('.ask-page').click();
@@ -1951,7 +1985,7 @@ async function run(browser, width, name) {
         {
           READWAN_PASSWORD: password,
           READWAN_ASK_PKCE_RUNTIME_URL: up.url,
-          ...(['words', 'pictures', 'depth', 'refresh', 'refusal', 'sheets', 'presets'].includes(name)
+          ...(['words', 'pictures', 'depth', 'refresh', 'refusal', 'rotation', 'sheets', 'presets'].includes(name)
             ? CONNECTED(up)
             : {}),
           ...(['depth', 'refresh', 'presets'].includes(name) ? CONNECTED(up, 'ASK_FRIENDS') : {}),
@@ -2026,6 +2060,7 @@ const parts = [chromium, webkit].flatMap((browser) => [
   ...Object.keys(SIZES).flatMap((width) =>
     ['words', 'pictures', 'asking', 'friends'].map((name) => [browser, +width, name]),
   ),
+  [browser, 390, 'rotation'],
   [browser, 390, 'localDepth'],
   [browser, 1280, 'refusal'],
   [browser, 1280, 'sheets'],

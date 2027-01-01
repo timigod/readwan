@@ -2,7 +2,7 @@
 
 > Readwan is a free, open-source reader you host yourself, for books, PDFs, comics, manga, and webtoons. It runs in any browser and works offline.
 
-Readwan reads EPUB, PDF, CBZ, and CBR files, and converts CBR files (RAR4 and RAR5) to CBZ on import and download. Find searches public book, manga, webtoon, and comic catalogues without an account or key, and can download titles through sources the owner connects. Ask answers questions about a word, a passage, or a panel through a model the reader connects, and shares the book only as far as they have read. Solo mode runs on one computer. Friends & Family mode uses HTTPS and passkeys, so people sign in with their face, fingerprint, or screen lock instead of a password. Owners set device limits and can end access. Readwan can also make a static web page for downloading books.
+Open EPUB, PDF, and CBZ files directly in your browser. The server converts CBR files (RAR4 and RAR5) to CBZ on folder import and download. Find searches public book, manga, webtoon, and comic catalogues without an account or key, and can download titles through sources the owner connects. Ask answers questions about a word, a passage, or a panel through a model the reader connects, and shares the book only as far as they have read. Solo mode runs on one computer. Friends & Family mode uses HTTPS and passkeys, so people sign in with their face, fingerprint, or screen lock instead of a password. Owners set device limits and can end access. Readwan can also make a static web page for downloading books.
 
 ## Try
 

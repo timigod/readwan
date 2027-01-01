@@ -359,7 +359,7 @@ impl Library {
                     return Err(AddError::Unusable("this is not a RAR archive, or it is damaged".into()));
                 }
             }
-            library.add_blocking(&runtime, &path, &relative, &place, verified)
+            library.add_blocking(&runtime, &path, &relative, &place, verified, None)
         })
         .await
         .unwrap_or_else(|stopped| {
@@ -387,14 +387,21 @@ impl Library {
         repacked.map_err(refused)?;
         verifier::inspect(&scratch.0, FormatFamily::Comic, Some(verifier::Format::Cbz)).map_err(refused)?;
 
-        // An in-place collection can be read-only. Only consume a watched source,
+        // An in-place collection can be read-only. Only consume an incoming source,
         // and only after the verified copy or its duplicate is on the shelf.
         let folder = match place {
             Place::Into(folder) => folder.clone(),
             Place::Here => self.converted_dir(),
         };
         let name = relative.with_extension("cbz");
-        let result = self.add_blocking(runtime, &scratch.0, &name, &Place::Into(folder), None)?;
+        let original = if matches!(place, Place::Here) {
+            let hash = sha256(&mut open_unchanged(path, stamp)?)?;
+            open_unchanged(path, stamp)?;
+            Some((path, hash))
+        } else {
+            None
+        };
+        let result = self.add_blocking(runtime, &scratch.0, &name, &Place::Into(folder), None, original)?;
         if matches!(place, Place::Into(_)) {
             open_unchanged(path, stamp)?;
             fs::remove_file(path)?;
@@ -417,6 +424,7 @@ impl Library {
         relative: &Path,
         place: &Place,
         verified: Option<VerifiedBook>,
+        original: Option<(&Path, String)>,
     ) -> Result<(Outcome, HandoffGuard), AddError> {
         let kind = Kind::of(relative).ok_or_else(|| {
             AddError::Unusable("this kind of file is not supported. Use CBZ, CBR, ZIP, EPUB or PDF".to_owned())
@@ -469,21 +477,32 @@ impl Library {
         };
         let id = alias.unwrap_or_else(|| content_hash[..32].to_owned());
 
+        // Keep an in-place repack at a stable, app-owned path, independent of
+        // the display title and the directory the original came from.
+        let repack = original.as_ref().map(|_| PathBuf::from(format!("{id}.cbz")));
+        let destination = repack.as_deref().unwrap_or(relative);
         let known = runtime.block_on(self.cached_format(&id))?;
         if let Some((version, format, pages)) = known
             && version > 0
             && match kind {
                 Kind::Epub => format == Format::Epub,
-                Kind::Pdf => version >= 4 && pages.is_some_and(|n| n > 0)
+                Kind::Pdf => version >= 5 && pages.is_some_and(|n| n > 0)
                     && (format == Format::Pdf || self.converted_path(&id).is_file()),
                 Kind::Archive { .. } => !matches!(format, Format::Epub | Format::Pdf),
             }
         {
             if matches!(place, Place::Into(_)) && runtime.block_on(self.has_live_file(&id))? {
+                if let Some((source, hash)) = original {
+                    runtime.block_on(async {
+                        let mut write = self.db.begin().await?;
+                        remember_source(&mut write, source, &id, &hash, true).await?;
+                        write.commit().await
+                    })?;
+                }
                 fs::remove_file(path)?;
                 return Ok((Outcome::AlreadyKnown(id), None));
             }
-            let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
+            let (path, stamp) = settle(path, destination, stamp, &content_hash, place)?;
             let mut guard = None;
             let verified = if let Some(v) = verified {
                 guard = Some(v.publication.begin(runtime)?);
@@ -493,7 +512,7 @@ impl Library {
             };
             runtime.block_on(async {
                 let mut write = self.db.begin().await?;
-                link(&mut write, &path, &id, stamp).await?;
+                link(&mut write, &path, &id, stamp, &content_hash, original).await?;
                 if let Some((track,replaces,series))=verified {
                     reconcile(&mut write,&id,track,replaces.as_deref()).await?;
                     if let Some(series)=series {
@@ -619,9 +638,9 @@ impl Library {
             write_whole(&self.cover_path(&id), cover)?;
         }
         let title = clean(&book.title).unwrap_or(book.title);
-        let (path, stamp) = settle(path, relative, stamp, &content_hash, place)?;
+        let (path, stamp) = settle(path, destination, stamp, &content_hash, place)?;
         let guard = publication.map(|p| p.begin(runtime)).transpose()?;
-        runtime.block_on(self.insert(&id, &served_hash, served_len, &partial_md5, &title, facts, &path, stamp, track, upgrade))?;
+        runtime.block_on(self.insert(&id, &served_hash, served_len, &partial_md5, &title, facts, &path, stamp, track, upgrade, &content_hash, original))?;
         Ok((if known.is_some() { Outcome::AlreadyKnown(id) } else { Outcome::Added(id) }, guard))
     }
 
@@ -638,6 +657,8 @@ impl Library {
         stamp: FileStamp,
         track: Option<(Track, Option<String>)>,
         upgrade: bool,
+        source_hash: &str,
+        original: Option<(&Path, String)>,
     ) -> Result<(), AddError> {
         let Facts { format, direction, creator, series, language, sections, cover, archive, page_count, .. } = facts;
         let search_text = [Some(title), creator.as_deref(), series.as_deref()]
@@ -649,7 +670,7 @@ impl Library {
         let mut write = self.db.begin().await?;
         if upgrade {
             // Preserve title edits, work, track, bookmarks, progress and added_at.
-            sqlx::query("UPDATE server_editions SET display_version=4, format=?, direction=?, content_hash=?,
+            sqlx::query("UPDATE server_editions SET display_version=5, format=?, direction=?, content_hash=?,
                 byte_length=?, archive_edition=?, has_cover=max(has_cover,?),
                 manifest_revision=manifest_revision+(archive_edition IS NOT ?)
                 WHERE id=? AND display_version>=2")
@@ -660,7 +681,7 @@ impl Library {
             "INSERT INTO server_editions (id, work_id, content_hash, partial_md5, format, direction, title, creator,
                series, language, search_text, sort_key, byte_length, page_count, sections, has_cover,
                archive_edition, added_at, display_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 4)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 5)
              ON CONFLICT(id) DO UPDATE SET content_hash=excluded.content_hash, byte_length=excluded.byte_length, format=excluded.format, direction=excluded.direction, sections=excluded.sections,
                 work_id=excluded.work_id, title=excluded.title, creator=excluded.creator,
                 series=excluded.series, language=excluded.language, page_count=excluded.page_count,
@@ -690,7 +711,7 @@ impl Library {
             .execute(&mut *write)
             .await?;
         }
-        link(&mut write, path, id, stamp).await?;
+        link(&mut write, path, id, stamp, source_hash, original).await?;
         if let Some((t, old)) = track {
             reconcile(&mut write, id, t, old.as_deref()).await?;
         }
@@ -703,7 +724,8 @@ impl Library {
         let row: Option<(String, bool, bool)> = sqlx::query_as(
             "SELECT f.edition_id, e.has_cover, e.id<>substr(e.content_hash,1,32) FROM server_files f JOIN server_editions e ON f.edition_id=e.id
              WHERE f.path = ? AND f.len = ? AND f.mtime_ns = ? AND f.missing=0 AND e.display_version>=2
-               AND (e.format != 'pdf' OR (e.page_count > 0 AND e.display_version>=4))",
+               AND EXISTS (SELECT 1 FROM server_sources s WHERE s.path=f.path AND s.removed=0)
+               AND (e.format != 'pdf' OR (e.page_count > 0 AND e.display_version>=5))",
         )
         .bind(path.to_string_lossy())
         .bind(stamp.len as i64)
@@ -753,15 +775,70 @@ impl Library {
             .collect())
     }
 
+    // Explicit imports bypass this check. A successful link replaces a tombstone,
+    // including when the owner has put a different book at the same path.
+    pub(crate) async fn removed_sources(&self) -> sqlx::Result<std::collections::HashMap<PathBuf, String>> {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT path,content_hash FROM server_sources WHERE removed=1")
+            .fetch_all(&self.db.read).await?;
+        Ok(rows.into_iter().map(|(path, hash)| (path.into(), hash)).collect())
+    }
+
+    pub(crate) async fn matches_source(path: &Path, hash: &str) -> io::Result<bool> {
+        let path = path.to_owned();
+        let hash = hash.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let mut file = File::open(&path)?;
+            let stamp = FileStamp::of(&file)?;
+            let matches = sha256(&mut file)?.starts_with(&hash);
+            open_unchanged(&path, stamp).map_err(io::Error::other)?;
+            Ok(matches)
+        }).await.map_err(io::Error::other)?
+    }
+
+    // A restored database can precede the converted files. Reuse the normal
+    // verified import so both indexes get fresh file stamps. A changed external
+    // original must never be silently imported in place of the missing book.
+    async fn rebuild_conversions(&self) -> sqlx::Result<()> {
+        let sources: Vec<(String, String, String, String, bool)> = sqlx::query_as(
+            "SELECT DISTINCT s.path,s.content_hash,s.edition_id,f.path,s.preserved
+             FROM server_sources s JOIN server_files f ON f.edition_id=s.edition_id
+             JOIN server_editions e ON e.id=s.edition_id
+             WHERE s.removed=0 AND (s.preserved OR (s.content_hash<>e.content_hash AND s.path=f.path))",
+        ).fetch_all(&self.db.read).await?;
+        for (source, hash, id, file, preserved) in sources {
+            let target = if preserved {
+                let file = PathBuf::from(file);
+                if !file.starts_with(self.converted_dir()) { continue; }
+                file
+            } else {
+                self.converted_path(&id)
+            };
+            if target.is_file() { continue; }
+            let path = Path::new(&source);
+            if path.symlink_metadata().is_ok_and(|m| m.is_file())
+                && Self::matches_source(path, &hash).await.unwrap_or(false)
+                && let Err(error) = self.add(path, Path::new(path.file_name().unwrap()), Place::Here).await
+            {
+                tracing::warn!(%error, "could not rebuild converted comic");
+            }
+        }
+        Ok(())
+    }
+
     /// Hide books whose files are gone from `folder`. Their reading progress stays.
     pub async fn mark_missing(&self, folder: &Path) -> sqlx::Result<()> {
-        let paths: Vec<String> =
-            sqlx::query_scalar("SELECT path FROM server_files WHERE missing = 0").fetch_all(&self.db.read).await?;
-        let gone = |path: &String| {
-            Path::new(path).starts_with(folder)
-                && matches!(fs::metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        };
-        let gone: Vec<String> = paths.into_iter().filter(gone).collect();
+        self.rebuild_conversions().await?;
+        let paths: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT f.path,e.id,e.id<>substr(e.content_hash,1,32) AND s.content_hash IS NOT e.content_hash
+             FROM server_files f JOIN server_editions e ON e.id=f.edition_id
+             LEFT JOIN server_sources s ON s.path=f.path WHERE f.missing=0",
+        ).fetch_all(&self.db.read).await?;
+        let converted = self.converted_dir();
+        let gone: Vec<String> = paths.into_iter().filter_map(|(path,id,derived)| {
+            let watched = Path::new(&path).starts_with(folder) || Path::new(&path).starts_with(&converted);
+            let missing = |path: &Path| matches!(fs::metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
+            ((watched && missing(Path::new(&path))) || (derived && missing(&self.converted_path(&id)))).then_some(path)
+        }).collect();
         if gone.is_empty() {
             return Ok(());
         }
@@ -1086,7 +1163,39 @@ async fn reconcile(db: &mut sqlx::SqliteConnection, id: &str, t: Track, old: Opt
     Ok(())
 }
 
-async fn link(db: &mut sqlx::SqliteConnection, path: &Path, edition: &str, stamp: FileStamp) -> sqlx::Result<()> {
+async fn remember_source(
+    db: &mut sqlx::SqliteConnection, path: &Path, edition: &str, hash: &str, preserved: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO server_sources(path,edition_id,content_hash,preserved) VALUES(?,?,?,?)
+         ON CONFLICT(path) DO UPDATE SET edition_id=excluded.edition_id, content_hash=excluded.content_hash,
+           preserved=excluded.preserved, removed=0",
+    )
+    .bind(path.to_string_lossy()).bind(edition).bind(hash).bind(preserved).execute(db).await?;
+    Ok(())
+}
+
+async fn link(
+    db: &mut sqlx::SqliteConnection, path: &Path, edition: &str, stamp: FileStamp,
+    hash: &str, original: Option<(&Path, String)>,
+) -> sqlx::Result<()> {
+    remember_source(db, path, edition, hash, false).await?;
+    if let Some((source, hash)) = original {
+        remember_source(db, source, edition, &hash, true).await?;
+    }
+    // Converted PDFs serve both downloads and pages from the archive index.
+    // Register a byte-identical CBZ alias there even on a cached import.
+    if !hash.starts_with(edition) {
+        sqlx::query(
+            "INSERT INTO files(path,edition_id,len,mtime_ns)
+             SELECT ?,archive_edition,?,? FROM server_editions
+             WHERE id=? AND content_hash=? AND archive_edition IS NOT NULL
+             ON CONFLICT(path) DO UPDATE SET edition_id=excluded.edition_id,
+               len=excluded.len,mtime_ns=excluded.mtime_ns",
+        )
+        .bind(path.to_string_lossy()).bind(stamp.len as i64).bind(stamp.mtime_ns)
+        .bind(edition).bind(hash).execute(&mut *db).await?;
+    }
     sqlx::query(
         "INSERT INTO server_files (path, edition_id, len, mtime_ns) VALUES (?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET edition_id = excluded.edition_id, len = excluded.len,

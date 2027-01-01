@@ -119,15 +119,58 @@ async fn lossless_archive_and_rescan_preserve_the_shelf_entry() {
 }
 
 #[tokio::test]
+async fn a_linked_cbz_can_serve_a_converted_edition_without_the_pdf_or_derivative() {
+    let app = Instance::local(&[]).await;
+    let (pdf, jpeg) = scans("", false);
+    let id = app.add("Pictures.pdf", &pdf).await;
+    let converted = app.dir.path().join(format!("data/converted/{id}.cbz"));
+    let served = std::fs::read(&converted).unwrap();
+    std::fs::write(app.library().join("Copy.cbz"), &served).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    std::fs::remove_file(app.library().join("Pictures.pdf")).unwrap();
+    std::fs::remove_file(converted).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    let url = format!("/api/editions/{id}");
+    assert_eq!(app.get(&format!("{url}/file"), &[]).await.body, served);
+    assert_eq!(app.get(&format!("{url}/pages/0"), &[]).await.body, jpeg);
+}
+
+#[tokio::test]
 async fn owner_delete_removes_the_source_and_converted_comic() {
     let app = Instance::local(&[]).await;
     let id = app.add("Pictures.pdf", &scans("", false).0).await;
     let converted = app.dir.path().join(format!("data/converted/{id}.cbz"));
+    let alias = app.library().join("Copy.cbz");
+    let served = std::fs::read(&converted).unwrap();
+    std::fs::write(&alias, &served).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.json("/api/library", &[]).await["total"], 1);
     assert!(converted.is_file());
     let reply = app.send("DELETE", &format!("/api/owner/editions/{id}"), &[], None).await;
     assert_eq!(reply.status, axum::http::StatusCode::OK, "{}", reply.text());
     assert!(!converted.exists());
-    assert!(!app.library().join("Pictures.pdf").exists());
+    let source = app.library().join("Pictures.pdf");
+    assert!(!source.exists());
+    assert!(!alias.exists());
+    // Even a restore of both old watched files must not reverse removal.
+    std::fs::write(&source, scans("", false).0).unwrap();
+    std::fs::write(&alias, &served).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    let Instance { dir, .. } = app;
+    let app = Instance::new(dir, &[]).await;
+    let reply = app.send("POST", "/api/owner/import-now", &[], None).await;
+    assert_eq!(reply.status, axum::http::StatusCode::OK);
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    assert!(!converted.exists());
+
+    let library = readwan_server::open_library(&common::settings(app.dir.path(), &[])).await.unwrap();
+    assert!(readwan_server::import_path(&library, &alias).await.unwrap().1.is_empty());
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.get(&format!("/api/editions/{id}/file"), &[]).await.body, served);
+    assert_eq!(app.get(&format!("/api/editions/{id}/pages/0"), &[]).await.status, axum::http::StatusCode::OK);
+    assert!(!converted.exists(), "re-adding the alias must not re-add the PDF");
+    assert_eq!(library.files(&id).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

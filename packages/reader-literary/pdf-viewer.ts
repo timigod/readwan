@@ -2,7 +2,6 @@ import { framePanel } from '../reader-visual/rules/camera.ts';
 import { GestureRecogniser, commitsSwipe, tapZone } from '../reader-visual/rules/gestures.ts';
 import {
   AnnotationMode,
-  OPS,
   getDocument,
   GlobalWorkerOptions,
   PDFDataRangeTransport,
@@ -44,29 +43,28 @@ export function pdfTitles({ info, metadata }: Awaited<ReturnType<PDFDocumentProx
   return { infoTitle: text((info as { Title?: unknown }).Title), xmpTitle: text(metadata?.get('dc:title')) };
 }
 
-// Match the server's visible_page test. A corrupt Flate stream can turn into
-// an empty list even with stopAtErrors. Annotations are not page contents.
-const paint = new Set<number>([
-  OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText,
-  OPS.paintXObject, OPS.paintFormXObjectBegin, OPS.shadingFill,
-  OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject,
-  OPS.paintImageMaskXObjectGroup, OPS.paintInlineImageXObjectGroup,
-  OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectRepeat, OPS.paintSolidColorImageMask,
-  OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke,
-  OPS.closeFillStroke, OPS.closeEOFillStroke, OPS.rawFillPath,
-]);
-
+// The shared structural pass has already resolved content and resources.
+// Confirm that the viewer can draw ink, with annotations disabled, and still
+// ask it to parse every later page before admitting the document.
 export async function readablePages(file: PDFDocumentProxy) {
   let visible = false;
+  const canvas = document.createElement('canvas');
   for (let number = 1; number <= file.numPages; number++) {
-    let page: PDFPageProxy | undefined;
+    const page = await file.getPage(number);
     try {
-      page = await file.getPage(number);
-      const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
-      if (fnArray.some((op, i) => paint.has(op === OPS.constructPath ? argsArray[i][0] : op)))
-        visible = true;
+      const options = { annotationMode: AnnotationMode.DISABLE };
+      const ops = await page.getOperatorList(options);
+      if (visible || !ops.fnArray.length) continue;
+      const { width, height } = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: 1024 / Math.max(width, height) });
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await page.render({ ...options, canvas, viewport, background: 'white' }).promise;
+      const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+      visible = pixels.data.some(channel => channel !== 255);
     } finally {
-      page?.cleanup();
+      page.cleanup();
+      canvas.width = canvas.height = 0;
     }
   }
   if (!visible) throw Error('No readable PDF page');

@@ -9,7 +9,7 @@ import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { answer, host, library } from '../e2e/stand-in.mjs';
 import { serve } from '../../landing/scripts/serve.mjs';
-import { blankLeaves, invalidLeaves, damagedPages, indirectPdf } from './pdf-fixtures.mjs';
+import { noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf } from './pdf-fixtures.mjs';
 
 const demo = 'dist/assets/demo/';
 const epub = readFileSync(demo + 'moby-dick.epub');
@@ -239,7 +239,7 @@ async function papers(p) {
   c.delete(broken);
   const missing = Buffer.from(await mixed.save());
   for (const [name, bytes] of [
-    ['Damaged.pdf', damaged], ...damagedPages(pdf), ...invalidLeaves, ['Array.pdf', badArray], ['Missing.pdf', missing],
+    ['Damaged.pdf', damaged], ...damagedPages(pdf), ...noInk, ...invalidLeaves, ['Array.pdf', badArray], ['Missing.pdf', missing],
   ]) {
     await add(p, name, bytes);
     await p.locator('.notice').filter({ hasText: 'Could not read ' + name }).waitFor();
@@ -328,6 +328,7 @@ async function publications(check) {
     ['Unrelated - Name.cbz', stated, 'manga', 'Notes', 'Jo Park'],
     ['Unrelated - Name.epub', epub, 'epub', 'Moby-Dick', 'Herman Melville'],
     ['Unrelated - Name.pdf', Buffer.from(await credited.save()), 'pdf', 'Sea', 'Jo Park'],
+    ...realInk.map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 1]),
     ...blankLeaves.map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 2]),
   ];
   for (let i = 0; i < cases.length; i += 3) {

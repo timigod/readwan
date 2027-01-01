@@ -186,6 +186,17 @@ async fn upgrade(write: &SqlitePool) -> sqlx::Result<()> {
         )
         .await?;
     }
+    // Sources include preserved originals that must never be used as served files.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS server_sources (
+            path TEXT PRIMARY KEY,
+            edition_id TEXT NOT NULL REFERENCES server_editions(id),
+            content_hash TEXT NOT NULL,
+            preserved INTEGER NOT NULL,
+            removed INTEGER NOT NULL DEFAULT 0
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS server_sources_by_edition ON server_sources(edition_id);",
+    ).await?;
     db.commit().await
 }
 

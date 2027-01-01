@@ -234,6 +234,7 @@ impl App {
         }
         files.retain(|p| !reserved.iter().any(|s| Path::new(s) == p));
 
+        let removed = self.library.removed_sources().await.map_err(io::Error::other)?;
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
         let added = Mutex::new(Vec::new());
         futures_util::stream::iter(files)
@@ -248,6 +249,16 @@ impl App {
                 let known_bad = |bad: &HashMap<PathBuf, FileStamp>| bad.get(&path) == Some(&stamp);
                 if known_bad(&self.refused.lock().unwrap_or_else(|e| e.into_inner())) {
                     return;
+                }
+                if let Some(hash) = removed.get(&path) {
+                    match crate::library::Library::matches_source(&path, hash).await {
+                        Ok(true) => return,
+                        Ok(false) => {}
+                        Err(_) => {
+                            failed.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                    }
                 }
                 match self.library.add(&path, &relative, Place::Here).await {
                     Ok(Outcome::Unchanged(_)) => {}

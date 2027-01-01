@@ -1,5 +1,5 @@
 const MiB = 1024 * 1024;
-const keys = new Set(['/Type', '/Root', '/Pages', '/Parent', '/Kids', '/Contents', '/Count', '/Encrypt', '/Length', '/N', '/First', '/Filter']);
+const arrays = new Set(['/Kids', '/Contents', '/Filter', '/BBox', '/Coords']);
 const text = new TextDecoder('latin1');
 
 // Read dictionary entries at their own depth only. Text, comments and nested
@@ -9,7 +9,7 @@ function dictionary(source: string, start: number) {
   const tokens = /\s+|%[^\r\n]*|<<|>>|<[^>]*>|\d{1,10}\s+\d{1,5}\s+R\b|\/?[^\s()[\]<>/%]+|./y;
   const fields = new Map<string, string>();
   const ends: string[] = [];
-  let key = '', arrayKey = '';
+  let key = '', arrayKey = '', nestedKey = '', nestedStart = 0;
   let items: string[] = [];
   const arrayObject = source.startsWith('[');
   if (arrayObject) arrayKey = '/Array';
@@ -29,6 +29,10 @@ function dictionary(source: string, start: number) {
     }
     if (value === '>>' || value === ']') {
       if (value !== ends.pop()) throw Error('Mismatched PDF delimiters');
+      if (nestedKey && ends.length === 1) {
+        fields.set(nestedKey, source.slice(nestedStart, tokens.lastIndex));
+        nestedKey = '';
+      }
       if (arrayKey && ends.length === (arrayObject ? 0 : 1)) {
         // Keep an array of streams distinct from a single dictionary value.
         fields.set(arrayKey === '/Contents' ? '/ContentsArray' : arrayKey, items.join(','));
@@ -42,8 +46,11 @@ function dictionary(source: string, start: number) {
     } else if (!arrayObject && ends.length === 1) {
       if (!key) key = value;
       else {
-        if (keys.has(key)) fields.set(key, value.replace(/\s+/g, ' '));
-        if (value === '[' && keys.has(key)) {
+        if (value === '<<') {
+          nestedKey = key;
+          nestedStart = tokens.lastIndex - 2;
+        } else fields.set(key, value.replace(/\s+/g, ' '));
+        if (value === '[' && arrays.has(key)) {
           arrayKey = key;
           items = [];
         }
@@ -127,24 +134,160 @@ async function decode(data: Uint8Array, filters: string | undefined, limit: numb
   return data;
 }
 
-// PDF content operators, as in verifier/inspect.rs. Ignore operands, including
-// names, comments, hex strings and nested or escaped literal strings.
-const paints = new Set(['Tj', 'TJ', "'", '"', 'Do', 'BI', 'sh', 'S', 's', 'F', 'f', 'f*', 'B', 'B*', 'b', 'b*']);
-function visibleContent(data: Uint8Array) {
-  const source = text.decode(data);
-  const tokens = /%[^\r\n]*|<<|<[^>]*>|\(|\/?[^\s()[\]<>/%]+/g;
+// Interpret the page as one graphics program, including across stream boundaries.
+// A saved graphics state does not include the current path.
+type Fields = Map<string, string>;
+type Paint = { fill: boolean; stroke: boolean; ca: number; CA: number; mode: number; collapsed?: boolean };
+type Resources = (key: string, name: string) => Fields | undefined;
+
+function coordinates(dict: Fields, key: string) {
+  return dict.get(key)?.split(',').map(Number) ?? [];
+}
+function hasBox(dict: Fields) {
+  const box = coordinates(dict, '/BBox');
+  return box.length === 4 && box.every(Number.isFinite) && box[0] !== box[2] && box[1] !== box[3];
+}
+function shadingInk(dict?: Fields) {
+  if (!dict?.has('/ColorSpace') || (dict.has('/BBox') && !hasBox(dict))) return false;
+  const type = Number(dict.get('/ShadingType'));
+  if (type >= 4 && type <= 7) return dict.has('/Decode') && Number(dict.get('/Length')) > 0;
+  if (!dict.has('/Function')) return false;
+  if (type === 1) return true;
+  const coords = coordinates(dict, '/Coords');
+  if (!coords.every(Number.isFinite)) return false;
+  const [x, y, r, a, b, s] = coords;
+  if (type === 2) return coords.length === 4 && (x !== r || y !== a);
+  return type === 3 && coords.length === 6 && r >= 0 && s >= 0 && (r > 0 || s > 0) &&
+    (x !== a || y !== b || r !== s);
+}
+
+async function visibleContent(
+  source: string, resource: Resources,
+  invoke: (name: string, state: Paint) => Promise<boolean>,
+  initial: Paint = { fill: true, stroke: true, ca: 1, CA: 1, mode: 0 },
+) {
+  const tokens = /%[^\r\n]*|<<|>>|<[^>]*>|\(|\[|\]|\/?[^\s()[\]<>/%]+/g;
+  let state = { ...initial };
+  const stack: Paint[] = [];
+  let line = false, area = false, visible = false;
+  let start: number[] | undefined, second: number[] | undefined;
+  let numbers: number[] = [], name = '', glyph = false, array = false, nested = 0;
   for (let match; (match = tokens.exec(source));) {
-    if (paints.has(match[0])) return true;
-    if (match[0] !== '(') continue;
-    let depth = 1;
-    while (depth && tokens.lastIndex < source.length) {
-      const c = source[tokens.lastIndex++];
-      if (c === '\\') tokens.lastIndex++;
-      if (c === '(') depth++;
-      if (c === ')') depth--;
+    const op = match[0];
+    if (op.startsWith('%')) continue;
+    if (op === '(') {
+      let depth = 1, string = '';
+      while (depth && tokens.lastIndex < source.length) {
+        let c = source[tokens.lastIndex++];
+        if (c === '\\') {
+          c = source[tokens.lastIndex++];
+          if (/[0-7]/.test(c)) {
+            let octal = c;
+            while (octal.length < 3 && /[0-7]/.test(source[tokens.lastIndex])) octal += source[tokens.lastIndex++];
+            c = String.fromCharCode(parseInt(octal, 8));
+          } else if ('nrtbf\r\n'.includes(c)) continue;
+        } else if (c === '(') depth++;
+        else if (c === ')') depth--;
+        if (depth) string += c;
+      }
+      if (depth) throw Error('Incomplete PDF string');
+      if (!nested) glyph ||= /[^\s\0]/.test(string);
+      continue;
     }
+    if (op === '<<') { nested++; continue; }
+    if (op === '>>') { nested--; continue; }
+    if (nested) continue;
+    if (op.startsWith('<')) {
+      const hex = op.slice(1, -1).replace(/\s/g, '');
+      for (let i = 0; i < hex.length && !glyph; i += 2)
+        glyph = /[^\s\0]/.test(String.fromCharCode(parseInt(hex.slice(i, i + 2).padEnd(2, '0'), 16)));
+      continue;
+    }
+    if (op === '[' || op === ']') { array = op === '['; continue; }
+    if (array) continue;
+    if (op.startsWith('/')) { name = op; continue; }
+    if (Number.isFinite(Number(op))) {
+      if (numbers.length < 8) numbers.push(Number(op));
+      continue;
+    }
+    const [x, y, w, h] = numbers;
+    const fill = !state.collapsed && state.fill && state.ca > 0;
+    const stroke = !state.collapsed && state.stroke && state.CA > 0;
+    switch (op) {
+      case 'cm': state.collapsed ||= x * h === y * w; break;
+      case 'q': stack.push({ ...state }); break;
+      case 'Q': state = stack.pop() ?? { ...initial }; break;
+      case 'gs': {
+        const gs = resource('/ExtGState', name);
+        if (gs?.has('/ca')) state.ca = Number(gs.get('/ca'));
+        if (gs?.has('/CA')) state.CA = Number(gs.get('/CA'));
+        break;
+      }
+      case 'cs': state.fill = true; break;
+      case 'CS': state.stroke = true; break;
+      case 'g': case 'G': case 'rg': case 'RG': case 'k': case 'K':
+      case 'sc': case 'SC': case 'scn': case 'SCN': {
+        const white = numbers.length === 4 ? numbers.every(v => v === 0)
+          : [1, 3].includes(numbers.length) && numbers.every(v => v === 1);
+        if (op === op.toUpperCase()) state.stroke = !white;
+        else state.fill = !white;
+        break;
+      }
+      case 'Tr': state.mode = x; break;
+      case 'Tj': case 'TJ': case "'": case '"':
+        visible ||= glyph && ((fill && [0, 2, 4, 6].includes(state.mode)) ||
+          (stroke && [1, 2, 5, 6].includes(state.mode)));
+        break;
+      case 'm': case 're':
+        start = numbers;
+        second = undefined;
+        if (op === 're') {
+          area ||= !!w && !!h;
+          line ||= !!w || !!h;
+        }
+        break;
+      case 'l': case 'c': case 'v': case 'y':
+        if (start) for (let i = 0; i + 1 < numbers.length; i += 2) {
+          const dx = numbers[i] - start[0], dy = numbers[i + 1] - start[1];
+          if (!dx && !dy) continue;
+          line = true;
+          second ??= [dx, dy];
+          area ||= second[0] * dy !== second[1] * dx;
+        }
+        break;
+      case 'n': case 'S': case 's': case 'F': case 'f': case 'f*':
+      case 'B': case 'B*': case 'b': case 'b*':
+        visible ||= (fill && area && 'FfBb'.includes(op[0])) || (stroke && line && 'SsBb'.includes(op[0]));
+        start = second = undefined;
+        line = area = false;
+        break;
+      case 'Do':
+        if (await invoke(name, state)) visible = true;
+        break;
+      case 'sh': {
+        visible ||= !state.collapsed && state.ca > 0 && shadingInk(resource('/Shading', name));
+        break;
+      }
+      case 'BI': {
+        const begin = /\sID\s/g, end = /\sEI(?=\s|$)/g;
+        begin.lastIndex = tokens.lastIndex;
+        const marker = begin.exec(source);
+        if (!marker) throw Error('Missing inline image data');
+        const dict = dictionary('<<' + source.slice(tokens.lastIndex, marker.index) + '>>', 0).fields;
+        end.lastIndex = begin.lastIndex;
+        const stop = end.exec(source);
+        if (!stop) throw Error('Incomplete inline image');
+        visible ||= !state.collapsed && state.ca > 0 && stop.index > begin.lastIndex &&
+          Number(dict.get('/Width') ?? dict.get('/W')) > 0 && Number(dict.get('/Height') ?? dict.get('/H')) > 0;
+        tokens.lastIndex = end.lastIndex;
+        break;
+      }
+    }
+    numbers = [];
+    name = '';
+    glyph = false;
   }
-  return false;
+  return visible;
 }
 
 // Rebuild the page index from object definitions instead of trusting startxref.
@@ -202,11 +345,9 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
       return;
     }
     const fields = value;
-    const type = fields.get('/Type');
     if (stream) streams.set(id, stream);
     else streams.delete(id);
-    if (fields.has('/Array') || type === '/Catalog' || type === '/Pages' || type === '/Page') objects.set(id, fields);
-    else objects.delete(id);
+    objects.set(id, fields);
   }
   async function unpack(fields: Map<string, string>, stream: StreamRange) {
     const count = Number(fields.get('/N')), first = Number(fields.get('/First'));
@@ -343,36 +484,60 @@ export async function structuralPdf({ size, read }: PdfBytes, recoveryOnly = fal
   // A null dictionary value is absent (ISO 32000-1 7.3.9). Missing objects
   // and null members of a stream array are still errors. A failed lookup or
   // decode invalidates the document even if another stream already painted.
+  const resolve = (value?: string) => value?.startsWith('<<') ? dictionary(value, 0).fields : objects.get(value ?? '');
   let visible = false;
-  async function checkPage(page: Map<string, string>) {
+  async function checkPage(page: Fields, inherited?: Fields) {
     const value = page.get('/Contents');
     if (!value || value === 'null' || nulls.has(value)) return;
     const array = page.get('/ContentsArray');
     const ids = array === undefined ? references(value) : array ? array.split(',') : [];
     let left = 16 * MiB;
+    const parts: string[] = [];
     for (const id of ids) {
       const stream = streams.get(id);
       if (!stream) throw Error('Missing PDF stream');
       const data = await contents(stream, left);
       if (data.length > left) throw Error('PDF page too large');
       left -= data.length + 1;
-      visible ||= visibleContent(data);
+      parts.push(text.decode(data));
     }
+    let budget = 32 * MiB;
+    async function paint(program: string, resources?: Fields, state?: Paint, depth = 0): Promise<boolean> {
+      if (depth > 24 || (budget -= program.length) < 0) throw Error('PDF form limit exceeded');
+      const groups = new Map<string, Fields | undefined>();
+      function lookup(group: string, name: string) {
+        if (!groups.has(group)) groups.set(group, resolve(resources?.get(group)));
+        return groups.get(group)?.get(name);
+      }
+      return visibleContent(program, (group, name) => resolve(lookup(group, name)), async (name, paintState) => {
+        const id = lookup('/XObject', name);
+        if (!id) return false;
+        const object = objects.get(id), stream = streams.get(id);
+        if (!stream || !object || stream.stop <= stream.start) return false;
+        if (object.get('/Subtype') === '/Image')
+          return !paintState.collapsed && paintState.ca > 0 && Number(object.get('/Width')) > 0 && Number(object.get('/Height')) > 0;
+        if (object.get('/Subtype') !== '/Form' || !hasBox(object)) return false;
+        const data = await contents(stream, Math.min(budget, 16 * MiB));
+        return paint(text.decode(data), resolve(object.get('/Resources')) ?? resources, paintState, depth + 1);
+      }, state);
+    }
+    if (await paint(parts.join('\n'), resolve(page.get('/Resources')) ?? inherited)) visible = true;
   }
   const visited = new Set<string>();
-  async function visit(id: string, depth: number): Promise<number> {
+  async function visit(id: string, depth: number, inherited?: Fields): Promise<number> {
     if (depth >= 64 || visited.has(id)) throw Error('Invalid PDF page tree');
     visited.add(id);
     const pages = objects.get(id);
     if (pages?.get('/Type') !== '/Pages') throw Error('Missing PDF pages');
+    const resources = resolve(pages.get('/Resources')) ?? inherited;
     let count = 0;
     for (const kid of references(pages.get('/Kids'))) {
       const child = objects.get(kid);
       if (child?.get('/Parent') !== id) throw Error('Invalid PDF parent');
       if (child.get('/Type') === '/Page') {
-        await checkPage(child);
+        await checkPage(child, resources);
         count++;
-      } else count += await visit(kid, depth + 1);
+      } else count += await visit(kid, depth + 1, resources);
     }
     if (!count || count !== Number(pages.get('/Count'))) throw Error('Invalid PDF page count');
     return count;

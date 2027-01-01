@@ -39,7 +39,7 @@ const NUMBERS = [
 ];
 
 const MORE: [string, ReactNode][] = [
-  ['Your files', 'Reads EPUB, PDF, CBZ, and CBR files. Readwan converts CBR files (RAR4 and RAR5) to CBZ on import and download.'],
+  ['Your files', 'Open EPUB, PDF, and CBZ files directly in your browser. The server converts CBR files (RAR4 and RAR5) to CBZ on folder import and download.'],
   ['KOReader and OPDS', 'Keeps your place in step with KOReader. Other reading apps can browse your library over OPDS. Both are off until you turn them on.'],
   ['A page of downloads', <><code>readwan bake</code> turns a folder of books into a web page people can download from. It needs no server.</>],
   ['Private', 'No tracking. Readwan contacts only the catalogues Find searches and the services you connect.'],

@@ -1,3 +1,4 @@
+import './reader.css';
 import {
   resolveReaderRuntimePlan,
   type UiSurfaceCapabilities,
@@ -1215,7 +1216,7 @@ export async function reader(
             ? [...furthestView]
             : [i];
     const page = strip ? undefined : format === 'epub' ? pageLabels.get(at.canonical) : Math.max(...near) + 1;
-    return { canonical: at.canonical, page, near, fraction: at.fraction, seen: seen(at, near), label: place(at) };
+    return { currentPage: pageLabels.get(here.canonical), canonical: at.canonical, page, near, fraction: at.fraction, seen: seen(at, near), label: place(at) };
   }
   const labelOf = (i: number) => (strip ? '' : 'p. ' + (i + 1));
   const panelAnchor = ({ page, box }: Picked): CompanionAnchor => {

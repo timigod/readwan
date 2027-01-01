@@ -16,7 +16,32 @@ use readwan_acquire::{
 use readwan_auth::{Protocol, Scope};
 use std::{fs, process::Command};
 
+fn painted(program: &str) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> /Contents 4 0 R >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{program}\nendstream", program.len()),
+    ];
+    let mut data = "%PDF-1.7\n".to_owned();
+    let mut rows = String::new();
+    for (i, object) in objects.iter().enumerate() {
+        rows.push_str(&format!("{:010} 00000 n \n", data.len()));
+        data.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+    }
+    let offset = data.len();
+    format!("{data}xref\n0 5\n0000000000 65535 f \n{rows}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n").into_bytes()
+}
+
 fn pdf(name: &str) -> Vec<u8> {
+    match name {
+        "EmptyPath" => return painted("q S Q"),
+        "Zero" => return painted("0 0 0 0 re f"),
+        "White" => return painted("1 g 0 0 300 400 re f"),
+        "MissingImage" => return painted("q /Im0 Do Q"),
+        "BlackRect" => return painted("0 0 40 40 re f"),
+        _ => {}
+    }
     let mut doc = Document::with_version("1.7");
     let pages = doc.new_object_id();
     let mut kids = Vec::new();
@@ -82,6 +107,11 @@ async fn every_stream_must_decode_before_import_or_acquisition_publication() {
     let mut accepted = 0;
     for name in [
         "Good",
+        "EmptyPath",
+        "Zero",
+        "White",
+        "MissingImage",
+        "BlackRect",
         "First",
         "Later",
         "All",
@@ -99,7 +129,7 @@ async fn every_stream_must_decode_before_import_or_acquisition_publication() {
         "BrokenReference",
     ] {
         let bytes = pdf(name);
-        let valid = matches!(name, "Good" | "Blank" | "ValidArray" | "Null" | "IndirectNull" | "EmptyArray");
+        let valid = matches!(name, "Good" | "BlackRect" | "Blank" | "ValidArray" | "Null" | "IndirectNull" | "EmptyArray");
         let stage = Stage::new(staging.path(), name).unwrap();
         fs::write(stage.file(), &bytes).unwrap();
         let verdict = stage.finish(name, Book, Some(Format::Pdf)).unwrap();
@@ -350,6 +380,20 @@ async fn filenames_supply_only_the_title_on_import_and_rescan() {
         assert!(item["creator"].is_null());
         assert_eq!(item["format"], format);
     }
+}
+
+#[tokio::test]
+async fn calculus_counts_all_leaves_in_both_pdf_readers() {
+    let Some(path) = std::env::var_os("READWAN_CALCULUS_PDF") else { return };
+    let app = Instance::local(&[]).await;
+    let name = "Calculus Made Easy.pdf";
+    app.add(name, &fs::read(path).unwrap()).await;
+    let shelf = app.json("/api/library", &[]).await;
+    assert_eq!(shelf["items"][0]["pageCount"], 292);
+    let (_, book) = readwan_acquire::verifier::inspect_book(
+        &app.library().join(name), Book, Some(Format::Pdf),
+    ).unwrap();
+    assert_eq!(book.quality.pages, 292);
 }
 
 #[tokio::test]

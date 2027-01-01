@@ -2,7 +2,7 @@
 
 These steps are for an agent installing Readwan for someone. A person can follow them too.
 
-Readwan is a reader for books, PDFs, comics, manga, and webtoons. One server program holds the library and serves the reader. It reads EPUB, PDF, CBZ, and CBR files, and converts CBR files (RAR4 and RAR5) to CBZ on import and download.
+Readwan is a reader for books, PDFs, comics, manga, and webtoons. One server program holds the library and serves the reader. Open EPUB, PDF, and CBZ files directly in your browser. The server converts CBR files (RAR4 and RAR5) to CBZ on folder import and download.
 
 Source code: {{REPO}}
 

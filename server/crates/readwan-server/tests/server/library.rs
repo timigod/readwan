@@ -316,6 +316,68 @@ async fn owner_delete_removes_the_repacked_copy_but_keeps_the_in_place_rar() {
 }
 
 #[tokio::test]
+async fn removed_watched_rars_stay_removed_until_changed_or_explicitly_imported() {
+    let app = Instance::local(&[]).await;
+    let first = app.library().join("Comic4.cbr");
+    let second = app.library().join("Comic5.cbr");
+    fs::write(&first, rar(RAR4)).unwrap();
+    fs::write(&second, rar(RAR5)).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    let shelf = app.json("/api/library", &[]).await;
+    assert_eq!(shelf["total"], 2);
+    for item in shelf["items"].as_array().unwrap() {
+        let id = item["editionId"].as_str().unwrap();
+        let reply = app.send("DELETE", &format!("/api/owner/editions/{id}"), &[],
+            Some(json!({"expectedRevision":item["manifestRevision"]}))).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    let Instance { dir, .. } = app;
+    let app = Instance::new(dir, &[]).await;
+    assert_eq!(app.send("POST", "/api/owner/import-now", &[], None).await.status, StatusCode::OK);
+    assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    assert_eq!(fs::read(&first).unwrap(), rar(RAR4));
+    assert_eq!(fs::read(&second).unwrap(), rar(RAR5));
+    assert_eq!(fs::read_dir(app.dir.path().join("data/converted")).unwrap().count(), 0);
+    fs::write(&first, rar(RAR5)).unwrap();
+    app.server.app.scan_library().await.unwrap();
+    assert_eq!(app.json("/api/library", &[]).await["total"], 1);
+    let library = readwan_server::open_library(&settings(app.dir.path(), &[])).await.unwrap();
+    readwan_server::import_path(&library, &second).await.unwrap();
+    let removed: i64 = sqlx::query_scalar("SELECT count(*) FROM server_sources WHERE removed AND preserved")
+        .fetch_one(&library.db.read).await.unwrap();
+    assert_eq!(removed, 0);
+}
+
+#[tokio::test]
+async fn missing_in_place_conversions_rebuild_or_leave_the_shelf() {
+    for encoded in [RAR4, RAR5] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Outside.cbr");
+        fs::write(&source, rar(encoded)).unwrap();
+        let library = readwan_server::open_library(&settings(dir.path(), &[])).await.unwrap();
+        readwan_server::import_path(&library, &source).await.unwrap();
+        let (id, copy): (String, String) = sqlx::query_as("SELECT edition_id,path FROM server_files")
+            .fetch_one(&library.db.read).await.unwrap();
+        drop(library);
+        fs::remove_file(&copy).unwrap();
+        let app = Instance::new(dir, &[]).await;
+        app.server.app.scan_library().await.unwrap();
+        for part in ["file", "pages/0"] {
+            let reply = app.get(&format!("/api/editions/{id}/{part}"), &[]).await;
+            assert_eq!(reply.status, StatusCode::OK, "{part}");
+        }
+        assert_eq!(fs::read(&source).unwrap(), rar(encoded));
+        fs::remove_file(&source).unwrap();
+        assert_eq!(std::path::Path::new(&copy), app.dir.path().join(format!("data/converted/{id}.cbz")));
+        fs::remove_file(&copy).unwrap();
+        app.server.app.scan_library().await.unwrap();
+        assert_eq!(app.json("/api/library", &[]).await["total"], 0);
+    }
+}
+
+#[tokio::test]
 async fn incoming_quarantines_bad_rar_sources_without_leaving_converted_files() {
     let app = Instance::local(&[]).await;
     for (name, bytes, reason) in [

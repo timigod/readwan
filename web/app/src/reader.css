@@ -1,0 +1,11 @@
+/* Fit the canvas and the PDF scrollport above the Home indicator, even with controls hidden. */
+@media (display-mode: standalone) {
+  #stage:is([data-engine='gpu-canvas'], [data-engine='bounded-pdf-tiles']) {
+    bottom: var(--safe-b);
+  }
+}
+
+/* The darker hover background needs the same ink as the other slip actions. */
+.slip .keep [data-do='remove']:hover {
+  color: var(--ink);
+}

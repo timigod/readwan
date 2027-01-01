@@ -11,7 +11,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use readwan_acquire::types::UnitKind;
+use readwan_acquire::types::{FormatFamily, UnitKind};
 use readwan_archive::{CompressionMethod, PageLocation, PageReader, zip_index::FileStamp};
 use readwan_auth::{Principal, Scope};
 use readwan_core::{DetectedPanel, NormRect, PageGeometryManifest};
@@ -36,6 +36,7 @@ pub struct Edition {
     pub work_id: String,
     pub content_hash: String,
     pub format: Format,
+    pub format_family: Option<FormatFamily>,
     pub direction: String,
     pub title: String,
     pub creator: Option<String>,
@@ -316,9 +317,11 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
             let marked=series.and_then(|_|marked_unit(&e.title));
             let ordinal=series.and_then(|_|t.and_then(|t|t.ordinal)).or_else(||marked.map(|(_,n)|n));
             let kind=t.and_then(|t|t.unit_kind.as_deref()).or_else(||marked.map(|(k,_)|k.as_str()));
+            let family = e.format_family.unwrap_or_else(|| e.format.family());
             let label=ordinal.zip(kind).map(|(n,k)|unit_label(k,n));
             json!({
                 "seriesId":series,"seriesTitle":e.series,"seriesOrdinal":ordinal,"unitLabel":label,"unitKind":kind,
+                "formatFamily":family,
                 "qualityTier":t.and_then(|t|t.quality_tier.as_ref()),"workKey":t.and_then(|t|t.work_key.as_ref()),
                 "nextEditionId":null,"nextTitle":null,"manifestRevision":e.manifest_revision,"coverRevision":e.manifest_revision,"hidden":hidden.contains(&e.id),
                 "editionId": e.id,
@@ -408,6 +411,14 @@ pub async fn list(State(app): State<App>, principal: Principal, Query(query): Qu
     items.truncate(page_ids.len());
     if let (Principal::Person(_), Some(service)) = (&principal, &app.acquisition) {
         service.next_unowned(&mut items).await?;
+    }
+    // A display default must not constrain series matching. A manually linked
+    // edition can have a catalogue unit even when its track has none.
+    for (item, edition) in items.iter_mut().zip(&editions) {
+        if item["unitKind"].is_null() {
+            let family = edition.format_family.unwrap_or_else(|| edition.format.family());
+            item["unitKind"] = json!(item["nextUnowned"]["unitKind"].as_str().unwrap_or(family.default_unit().as_str()));
+        }
     }
     let mut result = json!({"total":total,"offset":query.offset,"items":items,"hiddenCount":hidden_count});
     if query.group.as_deref() == Some("series") {
@@ -639,7 +650,7 @@ pub async fn page(
     }
     // Round up to preserve device pixels. Legacy max_width is an exact bound.
     let smaller = query.max_width.map(|w| w.clamp(64, 8192))
-        .or_else(|| [1200, 1800, 2400].into_iter().find(|&w| query.w.is_some_and(|requested| requested <= w)))
+        .or_else(|| [600, 1200, 1800, 2400].into_iter().find(|&w| query.w.is_some_and(|requested| requested <= w)))
         .filter(|&w| w < page.width);
     let etag = match smaller {
         Some(width) => format!("\"{id}-{index}-w{width}\""),
@@ -685,7 +696,9 @@ pub async fn page(
                 tokio::task::spawn_blocking(move || {
                     let mut bytes = Vec::with_capacity(location.decoded_length as usize);
                     std::io::Read::read_to_end(&mut reader, &mut bytes)?;
-                    if let Some(small) = images::jpeg_at_most(&bytes, width) {
+                    if let Some(small) = images::jpeg_at_most(&bytes, width)
+                        .and_then(|jpeg| crate::library::tagged_resize(&bytes, jpeg))
+                    {
                         let small = bytes::Bytes::from(small);
                         cache.put(key, small.clone());
                         Ok((small, "image/jpeg".to_owned()))

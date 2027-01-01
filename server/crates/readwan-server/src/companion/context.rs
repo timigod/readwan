@@ -30,7 +30,7 @@ struct Index {
 }
 impl Index {
     fn contains(&self, position: usize) -> bool {
-        self.units.is_empty() || (self.first..self.first + self.units.len()).contains(&position)
+        (self.first..self.first + self.units.len()).contains(&position)
     }
 }
 type Units = Arc<Index>;
@@ -51,8 +51,7 @@ impl Cache {
             return Err(ApiError::NOT_FOUND);
         }
         if edition.series.is_some() && who.may(Scope::Browse, edition.format.name()) {
-            input.earlier_volume =
-                previous_volume(&app.library.db.read, who.account_id(), &edition.id).await?;
+            input.earlier_volume = previous_volume(&app.library.db.read, who, &edition.id).await?;
         }
         input.book_title = Some(edition.title);
         input.author = edition.creator;
@@ -90,7 +89,7 @@ impl Cache {
             tokio::task::spawn_blocking(move || {
                 let data = match kind {
                     Format::Epub => epub(file, index),
-                    Format::Pdf if edition.byte_length <= 64 << 20 => pdf(file, index),
+                    Format::Pdf if edition.byte_length <= 512 << 20 => pdf(file, index),
                     _ => None,
                 };
                 let units = Arc::new(data.unwrap_or_default());
@@ -104,13 +103,18 @@ impl Cache {
     }
 }
 
-// Match the catalog's track identity and numbering. A shared format inherits the
-// current edition's Browse and Download grants. Never send sibling titles or text.
-async fn previous_volume(db: &sqlx::SqlitePool, account: &str, id: &str) -> Result<Option<String>> {
+// Match the catalog's track identity and numbering. Grants are format-specific.
+// Never send sibling titles or text.
+async fn previous_volume(
+    db: &sqlx::SqlitePool,
+    who: &Principal,
+    id: &str,
+) -> Result<Option<String>> {
     #[derive(sqlx::FromRow)]
     struct Unit {
         id: String,
         title: String,
+        format: Format,
         unit_kind: Option<String>,
         ordinal: Option<f64>,
     }
@@ -126,14 +130,14 @@ async fn previous_volume(db: &sqlx::SqlitePool, account: &str, id: &str) -> Resu
         }
     }
     let units: Vec<Unit> = sqlx::query_as(
-        "SELECT e.id,e.title,t.unit_kind,t.ordinal FROM server_editions current
+        "SELECT e.id,e.title,e.format,t.unit_kind,t.ordinal FROM server_editions current
          LEFT JOIN server_tracks c ON c.edition_id=current.id
-         JOIN server_editions e ON e.format=current.format AND e.series IS NOT NULL
+         JOIN server_editions e ON e.series IS NOT NULL
          LEFT JOIN server_tracks t ON t.edition_id=e.id
          WHERE current.id=? AND coalesce(t.series_id,e.work_id)=coalesce(c.series_id,current.work_id)
          AND EXISTS (SELECT 1 FROM server_files f WHERE f.edition_id=e.id AND f.missing=0)
          AND NOT EXISTS (SELECT 1 FROM server_hidden h WHERE h.edition_id=e.id AND h.account_id=?)",
-    ).bind(id).bind(account).fetch_all(db).await?;
+    ).bind(id).bind(who.account_id()).fetch_all(db).await?;
     let Some(current) = units
         .iter()
         .find(|unit| unit.id == id)
@@ -143,6 +147,10 @@ async fn previous_volume(db: &sqlx::SqlitePool, account: &str, id: &str) -> Resu
     };
     Ok(units
         .iter()
+        .filter(|unit| {
+            who.may(Scope::Browse, unit.format.name())
+                && who.may(Scope::Download, unit.format.name())
+        })
         .filter_map(Unit::number)
         .filter(|n| *n < current)
         .max_by(f64::total_cmp)
@@ -317,14 +325,87 @@ fn index_near(
 }
 
 fn pdf(file: File, position: usize) -> Option<Index> {
-    let doc = lopdf::Document::load_from(file).ok()?;
-    let pages = doc.get_pages().len();
-    Some(index_near(pages, position, |i| {
+    use lopdf::{LoadOptions, Object, ObjectId};
+
+    const WINDOW: usize = 32;
+    const LIMIT: usize = 512 << 20;
+    let _permit = readwan_archive::import::heavy_import();
+    let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if size > LIMIT {
+        return None;
+    }
+    // lopdf needs the cross-reference table and page tree. Discard artwork
+    // during loading, before it can accumulate a second copy of the file.
+    fn text_object(id: ObjectId, obj: &mut Object) -> Option<(ObjectId, Object)> {
+        if let Object::Stream(s) = obj {
+            if s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")
+                || (!s.dict.has_type(b"ObjStm") && s.content.len() > 2 << 20)
+            {
+                return None;
+            }
+            // Normal objects are retained in place. Only members of object
+            // streams use the returned value, and those cannot be streams.
+            return Some((id, Object::Null));
+        }
+        Some((id, obj.clone()))
+    }
+    let mut bytes = Vec::with_capacity(size);
+    file.take(size as u64).read_to_end(&mut bytes).ok()?;
+    let mut doc = lopdf::Document::load_mem_with_options(
+        &bytes,
+        LoadOptions {
+            filter: Some(text_object),
+            max_decompressed_size: Some(16 << 20),
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    drop(bytes);
+    // Restrict the tree walked by extract_text to one window, keeping each
+    // leaf's original parent for inherited font resources and absolute citations.
+    let first = position.saturating_sub(WINDOW / 2);
+    let kids: Vec<_> = doc
+        .page_iter()
+        .skip(first)
+        .take(WINDOW)
+        .map(Object::Reference)
+        .collect();
+    let count = kids.len();
+    if position - first >= count {
+        return None;
+    }
+    let root = doc
+        .catalog()
+        .ok()?
+        .get(b"Pages")
+        .ok()?
+        .as_reference()
+        .ok()?;
+    // Parent nodes carry inherited resources, but their other children, links
+    // and outlines can keep the entire book reachable. Cut those edges before
+    // pruning so only the selected leaves and their dependencies survive.
+    for obj in doc.objects.values_mut() {
+        if let Object::Dictionary(dict) = obj {
+            if dict.has_type(b"Pages") {
+                dict.remove(b"Kids");
+            } else if dict.has_type(b"Page") {
+                dict.remove(b"Annots");
+            }
+        }
+    }
+    *doc.catalog_mut().ok()? = lopdf::dictionary! { "Type" => "Catalog", "Pages" => root };
+    let tree = doc.get_dictionary_mut(root).ok()?;
+    tree.set("Kids", kids);
+    tree.set("Count", count as i64);
+    doc.prune_objects();
+    let mut index = index_near(count, position - first, |i| {
         Some(
             doc.extract_text_with_limit(&[i as u32 + 1], 2 << 20)
                 .unwrap_or_default(),
         )
-    }))
+    });
+    index.first += first;
+    Some(index)
 }
 
 type Zip = zip::ZipArchive<BufReader<File>>;
@@ -491,13 +572,40 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
+        let grant = |account: &str, formats: &[&str], scopes: Vec<Scope>| {
+            Principal::Grant(readwan_auth::GrantAccess {
+                account_id: account.into(),
+                grant_id: "g".into(),
+                device_id: "d".into(),
+                protocol: readwan_auth::Protocol::Api,
+                scopes,
+                library_ids: formats.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        let both = vec![Scope::Browse, Scope::Download];
+        let me = grant("me", &["comic"], both.clone());
+        let other = grant("other", &["comic"], both.clone());
         assert_eq!(
-            previous_volume(&db, "me", "b").await.unwrap().as_deref(),
+            previous_volume(&db, &me, "b").await.unwrap().as_deref(),
             Some("Vol. 1")
         );
-        assert_eq!(previous_volume(&db, "other", "b").await.unwrap(), None);
-        assert_eq!(previous_volume(&db, "me", "a").await.unwrap(), None);
-        assert_eq!(previous_volume(&db, "me", "d").await.unwrap(), None);
+        assert_eq!(previous_volume(&db, &other, "b").await.unwrap(), None);
+        assert_eq!(previous_volume(&db, &me, "a").await.unwrap(), None);
+        assert_eq!(previous_volume(&db, &me, "d").await.unwrap(), None);
+        let all = grant("other", &["comic", "pdf"], both);
+        assert_eq!(
+            previous_volume(&db, &all, "b").await.unwrap().as_deref(),
+            Some("Vol. 1")
+        );
+        for scope in [Scope::Browse, Scope::Download] {
+            let limited = grant("other", &["comic", "pdf"], vec![scope]);
+            assert_eq!(previous_volume(&db, &limited, "b").await.unwrap(), None);
+        }
+        sqlx::query("UPDATE server_files SET missing=1 WHERE edition_id='e'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(previous_volume(&db, &all, "b").await.unwrap(), None);
     }
 
     #[test]
@@ -545,7 +653,8 @@ mod tests {
             doc.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
         let resources = doc.add_object(dictionary! {"Font"=>dictionary!{"F1"=>font}});
         let mut kids = vec![];
-        for line in ["First page", "Second page"] {
+        for n in 1..=80 {
+            let line = format!("Page {n}");
             let contents = doc.add_object(Stream::new(
                 dictionary! {},
                 format!("BT /F1 12 Tf ({line}) Tj ET").into_bytes(),
@@ -555,18 +664,21 @@ mod tests {
         }
         doc.objects.insert(
             pages,
-            dictionary! {"Type"=>"Pages","Count"=>2,"Kids"=>kids}.into(),
+            dictionary! {"Type"=>"Pages","Count"=>80,"Kids"=>kids}.into(),
         );
         let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
         doc.trailer.set("Root", root);
         let mut file = tempfile::tempfile().unwrap();
         doc.save_to(&mut file).unwrap();
         file.rewind().unwrap();
-        let index = pdf(file, 1).unwrap();
-        assert_eq!(
-            index.units.iter().map(|s| s.trim()).collect::<Vec<_>>(),
-            ["First page", "Second page"]
-        );
+        let index = pdf(file, 49).unwrap();
+        assert_eq!(index.first, 33);
+        assert_eq!(index.units.len(), 32);
+        assert_eq!(index.units[16].trim(), "Page 50");
+        assert_eq!(index.units[17].trim(), "Page 51");
+        let (book, sources) = index.whole(16, 0);
+        assert!(book.contains("[Source 50]\nPage 50"));
+        assert_eq!(sources, (34..=65).collect::<Vec<_>>());
     }
 
     #[test]

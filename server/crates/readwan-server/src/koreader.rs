@@ -32,7 +32,9 @@ struct Document {
 
 async fn document(app: &App, principal: &Principal, hash: &str) -> Result<Document> {
     let document: Document = sqlx::query_as(
-        "SELECT id, format, page_count, sections FROM server_editions WHERE partial_md5 = ?
+        "SELECT id, format, page_count, sections FROM server_editions e
+         WHERE (e.partial_md5 = ?1 OR e.served_partial_md5 = ?1)
+         AND EXISTS (SELECT 1 FROM server_files f WHERE f.edition_id = e.id AND f.missing = 0)
          ORDER BY added_at DESC, id LIMIT 1",
     )
     .bind(hash.to_ascii_lowercase())

@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS server_editions (
   id TEXT PRIMARY KEY,                -- the first half of content_hash
   work_id TEXT NOT NULL,
   content_hash TEXT NOT NULL UNIQUE,  -- SHA-256 of the file
+  format_family TEXT,
+  served_partial_md5 TEXT,
+  converted_mtime_ns INTEGER,
   partial_md5 TEXT NOT NULL,          -- how KOReader names the same file
   format TEXT NOT NULL CHECK (format IN ('manga', 'webtoon', 'comic', 'epub', 'pdf')),
   direction TEXT NOT NULL CHECK (direction IN ('ltr', 'rtl', 'vertical-rl')),
@@ -172,6 +175,18 @@ async fn upgrade(write: &SqlitePool) -> sqlx::Result<()> {
     {
         db.execute("ALTER TABLE server_editions ADD COLUMN display_version INTEGER NOT NULL DEFAULT 0").await?;
     }
+    for (column, migration) in [
+        ("format_family", "ALTER TABLE server_editions ADD COLUMN format_family TEXT"),
+        ("served_partial_md5", "ALTER TABLE server_editions ADD COLUMN served_partial_md5 TEXT"),
+        ("converted_mtime_ns", "ALTER TABLE server_editions ADD COLUMN converted_mtime_ns INTEGER"),
+    ] {
+        if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM pragma_table_info('server_editions') WHERE name=?)")
+            .bind(column).fetch_one(&mut *db).await?
+        {
+            db.execute(migration).await?;
+        }
+    }
+    db.execute("CREATE INDEX IF NOT EXISTS server_editions_served_md5 ON server_editions(served_partial_md5)").await?;
     let current: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('server_annotations') WHERE name = 'conflict_bodies')",
     )

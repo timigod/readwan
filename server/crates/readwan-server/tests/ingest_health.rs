@@ -1047,6 +1047,10 @@ async fn acquired_webtoons_follow_the_pages_and_preserve_explicit_rtl() {
         .await
         .unwrap();
         assert_eq!((actual.as_str(), order.as_str()), (format, direction));
+        let list = app.json("/api/library", &[]).await;
+        let item = list["items"].as_array().unwrap().iter().find(|i| i["editionId"] == id).unwrap();
+        assert_eq!(item["formatFamily"], "webtoon");
+        assert_eq!(item["unitKind"], "volume");
         if format != "webtoon" {
             assert_eq!(detector, "readwan-cv-3");
             let manifest = app.json(&format!("/api/editions/{id}/manifest"), &[]).await;
@@ -1063,7 +1067,7 @@ async fn a_rescan_repairs_a_print_volume_previously_saved_as_a_strip_once() {
     let app = Instance::local(&[]).await;
     let id = app.add("Book.cbz", &fixtures::comic(2, 31, None)).await;
     let db = database(&app).await;
-    sqlx::query("UPDATE server_editions SET format='webtoon',display_version=5,title='Edited' WHERE id=?")
+    sqlx::query("UPDATE server_editions SET format='webtoon',format_family=NULL,display_version=5,title='Edited' WHERE id=?")
         .bind(&id)
         .execute(&db)
         .await
@@ -1079,4 +1083,65 @@ async fn a_rescan_repairs_a_print_volume_previously_saved_as_a_strip_once() {
         assert_eq!(item["defaultDirection"], "ltr");
         assert_eq!(item["manifestRevision"], 2);
     }
+}
+
+#[tokio::test]
+async fn late_strips_outvote_eight_printed_intro_pages_but_not_explicit_rtl() {
+    let app = Instance::local(&[]).await;
+    let intro = fixtures::page(80, 120, 21);
+    let tall = fixtures::page(80, 720, 31);
+    let names: Vec<_> = (0..108).map(|i| format!("{i:03}.png")).collect();
+    let mut entries: Vec<(&str, &[u8])> = names.iter().enumerate()
+        .map(|(i, name)| (name.as_str(), if i < 8 { intro.as_slice() } else { tall.as_slice() }))
+        .collect();
+    for (name, format, direction) in [("First", "webtoon", "ltr"), ("Second", "manga", "rtl")] {
+        if direction == "rtl" {
+            entries.push(("ComicInfo.xml", b"<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>"));
+        }
+        let id = app.add(&format!("Webtoons/{name}.cbz"), &fixtures::zip(&entries)).await;
+        let shelf = app.json("/api/library", &[]).await;
+        let row = shelf["items"].as_array().unwrap().iter().find(|e| e["editionId"] == id).unwrap();
+        assert_eq!(row["format"], format);
+        assert_eq!(row["formatFamily"], format);
+        assert_eq!(row["defaultDirection"], direction);
+    }
+}
+
+#[tokio::test]
+async fn acquired_comic_with_vector_art_keeps_its_family_in_a_pdf() {
+    use readwan_acquire::{
+        Store, SystemClock, db::NewWork, state::Move, types::{State, UnitKind},
+        verifier::Stage, worker::{Sources, Worker},
+    };
+    let app = Instance::local(&["--acquire-enabled"]).await;
+    let data = app.dir.path().join("data");
+    let store = Store::open(&data.join("acquire.db"), std::sync::Arc::new(SystemClock::default())).await.unwrap();
+    let work = store.add_work(&NewWork {
+        unit_kind: Some(UnitKind::Volume), ..NewWork::new(FormatFamily::Comic, "Harbour")
+    }).await.unwrap();
+    let root = data.join("acquisition");
+    let (worker, _) = Worker::start(store.clone(), &root, Sources::default()).await.unwrap();
+    let request = app.send("POST", "/api/acquire/requests", &[], Some(serde_json::json!({
+        "workId":work.id, "number":1, "unitKind":"volume"
+    }))).await.json();
+    let id = request["id"].as_str().unwrap();
+    let mut intent = store.intent(id).await.unwrap();
+    for state in [State::Searching, State::Queued, State::Downloading] {
+        intent = store.transition(id, intent.generation, &Move::to(state)).await.unwrap();
+    }
+    let stage = Stage::new(&root, &store.jobs_of(id).await.unwrap()[0].id).unwrap();
+    fs::write(stage.file(), fixtures::pdf()).unwrap();
+    assert_eq!(worker.run(intent).await.unwrap().state, State::Imported);
+    let jobs = app.server.start_background();
+    let item = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let shelf = app.json("/api/library", &[]).await;
+            if shelf["total"] == 1 { break shelf["items"][0].clone(); }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    for job in jobs { job.abort(); }
+    assert_eq!(item["format"], "pdf");
+    assert_eq!(item["formatFamily"], "comic");
+    assert_eq!(item["unitKind"], "volume");
 }

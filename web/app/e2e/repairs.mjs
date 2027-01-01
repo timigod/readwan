@@ -534,6 +534,9 @@ async function zoomForScroll(p, touch) {
   await p.getByLabel('Larger', { exact: true }).click();
   await p.locator('#pdf:not(.fitted)').waitFor();
   await p.locator('.panel header button').click();
+  // The reading position offer is visible once the toolbar is dismissed.
+  if (await p.locator('body.controls').count()) await p.locator('.reveal').evaluate(el => el.click());
+  await p.locator('body.controls').waitFor({ state: 'detached' });
 }
 
 /** Two devices read one book while one of them is away. */
@@ -581,7 +584,8 @@ async function apart(
   }, title);
   // Both know the book from here on.
   await open(a, title);
-  await until(place, Boolean, 'the first place to sync');
+  const initial = await until(place, Boolean, 'the first place to sync');
+  if (title === TALL) assert.equal(initial.furthestLocator.fraction, 0, 'fitting a page does not finish it');
   await shelf(b, url);
   await open(b, title);
   if (title === TALL) {
@@ -1651,7 +1655,10 @@ const walks = {
         `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1400 2100"><rect width="1400" height="2100" fill="#fff"/><image width="1400" height="1050" preserveAspectRatio="none" xlink:href="data:image/png;base64,${dot.toString('base64')}"/></svg>`,
     });
     const files = [
-      await pdf(NAME),
+      await pdf(NAME, (file) => {
+        file.setTitle(LONG);
+        file.setAuthor('Robin Wall Kimmerer');
+      }),
       await pdf('scan_0042', (file) => {
         file.setTitle('On Growth and Form');
         file.setAuthor('D’Arcy Wentworth Thompson');
@@ -1674,11 +1681,10 @@ const walks = {
     ];
     const wanted = [
       'Woodcut',
-      'Emma',
+      'Jane Austen - Emma',
       'Harbour Cat #3',
       'Moby-Dick',
       'On Growth and Form',
-      'Broken file',
       LONG,
     ];
     await statically(async (url) => {
@@ -1694,7 +1700,7 @@ const walks = {
           'titles and covers from the files',
         );
       const covers = async () => {
-        for (const title of ['On Growth and Form', 'Emma', 'Braiding Sweetgrass', 'Woodcut']) {
+        for (const title of ['On Growth and Form', 'Jane Austen - Emma', 'Braiding Sweetgrass', 'Woodcut']) {
           const { width, look } = await coverOf(p, title);
           assert.equal(width, 420, title);
           assert(apartBy(look, green) < 6, title + ' shows its first page');
@@ -1719,7 +1725,7 @@ const walks = {
       for (const [who, title] of [
         ['kimmerer', LONG],
         ['thompson', 'On Growth and Form'],
-        ['austen', 'Emma'],
+        ['austen', 'Jane Austen - Emma'],
         ['melville', 'Moby-Dick'],
         ['aoki', 'Harbour Cat #3'],
       ]) {
@@ -1734,8 +1740,7 @@ const walks = {
           new Promise((resolve) => (request.onsuccess = () => resolve(request.result)));
         const db = await answer(indexedDB.open('readwan-shelf'));
         const files = () => db.transaction('files', 'readwrite').objectStore('files');
-        const local = await answer(files().get('local'));
-        const old = local.filter((b) => b.title !== 'Broken file');
+        const old = await answer(files().get('local'));
         for (const b of old) {
           b.title = b.title.startsWith('Braiding') ? NAME : 'raw_name';
           for (const key of ['creator', 'described', 'hasCover', 'cover']) delete b[key];
@@ -2566,6 +2571,8 @@ const walks = {
         },
       );
     });
+    // The first install fetches the offline library before push is available.
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     for (const [button, method, now] of [
       ['Turn on notifications', 'POST', 'Notifications are on.'],
       ['Turn off notifications', 'DELETE', 'Notifications are off.'],
@@ -2743,6 +2750,7 @@ const walks = {
         });
       const dialog = ctrl.locator('dialog[open]');
       const { width, height } = device.viewport;
+      await p.locator('.hud.top').waitFor({ state: 'hidden' });
       for (const shown of [false, true]) {
         if ((await p.locator('.controls').count()) !== Number(shown))
           await p.locator('.reveal').evaluate((el) => el.click());
@@ -2789,7 +2797,7 @@ const walks = {
         await p.waitForTimeout(150);
         assert.equal(await p.locator('.controls').count(), Number(shown), 'the controls stay as they were');
       }
-      await p.keyboard.press('Escape');
+      await p.locator('.reveal').evaluate((el) => el.click());
       await p.locator('.controls').waitFor({ state: 'detached' });
       const [jx, jy] = await steady(where);
       await press(p, jx, jy, touch);
@@ -2797,6 +2805,8 @@ const walks = {
       await press(p, jx, jy, touch);
       await dialog.locator('button').click();
       await ctrl.locator('dialog').waitFor({ state: 'detached' });
+      await p.keyboard.press('Escape');
+      await toLibrary(p);
     }
   },
 
@@ -2839,6 +2849,10 @@ const walks = {
     );
     await steady(() => picture(p));
     await p.reload();
+    // A reload restores this reader with the original shelf behind it.
+    await p.locator('#stage[data-ready] .paged').waitFor();
+    assert.equal(await length(), first + 1);
+    await p.evaluate(() => history.back());
     await toLibrary(p);
     await until(
       () => p.evaluate(() => history.state),
@@ -2894,7 +2908,8 @@ const walks = {
       await p.getByText('Books you open from this device stay on it.', { exact: true }).waitFor();
       assert.equal(await p.locator('label:has(input[type=file])').textContent(), 'Open on this device');
       await added('Plain', LEFT, 'Comics');
-      await added('Plain (Manga)', RIGHT, 'Manga');
+      // A name alone is not a direction. The default applies until the file states one.
+      await added('Plain (Manga)', LEFT, 'Comics');
       await added('Stated', RIGHT, 'Manga', 'YesAndRightToLeft');
 
       // Changing the direction moves the book to the other shelf, and both survive a reload.

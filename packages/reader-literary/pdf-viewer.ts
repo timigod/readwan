@@ -788,7 +788,7 @@ export class PdfViewer {
     this.#onMove(
       page,
       offset,
-      scrollHeight > clientHeight ? Math.min(1, scrollTop / (scrollHeight - clientHeight)) : 1,
+      Math.max(0, Math.min(1, scrollTop / Math.max(1, scrollHeight - clientHeight))),
     );
   }
 

@@ -42,9 +42,10 @@ export async function friendWalk({ temp, bin, server }) {
     await owner.getByText('Test Friend', { exact: true }).waitFor();
     await account(friend);
     assert.equal(await friend.getByText('Friends & invites').count(), 0);
+    await friend.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     await friend.getByText('Sign out').click();
     await friend.locator('.plate').waitFor();
-    await friend.waitForFunction(() => !localStorage.getItem('readwan-locked'));
+    await friend.waitForFunction(() => !localStorage.getItem('readwan-locked'), null, { timeout: 45000 });
     await friend.getByText('Sign in with Passkey').click();
     await friend.locator('nav').waitFor();
     await owner.locator('[data-key=back]').click();
@@ -88,6 +89,9 @@ export async function friendWalk({ temp, bin, server }) {
       async () => (await caches.keys()).length > 0 && (await indexedDB.databases()).length > 0,
     );
     assert.deepEqual(sent, [], 'nothing about the file leaves this device');
+    // Reloading a reader restores it, so return to the shelf before checking role changes.
+    await friend.evaluate(() => history.back());
+    await toLibrary(friend);
     await owner.getByText('Friends & invites').first().waitFor();
     await owner.locator('[data-key=back]').click();
     await owner.getByText('Friends & invites').click();

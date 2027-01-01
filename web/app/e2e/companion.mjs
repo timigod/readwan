@@ -1173,18 +1173,23 @@ const walks = {
 
     const strip = await pageOf(p, WEBTOON);
     await open(p, WEBTOON);
-    await hold(p, width / 2, height * 0.4);
+    // Measure the visible panel before the slip moves the page.
+    const canvas = await box(p.locator('.strip canvas').first());
+    const panels = visualPage(strip.page, '').panels.boxes;
+    const selected = panels.find(rect => {
+      const top = canvas.top + rect.y * canvas.height;
+      return Math.min(top + rect.h * canvas.height, height - 80) - Math.max(top, 80) >= 44;
+    });
+    assert(selected, 'a detected panel is visible');
+    const top = canvas.top + selected.y * canvas.height;
+    await hold(p, canvas.left + (selected.x + selected.w / 2) * canvas.width,
+      (Math.max(top, 80) + Math.min(top + selected.h * canvas.height, height - 80)) / 2);
     await clean(p, '4-webtoon-held');
     await pop(p).getByText('Read text', { exact: true }).click();
     await answered(p);
     await clean(p, '4-webtoon-asked');
     const held = up.asked.at(-1);
     assert.equal(held.focus.kind, 'panel');
-    const panels = visualPage(strip.page, '').panels.boxes;
-    const canvas = await box(p.locator('.strip canvas').first());
-    const y = (height * 0.4 - canvas.top) / canvas.height;
-    const selected = panels.find((rect) => rect.y <= y && y < rect.y + rect.h);
-    assert(selected, 'the held point is inside a detected panel');
     await same(held.image, Buffer.from(strip.bytes), selected);
     await p.keyboard.press('Escape');
     await controls(p);

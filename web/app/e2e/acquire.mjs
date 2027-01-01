@@ -513,7 +513,7 @@ async function without(browser) {
   mkdirSync(data);
   await fill(library, join(data, 'data'));
   const { child, url } = await serve(
-    ['--bind', '127.0.0.1:0', '--data-dir', join(data, 'data'), '--library-dir', library],
+    ['--bind', '127.0.0.1:0', '--data-dir', join(data, 'data'), '--library-dir', library, '--acquire-enabled=false'],
     { READWAN_PASSWORD: 'only-for-this-test' },
   );
   children.push(child);

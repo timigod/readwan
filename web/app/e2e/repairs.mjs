@@ -39,7 +39,10 @@ async function controls(p, touch) {
   await p
     .waitForFunction(() => !document.querySelector('.controls'), null, { timeout: 3500 })
     .catch(() => {});
-  if (!(await p.locator('.controls').count())) await press(p, ...middle(p), touch);
+  if (!(await p.locator('.controls').count())) {
+    await p.locator('.hud.top').waitFor({ state: 'hidden' });
+    await press(p, 28, 22, touch);
+  }
   await p.locator('.controls .hud.top').waitFor();
 }
 async function back(p, touch) {
@@ -524,6 +527,15 @@ async function savedThenOffline({ start, context, halt }, title, temporary) {
   await read('without a server');
 }
 
+// Fitted pages snap to an exact boundary. A position within the page needs zoom.
+async function zoomForScroll(p, touch) {
+  await controls(p, touch);
+  await p.locator('.aa').click();
+  await p.getByLabel('Larger', { exact: true }).click();
+  await p.locator('#pdf:not(.fitted)').waitFor();
+  await p.locator('.panel header button').click();
+}
+
 /** Two devices read one book while one of them is away. */
 async function apart(
   title,
@@ -560,7 +572,7 @@ async function apart(
     await back(p);
   };
   const chip = (p) => p.locator('#ahead:visible');
-  words ??= title === EPUB ? /^Further ahead · \d+%Jump$/ : /^Further ahead · Page [34]Jump$/;
+  words ??= title === EPUB ? /^Further ahead · (?:p\. \d+|\d+%)Jump$/ : /^Further ahead · Page [34]Jump$/;
 
   await shelf(a, direct);
   const { editionId } = await a.evaluate(async (title) => {
@@ -572,6 +584,10 @@ async function apart(
   await until(place, Boolean, 'the first place to sync');
   await shelf(b, url);
   await open(b, title);
+  if (title === TALL) {
+    await zoomForScroll(a, false);
+    await zoomForScroll(b, true);
+  }
 
   // A reads on and turns back, while B is on a train.
   answers.down = 502;
@@ -2970,6 +2986,7 @@ const walks = {
       const p = await context(device);
       await shelf(p, url);
       await open(p, PDF);
+      await zoomForScroll(p, touch);
       const top = () => p.locator('#pdf').evaluate((el) => el.scrollTop);
       for (const offset of [280, 900]) {
         await p.locator('#pdf').evaluate((el, y) => (el.scrollTop = y), offset);
@@ -2986,6 +3003,12 @@ const walks = {
           .evaluate((el) => el.scrollTop / (el.firstElementChild.offsetHeight - el.clientHeight));
         assert(Math.abs(fraction - again.fraction) < 0.002);
       }
+      await controls(p, touch);
+      await p.locator('.aa').click();
+      await p.getByLabel('Smaller', { exact: true }).click();
+      await p.locator('#pdf.fitted').waitFor();
+      await p.locator('.panel header button').click();
+      if (await p.locator('body.controls').count()) await press(p, ...middle(p), touch);
       // The outer 20 pixels belong to the hand holding the device.
       await p.locator('#pdf').evaluate((el) => (el.scrollTop = 0));
       await steady(top);
@@ -3301,14 +3324,16 @@ async function foundPanels({ start, context }, device) {
   };
   await open(p, COMIC);
   assert(found > 1, 'the server found panels of its own');
-  if (viewport.width >= 700) {
-    await at({ guided: 'false', page: '0', panel: 'null' });
-    await swap(true);
-  }
-  await at({ guided: 'true', page: '0', panel: 'null' });
+  await at({ guided: String(viewport.width < 700), page: '0', panel: 'null' });
   assert.equal(await chips(), 0);
   await press(p, ...next, touch);
-  await at({ page: '1', panel: '0' });
+  if (viewport.width >= 700) {
+    await at({ guided: 'false', page: '1', panel: 'null' });
+    await swap(true);
+    await press(p, ...middle(p), touch);
+    await p.locator('.controls').waitFor({ state: 'detached' });
+  }
+  await at({ guided: 'true', page: '1', panel: '0' });
   const first = await steady(() => picture(p));
   await press(p, ...next, touch);
   await at({ page: '1', panel: '1' });

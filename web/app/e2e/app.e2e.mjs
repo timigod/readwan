@@ -68,6 +68,7 @@ async function run(browser, viewport, url, friends) {
     if (!(await p.locator('body.controls').count())) await p.mouse.click(28, 22);
     await p.locator('#back').click({ timeout: 3500 }).catch(async error => {
       if (error.name !== 'TimeoutError') throw error;
+      if (!(await p.locator('body.reader').count())) return;
       await p.locator('.hud.top').waitFor({ state: 'hidden' });
       await p.mouse.click(28, 22);
       await p.locator('#back').click();

@@ -56,6 +56,7 @@ pub(super) struct Eligible<'a> {
     pub offer: Offer<'a>,
     pub prediction: Quality,
     pub score: i32,
+    pub resolved: Option<(crate::rules::release::Release, crate::selector::Scope)>,
     pub coverage: Collected,
 }
 
@@ -112,12 +113,14 @@ fn targeted_queries(wanted: &Wanted) -> Vec<String> {
 impl Sources {
     pub(super) async fn search(
         &self,
-        work_id: &str,
+        worker: &super::Worker,
+        intent: &crate::state::Intent,
         wanted: &Wanted,
+        excluded: &HashSet<String>,
     ) -> Result<(Vec<Eligible<'_>>, Vec<Candidate>)> {
         let title = &wanted.titles[0];
         let query = Search {
-            work_id: work_id.into(),
+            work_id: intent.work_id.clone(),
             title: title.clone(),
             edition: wanted.unit.span,
             format: wanted.family,
@@ -151,6 +154,7 @@ impl Sources {
                     name.push_str(&format!(".{}", format.extension()));
                 }
                 let candidate = Candidate {
+                    categories: vec![],
                     id: format!("{}:{id}:{}", id.len(), d.id),
                     name,
                     bytes: d.bytes,
@@ -169,6 +173,35 @@ impl Sources {
         let mut ranked = rank(wanted, offers.values().map(|o| o.candidate.clone()));
         if succeeded_sources == 0 && failed_sources > 0 {
             return Err(Error::Transport);
+        }
+        let usable = |c: &Candidate| {
+            let id = super::selection::key(&c.id);
+            !excluded.contains(&id) && intent.selected_candidate.as_ref().is_none_or(|s| s == &id)
+        };
+        let mut resolved = None;
+        if !ranked.iter().any(|r| usable(&r.candidate))
+            && let Some(selector) = worker.selector.as_deref()
+        {
+            let candidates: Vec<_> = offers
+                .values()
+                .filter(|o| usable(&o.candidate))
+                .map(|o| o.candidate.clone())
+                .collect();
+            if let Some((pick, scope)) = worker
+                .picker
+                .choose_scoped(
+                    &worker.store,
+                    selector,
+                    &intent.account_id,
+                    &intent.id,
+                    wanted,
+                    &candidates,
+                )
+                .await
+            {
+                resolved = Some((pick.candidate.id.clone(), scope));
+                ranked.insert(0, pick);
+            }
         }
         if let Some(cloud) = &self.cloud {
             let inputs: Vec<_> = ranked
@@ -199,7 +232,13 @@ impl Sources {
         }
         let mut all: Vec<_> = offers.values().map(|o| o.candidate.clone()).collect();
         let eligible: HashSet<_> = ranked.iter().map(|r| &r.candidate.id).collect();
-        all.sort_by_key(|c| (!eligible.contains(&c.id), c.id.clone()));
+        all.sort_by_key(|c| {
+            (
+                resolved.as_ref().is_none_or(|(id, _)| *id != c.id),
+                !eligible.contains(&c.id),
+                c.id.clone(),
+            )
+        });
         Ok((
             ranked
                 .into_iter()
@@ -214,6 +253,10 @@ impl Sources {
                         };
                     }
                     Some(Eligible {
+                        resolved: resolved
+                            .as_ref()
+                            .filter(|(id, _)| *id == r.candidate.id)
+                            .map(|(_, scope)| (r.release.clone(), scope.clone())),
                         offer,
                         prediction: Quality::predicted(&r.release),
                         score: r.score,
@@ -334,6 +377,7 @@ impl Sources {
         ticket: &Ticket,
         stage: &Stage,
         wanted: &Wanted,
+        categories: &[u32],
     ) -> Result<bool> {
         match ticket {
             Ticket::Direct => return Ok(stage.file().is_file()),
@@ -349,7 +393,7 @@ impl Sources {
                     crate::transfers::Poll::Failed(e) => return Err(e),
                 };
                 client
-                    .collect_for(&path, spool, stage, Some(wanted))
+                    .collect_categorized(&path, spool, stage, Some(wanted), categories)
                     .await?;
             }
             Ticket::Cloud(id) => {
@@ -369,20 +413,23 @@ impl Sources {
                     .collect();
                 let file = match files.as_slice() {
                     [] => return Err(Error::Failed),
-                    [one] if crate::rules::pack::member_conflicts(wanted, &one.name) => {
+                    [one] if !stage.pack && stage.conflicts(wanted, &one.name) => {
                         return Err(Error::AmbiguousPack);
                     }
-                    [one] => *one,
+                    [one] if !stage.pack => *one,
                     many => {
                         let names: Vec<_> = many.iter().map(|f| f.name.as_str()).collect();
-                        let index = crate::rules::pack::select_pack_member(wanted, &names)
-                            .ok_or(Error::AmbiguousPack)?;
-                        many[index]
+                        let members =
+                            crate::rules::pack::select_members(wanted, &names, categories);
+                        let [(_, index)] = members.as_slice() else {
+                            return Err(Error::AmbiguousPack);
+                        };
+                        many[*index]
                     }
                 };
                 let response = cloud.request_download(*id, file.id).await?;
                 stage
-                    .stream(response, Some(wanted), files.len() > 1)
+                    .stream(response, Some(wanted), stage.pack || files.len() > 1)
                     .await?;
             }
         }

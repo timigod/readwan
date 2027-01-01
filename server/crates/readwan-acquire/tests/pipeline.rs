@@ -78,6 +78,7 @@ async fn discovery_streaming_backoff_and_redaction() {
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].candidate.name, "Land & Sea");
     assert_eq!(hits[0].candidate.bytes, Some(567));
+    assert_eq!(hits[0].candidate.categories, vec![7020]);
     assert_eq!(hits[0].categories, [7020]);
     assert_eq!(hits[0].indexer_id, "sample");
     assert!(
@@ -2239,4 +2240,178 @@ async fn signed_listing_and_delivery_must_both_match_before_staging() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn range_shares_one_remote_job_and_verifies_each_member() {
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store
+        .add_work(&NewWork {
+            latest_unit: Some(3.),
+            unit_kind: Some(UnitKind::Volume),
+            ..NewWork::new(Manga, "Tide")
+        })
+        .await
+        .unwrap();
+    let spool = root.path().join("spool");
+    let dir = spool.join("Tide Vol 1-3");
+    fs::create_dir_all(&dir).unwrap();
+    for (name, bytes) in [
+        ("v01.cbz", comic()),
+        ("v02.cbz", b"MZ invalid".to_vec()),
+        ("v03.cbz", comic()),
+    ] {
+        fs::write(dir.join(name), bytes).unwrap();
+    }
+    let server=Server::start(&clock,move|r,_|match r.param("mode"){
+        None if r.param("t")==Some("caps")=>Reply::ok("<caps/>"),
+        None=>Reply::ok("<rss><channel><item><title>Tide v01-03</title><guid>pack</guid><category>7030</category><link>https://example.test/file</link></item></channel></rss>"),
+        Some("queue")=>Reply::ok(json!({"queue":{"diskspace1":"200","slots":[]}})),
+        Some("addurl")=>Reply::ok(json!({"status":true,"nzo_ids":["one"]})),
+        Some("history")=>Reply::ok(json!({"history":{"slots":[{"nzo_id":"one","status":"Completed","storage":dir}]}})),
+        _=>Reply::status(400,""),
+    }).await;
+    let sources = Sources {
+        indexers: vec![
+            Indexer::paced(
+                "test".into(),
+                server.base.clone(),
+                Secret::new(KEY),
+                clock.clone(),
+                Limit::spaced(100, Duration::from_secs(1)),
+            )
+            .unwrap(),
+        ],
+        sab: Some((
+            Client::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+            spool,
+        )),
+        ..Default::default()
+    };
+    let (worker, _) = Worker::start(store.clone(), root.path(), sources)
+        .await
+        .unwrap();
+    let mut intents = vec![];
+    for n in 1..=3 {
+        let Admission::Created(i) = store
+            .request(&NewIntent {
+                work_id: &work.id,
+                account_id: "reader",
+                span: Span::one(UnitKind::Volume, n.into()).unwrap(),
+                follow_id: None,
+                approved: true,
+                cap: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        intents.push(i);
+    }
+    for i in intents {
+        let out = worker.run(i).await.unwrap();
+        let jobs = store.jobs_of(&out.id).await.unwrap();
+        if out.span.start() == 2. {
+            assert_ne!(out.state, Imported);
+            continue;
+        }
+        assert_eq!(out.state, Imported, "{jobs:?}");
+        let saved: serde_json::Value =
+            serde_json::from_str(jobs[0].transfer_ref.as_deref().unwrap()).unwrap();
+        assert_eq!(saved["categories"], json!([7030]));
+        assert_eq!(saved["coverage"]["span"], json!(out.span));
+    }
+    assert_eq!(
+        server
+            .seen()
+            .iter()
+            .filter(|r| r.param("mode") == Some("addurl"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn resolved_identity_survives_the_snapshot_and_reaches_verification() {
+    use readwan_acquire::{
+        clock::BoxFuture,
+        selector::{CandidateSelector, Scope},
+    };
+    struct Connected;
+    impl CandidateSelector for Connected {
+        fn scope<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Option<Scope>> {
+            assert_eq!(account, "reader");
+            Box::pin(async {
+                Some(Scope {
+                    revision: "1".into(),
+                    model: "test".into(),
+                })
+            })
+        }
+        fn pick<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Scope,
+            input: serde_json::Value,
+        ) -> BoxFuture<'a, Option<String>> {
+            assert_eq!(input["candidates"].as_array().unwrap().len(), 1);
+            assert!(!input.to_string().contains("opaque"));
+            Box::pin(async { Some(r#"{"pick":"c01"}"#.into()) })
+        }
+    }
+    let root = tempdir().unwrap();
+    let clock = ManualClock::new();
+    let store = common::store(root.path(), &clock).await;
+    let work = store
+        .add_work(&NewWork {
+            latest_unit: Some(3.),
+            ..NewWork::new(Manga, "Tide")
+        })
+        .await
+        .unwrap();
+    let intent = request(&store, &work.id, Span::one(UnitKind::Volume, 1.).unwrap()).await;
+    let folder = root.path().to_owned();
+    let server=Server::start(&clock,move|r,_|{
+        if r.path.ends_with("search"){
+            return Reply::ok(json!([
+                {"id":"one","name":"Juniper House - Tide v01","format_hint":"cbz","quality_hints":[],"token":"opaque"},
+                {"id":"two","name":"Tide v01.mkv","format_hint":"cbz","quality_hints":[],"token":"bad"}
+            ]));
+        }
+        assert_eq!(r.json()["token"],"opaque");
+        let req=r.json();
+        let dir=folder.join("incoming/ready").join(req["job_id"].as_str().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Juniper House - Tide v01.cbz"),comic()).unwrap();
+        Reply::ok(json!({"ready_path":"Juniper House - Tide v01.cbz"})).with("content-type","application/json")
+    }).await;
+    let (mut worker, _) = Worker::start(
+        store.clone(),
+        root.path(),
+        Sources {
+            providers: vec![(
+                "example".into(),
+                Provider::new(server.base.clone(), Secret::new(KEY)).unwrap(),
+            )],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    worker.set_selector(Box::new(Connected));
+    let out = worker.run(intent).await.unwrap();
+    assert_eq!(
+        out.state,
+        Imported,
+        "{:?}",
+        store.jobs_of(&out.id).await.unwrap()
+    );
+    let db = sqlx::SqlitePool::connect(root.path().join("acquire.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM candidate_snapshots WHERE json_extract(snapshot,'$.current') AND json_extract(snapshot,'$.identityResolved')").fetch_one(&db).await.unwrap();
+    assert_eq!(count, 1);
 }

@@ -1,5 +1,6 @@
 //! The acquisition catalogue lives in acquire.db. Only display data and verified
 //! files cross into the library, and only public fields cross the HTTP boundary.
+mod batch;
 mod canonical;
 pub(crate) mod covers;
 mod discover;
@@ -7,6 +8,7 @@ mod follows;
 mod next;
 mod requests;
 mod settings;
+mod selector;
 mod worker;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -60,7 +62,11 @@ pub(super) struct Acquisition {
 }
 
 impl Acquisition {
-    pub(super) async fn open(settings: &Settings, auth: Auth) -> std::result::Result<Option<Arc<Self>>, StartError> {
+    pub(super) async fn open(
+        settings: &Settings,
+        auth: Auth,
+        companion: Option<Arc<readwan_companion::Companion>>,
+    ) -> std::result::Result<Option<Arc<Self>>, StartError> {
         let args = &settings.acquire;
         if !args.enabled() {
             return Ok(None);
@@ -130,7 +136,10 @@ impl Acquisition {
         }
         // Worker::start calls recover_inflight_jobs once, before any background polls.
         let can_download = connections.sources.can_download();
-        let (worker, _) = Worker::start(store.clone(), &root, connections.sources).await?;
+        let (mut worker, _) = Worker::start(store.clone(), &root, connections.sources).await?;
+        if let Some(c) = companion {
+            worker.set_selector(Box::new(selector::Connected(c)));
+        }
         Ok(Some(Arc::new(Self {
             store,
             can_download,
@@ -267,6 +276,9 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/discover/cover/{work_key}", get(covers::get))
         .route("/api/discover/{provider}/{external_id}", get(discover::details))
         .route("/api/discover/work/{provider}/{external_id}", get(discover::details))
+        .route("/api/acquire/intents/batch", post(batch::create))
+        .route("/api/acquire/intents/batch-cancel", post(batch::cancel))
+        .route("/api/acquire/intents/batch-retry", post(batch::retry))
         .route("/api/acquire/requests/events", get(requests::events))
         .route("/api/acquire/requests/{id}/candidates", get(requests::candidates))
         .route("/api/acquire/requests/{id}/grab", post(requests::grab))

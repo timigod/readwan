@@ -34,7 +34,9 @@ pub const CATEGORIES: &[Category] = &[
 /// Some feeds ignore the requested category or return mixed search results.
 /// Missing and site-specific categories still go through title verification.
 pub fn permits_reading(categories: &[u32]) -> bool {
-    !categories.iter().any(|id| matches!(id / 1000, 2 | 3 | 5))
+    !categories.iter().any(|id| id / 1000 == 3)
+        && (categories.iter().any(|id| id / 1000 == 7)
+            || !categories.iter().any(|id| matches!(id / 1000, 2 | 5)))
 }
 
 pub struct Query<'a> {
@@ -157,7 +159,7 @@ impl Indexer {
     }
     pub async fn search(&self, query: &Query<'_>) -> Result<Vec<Hit>> {
         let mut hits = self.request(Some(query)).await?.1;
-        hits.retain(|hit| permits_reading(&hit.categories));
+        hits.retain(|hit| hit.candidate.reading_category());
         hits.truncate(query.limit.into());
         Ok(hits)
     }
@@ -269,6 +271,7 @@ impl Item {
         Some(Hit {
             indexer_id: indexer.into(),
             candidate: Candidate {
+                categories: self.categories.clone(),
                 id,
                 name,
                 bytes: self.bytes,

@@ -19,6 +19,8 @@ pub struct Stage {
     root: PathBuf,
     job: String,
     dir: PathBuf,
+    pub(crate) pack: bool,
+    pub(crate) resolved: Option<String>,
     progress: Option<(sqlx::SqlitePool, String)>,
 }
 
@@ -114,7 +116,7 @@ fn move_once(from: &Path, to: &Path) -> Result<()> {
 
 // Check every supplied name, including a fallback beside an extended
 // filename. Semicolons inside a quoted parameter are part of its value.
-fn disposition_conflicts(wanted: &Wanted, header: &str) -> bool {
+fn disposition_conflicts(stage: &Stage, wanted: &Wanted, header: &str) -> bool {
     let mut quoted = false;
     let mut escaped = false;
     header
@@ -134,7 +136,7 @@ fn disposition_conflicts(wanted: &Wanted, header: &str) -> bool {
             };
             let value = value.trim().trim_matches('"');
             if key.trim().eq_ignore_ascii_case("filename") {
-                return pack::member_conflicts(wanted, value);
+                return stage.conflicts(wanted, value);
             }
             if key.trim().eq_ignore_ascii_case("filename*")
                 && let Some((charset, rest)) = value.split_once('\'')
@@ -142,7 +144,7 @@ fn disposition_conflicts(wanted: &Wanted, header: &str) -> bool {
                 && let Some((_, encoded)) = rest.split_once('\'')
             {
                 let name = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
-                return pack::member_conflicts(wanted, &name);
+                return stage.conflicts(wanted, &name);
             }
             false
         })
@@ -166,8 +168,24 @@ impl Stage {
             root,
             job: job.to_owned(),
             progress: None,
+            pack: false,
+            resolved: None,
             dir,
         })
+    }
+
+    pub(crate) fn conflicts(&self, wanted: &Wanted, path: &str) -> bool {
+        // An identity decision follows only the exact same basename. Never
+        // propagate it to a different member or bypass embedded metadata.
+        if !path.contains(['/', '\\'])
+            && self
+                .resolved
+                .as_ref()
+                .is_some_and(|digest| *digest == crate::selector::digest(path))
+        {
+            return false;
+        }
+        pack::member_conflicts(wanted, path)
     }
 
     pub(crate) fn tracked(mut self, store: &crate::Store, intent: &str) -> Self {
@@ -281,7 +299,7 @@ impl Stage {
                 .get_all(reqwest::header::CONTENT_DISPOSITION)
                 .iter()
                 .any(|header| {
-                    disposition_conflicts(wanted, &String::from_utf8_lossy(header.as_bytes()))
+                    disposition_conflicts(self, wanted, &String::from_utf8_lossy(header.as_bytes()))
                 })
         {
             return Err(Error::AmbiguousPack);

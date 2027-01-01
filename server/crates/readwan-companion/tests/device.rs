@@ -126,6 +126,14 @@ async fn mock() -> (Endpoints, Arc<Server>) {
         }))
         .route("/v1/responses",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["authorization"]=="Bearer fixture-new" && headers["chatgpt-account-id"]=="test-account");
+            if body["text"]["format"]["name"]=="candidate_pick" {
+                assert_eq!(body["text"]["format"]["schema"]["properties"]["pick"]["enum"],json!(["c01","none"]));
+                assert_eq!(body["text"]["format"]["schema"]["additionalProperties"],false);
+                assert!(body["tools"].is_null()&&body["prompt_cache_key"].is_null());
+                assert_eq!(body["input"].as_array().unwrap().len(),1);
+                let data=json!({"type":"response.output_text.delta","delta":r#"{"pick":"c01"}"#});
+                return format!("data: {data}\n\ndata: {}\n\n",json!({"type":"response.completed"}));
+            }
             assert_eq!(body["input"].as_array().unwrap().last().unwrap()["content"][1]["type"],"input_image");
             assert!(!body.to_string().contains("future-plot"));
             assert_eq!(body["reasoning"]["effort"],"medium");
@@ -139,6 +147,7 @@ async fn mock() -> (Endpoints, Arc<Server>) {
         .route("/v1/messages",post(|State(s):State<Arc<Server>>,headers:HeaderMap,Json(body):Json<Value>|async move{
             assert!(headers["authorization"]=="Bearer fixture-updated" && !headers.contains_key("x-api-key"));
             assert_eq!(body["stream"],true);
+            assert_eq!(body["tools"],json!([{"type":"web_search_20250305","name":"web_search","max_uses":4}]));
             assert!(headers["anthropic-beta"].to_str().unwrap().contains("oauth-"));
             assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"][1]["source"]["media_type"],"image/png");
             assert!(body["metadata"]["user_id"].is_string());
@@ -276,6 +285,24 @@ async fn account_bound_session_serialized_rotation_and_disconnect() {
         assert_eq!(stream.last().unwrap()["answer"], "A clue")
     }
     assert_eq!(mock.rotations.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        service.status(&reader).await.unwrap()["webSearchAvailable"],
+        true
+    );
+    assert_eq!(
+        service.status(&other).await.unwrap()["webSearchAvailable"],
+        false
+    );
+    assert!(service.pick_scope(&other).await.is_err());
+    let mut input:readwan_companion::pick::Input=serde_json::from_value(json!({
+        "target":{"title":["tide"],"aliases":[],"creators":[],"medium":"comic","language":"en","span":{"kind":"volume","start":1,"end":1}},
+        "candidates":[{"id":"c01","title":["tide"],"attribution":["juniper"],"qualifiers":["v01"],"formats":["cbz"],"bytes":2048}]
+    })).unwrap();
+    input.scope = service.pick_scope(&reader).await.unwrap();
+    assert_eq!(
+        service.pick_candidate(&reader, input).await.unwrap(),
+        r#"{"pick":"c01"}"#
+    );
     assert!(
         !service
             .status(&reader)

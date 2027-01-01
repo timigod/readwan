@@ -191,7 +191,7 @@ fn manga() -> Vec<Case> {
             format!("{title} v01-v08 (Digital).cbz"),
             format!("{title} Vol. 1 - 8 (Complete)"),
             format!("{title} v05 c038-046.cbz"),
-            format!("{title} c038-046 (webrip).cbz"),
+            format!("{title} c038-046 (digital).cbz"),
             format!("{title} Deluxe Edition {holder} (Digital).cbz"),
             format!("{title} Omnibus v0{holder} (v0{from}-v0{to}).cbz"),
             format!("{title} Omnibus Vol. {holder}.cbz"),
@@ -283,7 +283,10 @@ fn webtoons() -> Vec<Case> {
             (format!("{title} Ep. 12.cbz"), None),
             (format!("{title} Episode 012 (Webtoon).cbz"), None),
             (format!("{title} 12.cbz"), None),
-            (format!("{title} c012 (webrip) (long strip).cbz"), None),
+            (
+                format!("{title} c012 (webrip) (long strip).cbz"),
+                Some(Unreadable),
+            ),
             (format!("{title} Ch. 1-20 [English]"), None),
             (format!("{}.012.Digital.cbz", title.replace(' ', ".")), None),
             (format!("{title} Ep. 13.cbz"), Some(WrongUnit)),
@@ -464,6 +467,7 @@ fn every_release_is_taken_or_refused_for_the_right_reason() {
             let answer = judge(
                 &wanted,
                 &Candidate {
+                    categories: vec![],
                     id: name.clone(),
                     name: name.clone(),
                     bytes,
@@ -499,6 +503,7 @@ fn in_order(wanted: &Wanted, names: &[&str]) {
     let candidates: Vec<_> = best_first
         .iter()
         .map(|n| Candidate {
+            categories: vec![],
             id: (*n).into(),
             name: (*n).into(),
             bytes: Some(80 * MIB),
@@ -604,7 +609,7 @@ fn the_best_release_comes_first() {
             "Batman 001.cbz",
             "Batman 001 (2016) (c2c).cbz",
             "Batman 001-006 (2016) (c2c).cbz",
-            "Batman 001 (2016) (webrip) (lq).cbz",
+            "Batman 001 (2016) (scan) (lq).cbz",
         ],
     );
 }
@@ -673,6 +678,7 @@ fn nothing_suitable_is_an_empty_list() {
         "()",
     ];
     let traps = traps.map(|name| Candidate {
+        categories: vec![],
         id: name.into(),
         name: name.into(),
         bytes: None,
@@ -695,6 +701,7 @@ fn standalone_graphic_novels_and_oneshot_manga_accept_unnumbered_releases() {
         judge(
             &watchmen,
             &Candidate {
+                categories: vec![],
                 id: "1".into(),
                 name: "Watchmen (1987) (Digital) (TPB).cbz".into(),
                 bytes: None,
@@ -706,6 +713,7 @@ fn standalone_graphic_novels_and_oneshot_manga_accept_unnumbered_releases() {
         judge(
             &watchmen,
             &Candidate {
+                categories: vec![],
                 id: "2".into(),
                 name: "Watchmen v02 (1987) (Digital) (TPB).cbz".into(),
                 bytes: None,
@@ -728,6 +736,7 @@ fn standalone_graphic_novels_and_oneshot_manga_accept_unnumbered_releases() {
         judge(
             &maus,
             &Candidate {
+                categories: vec![],
                 id: "3".into(),
                 name: "The Complete Maus (1996) (Digital).cbz".into(),
                 bytes: None,
@@ -748,6 +757,7 @@ fn standalone_graphic_novels_and_oneshot_manga_accept_unnumbered_releases() {
         judge(
             &look_back,
             &Candidate {
+                categories: vec![],
                 id: "4".into(),
                 name: "Look Back (2022) (Digital) (1r0n).cbz".into(),
                 bytes: None,
@@ -767,6 +777,7 @@ fn standalone_graphic_novels_and_oneshot_manga_accept_unnumbered_releases() {
         judge(
             &series,
             &Candidate {
+                categories: vec![],
                 id: "5".into(),
                 name: "Watchmen (1986) (Digital).cbz".into(),
                 bytes: None,
@@ -827,6 +838,7 @@ fn standalone_books_and_pack_members_refuse_every_grouped_run_or_collection() {
                     "{name}: {parsed:?}"
                 );
                 let c = Candidate {
+                    categories: vec![],
                     id: "one".into(),
                     name: name.clone(),
                     bytes: None,
@@ -871,6 +883,7 @@ fn standalone_is_independent_of_format_and_a_serial_still_accepts_covering_runs(
         ] {
             let name = format!("{label}.{ext}");
             let candidate = Candidate {
+                categories: vec![],
                 id: "copy".into(),
                 name: name.clone(),
                 bytes: None,
@@ -890,6 +903,7 @@ fn standalone_is_independent_of_format_and_a_serial_still_accepts_covering_runs(
         if family != Book {
             work.standalone = false;
             let candidate = Candidate {
+                categories: vec![],
                 id: "run".into(),
                 name: "Look Back v01-03.cbz".into(),
                 bytes: None,

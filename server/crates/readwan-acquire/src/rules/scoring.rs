@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     rules::{
         containment::{Collected, Span, satisfied},
-        release::{FileFormat, Hint, Names, Numbers, Release, parse_release, read_as},
+        release::{FileFormat, Hint, Names, Numbers, Release, read_as},
     },
     types::{EditionKind, FormatFamily, UnitKind},
 };
@@ -51,6 +51,7 @@ pub struct Wanted {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
+    pub categories: Vec<u32>,
     /// How whoever offers it refers to it.
     pub id: String,
     pub name: String,
@@ -93,6 +94,71 @@ pub struct Ranked {
     pub score: i32,
 }
 
+impl Candidate {
+    pub(crate) fn reading_category(&self) -> bool {
+        crate::feeds::permits_reading(&self.categories)
+            || (!self.categories.iter().any(|n| n / 1000 == 3)
+                && self.name.rsplit_once('.').is_some_and(|(_, extension)| {
+                    matches!(
+                        extension.to_ascii_lowercase().as_str(),
+                        "cbz" | "cbr" | "epub" | "pdf"
+                    )
+                }))
+    }
+
+    pub fn check_media(&self) -> Result<(), Rejection> {
+        match super::release::media(&self.name) {
+            Some(FileFormat::Executable) => Err(Rejection::Executable),
+            Some(_) => Err(Rejection::Unreadable),
+            None if !self.reading_category() => Err(Rejection::Unreadable),
+            None if self.bytes == Some(0) => Err(Rejection::Empty),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Only the title boundary may be reconsidered. Retain the original
+/// numbers, formats, language, size and collection constraints.
+pub(crate) fn unresolved(wanted: &Wanted, candidate: &Candidate) -> Option<Ranked> {
+    candidate.check_media().ok()?;
+    let release = match judge(wanted, candidate) {
+        Err(Rejection::Ambiguous) => read_as(
+            &candidate.name,
+            &Names {
+                titles: wanted.titles.clone(),
+                creators: wanted.creators.clone(),
+                publishers: wanted.publishers.clone(),
+                is_book: wanted.family == FormatFamily::Book,
+            },
+        )?,
+        Err(Rejection::WrongTitle) => super::release::unresolved_title(
+            &candidate.name,
+            &wanted.titles,
+            wanted.family == FormatFamily::Book,
+        )?,
+        _ => return None,
+    };
+    if release.bundle || release.collection == Some(EditionKind::Omnibus) || release.is_collection()
+    {
+        return None;
+    }
+    if wanted.family != FormatFamily::Book
+        && release
+            .volume
+            .or(release.chapter)
+            .or(release.issue)
+            .is_none()
+    {
+        return None;
+    }
+    let (release, score) = evaluate(wanted, candidate, release, true).ok()?;
+    Some(Ranked {
+        candidate: candidate.clone(),
+        release,
+        score,
+    })
+}
+
 /// Every candidate that is what was asked for, best first. Equal scores are ordered by name and
 /// id, so the order candidates arrive in never matters.
 pub fn rank(wanted: &Wanted, candidates: impl IntoIterator<Item = Candidate>) -> Vec<Ranked> {
@@ -124,6 +190,12 @@ pub fn rank(wanted: &Wanted, candidates: impl IntoIterator<Item = Candidate>) ->
 /// How well a candidate fits, or why it does not. Scores only compare candidates for the same
 /// request.
 pub fn judge(wanted: &Wanted, candidate: &Candidate) -> Result<(Release, i32), Rejection> {
+    candidate.check_media()?;
+    match super::release::unsafe_hint(&candidate.name, &wanted.titles) {
+        Some(Hint::Protected) => return Err(Rejection::Protected),
+        Some(Hint::Sample) => return Err(Rejection::Sample),
+        _ => {}
+    }
     let is_book = wanted.family == FormatFamily::Book;
     let names = Names {
         titles: wanted.titles.clone(),
@@ -131,16 +203,19 @@ pub fn judge(wanted: &Wanted, candidate: &Candidate) -> Result<(Release, i32), R
         publishers: wanted.publishers.clone(),
         is_book,
     };
-    let release = read_as(&candidate.name, &names);
-    // A program is reported as one whatever it is called.
-    let formats = match &release {
-        Some(release) => &release.formats,
-        None => &parse_release(&candidate.name).formats,
-    };
-    if formats.contains(&FileFormat::Executable) {
+    let release = read_as(&candidate.name, &names).ok_or(Rejection::WrongTitle)?;
+    evaluate(wanted, candidate, release, false)
+}
+
+fn evaluate(
+    wanted: &Wanted,
+    candidate: &Candidate,
+    release: Release,
+    resolved: bool,
+) -> Result<(Release, i32), Rejection> {
+    if release.formats.contains(&FileFormat::Executable) {
         return Err(Rejection::Executable);
     }
-    let release = release.ok_or(Rejection::WrongTitle)?;
     if release.formats.contains(&FileFormat::Other) {
         return Err(Rejection::Unreadable);
     }
@@ -153,9 +228,20 @@ pub fn judge(wanted: &Wanted, candidate: &Candidate) -> Result<(Release, i32), R
     }
     check_language(wanted, &release)?;
     let unit = match_unit(wanted, &release)?;
-    let proven = match_series(wanted, &release)?;
+    let proven = match match_series(wanted, &release) {
+        Err(Rejection::Ambiguous) if resolved => false,
+        other => other?,
+    };
     check_size(candidate.bytes, &unit)?;
 
+    let incompatible = if wanted.family == FormatFamily::Book {
+        Hint::IllustratedEdition
+    } else {
+        Hint::ProseEdition
+    };
+    if !resolved && release.hints.contains(&incompatible) {
+        return Err(Rejection::Ambiguous);
+    }
     let mut score = quality(wanted.family, format, &release);
     score -= (unit.breadth - 1.0).min(10.0) as i32 * 5;
     score -= if unit.certain { 0 } else { 40 };
@@ -346,6 +432,20 @@ pub(crate) fn coverage(wanted: &Wanted, release: &Release) -> Result<Collected, 
 /// a numbered collection holds what the catalogue says it does. A run is spelled out in full.
 fn numbered_volume(wanted: &Wanted, release: &Release, numbers: Numbers) -> Vec<Span> {
     let own = Span::new(UnitKind::Volume, numbers.start, numbers.end);
+    if numbers.is_run()
+        && release.collection == Some(EditionKind::Omnibus)
+        && wanted.binding != Some(EditionKind::Omnibus)
+    {
+        return own
+            .filter(|span| {
+                release.grouped_numbers.contains(&numbers)
+                    || wanted.collections.iter().any(|edition| {
+                        edition.kind == EditionKind::Omnibus && edition.holds.contains(span)
+                    })
+            })
+            .into_iter()
+            .collect();
+    }
     if numbers.is_run() || wanted.binding == Some(EditionKind::Omnibus) {
         return own.into_iter().collect();
     }
@@ -496,6 +596,7 @@ fn quality(family: FormatFamily, format: Option<FileFormat>, release: &Release) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::release::parse_release;
     use Rejection::*;
 
     fn span(kind: UnitKind, start: f64, end: f64) -> Span {
@@ -556,6 +657,7 @@ mod tests {
 
     fn candidate(name: &str, bytes: Option<u64>) -> Candidate {
         Candidate {
+            categories: vec![],
             id: name.into(),
             name: name.into(),
             bytes,
@@ -633,6 +735,7 @@ mod tests {
         ];
         let candidates = listings.map(|(indexer, name, bytes, rejection)| {
             let hit = Candidate {
+                categories: vec![],
                 id: format!("{indexer}-{bytes}"),
                 ..candidate(name, Some(bytes))
             };
@@ -982,6 +1085,13 @@ mod tests {
         ] {
             assert!(score(&book, name).is_ok(), "{name}");
         }
+        assert_eq!(
+            score(
+                &book,
+                "Fredrik Backman - Summary of 02 - Us Against You.epub"
+            ),
+            Err(Sample)
+        );
         for name in [
             "Beartown 02 - Us Against You.epub",
             "02 - Us Against You by Fredrik Backman.epub",
@@ -995,7 +1105,6 @@ mod tests {
             "Fredrik Backman - Book 02 - Us Against You.epub",
             "Fredrik Backman - The Winners - Beartown 02 - Us Against You.epub",
             "Fredrik Backman - Us Against You (Beartown 2) (Bjornstad 3).epub",
-            "Fredrik Backman - Summary of 02 - Us Against You.epub",
             "Fredrik Backman - Beartown 1-3 - Us Against You.epub",
             "Fredrik Backman - Beartown Trilogy 02 - Us Against You.epub",
             "Fredrik Backman - Us Against You (Other Books).epub",
@@ -1120,8 +1229,8 @@ mod tests {
 
     #[test]
     fn structured_names_do_not_hide_other_books_or_collections() {
+        assert_eq!(score(&dune(), "Summary of 1965 Dune.epub"), Err(Sample));
         for name in [
-            "Summary of 1965 Dune.epub",
             "Dune (Messiah).epub",
             "Dune (Part Two).epub",
             "Dune (abridged).epub",
@@ -1263,7 +1372,7 @@ mod tests {
         assert_eq!(volume("Berserk v01 (1200px).cbz"), Ok(130));
         assert_eq!(volume("Berserk v01 (1199px).cbz"), Ok(85));
         assert_eq!(volume("Berserk v01 (scan).cbz"), Ok(95));
-        assert_eq!(volume("Berserk v01 (webrip) (lq).cbz"), Ok(45));
+        assert_eq!(volume("Berserk v01 (webrip) (lq).cbz"), Err(Unreadable));
         assert_eq!(volume("Berserk v01.pdf"), Ok(45));
         assert_eq!(volume("Berserk v01.epub"), Err(Unreadable));
         assert_eq!(volume("Berserk v01"), Ok(75));
@@ -1366,7 +1475,10 @@ mod tests {
             }],
             ..berserk(1.0)
         };
-        assert_eq!(score(&chapter(5.0), "Berserk c005 (webrip).cbz"), Ok(70));
+        assert_eq!(
+            score(&chapter(5.0), "Berserk c005 (webrip).cbz"),
+            Err(Unreadable)
+        );
         assert_eq!(score(&chapter(5.0), "Berserk c005.cbz"), Ok(100));
         assert_eq!(score(&chapter(5.0), "Berserk 005.cbz"), Ok(115));
         assert_eq!(score(&chapter(5.0), "Berserk 05.cbz"), Ok(75));
@@ -1408,7 +1520,10 @@ mod tests {
             Ok(125)
         );
         assert_eq!(score(&episode, "Tower of God 12.cbz"), Ok(100));
-        assert_eq!(score(&episode, "Tower of God Ep. 12 (webrip).cbz"), Ok(100));
+        assert_eq!(
+            score(&episode, "Tower of God Ep. 12 (webrip).cbz"),
+            Err(Unreadable)
+        );
         assert_eq!(score(&episode, "Tower of God Ep. 13.cbz"), Err(WrongUnit));
         assert_eq!(score(&episode, "Tower of God v12.cbz"), Err(WrongUnit));
     }
@@ -1519,7 +1634,7 @@ mod tests {
             span(UnitKind::Issue, 1., 1.),
         );
         assert!(score(&bat, "Absolute Batman-Beyond Ark M 001 [2027] [Digital]").is_err());
-        assert!(score(&bat, "Absolute Batman 001 [2024] [Webrip]").is_ok());
+        assert!(score(&bat, "Absolute Batman 001 [2024] [Webrip]").is_err());
     }
 
     #[test]
@@ -1677,7 +1792,10 @@ mod tests {
     #[test]
     fn comics_of_one_name_are_told_apart() {
         let (old, new) = (batman(1940, 1.0), batman(2016, 1.0));
-        assert_eq!(score(&new, "Batman 001 (2016) (webrip).cbz"), Ok(80));
+        assert_eq!(
+            score(&new, "Batman 001 (2016) (webrip).cbz"),
+            Err(Unreadable)
+        );
         assert_eq!(score(&new, "Batman 001 (2016) (Digital).cbz"), Ok(130));
         assert_eq!(
             score(&old, "Batman 001 (2016) (Digital).cbz"),
@@ -1742,7 +1860,8 @@ mod tests {
                 Span::BOOK,
             );
             assert!(
-                score(&book, &format!("The {word} Book.epub")).is_ok(),
+                score(&book, &format!("The {word} Book.epub")).is_err()
+                    == matches!(word, "Audiobook" | "MP3" | "M4B"),
                 "{word}"
             );
         }
@@ -1840,6 +1959,7 @@ mod tests {
     #[test]
     fn ranking_does_not_depend_on_the_order_things_arrive_in() {
         let named = |name: &str, id: &str| Candidate {
+            categories: vec![],
             id: id.into(),
             name: name.into(),
             bytes: None,

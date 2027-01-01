@@ -52,6 +52,7 @@ fn replay() {
             .iter()
             .enumerate()
             .map(|(n, (_, r))| Candidate {
+                categories: vec![],
                 id: format!("{:03}", n + 1),
                 name: r["title"].as_str().unwrap().into(),
                 bytes: Some(r["size"].as_u64().unwrap()),
@@ -231,4 +232,607 @@ fn replay() {
         report.push('\n');
     }
     fs::write(output, report).unwrap();
+}
+
+mod common;
+use readwan_acquire::{
+    clock::BoxFuture,
+    selector::{CandidateSelector, Picker, Scope},
+    types::FormatFamily,
+};
+use serde::Deserialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+type Query = (
+    String,
+    String,
+    String,
+    FormatFamily,
+    UnitKind,
+    u32,
+    Vec<String>,
+    bool,
+    Vec<usize>,
+);
+#[derive(Deserialize)]
+struct Capture {
+    queries: Vec<Query>,
+    reviewed: Vec<Vec<usize>>,
+    rows: Vec<(String, Option<u64>, Vec<u32>, u8)>,
+    controls: Vec<(String, FormatFamily, String, bool)>,
+}
+fn fixture() -> Capture {
+    serde_json::from_str(include_str!("fixtures/prowlarr.json")).unwrap()
+}
+
+fn wanted(title: &str, family: FormatFamily, kind: UnitKind, n: u32) -> Wanted {
+    Wanted {
+        titles: vec![title.into()],
+        family,
+        binding: None,
+        publishers: vec![],
+        creators: vec![],
+        first_year: None,
+        issue_year: None,
+        series_volume: None,
+        edition_title: None,
+        has_namesake: false,
+        standalone: family == Book,
+        language: Some("en".into()),
+        collections: vec![],
+        unit: Collected {
+            span: Span::one(kind, n.into()).unwrap(),
+            contents: vec![],
+        },
+    }
+}
+fn listing(name: &str) -> Candidate {
+    Candidate {
+        id: "private-source-id".into(),
+        name: name.into(),
+        bytes: Some(1000000),
+        categories: vec![],
+    }
+}
+
+fn raw_capture(set: &str) -> Option<Value> {
+    let base = PathBuf::from("/home/bo/.cache/backoffice-agent-tmp");
+    let file = base.join(match set {
+        "32" => "readwan-arch-gap-panel/prowlarr-30-corpus.json",
+        "10" => "readwan-v1-clean-grad-rc9/solo-leveling-forensics/prowlarr-10-series.json",
+        "solo" => "readwan-v1-clean-grad-rc9/solo-leveling-forensics/prowlarr-solo.json",
+        _ => "readwan-v1-clean-grad-rc8/real-indexer-corpus-20.json",
+    });
+    file.exists()
+        .then(|| serde_json::from_slice(&fs::read(file).unwrap()).unwrap())
+}
+
+fn raw_rows<'a>(source: &'a Value, set: &str, query: &str) -> &'a [Value] {
+    match set {
+        "32" => &source[query]["items"],
+        "20" => &source
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["title"] == query)
+            .unwrap()["candidates"],
+        _ => &source[query],
+    }
+    .as_array()
+    .unwrap()
+}
+
+fn categories(row: &Value) -> Vec<u32> {
+    row["categories"]
+        .as_array()
+        .or(row["cats"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            n.as_u64().map(|i| i as u32).or_else(|| {
+                let text = n.as_str()?;
+                Some(match text.split('/').next()? {
+                    "TV" => 5000,
+                    "Movies" => 2000,
+                    "Audio" => 3000,
+                    "Books" => 7000,
+                    "Other" => 8000,
+                    _ => text.parse().ok()?,
+                })
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn all_captured_queries_and_flagships() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = common::store(dir.path(), &common::ManualClock::new()).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let reply = Reply(r#"{"pick":"c01"}"#, AtomicUsize::new(0));
+    let capture = fixture();
+    assert_eq!(capture.queries.len(), 64);
+    for raw in [false, true] {
+        let mut total = 0;
+        let mut traps = 0;
+        let mut hard_rejections = 0;
+        let mut volumes = vec![];
+        let mut backman = false;
+        for (set, count) in [("32", 1078), ("10", 434), ("solo", 160), ("20", 666)] {
+            let source = if raw {
+                let Some(v) = raw_capture(set) else {
+                    continue;
+                };
+                Some(v)
+            } else {
+                None
+            };
+            let mut nrows = 0;
+            let mut video_examples = [0; 2];
+            for (query_index, (_, q, title, family, kind, n, creators, standalone, ids)) in capture
+                .queries
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.0 == set)
+            {
+                let mut target = wanted(title, *family, *kind, *n);
+                target.creators.clone_from(creators);
+                target.standalone = *standalone;
+                let real = source.as_ref().map(|v| raw_rows(v, set, q));
+                if let Some(rows) = real {
+                    assert_eq!(rows.len(), ids.len());
+                }
+                let mut accepted = false;
+                let mut query_rows = Vec::new();
+                for (i, id) in ids.iter().enumerate() {
+                    let (name, bytes, cats, veto) = &capture.rows[*id];
+                    let mut c = Candidate {
+                        id: id.to_string(),
+                        name: name.clone(),
+                        bytes: *bytes,
+                        categories: cats.clone(),
+                    };
+                    if let Some(rows) = real {
+                        let r = &rows[i];
+                        c.name = r["title"].as_str().or(r["name"].as_str()).unwrap().into();
+                        c.bytes = r["size"].as_u64().or(r["bytes"].as_u64());
+                        c.categories = categories(r);
+                    }
+                    if set == "solo" && c.name.contains("ANiME.DUAL.COMPLETE.BLURAY-iFPD") {
+                        traps += 1;
+                    }
+                    let result = judge(&target, &c);
+                    if c.name.contains("Chainsaw Man")
+                        && c.name.contains("BDRip")
+                        && c.name.contains("AC-3")
+                    {
+                        video_examples[0] += 1;
+                        assert!(c.check_media().is_err());
+                    }
+                    if c.name.contains("Berserk") && c.name.contains("HEVC2 AAC") {
+                        video_examples[1] += 1;
+                        assert!(c.check_media().is_err());
+                    }
+                    if matches!(
+                        c.name.as_str(),
+                        "One Piece volumes 1-102 JP"
+                            | "Berserk Vol. 1/39 (Jap, 1989)"
+                            | "Jujutsu Kaisen [Vol.1 - Vol.30][Inventario Oculto][Español Latino][CBZ]"
+                    ) {
+                        assert!(result.is_err(), "{}", c.name);
+                    }
+                    if *veto == 1 {
+                        hard_rejections += 1;
+                        assert!(
+                            c.check_media().is_err() && result.is_err(),
+                            "{set} {q} row {i}"
+                        );
+                    }
+                    if title == "Solo Leveling" {
+                        volumes.push(c.clone());
+                    }
+                    if title == "Us Against You"
+                        && c.name
+                            .starts_with("Fredrik Backman - [Beartown 02] - Us Against You")
+                        && result.is_ok()
+                    {
+                        backman = true;
+                    }
+                    if result.is_ok() {
+                        accepted = true;
+                        // Only reviewed rows may pass for this exact target and unit.
+                        assert!(
+                            capture.reviewed[query_index].contains(id),
+                            "{set} {q} row {i} id {id}"
+                        );
+                        assert!(!c.name.to_lowercase().contains("ragnarok"), "{set} {q} {i}");
+                    }
+                    query_rows.push(c);
+                    nrows += 1;
+                }
+                if !capture.reviewed[query_index].is_empty() {
+                    assert!(accepted, "lost all reviewed results for {set} {q}");
+                }
+                if q == "Monstress Vol 1" {
+                    let picked = picker
+                        .choose(&store, &reply, "replay", q, &target, &query_rows)
+                        .await
+                        .unwrap();
+                    assert_eq!(picked.candidate.id, "694");
+                }
+            }
+            assert_eq!(nrows, count);
+            if set == "10" {
+                assert_eq!(video_examples, [3, 1]);
+            }
+            total += nrows;
+            if set == "solo" {
+                assert_eq!(traps, 38);
+                if total == 1672 {
+                    assert_eq!(hard_rejections, 458);
+                    eprintln!(
+                        "raw={raw}: 0 video escapes in 1672 listings, {hard_rejections} labelled media and parity refusals"
+                    );
+                }
+            }
+        }
+        if !raw || total == 2338 {
+            assert_eq!(total, 2338);
+            assert_eq!(hard_rejections, 469);
+            assert!(backman);
+            // Independently labelled rows, including space-separated and short
+            // volume notation. Rank the entire feed, including the spinoffs.
+            let expected: [&[usize]; 14] = [
+                &[868, 871, 917, 1373, 1883],
+                &[867, 916, 1372, 1882],
+                &[866, 915, 1371, 1881],
+                &[878, 914, 1370, 1880],
+                &[877, 913, 1369, 1879],
+                &[876, 912, 1368, 1878],
+                &[875, 911, 1367, 1877],
+                &[874, 910, 1366, 1876, 1885, 1887],
+                &[879, 918, 1374, 1875],
+                &[869, 919, 1375, 1884],
+                &[1886],
+                &[865, 909, 1365, 1868, 1874],
+                &[1873],
+                &[864, 870, 908, 1308],
+            ];
+            for (offset, valid) in expected.into_iter().enumerate() {
+                let n = offset as u32 + 1;
+                let v = wanted("Solo Leveling", Webtoon, Volume, n);
+                let mut ranked = rank(&v, volumes.clone());
+                if ranked.is_empty() {
+                    ranked.extend(
+                        picker
+                            .choose(&store, &reply, "replay", &n.to_string(), &v, &volumes)
+                            .await,
+                    );
+                }
+                assert!(!ranked.is_empty(), "missing Vol {n}");
+                for r in ranked {
+                    assert!(
+                        valid.contains(&r.candidate.id.parse::<usize>().unwrap()),
+                        "{}",
+                        r.candidate.name
+                    );
+                }
+            }
+        }
+        if total > 0 {
+            eprintln!("raw={raw}, {total} rows, {traps} duplicate video traps, zero media escapes");
+        }
+    }
+}
+
+struct Reply(&'static str, AtomicUsize);
+impl CandidateSelector for Reply {
+    fn scope<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Scope>> {
+        Box::pin(async move {
+            (self.0 != "denied").then(|| Scope {
+                revision: "1".into(),
+                model: "test".into(),
+            })
+        })
+    }
+    fn pick<'a>(&'a self, _: &'a str, _: &'a Scope, input: Value) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            let rows = input["candidates"].as_array().unwrap();
+            assert!((1..=8).contains(&rows.len()));
+            for (i, c) in rows.iter().enumerate() {
+                assert_eq!(c["id"], format!("c{:02}", i + 1));
+            }
+            for s in [
+                "private",
+                "https",
+                "reader-id",
+                "deadbeef",
+                "credential",
+                "history",
+                "indexer",
+                "secret",
+            ] {
+                assert!(!input.to_string().contains(s));
+            }
+            if self.0 == "bounded" {
+                assert_eq!(rows.len(), 8);
+                return Some(r#"{"pick":"c08"}"#.into());
+            }
+            if self.0 == "timeout" {
+                return std::future::pending().await;
+            }
+            Some(self.0.to_owned())
+        })
+    }
+}
+
+#[tokio::test]
+async fn safe_identity_only_and_exact_response_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = common::ManualClock::new();
+    let store = common::store(dir.path(), &clock).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let good = Reply(r#"{"pick":"c01"}"#, AtomicUsize::new(0));
+    for (i, (title, family, name, expected)) in fixture().controls.into_iter().enumerate() {
+        let target = wanted(
+            &title,
+            family,
+            if family == Book {
+                UnitKind::Book
+            } else {
+                Volume
+            },
+            1,
+        );
+        let c = listing(&name);
+        let calls = good.1.load(Ordering::SeqCst);
+        let matched = judge(&target, &c).is_ok()
+            || picker
+                .choose(&store, &good, "reader-id", &i.to_string(), &target, &[c])
+                .await
+                .is_some();
+        assert_eq!(matched, expected, "{name}");
+        if !expected {
+            assert_eq!(good.1.load(Ordering::SeqCst), calls, "{name}");
+        }
+    }
+    let w = wanted("Breakwater", Webtoon, Volume, 1);
+    let ambiguous = [listing("Night Editions - Breakwater v01 (comic).cbz")];
+    assert!(rank(&w, ambiguous.clone()).is_empty());
+    for (i, answer) in [
+        "denied",
+        "none",
+        r#"{"pick":"none"}"#,
+        r#"{"pick":"c09"}"#,
+        r#"{"pick":"c01","pick":"c01"}"#,
+        r#"{"pick":"c01","extra":0}"#,
+        r#"{"pick":["c01"]}"#,
+        r#"Yes {"pick":"c01"}"#,
+        "timeout",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bad = Reply(answer, AtomicUsize::new(0));
+        assert!(
+            picker
+                .choose(&store, &bad, &format!("case{i}"), "id", &w, &ambiguous)
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            bad.1.load(Ordering::SeqCst),
+            usize::from(answer != "denied")
+        );
+    }
+    let pair = [
+        listing("Night Editions - Breakwater v01 (novel).pdf"),
+        listing("Night Editions - Breakwater v01 (comic).pdf"),
+    ];
+    assert!(rank(&w, pair.clone()).is_empty());
+    let selected = picker
+        .choose(&store, &good, "pair", "pair", &w, &pair)
+        .await
+        .unwrap();
+    assert_eq!(selected.candidate, pair[1]);
+    let once = Reply(good.0, AtomicUsize::new(0));
+    let call = || picker.choose(&store, &once, "reader-id", "single", &w, &ambiguous);
+    let (a, b) = tokio::join!(call(), call());
+    assert!(a.is_some() && b.is_some());
+    let mut refreshed = ambiguous.clone();
+    refreshed[0].id = "rotated".into();
+    let selected = picker
+        .choose(&store, &once, "reader-id", "next", &w, &refreshed)
+        .await
+        .unwrap();
+    assert_eq!(selected.candidate.id, "rotated");
+    assert_eq!(once.1.load(Ordering::SeqCst), 1);
+    clock.advance(common::DAY);
+    assert!(call().await.is_some());
+    assert_eq!(once.1.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn media_precedes_title_and_categories_cannot_rescue_codec_tags() {
+    let w = wanted("Breakwater", Webtoon, Volume, 1);
+    for tag in [
+        "mkv",
+        "mp4",
+        "avi",
+        "mov",
+        "m4v",
+        "wmv",
+        "ts",
+        "1080p",
+        "2160p",
+        "720p",
+        "480p",
+        "BluRay",
+        "BDRip",
+        "BRRip",
+        "WEB-DL",
+        "WEBRip",
+        "DVDRip",
+        "H264",
+        "H.264",
+        "x264",
+        "HEVC",
+        "HEVC2",
+        "x265",
+        "AV1",
+        "AC-3",
+        "AC3",
+        "AAC",
+        "DTS",
+        "FLAC",
+        "Dual.Audio",
+        "S01E01",
+        "mp3",
+        "m4b",
+        "audiobook",
+        "par2",
+        "vol01+02",
+    ] {
+        let mut c = listing(&format!("Wrong title v01.{tag}.cbz"));
+        c.categories = vec![7000];
+        assert_eq!(
+            judge(&w, &c).unwrap_err(),
+            readwan_acquire::rules::scoring::Rejection::Unreadable,
+            "{tag}"
+        );
+    }
+    for cat in [2000, 2999, 5000, 5070, 5999] {
+        let mut c = listing("Breakwater v01");
+        c.categories = vec![cat];
+        assert!(judge(&w, &c).is_err());
+        c.categories.push(7030);
+        assert!(judge(&w, &c).is_ok());
+        c.categories.pop();
+        c.name.push_str(".cbz");
+        assert!(judge(&w, &c).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn shortlist_privacy_expiry_and_call_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = common::ManualClock::new();
+    let store = common::store(dir.path(), &clock).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let mut w = wanted("Breakwater", Webtoon, Volume, 1);
+    w.titles.push("https://private/secret".into());
+    w.creators.push("private@example.test".into());
+    let mut listings: Vec<_> = ('A'..='J')
+        .map(|ch| listing(&format!("{ch} Publishing - Breakwater v01.cbz")))
+        .collect();
+    for bad in [
+        "https://private",
+        "/private/",
+        "secret=credential",
+        "deadbeef",
+        "private@example.test",
+        "C:\\private",
+        "private?secret",
+    ] {
+        listings.push(listing(&format!("{bad} - Breakwater v01.cbz")));
+    }
+    let bounded = Reply("bounded", AtomicUsize::new(0));
+    assert_eq!(
+        picker
+            .choose(&store, &bounded, "reader-id", "request", &w, &listings)
+            .await
+            .unwrap()
+            .candidate,
+        listings[7]
+    );
+    for (answer, ttl) in [(r#"{"pick":"none"}"#, 1800000), ("bad", 60000)] {
+        let reply = Reply(answer, AtomicUsize::new(0));
+        for elapsed in [0, ttl - 1, 1] {
+            clock.advance(elapsed);
+            assert!(
+                picker
+                    .choose(&store, &reply, answer, "request", &w, &listings)
+                    .await
+                    .is_none()
+            );
+        }
+        assert_eq!(reply.1.load(Ordering::SeqCst), 2);
+    }
+    let accept = Reply(r#"{"pick":"c01"}"#, AtomicUsize::new(0));
+    for i in 0..=21 {
+        let batch = if i <= 5 {
+            String::from("group")
+        } else {
+            i.to_string()
+        };
+        listings[0].bytes = Some(1000000 + i);
+        let accepted = picker
+            .choose(&store, &accept, "limits", &batch, &w, &listings)
+            .await
+            .is_some();
+        assert_eq!(accepted, i != 5 && i != 21, "{i}");
+    }
+    assert_eq!(accept.1.load(Ordering::SeqCst), 20);
+    clock.advance(common::DAY);
+    assert!(
+        picker
+            .choose(&store, &accept, "limits", "next", &w, &listings)
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn access_is_rechecked_on_cache_hits_and_on_return() {
+    struct Grant {
+        epoch: AtomicUsize,
+        calls: AtomicUsize,
+    }
+    impl CandidateSelector for Grant {
+        fn scope<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Scope>> {
+            Box::pin(async move {
+                let n = self.epoch.load(Ordering::SeqCst);
+                (n != 0).then(|| Scope {
+                    revision: n.to_string(),
+                    model: "test".into(),
+                })
+            })
+        }
+        fn pick<'a>(&'a self, _: &'a str, _: &'a Scope, _: Value) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async move {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 2 {
+                    self.epoch.store(0, Ordering::SeqCst);
+                }
+                Some(r#"{"pick":"c01"}"#.into())
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = common::store(dir.path(), &common::ManualClock::new()).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let grant = Grant {
+        epoch: AtomicUsize::new(1),
+        calls: AtomicUsize::new(0),
+    };
+    let w = wanted("Breakwater", Webtoon, Volume, 1);
+    let items = [listing("Juniper House - Breakwater v01.cbz")];
+    for (revision, ok, calls) in [
+        (1, true, 1),
+        (1, true, 1),
+        (0, false, 1),
+        (2, true, 2),
+        (3, false, 3),
+    ] {
+        grant.epoch.store(revision, Ordering::SeqCst);
+        let r = picker
+            .choose(&store, &grant, "reader", "request", &w, &items)
+            .await;
+        assert_eq!(r.is_some(), ok);
+        assert_eq!(grant.calls.load(Ordering::SeqCst), calls);
+    }
 }

@@ -5,7 +5,7 @@ use super::{
     sab_policy::{reserve, valid_id},
 };
 use crate::rules::{
-    pack::{select_pack_member, supported},
+    pack::{select_members, supported},
     scoring::Wanted,
 };
 use crate::{Error, Result, metadata::Secret, transport, verifier::Stage};
@@ -152,6 +152,17 @@ impl Client {
         stage: &Stage,
         wanted: Option<&Wanted>,
     ) -> Result<PathBuf> {
+        self.collect_categorized(storage, spool, stage, wanted, &[])
+            .await
+    }
+    pub(crate) async fn collect_categorized(
+        &self,
+        storage: &Path,
+        spool: &Path,
+        stage: &Stage,
+        wanted: Option<&Wanted>,
+        categories: &[u32],
+    ) -> Result<PathBuf> {
         let (storage, spool) = (storage.to_owned(), spool.to_owned());
         let (root, files) = tokio::task::spawn_blocking(move || completed_files(&storage, &spool))
             .await
@@ -167,13 +178,17 @@ impl Client {
             .collect::<Result<Vec<_>>>()?;
         let file = match names.as_slice() {
             [] => return Err(Error::Failed),
-            [one] if wanted.is_some_and(|w| crate::rules::pack::member_conflicts(w, one)) => {
+            [one] if !stage.pack && wanted.is_some_and(|w| stage.conflicts(w, one)) => {
                 return Err(Error::AmbiguousPack);
             }
-            [_] => &files[0],
+            [_] if !stage.pack => &files[0],
             _ => {
                 let wanted = wanted.ok_or(Error::Failed)?;
-                let index = select_pack_member(wanted, &names).ok_or(Error::AmbiguousPack)?;
+                let members = select_members(wanted, &names, categories);
+                let [(_, index)] = members.as_slice() else {
+                    return Err(Error::AmbiguousPack);
+                };
+                let index = *index;
                 stage.single_unit().await?;
                 &files[index]
             }

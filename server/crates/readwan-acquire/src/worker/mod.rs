@@ -30,6 +30,9 @@ pub struct Worker {
     root: PathBuf,
     sources: Sources,
     running: Mutex<HashSet<String>>,
+    selector: Option<Box<dyn crate::selector::CandidateSelector>>,
+    picker: crate::selector::Picker,
+    packs: tokio::sync::Mutex<()>,
 }
 
 // Prevent a concurrent poll from mistaking an in-progress submission for a
@@ -46,6 +49,12 @@ impl Drop for Running<'_> {
 struct Attempt {
     key: String,
     #[serde(default)]
+    categories: Vec<u32>,
+    #[serde(default)]
+    pack: bool,
+    #[serde(default)]
+    resolved: Option<String>,
+    #[serde(default)]
     prediction: Quality,
     #[serde(default)]
     score: i32,
@@ -58,6 +67,7 @@ struct Attempt {
 
 impl Worker {
     pub async fn start(store: Store, root: &Path, sources: Sources) -> Result<(Self, Recovery)> {
+        store.prepare_picks().await?;
         let recovery = store.recover_inflight_jobs().await?;
         Ok((
             Self {
@@ -65,9 +75,31 @@ impl Worker {
                 root: root.into(),
                 sources,
                 running: Mutex::default(),
+                picker: Default::default(),
+                selector: None,
+                packs: Default::default(),
             },
             recovery,
         ))
+    }
+
+    pub fn set_selector(&mut self, selector: Box<dyn crate::selector::CandidateSelector>) {
+        self.selector = Some(selector);
+    }
+
+    // Each intent verifies its own member under its own generation fence.
+    // A sibling may share the remote ticket, never a staged file or a verdict.
+    async fn shared_ticket(&self, intent: &Intent, key: &str) -> Result<Option<Ticket>> {
+        let row:Option<String>=sqlx::query_scalar("SELECT j.transfer_ref FROM acquisition_jobs j JOIN acquisition_intents i ON i.id=j.intent_id
+            WHERE i.work_id=? AND i.id!=? AND i.language IS ? AND i.unit_kind=? AND i.state IN ('downloading','verifying','imported')
+            AND j.started_at>=? AND (j.outcome IS NULL OR j.outcome='imported')
+            AND CASE WHEN json_valid(j.transfer_ref) THEN json_extract(j.transfer_ref,'$.key')=? AND json_extract(j.transfer_ref,'$.pack') END
+            ORDER BY j.started_at DESC LIMIT 1")
+            .bind(&intent.work_id).bind(&intent.id).bind(&intent.language).bind(intent.span.kind())
+            .bind(intent.created_at-60_000).bind(key).fetch_optional(&self.store.pool).await?;
+        Ok(row
+            .and_then(|r| serde_json::from_str::<Attempt>(&r).ok()?.ticket)
+            .filter(|t| !matches!(t, Ticket::Direct)))
     }
 
     async fn step(&self, intent: &Intent, step: Move<'_>) -> Result<Intent> {
@@ -131,7 +163,7 @@ impl Worker {
                 .pop()
                 .filter(|j| j.outcome.is_none())
                 .ok_or(Error::NotFound("open job"))?;
-            let stage = Stage::new(&self.root, &job.id)?.tracked(&self.store, &intent.id);
+            let mut stage = Stage::new(&self.root, &job.id)?.tracked(&self.store, &intent.id);
             let attempt = job
                 .transfer_ref
                 .as_deref()
@@ -140,6 +172,8 @@ impl Worker {
                 intent = self.step(&intent, Move::to(Downloading)).await?;
             }
             if let Some(a) = &attempt {
+                stage.pack = a.pack;
+                stage.resolved.clone_from(&a.resolved);
                 rejected.insert(a.key.clone());
             }
             intent = self
@@ -161,7 +195,7 @@ impl Worker {
         };
         let priority = Priority::for_request(intent.span, backfill);
         intent = self.step(&intent, Move::to(Searching)).await?;
-        let (offers, all) = match self.sources.search(&intent.work_id, &wanted).await {
+        let (offers, all) = match self.sources.search(self, &intent, &wanted, &rejected).await {
             Ok(v) => v,
             Err(_) => {
                 return self
@@ -172,7 +206,8 @@ impl Worker {
                     .await;
             }
         };
-        self.snapshots(&intent, &wanted, &all, &rejected).await?;
+        self.snapshots(&intent, &wanted, &all, &rejected, &offers)
+            .await?;
         let ranked: Vec<_> = offers
             .into_iter()
             .map(|o| (selection::key(&o.offer.candidate.id), o))
@@ -211,7 +246,15 @@ impl Worker {
                     .tier(wanted.family, intent.span.kind())
                     .to_owned()
             });
+            let pack = matched.coverage.span.whole_units() > 1.
+                && !matches!(offer.route, Route::Provider(..));
             let mut attempt = Attempt {
+                resolved: matched
+                    .resolved
+                    .as_ref()
+                    .map(|_| crate::selector::digest(&offer.candidate.name)),
+                categories: offer.candidate.categories.clone(),
+                pack,
                 prediction,
                 score: matched.score,
                 runner_up,
@@ -231,8 +274,53 @@ impl Worker {
                 .await?
                 .pop()
                 .ok_or(Error::NotFound("job"))?;
-            let stage = Stage::new(&self.root, &job.id)?.tracked(&self.store, &intent.id);
-            match self.sources.submit(offer, priority).await {
+            let mut stage = Stage::new(&self.root, &job.id)?.tracked(&self.store, &intent.id);
+            stage.pack = pack;
+            stage.resolved.clone_from(&attempt.resolved);
+            let guard = if pack {
+                Some(self.packs.lock().await)
+            } else {
+                None
+            };
+            self.current(&intent).await?;
+            let shared = if pack {
+                self.shared_ticket(&intent, key).await?
+            } else {
+                None
+            };
+            let blocked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blocked_candidates WHERE work_id=? AND candidate_id=?)")
+                .bind(&intent.work_id).bind(key).fetch_one(&self.store.pool).await?;
+            let still_eligible = if let Some((resolved, scope)) = &matched.resolved {
+                let active = match &self.selector {
+                    Some(selector) => tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        selector.scope(&intent.account_id),
+                    )
+                    .await
+                    .ok()
+                    .flatten(),
+                    None => None,
+                };
+                active.as_ref() == Some(scope)
+                    && crate::rules::scoring::unresolved(&wanted, &offer.candidate)
+                        .is_some_and(|r| r.release == *resolved)
+            } else {
+                crate::rules::scoring::judge(&wanted, &offer.candidate).is_ok()
+            };
+            self.current(&intent).await?;
+            if blocked || !still_eligible {
+                return self
+                    .step(
+                        &intent,
+                        Move::to(NeedsManual).because(crate::rules::stages::IDENTITY),
+                    )
+                    .await;
+            }
+            match if let Some(ticket) = shared {
+                Ok(ticket)
+            } else {
+                self.sources.submit(offer, priority).await
+            } {
                 Ok(ticket) => attempt.ticket = Some(ticket),
                 Err(Error::DiskFloor) => {
                     return self
@@ -255,6 +343,7 @@ impl Worker {
             intent = self
                 .step(&intent, Move::to(Downloading).transfer(&reference))
                 .await?;
+            drop(guard);
             // A direct adapter streams during Downloading. Its opaque token
             // stays in memory and is never replayed after a restart.
             if let Route::Provider(client, descriptor) = &offer.route
@@ -377,7 +466,16 @@ impl Worker {
                     )
                     .await;
             };
-            match self.sources.collect(ticket, stage, wanted).await {
+            match self
+                .sources
+                .collect(
+                    ticket,
+                    stage,
+                    wanted,
+                    attempt.map_or(&[], |a| a.categories.as_slice()),
+                )
+                .await
+            {
                 Ok(true) => (),
                 Err(Error::AmbiguousPack) => {
                     return self

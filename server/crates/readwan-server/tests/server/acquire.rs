@@ -1617,6 +1617,7 @@ async fn golden_078_086_087_only_proven_bindings_compete_for_one_job() {
         let auto = store.automatic_wanted(track, span, None).await.unwrap();
         let candidates = || {
             [("TPB", "Scan"), ("HC", "Digital")].map(|(id, q)| Candidate {
+                categories: vec![],
                 id: id.into(),
                 name: format!("Absolute Batman {id} {n} ({q}).cbz"),
                 bytes: None,
@@ -3041,4 +3042,131 @@ async fn a_missing_novel_cover_does_not_borrow_a_display_tracks_illustration() {
     assert_eq!(card["coverPresent"], false);
     let url = format!("/api/discover/cover/{}", card["workKey"].as_str().unwrap());
     assert_eq!(app.get(&url, &[]).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn batches_share_caps_dedupe_permissions_and_atomic_changes() {
+    let app = Instance::friends(&["--acquire-enabled", "--friend-active-cap", "2"]).await;
+    let owner = app.owner().await;
+    let friend = app.friend(&owner, "Test reader").await;
+    let db = store(app.dir.path()).await;
+    let work = db
+        .add_work(&NewWork::new(FormatFamily::Manga, "Harbour"))
+        .await
+        .unwrap();
+    let send = async |who: &Member, action: &str, body: Value| {
+        app.send(
+            "POST",
+            &format!("/api/acquire/intents/{action}"),
+            &who.who(),
+            Some(body),
+        )
+        .await
+    };
+    let range = |lo, hi| json!({"workId":work.id,"unitKind":"volume","start":lo,"end":hi});
+    assert_eq!(
+        send(&owner, "batch", range(1, 51)).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let units = json!({"workId":work.id,"units":[{"kind":"volume","number":1},{"kind":"issue","number":2}]});
+    assert_eq!(send(&owner, "batch", units).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(app.json(REQUESTS, &owner.who()).await["requests"], json!([]));
+    let added = send(&friend, "batch", range(1, 3)).await.json();
+    assert_eq!(added["created"].as_array().unwrap().len(), 2);
+    assert_eq!(added["skipped"][0]["reason"], "cap_reached");
+    assert_eq!(added["intents"][0]["stage"], "Requested");
+    let repeated = send(
+        &friend,
+        "batch",
+        json!({"workId":work.id,"units":[{"kind":"volume","number":2},{"kind":"volume","number":1}]}),
+    )
+    .await
+    .json();
+    assert_eq!(repeated["existing"].as_array().unwrap().len(), 2);
+    let third = send(&owner, "batch", range(3, 3)).await.json();
+    let mixed = json!({"intentIds":[added["created"][0],third["created"][0]]});
+    assert_eq!(
+        send(&friend, "batch-cancel", mixed.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let filter = json!({"workId":work.id});
+    assert_eq!(
+        send(&friend, "batch-retry", filter.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let cancelled = send(&friend, "batch-cancel", filter.clone()).await.json();
+    assert_eq!(cancelled["cancelled"].as_array().unwrap().len(), 2);
+    let id = third["created"][0].as_str().unwrap();
+    let active = db.intent(id).await.unwrap();
+    let search = db
+        .transition(id, active.generation, &Move::to(State::Searching))
+        .await
+        .unwrap();
+    db.transition(id, search.generation, &Move::to(State::NeedsManual))
+        .await
+        .unwrap();
+    let retried = send(&owner, "batch-retry", filter.clone()).await.json();
+    assert_eq!(retried["retried"], json!([id]));
+    assert_eq!(retried["skipped"].as_array().unwrap().len(), 2);
+    assert_eq!(send(&owner, "batch-retry", filter).await.json()["retried"], json!([]));
+    assert_eq!(
+        send(&owner, "batch-cancel", mixed).await.json()["cancelled"],
+        json!([id])
+    );
+}
+
+#[tokio::test]
+async fn chapter_count_does_not_seed_volume_follow() {
+    use readwan_acquire::types::UnitKind;
+    let app = Instance::friends(&["--acquire-enabled"]).await;
+    let owner = app.owner().await;
+    let db = store(app.dir.path()).await;
+    let work = db
+        .add_work(&NewWork {
+            unit_kind: Some(UnitKind::Chapter),
+            latest_unit: Some(201.),
+            ..NewWork::new(FormatFamily::Webtoon, "Harbour")
+        })
+        .await
+        .unwrap();
+    let follow = json!({"workId":work.id,"unitKind":"volume","policy":"all_released"});
+    let reply = app.send("POST", FOLLOWS, &owner.who(), Some(follow)).await;
+    assert!(reply.status.is_success());
+    assert_eq!(requested_numbers(&database(&app).await, &work.id).await, vec![1.]);
+}
+
+#[tokio::test]
+async fn work_key_batches_keep_owned_editions_and_cancel_only_pending_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = source().await;
+    let path = write_settings(
+        dir.path(),
+        json!({"mangaupdates_url":base, "source_providers":[{"id":"source","url":base,"key_file":"key"}]}),
+    );
+    let app = Instance::new(dir, &["--mode", "friends", "--acquire-config", &path]).await;
+    let owner = app.owner().await;
+    let work = app.json(WORK, &owner.who()).await;
+    let key = &work["workKey"];
+    assert!(key.is_string());
+    let body = json!({"workKey":key,"unitKind":"volume","start":1,"end":1});
+    let endpoint = "/api/acquire/intents/batch";
+    let first = app.send("POST", endpoint, &owner.who(), Some(body)).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(first.json()["created"].as_array().unwrap().len(), 1);
+    let tasks = app.server.start_background();
+    wait_for(&app, &owner.who(), "Ready to read").await;
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    let body = json!({"workKey":key,"unitKind":"volume","start":1,"end":2});
+    let more = app.send("POST", endpoint, &owner.who(), Some(body)).await.json();
+    assert_eq!(more["skipped"][0]["reason"], "already_owned");
+    assert_eq!(more["created"].as_array().unwrap().len(), 1);
+    let cancel = app
+        .send("POST", "/api/acquire/intents/batch-cancel", &owner.who(), Some(json!({"workKey":key})))
+        .await
+        .json();
+    assert_eq!(cancel["cancelled"], more["created"]);
+    assert_eq!(cancel["kept"], first.json()["created"]);
 }

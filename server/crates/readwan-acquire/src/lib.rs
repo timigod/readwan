@@ -14,6 +14,7 @@ pub mod error;
 pub mod feeds;
 pub mod metadata;
 pub mod rules;
+pub mod selector;
 pub mod source_provider;
 pub mod state;
 pub mod transfers;

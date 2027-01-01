@@ -41,22 +41,52 @@ pub(crate) trait CompanionProvider {
 // never credentials, errors or book data. Probes never negotiate search.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SearchKey(Kind, String, String);
-static WITHOUT_SEARCH: Mutex<Vec<SearchKey>> = Mutex::new(Vec::new());
+static WITHOUT_SEARCH: Mutex<Vec<(SearchKey, std::time::Instant)>> = Mutex::new(Vec::new());
 
 impl SearchKey {
     fn available(&self) -> bool {
-        !WITHOUT_SEARCH.lock().unwrap().contains(self)
+        let mut cache = WITHOUT_SEARCH.lock().unwrap();
+        cache.retain(|(_, at)| at.elapsed() < Duration::from_secs(1800));
+        !cache.iter().any(|(k, _)| k == self)
     }
 
     pub(crate) fn unsupported(self) {
         let mut cache = WITHOUT_SEARCH.lock().unwrap();
-        if !cache.contains(&self) {
+        if !cache.iter().any(|(k, _)| k == &self) {
             if cache.len() >= 128 {
                 cache.remove(0);
             }
-            cache.push(self);
+            cache.push((self, std::time::Instant::now()));
         }
     }
+}
+
+pub(crate) fn search_available(kind: Kind, base: &str, model: &str) -> bool {
+    !(kind == Kind::Local && base.ends_with("/api"))
+        && SearchKey(kind, base.into(), model.into()).available()
+}
+
+pub(crate) fn search_error(body: &Value) -> bool {
+    let error = &body["error"];
+    let param = error["param"].as_str().unwrap_or_default();
+    param == "tools"
+        || param.starts_with("tools[")
+        || param.starts_with("tools.")
+        || ["code", "type"].iter().any(|k| {
+            matches!(
+                error[k].as_str(),
+                Some(
+                    "unsupported_tool"
+                        | "unsupported_tools"
+                        | "web_search_not_supported"
+                        | "unsupported_web_search"
+                )
+            )
+        })
+        || error["message"].as_str().is_some_and(|m| {
+            m.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|v| matches!(v, "web_search" | "web_search_20250305" | "google_search"))
+        })
 }
 
 pub(crate) struct HttpProvider {
@@ -646,12 +676,46 @@ impl CompanionProvider for HttpProvider {
         prompt: Option<&Prompt>,
     ) -> Result<Deltas> {
         let turn = Turn::new(model, depth, control, prompt)?;
+        self.send_turn(turn, model, prompt.is_some()).await
+    }
+}
+
+impl HttpProvider {
+    pub(crate) async fn pick(
+        &self,
+        model: &ModelInfo,
+        text: &str,
+        schema: &Value,
+    ) -> Result<String> {
+        let mut stream = self
+            .send_turn(Turn::pick(model, text, schema), model, false)
+            .await?;
+        let mut answer = String::new();
+        while let Some(delta) = stream.next().await {
+            match delta? {
+                Delta::Text(s) | Delta::Local(s) if answer.len() + s.len() <= 128 => {
+                    answer.push_str(&s)
+                }
+                Delta::Finish(reason)
+                    if matches!(reason.as_str(), "completed" | "end_turn" | "stop" | "STOP") =>
+                {
+                    return Ok(answer);
+                }
+                _ => return Err(Error::Provider),
+            }
+        }
+        Err(Error::Provider)
+    }
+
+    async fn send_turn(
+        &self,
+        turn: Turn<'_>,
+        model: &ModelInfo,
+        allow_search: bool,
+    ) -> Result<Deltas> {
         let post = |path: &str| self.authorized(self.client.post(format!("{}{path}", self.base)));
         let key = SearchKey(self.kind, self.base.clone(), model.id.clone());
-        let search = prompt.is_some()
-            && !self.ollama()
-            && self.kind != Kind::DeviceAnthropic
-            && key.available();
+        let search = allow_search && !self.ollama() && key.available();
         if matches!(self.kind, Kind::DeviceGoogle | Kind::GeminiApi) {
             return turn.gemini(
                 self.client.clone(),
@@ -680,6 +744,7 @@ impl CompanionProvider for HttpProvider {
             }))
         };
         let mut retry = false;
+        let mut unsupported = false;
         let response = loop {
             let response = match request(search && !retry)?.send().await {
                 Ok(r) => r,
@@ -716,6 +781,7 @@ impl CompanionProvider for HttpProvider {
                     // Compatible endpoints may send a plain 400 without a structured
                     // parameter name. Change only tools, once, before any output.
                     if search && !retry {
+                        unsupported = search_error(&data);
                         retry = true;
                         continue;
                     }
@@ -724,7 +790,7 @@ impl CompanionProvider for HttpProvider {
                 _ => break response.error_for_status()?,
             }
         };
-        if retry {
+        if unsupported {
             key.unsupported();
         }
         Ok(decode(response, self.ollama()))
@@ -860,7 +926,9 @@ mod tests {
                 };
                 assert_eq!(schema, &crate::prompt::schema());
                 tx.send(search).unwrap();
-                if search {
+                if search && body["model"]=="transient" {
+                    (StatusCode::BAD_REQUEST, r#"{"error":{"param":"input","type":"invalid_request_error"}}"#)
+                } else if search {
                     (StatusCode::BAD_REQUEST, r#"{"error":{"param":"tools"}}"#)
                 } else {
                     (StatusCode::OK, reply)
@@ -882,7 +950,12 @@ mod tests {
                 ("", "one", false),
                 ("", "two", true),
                 ("/other", "one", true),
+                ("", "transient", true),
+                ("", "transient", true),
             ] {
+                if id == "transient" && kind == Kind::GeminiApi {
+                    continue;
+                }
                 let service =
                     HttpProvider::new(kind, &format!("{base}{path}"), "fixture".into(), true)
                         .await
@@ -1328,5 +1401,38 @@ mod protocol_tests {
             (Some(Delta::Local("half".into())), Some("length".into()))
         );
         assert_eq!(decoder.event(json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),false).unwrap().1.as_deref(),Some("max_output_tokens"));
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_errors_are_not_capability_evidence_and_expired_entries_are_retried() {
+        for e in [
+            json!({"error":{"type":"invalid_request_error","param":"input"}}),
+            json!({"error":{"code":"context_length_exceeded"}}),
+            json!(null),
+        ] {
+            assert!(!search_error(&e));
+        }
+        assert!(search_error(&json!({"error":{"param":"tools[0].type"}})));
+        let key = SearchKey(Kind::MessagesApi, "endpoint".into(), "choice".into());
+        key.clone().unsupported();
+        assert!(!key.available());
+        WITHOUT_SEARCH
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|(k, _)| *k == key)
+            .unwrap()
+            .1 -= Duration::from_secs(1801);
+        assert!(key.available());
+        assert!(!search_available(
+            Kind::Local,
+            "http://localhost/api",
+            "one"
+        ));
     }
 }

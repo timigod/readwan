@@ -204,9 +204,25 @@ impl Store {
         language: Option<&str>,
         automatic: bool,
     ) -> Result<Admission> {
-        let now = self.now();
         let mut tx = self.begin().await?;
-        let work = work_by_id(&mut tx, new.work_id)
+        let admission = self.request_in(&mut tx, new, language, automatic).await?;
+        tx.commit().await?;
+        if matches!(admission, Admission::Created(_)) {
+            self.notify_phase_change();
+        }
+        Ok(admission)
+    }
+
+    /// Share the admission checks with an atomic group of requests.
+    pub async fn request_in(
+        &self,
+        tx: &mut SqliteConnection,
+        new: &NewIntent<'_>,
+        language: Option<&str>,
+        automatic: bool,
+    ) -> Result<Admission> {
+        let now = self.now();
+        let work = work_by_id(tx, new.work_id)
             .await?
             .ok_or(Error::NotFound("work"))?;
         if automatic && sqlx::query_scalar::<_,bool>(
@@ -214,7 +230,7 @@ impl Store {
         ).bind(new.work_id).fetch_one(&mut *tx).await? {
             return Err(Error::NotFound("unambiguous work"));
         }
-        let mut editions = editions_of(&mut tx, new.work_id).await?;
+        let mut editions = editions_of(tx, new.work_id).await?;
         let lang: Option<String> = if let Some(f) = new.follow_id {
             let suppressed: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM removal_suppression
@@ -243,7 +259,7 @@ impl Store {
             return Ok(Admission::AlreadyOwned);
         }
         // One on its way that contains this one will bring it.
-        let active = active_intents(&mut tx, new.work_id).await?;
+        let active = active_intents(tx, new.work_id).await?;
         if let Some(intent) = active.into_iter().find(|intent| {
             (lang.is_none() || intent.language == lang) && satisfied(&new.span, &[intent.span])
         }) {
@@ -294,9 +310,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
-        let intent = intent_by_id(&mut tx, &id).await?;
-        tx.commit().await?;
-        self.notify_phase_change();
+        let intent = intent_by_id(tx, &id).await?;
         Ok(Admission::Created(intent))
     }
 
@@ -317,7 +331,7 @@ impl Store {
         Ok(intent)
     }
 
-    pub(crate) async fn transition_in(
+    pub async fn transition_in(
         &self,
         tx: &mut SqliteConnection,
         intent_id: &str,

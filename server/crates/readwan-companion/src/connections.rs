@@ -553,7 +553,10 @@ impl Companion {
         let shared = shared(&mut tx, &reader.id).await?;
         let own = personal.as_ref().map(Connection::model).transpose()?;
         let friend = shared.as_ref().map(Connection::model).transpose()?;
-        let mut status = json!({"canAsk":personal.is_some()||shared.is_some(),
+        let search = personal.as_ref().or(shared.as_ref()).is_some_and(|c| {
+            crate::providers::search_available(c.provider_kind, &c.base_url, &c.model_id)
+        });
+        let mut status = json!({"webSearchAvailable":search,"canAsk":personal.is_some()||shared.is_some(),
             "source":if personal.is_some(){"personal"}else if shared.is_some(){"shared"}else{"none"},
             "supportsVision":own.as_ref().or(friend.as_ref()).is_some_and(|m|m.supports_vision),
             "personal":{"connected":false,"managed":false,"hasKey":false},"sharedByOwner":{"enabled":false}});
@@ -974,6 +977,84 @@ pub(crate) async fn upgrade_thinking_levels(db: &mut SqliteConnection) -> Result
     Ok(())
 }
 
+impl Companion {
+    /// An acquisition is owned by an account, not by a long-lived browser session.
+    pub async fn active_reader(&self, account: &str) -> Result<Reader> {
+        let (epoch, owner): (i64, bool) = sqlx::query_as(
+            "SELECT auth_epoch,role='owner' FROM accounts WHERE id=? AND revoked_at IS NULL",
+        )
+        .bind(account)
+        .fetch_optional(&self.store.db)
+        .await?
+        .ok_or(Error::Forbidden)?;
+        Ok(Reader {
+            id: account.into(),
+            epoch,
+            owner,
+        })
+    }
+
+    async fn pick_connection(&self, reader: &Reader) -> Result<(Connection, String)> {
+        let mut tx = self.store.begin(reader, false).await?;
+        let (c, grant) = if let Some(c) = personal(&mut tx, &reader.id).await? {
+            (c, 0)
+        } else {
+            let c = shared(&mut tx, &reader.id)
+                .await?
+                .ok_or(Error::Disconnected)?;
+            let grant:i64=sqlx::query_scalar("SELECT updated_at FROM companion_friend_grants WHERE owner_account_id=? AND friend_account_id=? AND enabled=1")
+                .bind(&c.account_id).bind(&reader.id).fetch_one(&mut *tx).await?;
+            (c, grant)
+        };
+        let updated: i64 =
+            sqlx::query_scalar("SELECT updated_at FROM companion_connections WHERE id=?")
+                .bind(&c.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        let revision = format!("{}:{}:{}:{}", reader.epoch, c.id, updated, grant);
+        Ok((c, revision))
+    }
+
+    pub async fn pick_scope(&self, reader: &Reader) -> Result<(String, String)> {
+        let (c, revision) = self.pick_connection(reader).await?;
+        Ok((revision, c.model_id))
+    }
+
+    pub async fn pick_candidate(
+        self: &Arc<Self>,
+        reader: &Reader,
+        input: crate::pick::Input,
+    ) -> Result<String> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (c, revision) = self.pick_connection(reader).await?;
+            if input.scope != (revision, c.model_id.clone()) {
+                return Err(Error::Disconnected);
+            }
+            let (text, schema) = input.request()?;
+            let model = c.model()?;
+            let key = self.access_token(reader, &c).await?;
+            let provider = HttpProvider::with_access(
+                c.provider_kind,
+                &c.base_url,
+                key,
+                c.managed || c.provider_kind.device(),
+            )
+            .await?;
+            if self.pick_scope(reader).await? != input.scope {
+                return Err(Error::Disconnected);
+            }
+            let raw = provider.pick(&model, &text, &schema).await?;
+            input.validate(&raw)?;
+            if self.pick_scope(reader).await? != input.scope {
+                return Err(Error::Disconnected);
+            }
+            Ok(raw)
+        })
+        .await
+        .map_err(|_| Error::Provider)?
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,6 +4,7 @@ mod client_host;
 mod connections;
 pub mod device_auth;
 pub mod prompt;
+pub mod pick;
 pub mod providers;
 pub mod rules;
 mod store;

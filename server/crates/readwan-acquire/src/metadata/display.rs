@@ -4,6 +4,10 @@ pub(super) fn creators(names: &mut Vec<String>) {
     let mut seen = HashSet::new();
     names.retain_mut(|name| {
         *name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean = crate::rules::discover::presentation::clean_credit(name);
+        if clean.len() != name.len() {
+            *name = clean.to_owned();
+        }
         !name.is_empty() && seen.insert(name.to_lowercase())
     });
 }
@@ -37,13 +41,21 @@ mod tests {
             "Zoë Smith",
             "ZOË SMITH",
             "Zoe Smith",
+            "JIN(REDICE JIN(REDICE STUDIO)",
+            "JIN(REDICE STUDIO)",
         ]
         .map(String::from)
         .to_vec();
         creators(&mut names);
         assert_eq!(
             names,
-            ["Jeph Loeb", "Bram Stoker", "Zoë Smith", "Zoe Smith"]
+            [
+                "Jeph Loeb",
+                "Bram Stoker",
+                "Zoë Smith",
+                "Zoe Smith",
+                "JIN(REDICE STUDIO)"
+            ]
         );
     }
 

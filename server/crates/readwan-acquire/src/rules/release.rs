@@ -111,6 +111,8 @@ pub enum Hint {
     Strip,
     /// Not translated.
     Raw,
+    ProseEdition,
+    IllustratedEdition,
     /// Locked, encrypted or behind a password.
     Protected,
     /// A sample or preview, not the whole thing.
@@ -188,12 +190,12 @@ impl Release {
 pub fn language(word: &str) -> Option<&'static str> {
     Some(match word {
         "en" | "eng" | "english" => "en",
-        "ja" | "jp" | "jpn" | "japanese" => "ja",
+        "ja" | "jp" | "jap" | "jpn" | "japanese" => "ja",
         "ko" | "kr" | "kor" | "korean" => "ko",
         "zh" | "cn" | "chi" | "zho" | "chinese" => "zh",
         "fr" | "fre" | "fra" | "french" => "fr",
         "de" | "ger" | "deu" | "german" => "de",
-        "es" | "spa" | "spanish" => "es",
+        "es" | "spa" | "spanish" | "espanol" => "es",
         "it" | "ita" | "italian" => "it",
         "pt" | "por" | "portuguese" => "pt",
         "nl" | "dut" | "nld" | "dutch" => "nl",
@@ -495,7 +497,14 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         .map_or("", |next| &next.text);
     // An article can introduce an edition tag, but cannot hide a subtitle.
     if is_article(word)
-        && matches!(one_word_tag(next), Some(Tag::Noise | Tag::Edition))
+        && matches!(
+            one_word_tag(next),
+            Some(
+                Tag::Noise
+                    | Tag::Edition
+                    | Tag::Hint(Hint::ProseEdition | Hint::IllustratedEdition)
+            )
+        )
         && tokens
             .get(i + 2)
             .is_some_and(|t| t.group == tokens[i].group && t.text == "edition")
@@ -517,7 +526,8 @@ fn tag(tokens: &[Token], i: usize) -> Option<(Tag, usize)> {
         ("panels", _) if tokens[i].group != 0 => return Some((Tag::Hint(Hint::Panels), 1)),
         ("box", "set") | ("complete", "series") => Tag::Bundle(EditionKind::Omnibus),
         ("trade", "paperback") => Tag::Collection(EditionKind::Tpb),
-        ("drm", "free") | ("no", "drm") | ("a", "novel") => Tag::Noise,
+        ("drm", "free") | ("no", "drm") => Tag::Noise,
+        ("a", "novel") => Tag::Hint(Hint::ProseEdition),
         _ => return one_word_tag(word).map(|tag| (tag, 1)),
     };
     Some((two, 2))
@@ -565,9 +575,9 @@ fn one_word_tag(word: &str) -> Option<Tag> {
         "collection" | "collected" => Tag::Bundle(EditionKind::Tpb),
         "hardcover" | "hardback" | "hc" => Tag::Collection(EditionKind::Hardcover),
         "tankobon" | "tankoubon" => Tag::Collection(EditionKind::Tankobon),
-        "ebook" | "ebooks" | "comic" | "comics" | "manga" | "manhwa" | "novel" | "hybrid" => {
-            Tag::Edition
-        }
+        "ebook" | "ebooks" | "hybrid" => Tag::Edition,
+        "comic" | "comics" | "manga" | "manhwa" => Tag::Hint(Hint::IllustratedEdition),
+        "novel" => Tag::Hint(Hint::ProseEdition),
         "unabridged" | "edition" | "anniversary" | "illustrated" | "revised" | "updated"
         | "repack" | "proper" | "fixed" | "complete" | "drmfree" | "dedrm" => Tag::Noise,
         _ if isbn || is_version(word) => Tag::Noise,
@@ -673,6 +683,12 @@ impl Reading {
                 }
                 number_next = false;
                 i += taken;
+            } else if certain
+                && i + 1 == tokens.len()
+                && let Some(code) = language(&token.text)
+            {
+                self.add_tag(Tag::Language(code));
+                i += 1;
             } else if let Some((tag, taken)) = tag(tokens, i) {
                 self.add_tag(tag);
                 if matches!(tag, Tag::Collection(_) | Tag::Bundle(_)) {
@@ -1104,7 +1120,10 @@ fn scene_title(tokens: &[Token], titles: &[String]) -> Option<usize> {
         let scene = tokens[end + taken..].iter().any(|t| {
             matches!(
                 one_word_tag(&t.text),
-                Some(Tag::Edition | Tag::Hint(Hint::Digital))
+                Some(
+                    Tag::Edition
+                        | Tag::Hint(Hint::Digital | Hint::ProseEdition | Hint::IllustratedEdition)
+                )
             )
         });
         scene.then_some(start)
@@ -1246,6 +1265,180 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     })
 }
 
+/// Inspect the entire transport name, including tags that an identity parse
+/// could otherwise consume as part of the title or discard as a release group.
+pub(super) fn media(name: &str) -> Option<FileFormat> {
+    let lower = name.to_ascii_lowercase();
+    let fields: Vec<_> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if lower
+        .trim_end()
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| FileFormat::from_extension(ext) == Some(FileFormat::Executable))
+        || lower.split('.').skip(1).any(|s| {
+            matches!(
+                s.split(|c: char| !c.is_ascii_alphanumeric()).next(),
+                Some("exe" | "scr")
+            )
+        })
+    {
+        return Some(FileFormat::Executable);
+    }
+    if fields.iter().any(|s| {
+        matches!(
+            *s,
+            "mkv"
+                | "mp4"
+                | "avi"
+                | "mov"
+                | "m4v"
+                | "wmv"
+                | "ts"
+                | "bluray"
+                | "bdrip"
+                | "brrip"
+                | "webdl"
+                | "webrip"
+                | "dvdrip"
+                | "h264"
+                | "h265"
+                | "x264"
+                | "hevc"
+                | "hevc2"
+                | "x265"
+                | "av1"
+                | "ac3"
+                | "aac"
+                | "dts"
+                | "flac"
+                | "mp3"
+                | "m4b"
+                | "audiobook"
+                | "par2"
+        ) || video_tag(s)
+    }) || fields.windows(2).any(|w| {
+        matches!(
+            w,
+            ["web", "dl" | "rip"]
+                | ["blu", "ray"]
+                | ["h", "264" | "265"]
+                | ["ac", "3"]
+                | ["dual", "audio"]
+        )
+    }) || lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '+')
+        .any(|s| {
+            s.strip_prefix("vol")
+                .and_then(|s| s.split_once('+'))
+                .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok())
+        })
+    {
+        return Some(FileFormat::Other);
+    }
+    None
+}
+
+/// Check safety tags across the whole listing. Only an exact catalogue
+/// title can account for a tag used as a word in that title.
+pub(super) fn unsafe_hint(raw: &str, titles: &[String]) -> Option<Hint> {
+    let fields = tokens(raw);
+    let mut at = 0;
+    while at < fields.len() {
+        let Some((tag, count)) = tag(&fields, at) else {
+            at += 1;
+            continue;
+        };
+        if let Tag::Hint(hint @ (Hint::Protected | Hint::Sample)) = tag {
+            let part_of_title = titles.iter().any(|title| {
+                let parts = words(title);
+                !parts.is_empty()
+                    && fields
+                        .windows(parts.len())
+                        .enumerate()
+                        .any(|(start, window)| {
+                            start <= at
+                                && at + count <= start + parts.len()
+                                && window.iter().map(AsRef::as_ref).eq(&parts)
+                        })
+            });
+            if !part_of_title {
+                return Some(hint);
+            }
+        }
+        at += count;
+    }
+    None
+}
+
+/// Require a whole, attested title. An unresolved serial must still have
+/// its own marked unit immediately after it. Never borrow a prefix number.
+pub(super) fn unresolved_title(raw: &str, titles: &[String], book: bool) -> Option<Release> {
+    let name = split(raw);
+    let t = &name.outside;
+    for title in titles {
+        let parts = words(title);
+        if parts.is_empty() {
+            continue;
+        }
+        for (start, window) in t.windows(parts.len()).enumerate() {
+            if !window.iter().map(AsRef::as_ref).eq(&parts) {
+                continue;
+            }
+            let end = start + parts.len();
+            let prefix = Group::parse(&t[..start]);
+            let series = book && t[start].gap == Gap::Dash && prefix.is_series_position();
+            if !series
+                && prefix.fields.iter().any(|f| match f {
+                    Field::Unknown => false,
+                    Field::Tag(Tag::Hint(Hint::IllustratedEdition)) => book,
+                    _ => true,
+                })
+            {
+                continue;
+            }
+            if !book {
+                if start == 0 || t[start].gap == Gap::Space || marked_unit(t, end).is_none() {
+                    continue;
+                }
+                return name.read(start, end, end);
+            }
+            // A contiguous extra word changes the title. A delimited
+            // subtitle or series field is evidence for the selector.
+            if let Some(next) = t.get(end)
+                && !next.comma
+                && !next.dotted
+                && next.gap == Gap::Space
+                && tag(t, end).is_none()
+                && !raw.contains(": ")
+            {
+                continue;
+            }
+            // Preserve tags even when a subtitle or attribution contains
+            // unknown words. Only a separated series position may be dropped.
+            let mut reading = Reading::default();
+            reading.release.formats.clone_from(&name.extensions);
+            reading.group(&Group::parse(&t[end..]), false);
+            for g in &name.groups {
+                if !(g.is_series_position() && g.tokens.last()?.at < t[start].at) {
+                    reading.group(g, false);
+                }
+            }
+            let r = reading.finish(window);
+            if r.specifies_units() {
+                continue;
+            }
+            return Some(r);
+        }
+    }
+    None
+}
+
+pub(super) fn unit_only(stem: &str) -> bool {
+    let t = tokens(stem);
+    marked_unit(&t, 0).is_some_and(|(_, _, n)| n == t.len())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,12 +1865,12 @@ mod tests {
         assert_eq!(hints("Dune EPUB password protected"), [Protected]);
         assert_eq!(hints("Dune encrypted"), [Protected]);
         assert_eq!(hints("Dune.Sample.epub"), [Sample]);
+        assert_eq!(hints("Dune: A Novel"), [ProseEdition]);
         for free in [
             "Dune (DRM-free)",
             "Dune no DRM",
             "Dune (DeDRM)",
             "Dune (drmfree)",
-            "Dune: A Novel",
         ] {
             assert_eq!(hints(free), [], "{free}");
         }

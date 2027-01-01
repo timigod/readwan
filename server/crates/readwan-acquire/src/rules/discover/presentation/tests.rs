@@ -2111,3 +2111,22 @@ fn a_doubled_letter_is_one_lookup_edit_and_needs_a_real_title() {
     series.creators.clear();
     assert!(!title_witness(&series, "solo leveling", Some("en")));
 }
+
+#[test]
+fn whole_work_spelling_survives_a_literal_numbered_printing() {
+    let mut series = named(1, Webtoon, "Solo Leveling");
+    series.latest_unit = Some(201.);
+    let print = named(2, Book, "Solo Levelling Vol. 8");
+    for mut rows in [vec![series.clone(), print.clone()], vec![print, series]] {
+        let query = "solo levelling";
+        assert_eq!(
+            spelling(&rows, query, Some("en")).as_deref(),
+            Some("Solo Leveling")
+        );
+        relevant(&mut rows, query);
+        let mut cards = present(rows, query, Some("en"), None, None, None);
+        focus(&mut cards, query);
+        refine(&mut cards, query);
+        assert_eq!(cards[0][0][0].title, "Solo Leveling");
+    }
+}

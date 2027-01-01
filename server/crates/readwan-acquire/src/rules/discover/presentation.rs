@@ -1054,7 +1054,7 @@ fn focus_editions(cards: &mut Vec<Card>, query: &str) {
 
 // A malformed credit may repeat its opening fragment before the complete
 // name. Only remove an exact duplicate when it repairs unbalanced parentheses.
-fn clean_credit(name: &str) -> &str {
+pub(crate) fn clean_credit(name: &str) -> &str {
     for (i, _) in name.match_indices(' ') {
         let (prefix, rest) = (&name[..i], &name[i + 1..]);
         if prefix.contains('(')

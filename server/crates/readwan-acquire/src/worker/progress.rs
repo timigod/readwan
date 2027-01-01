@@ -109,7 +109,7 @@ pub async fn on_account_progress(
         let numbers = store.catalogue_numbers(&work, unit).await?;
         let series = Series {
             unit,
-            latest: work.latest_unit,
+            latest: work.latest_for(unit),
             numbers: &numbers,
             collected: &collected,
             held: &held,

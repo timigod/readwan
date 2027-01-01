@@ -79,6 +79,11 @@ impl Acquisition {
                 Span::one(kind, ask.number.unwrap_or(1.)).ok_or_else(invalid)?
             }
         };
+        Self::validate_span(work, span)
+    }
+
+    pub(super) fn validate_span(work: &Work, span: Span) -> Result<Span> {
+        let invalid = || ApiError::bad("Choose a book, volume, issue or chapter.");
         let valid = match work.format_family {
             FormatFamily::Book => span == Span::BOOK,
             FormatFamily::Manga | FormatFamily::Webtoon => {
@@ -280,7 +285,7 @@ pub(super) fn quality_tier(value: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn retryable(state: Stage) -> bool {
+pub(super) fn retryable(state: Stage) -> bool {
     matches!(state, Stage::NeedsManual | Stage::Quarantined | Stage::FailedRetryable)
 }
 

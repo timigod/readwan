@@ -317,7 +317,7 @@ impl Server {
         } else {
             None
         };
-        let acquisition = acquire::Acquisition::open(settings, auth.clone()).await?;
+        let acquisition = acquire::Acquisition::open(settings, auth.clone(), companion.clone()).await?;
         let capabilities = Capabilities {
             discover_enabled: acquisition.is_some(),
             acquire_enabled: acquisition.as_ref().is_some_and(|a| a.can_download),

@@ -347,6 +347,7 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
         if title.len() == terms.len() {
             let title = title.join(" ");
             choices.push((
+                super::numbered_title(&row.title).is_some(),
                 edits,
                 parts.next().is_some(),
                 std::cmp::Reverse(depth(row)),
@@ -354,7 +355,7 @@ pub fn spelling(rows: &[WorkRecord], query: &str, lang: Option<&str>) -> Option<
             ));
         }
     }
-    let (_, _, _, title) = choices.into_iter().min()?;
+    let (_, _, _, _, title) = choices.into_iter().min()?;
     (words(&title) != original).then_some(title)
 }
 
@@ -376,7 +377,23 @@ pub fn focus(cards: &mut Vec<Card>, query: &str) {
             .flatten()
             .any(|r| covers(r, &terms, fuzzy, strong))
     };
-    let fuzzy = !cards.iter().any(|card| matches(card, false, false));
+    // A numbered printing is not a literal whole-work match.
+    let corrected = |card: &Card| {
+        let row = &card[0][0];
+        !row.creators.is_empty()
+            && tokens(&row.title).len() == terms.len()
+            && one_edit(&terms.concat(), &tokens(&row.title).concat())
+    };
+    let prefer_series = terms.len() > 1
+        && cards.iter().any(corrected)
+        && cards
+            .iter()
+            .filter(|c| matches(c, false, false))
+            .all(|c| super::numbered_title(&c[0][0].title).is_some());
+    let fuzzy = prefer_series || !cards.iter().any(|card| matches(card, false, false));
+    if prefer_series {
+        cards.sort_by_key(|c| !corrected(c));
+    }
     let strong = cards.iter().any(|card| {
         let title = tokens(&card[0][0].title);
         title == terms

@@ -264,7 +264,7 @@ impl Acquisition {
         let numbers = self.store.catalogue_numbers(work, unit).await?;
         let series = Series {
             unit,
-            latest: work.latest_unit,
+            latest: work.latest_for(unit),
             held: &held,
             active: &active,
             collected: &collected,

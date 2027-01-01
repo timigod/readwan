@@ -43,6 +43,16 @@ pub struct Series<'a> {
     pub active: &'a [Span],
 }
 
+impl crate::db::Work {
+    pub fn latest_for(&self, unit: UnitKind) -> Option<f64> {
+        self.latest_unit.filter(|_| {
+            self.default_unit
+                .unwrap_or(self.format_family.default_unit())
+                == unit
+        })
+    }
+}
+
 /// Sort once per plan. A count-only catalogue can be large, so enumerate it lazily.
 fn units(series: &Series) -> impl Iterator<Item = f64> + Clone + use<> {
     let mut numbers = series.numbers.to_vec();

@@ -1683,6 +1683,7 @@ async fn gcd_numbered_omnibuses_are_requestable_as_their_own_volumes() {
         judge(
             &wanted,
             &Candidate {
+                categories: vec![],
                 id: "a".into(),
                 name: format!("Saga Omnibus {n}.cbz"),
                 bytes: None,

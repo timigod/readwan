@@ -18,6 +18,7 @@ pub fn supported(name: &str) -> bool {
 /// have a generic transport name, but cannot contradict the listing.
 fn candidate(name: &str) -> Candidate {
     Candidate {
+        categories: vec![],
         id: String::new(),
         name: name.to_owned(),
         bytes: None,
@@ -46,6 +47,16 @@ pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
     let Some(candidate) = member(wanted, path) else {
         return true;
     };
+    if candidate.check_media().is_err() {
+        return true;
+    }
+    if candidate
+        .name
+        .rsplit_once('.')
+        .is_some_and(|(stem, _)| super::release::unit_only(stem))
+    {
+        return select_pack_member(wanted, &[path]).is_none();
+    }
     if judge(wanted, &candidate).is_ok() {
         return false;
     }
@@ -59,7 +70,68 @@ pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
         || words(&parsed.title).len() > 1
 }
 
+/// Map each requested unit to its one distinct member. Missing or duplicate
+/// units have no mapping, without disqualifying their siblings.
+pub fn select_pack_members(
+    wanted: &Wanted,
+    entries: &[&str],
+) -> Vec<(super::containment::Span, usize)> {
+    select_members(wanted, entries, &[])
+}
+
+pub(crate) fn select_members(
+    wanted: &Wanted,
+    entries: &[&str],
+    categories: &[u32],
+) -> Vec<(super::containment::Span, usize)> {
+    let span = wanted.unit.span;
+    if span.end() - span.start() > 1000. || (span.end() - span.start()).fract() != 0. {
+        return vec![];
+    }
+    let mut matches = vec![];
+    let mut unit = wanted.clone();
+    if span.start() != span.end() {
+        unit.unit.contents.clear();
+    }
+    for offset in 0..=(span.end() - span.start()) as u32 {
+        let Some(one) =
+            super::containment::Span::one(span.kind(), span.start() + f64::from(offset))
+        else {
+            continue;
+        };
+        unit.unit.span = one;
+        let mut hits = entries.iter().enumerate().filter_map(|(i, path)| {
+            let mut candidate = member(&unit, path)?;
+            if !supported(&candidate.name) {
+                return None;
+            }
+            candidate.categories = categories.to_vec();
+            if !unit.standalone
+                && let Some((stem, _)) = candidate.name.rsplit_once('.')
+                && super::release::unit_only(stem)
+            {
+                candidate.name = format!("{} {}", unit.titles.first()?, candidate.name);
+            }
+            let (release, _) = judge(&unit, &candidate).ok()?;
+            let held = coverage(&unit, &release).ok()?;
+            (held.span == one && !release.is_collection()).then_some(i)
+        });
+        if let Some(hit) = hits.next()
+            && hits.next().is_none()
+        {
+            matches.push((one, hit));
+        }
+    }
+    matches
+}
+
 pub fn select_pack_member(wanted: &Wanted, entries: &[&str]) -> Option<usize> {
+    if wanted.unit.span.start() == wanted.unit.span.end() {
+        return select_pack_members(wanted, entries)
+            .first()
+            .map(|(_, i)| *i);
+    }
+    // A single file can still represent one explicitly requested range.
     let mut hits = entries.iter().enumerate().filter_map(|(i, path)| {
         let candidate = member(wanted, path)?;
         if !supported(&candidate.name) {
@@ -131,6 +203,22 @@ mod tests {
     }
 
     #[test]
+    fn one_file_per_unit_and_duplicates_are_local() {
+        let mut w = wanted();
+        w.unit.span = Span::new(UnitKind::Volume, 1., 15.).unwrap();
+        let mut files: Vec<_> = (1..=15).map(|i| format!("v{i:02}.cbz")).collect();
+        let selected = |files: &[String]| {
+            select_pack_members(&w, &files.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert_eq!(selected(&files).len(), 15);
+        files.push("Tide Vol 1.cbz".into());
+        let unique = selected(&files);
+        assert_eq!(unique.len(), 14);
+        assert_eq!(unique[0].0.start(), 2.);
+        assert!(select_pack_members(&w, &["Tide v01-15.cbz"]).is_empty());
+    }
+
+    #[test]
     fn only_credited_prefixes_can_identify_pack_members() {
         let mut w = wanted();
         let entries = ["Other-Tide v01.cbz", "New.Press-Tide v01.cbz"];
@@ -151,6 +239,7 @@ mod tests {
                 &names
                     .iter()
                     .map(|s| Candidate {
+                        categories: vec![],
                         id: String::new(),
                         name: s.to_string(),
                         bytes: None,

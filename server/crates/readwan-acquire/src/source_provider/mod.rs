@@ -131,7 +131,7 @@ impl Provider {
             let ready: Ready = transport::decode(response).await?;
             // Staging deliberately discards the original name. Check the
             // exact selected member before a restart can see any bytes.
-            if wanted.is_some_and(|w| crate::rules::pack::member_conflicts(w, &ready.ready_path)) {
+            if wanted.is_some_and(|w| stage.conflicts(w, &ready.ready_path)) {
                 return Err(Error::AmbiguousPack);
             }
             stage.ready(&ready.ready_path).await

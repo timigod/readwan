@@ -180,7 +180,7 @@ fn language_and_rank_use_evidence_across_the_card() {
     let mut b = named(2, Comic, "Tide");
     b.evidence.language = Some("fr".into());
     assert_eq!(cards(vec![a.clone(), b.clone()]).len(), 1);
-    assert_eq!(cards(vec![b.clone()]).len(), 1);
+    assert!(cards(vec![b.clone()]).is_empty());
     assert_eq!(
         present(vec![a.clone(), b.clone()], "Tide", None, None, None, None).len(),
         2
@@ -191,7 +191,7 @@ fn language_and_rank_use_evidence_across_the_card() {
     assert_eq!(cards(vec![b.clone()]).len(), 1);
     b.provider = Provider::ComicVine;
     b.evidence.language = Some("fr".into());
-    assert_eq!(cards(vec![b.clone()]).len(), 1);
+    assert!(cards(vec![b.clone()]).is_empty());
     b.evidence.languages = vec!["en".into()];
     assert!(language(&b, "en"));
     assert!(!language(&b, "ja"));
@@ -747,6 +747,7 @@ fn hardcover_comic_duplicates_and_foreign_editions_collapse_cleanly() {
         "Absolute Batman (Portuguese Split), Vol. 4: Zero Absoluto!",
     );
     pt_split.provider = Provider::Hardcover;
+    pt_split.evidence.language = Some("pt".into());
     pt_split.first_year = Some(2026);
     pt_split.cover_url = Some("art".into());
 
@@ -1946,4 +1947,146 @@ fn a_subtitled_edition_anchors_an_otherwise_unqualified_book_search() {
     ];
     refine(&mut cards, "North Star");
     assert_eq!(cards, vec![vec![vec![illustrated]], vec![vec![other]]]);
+}
+
+#[test]
+fn linked_webtoons_keep_one_key_in_both_orders_and_filters() {
+    let mut rows: Vec<WorkRecord> =
+        serde_json::from_str(include_str!("solo-leveling.json")).unwrap();
+    for _ in 0..2 {
+        for family in [None, Some(Webtoon)] {
+            let out = present(
+                rows.clone(),
+                "Solo Leveling",
+                Some("en"),
+                None,
+                family,
+                None,
+            );
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].len(), 1);
+            let track = &out[0][0];
+            assert_eq!(track.len(), 2);
+            assert!(track.iter().all(art));
+            assert_eq!(
+                super::super::work_key(&track[0]),
+                "cw_3df5290071839564a611909832396f75"
+            );
+        }
+        rows.reverse();
+    }
+
+    let [series, linked] = rows.as_slice() else {
+        unreachable!()
+    };
+    let mut translated = linked.clone();
+    translated.aliases.clear();
+    let mut pair = vec![series.clone(), translated];
+    relevant(&mut pair, &series.title);
+    assert_eq!(pair.len(), 2);
+    assert_eq!(group(pair).len(), 1);
+
+    let mut third = named(3, Webtoon, "Solo Leveling");
+    third.provider = Provider::MangaUpdates;
+    third.first_year = series.first_year;
+    third.creators.clear();
+    let mut bridge = linked.clone();
+    bridge
+        .evidence
+        .links
+        .push((third.provider, third.external_id.clone()));
+    let joined = group(vec![bridge.clone(), third.clone(), series.clone()]);
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].len(), 3);
+    third.external_id = "4".into();
+    assert_eq!(cards(vec![bridge, third, series.clone()]).len(), 2);
+
+    for change in 0..7 {
+        let mut other = linked.clone();
+        other.title.clone_from(&series.title);
+        other.creators.clone_from(&series.creators);
+        let mut original = series.clone();
+        match change {
+            0 => other.evidence.links[0].1 = "179445".into(),
+            1 => original
+                .evidence
+                .links
+                .push((other.provider, "wrong".into())),
+            2 => other.title.push_str(": Ragnarok"),
+            3 => other.first_year = Some(2024),
+            4 => {
+                original
+                    .evidence
+                    .links
+                    .push((Provider::MangaUpdates, "1".into()));
+                other
+                    .evidence
+                    .links
+                    .push((Provider::MangaUpdates, "2".into()));
+            }
+            5 => other.family = Manga,
+            _ => other.evidence.doujinshi = true,
+        }
+        assert_eq!(cards(vec![original, other]).len(), 2, "case {change}");
+    }
+    let mut novel = named(9, Book, &series.title);
+    novel.evidence.subjects.push("Fiction".into());
+    novel
+        .evidence
+        .links
+        .push((series.provider, series.external_id.clone()));
+    novel.cover_url = Some("novel".into());
+    assert_eq!(cards(vec![novel, series.clone(), linked.clone()]).len(), 2);
+}
+
+#[test]
+fn a_numbered_print_can_have_a_localized_credit_and_an_anonymous_isbn_copy() {
+    let title = "Omniscient Reader's Viewpoint (novel), Vol. 2";
+    let mut native = named(1, Book, title);
+    native.first_year = Some(2025);
+    native.creators = vec!["싱숑".into()];
+    native.evidence.isbns.push("9798400903731".into());
+    let mut anonymous = native.clone();
+    anonymous.external_id = "2".into();
+    anonymous.creators.clear();
+    let mut store = native.clone();
+    store.provider = Provider::AppleBooks;
+    store.creators = vec!["singNsong".into(), "J. Torres".into()];
+    store.evidence.isbns.clear();
+    store.cover_url = Some("jacket".into());
+    let out = cards(vec![anonymous, store.clone(), native.clone()]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].len(), 2);
+    assert_eq!(out[0].iter().flatten().count(), 3);
+    assert!(out[0].iter().flatten().any(art));
+    store.evidence.isbns.push("9780306406157".into());
+    assert!(!matches(&native, &store));
+    store.evidence.isbns.clear();
+    store.first_year = Some(2026);
+    assert!(!matches(&native, &store));
+    store.first_year = native.first_year;
+    store.title = "Omniscient Reader's Viewpoint (novel), Vol. 3".into();
+    assert!(!matches(&native, &store));
+    store.title = "Omniscient Reader's Viewpoint".into();
+    native.title.clone_from(&store.title);
+    assert!(!matches(&native, &store));
+}
+
+#[test]
+fn display_credits_repair_only_repeated_opening_fragments() {
+    let mut row = named(1, Comic, "Solo Leveling: Ragnarok");
+    row.creators = [
+        "JIN(REDICE JIN(REDICE STUDIO)",
+        "JIN(REDICE STUDIO)",
+        "Daul",
+        "Yo Yo Ma",
+        "Lee (Lee)",
+    ]
+    .map(String::from)
+    .to_vec();
+    let out = cards(vec![row]);
+    assert_eq!(
+        out[0][0][0].creators,
+        ["JIN(REDICE STUDIO)", "Daul", "Yo Yo Ma", "Lee (Lee)"]
+    );
 }

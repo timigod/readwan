@@ -1,7 +1,8 @@
 //! A card joins tracks for browsing only. A request still identifies one track.
 use super::{
     FormatFamily::{self, *},
-    Provider, UnitKind, WorkRecord, anchor, direct, group, isbn, publisher, publisher_key,
+    Provider, UnitKind, WorkRecord, anchor, conflicting_links, direct, group, isbn, publisher,
+    publisher_key,
 };
 use crate::rules::title::{key, same_person, words};
 use std::{
@@ -33,21 +34,50 @@ fn strip(r: &WorkRecord) -> bool {
     matches!(r.family, Manga | Webtoon)
 }
 
+/// Only a middle name can be abbreviated. Require both full outer names
+/// and the same number and order of middle names.
+pub fn book_credit(left: &str, right: &str) -> bool {
+    let (a, b) = (words(left), words(right));
+    if same_person(&a, &b) {
+        return true;
+    }
+    let ([given, middle @ .., last], [first, other @ .., surname]) = (a.as_slice(), b.as_slice())
+    else {
+        return false;
+    };
+    given == first
+        && last == surname
+        && given.chars().count() > 1
+        && last.chars().count() > 1
+        && middle.len() == other.len()
+        && middle.iter().zip(other).all(|(x, y)| {
+            x == y
+                || x.chars().count() == 1 && y.starts_with(x)
+                || y.chars().count() == 1 && x.starts_with(y)
+        })
+}
+
+fn same_credit(a: &WorkRecord, b: &WorkRecord, x: &str, y: &str) -> bool {
+    if a.family == Book && b.family == Book {
+        book_credit(x, y)
+    } else {
+        same_person(&words(x), &words(y))
+    }
+}
+
 fn same_author(a: &WorkRecord, b: &WorkRecord) -> bool {
     a.creators
         .first()
         .zip(b.creators.first())
-        .is_some_and(|(x, y)| same_person(&words(x), &words(y)))
+        .is_some_and(|(x, y)| same_credit(a, b, x, y))
 }
 
 // Credits can be reordered across catalogues. A shared secondary credit alone
 // is insufficient to join two books with the same name.
 fn shares_lead(a: &WorkRecord, b: &WorkRecord) -> bool {
-    a.creators.first().is_some_and(|lead| {
-        b.creators
-            .iter()
-            .any(|name| same_person(&words(lead), &words(name)))
-    })
+    a.creators
+        .first()
+        .is_some_and(|lead| b.creators.iter().any(|name| same_credit(a, b, lead, name)))
 }
 
 // An authority record may expand given names in parentheses before the
@@ -68,8 +98,34 @@ fn expanded_credit(a: &WorkRecord, b: &WorkRecord) -> bool {
         && full.last() == Some(&key(surname))
 }
 
+/// Only strip an edition number in a separate suffix, never a subtitle
+/// or a bare number that could identify a different volume.
+pub fn book_base(title: &str) -> &str {
+    let Some((base, suffix)) = title
+        .trim()
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .or_else(|| title.rsplit_once(','))
+    else {
+        return title;
+    };
+    let parts = words(suffix);
+    if let [ordinal, label] = parts.as_slice()
+        && label == "edition"
+        && let Some(n) = ["st", "nd", "rd", "th"]
+            .iter()
+            .find_map(|end| ordinal.strip_suffix(end))
+        && n.parse::<u16>().is_ok_and(|n| n > 0)
+        && !base.trim().is_empty()
+    {
+        return base.trim_end();
+    }
+    title
+}
+
 // Edition labels change the display spelling, never the acquisition identity.
 fn edition_base(title: &str) -> &str {
+    let title = book_base(title);
     if let Some((base, label)) = title.strip_suffix(')').and_then(|t| t.rsplit_once('('))
         && words(label).last().is_some_and(|w| w == "edition")
         && !base.trim().is_empty()
@@ -186,7 +242,14 @@ fn strip_credit(series: &WorkRecord, book: &WorkRecord) -> bool {
             book.creators
                 .iter()
                 .chain(&book.evidence.native_creators)
-                .any(|other| same_person(&words(name), &words(other)))
+                .any(|other| {
+                    let short = name.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
+                    same_person(&words(name), &words(other))
+                        || short.is_some_and(|(roman, native)| {
+                            same_person(&words(roman), &words(other))
+                                || same_person(&words(native), &words(other))
+                        })
+                })
         })
 }
 
@@ -237,7 +300,11 @@ pub fn same_book_printing(a: &WorkRecord, b: &WorkRecord) -> bool {
     // Display grouping can use a secondary credit, but the jacket must
     // identify the same principal author. A later adaptation often lists
     // the original writer after its own artist.
-    a.family == Book && b.family == Book && same_author(a, b) && same_printing(a, b)
+    a.family == Book
+        && b.family == Book
+        && !conflicting_links(a, b)
+        && same_author(a, b)
+        && same_printing(a, b)
 }
 
 fn same_printing(a: &WorkRecord, b: &WorkRecord) -> bool {
@@ -277,8 +344,40 @@ fn same_printing(a: &WorkRecord, b: &WorkRecord) -> bool {
     }
 }
 
+// A localized listing can use a different script for its only credit.
+// Match just the display of the exact numbered edition, never author identity.
+fn localized_volume(a: &WorkRecord, b: &WorkRecord) -> bool {
+    let Some((left, right)) = a.creators.first().zip(b.creators.first()) else {
+        return false;
+    };
+    a.provider != b.provider
+        && a.first_year.is_some()
+        && a.first_year == b.first_year
+        && a.series_volume == b.series_volume
+        && a.evidence.doujinshi == b.evidence.doujinshi
+        && a.subtitle() == b.subtitle()
+        && (a.evidence.isbns.is_empty() || b.evidence.isbns.is_empty())
+        && illustrated(a) == illustrated(b)
+        && words(&a.title) == words(&b.title)
+        && numbered_title(&a.title).is_some()
+        && [left, right].iter().any(|name| {
+            let letters = words(name).concat();
+            !letters.is_empty() && letters.bytes().all(|c| c.is_ascii_alphabetic())
+        })
+        && [left, right].iter().any(|name| {
+            let letters = words(name).concat();
+            !letters.is_empty() && letters.chars().all(|c| c.is_alphabetic() && !c.is_ascii())
+        })
+}
+
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
-    if strip(a) && a.provider == b.provider {
+    if conflicting_links(a, b)
+        || strip(a) && a.provider == b.provider
+        || strip(a)
+            && strip(b)
+            && (a.family == b.family || direct(a, b) || direct(b, a))
+            && super::different_run(a, b)
+    {
         return false;
     }
     let title = key(&b.title);
@@ -290,26 +389,17 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
         return true;
     }
     let exact_title = key(&a.title) == title;
-    if !exact_title {
-        if !strip(a)
+    if !exact_title
+        && (!strip(a)
             || !(card_has_title(a, &title)
                 || strip(b) && {
                     let known: HashSet<_> = titles(a).map(key).collect();
                     titles(b)
                         .map(key)
                         .any(|alias| !alias.is_empty() && known.contains(&alias))
-                })
-        {
-            return false;
-        }
-        // Series aliases also occur on pilots, sequels and anthologies.
-        // An extra qualifier on the same primary title is still significant.
-        if a.family == b.family {
-            let (left, right) = (words(&a.title), words(&b.title));
-            if left.starts_with(&right) || right.starts_with(&left) {
-                return false;
-            }
-        }
+                }))
+    {
+        return false;
     }
     match (a.family, b.family) {
         (Book, Book) => {
@@ -327,6 +417,7 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
                 && a.first_year == b.first_year;
             (shares_lead(a, b)
                 || shares_lead(b, a)
+                || localized_volume(a, b)
                 || same_year_spelling(a, b)
                 || expanded_credit(a, b)
                 || expanded_credit(b, a)
@@ -346,6 +437,11 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
             // an unrelated later comic series from another year that carries no creator credit.
             !a.first_year.zip(b.first_year).is_some_and(|(x, y)| y < x)
                 && (same_author(a, b)
+                    || b.unit_kind == Some(UnitKind::Volume)
+                        && b.aliases.iter().any(|alias| {
+                            numbered_title(alias).is_some_and(|(base, _)| key(base) == title)
+                        })
+                        && strip_credit(a, b)
                     || b.creators.is_empty()
                         && (exact_title || a.first_year.is_some() && a.first_year == b.first_year))
         }
@@ -380,12 +476,6 @@ fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
                     .series_volume
                     .zip(b.series_volume)
                     .is_some_and(|(x, y)| x != y)
-                && ![(a, b), (b, a)].iter().any(|(x, y)| {
-                    x.evidence
-                        .links
-                        .iter()
-                        .any(|(p, id)| *p == y.provider && id != &y.external_id)
-                })
         }
         _ => false,
     }
@@ -395,36 +485,8 @@ fn language(r: &WorkRecord, lang: &str) -> bool {
     r.evidence.language.as_deref() == Some(lang) || r.evidence.languages.iter().any(|s| s == lang)
 }
 
-/// Language explicitly named inside a parenthetical qualifier such as `(Portuguese Split)`
-/// or `(French Edition)`, using the existing ISO language parser on full language names.
-fn title_language(title: &str) -> Option<&'static str> {
-    let lower = title.to_ascii_lowercase();
-    for part in lower.split('(').skip(1) {
-        if let Some((inside, _)) = part.split_once(')') {
-            for token in inside.split(|c: char| !c.is_ascii_alphabetic()) {
-                if token.len() >= 4
-                    && let Some(code) = crate::rules::release::language(token)
-                {
-                    return Some(code);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn foreign_edition(r: &WorkRecord, lang: &str) -> bool {
-    if let Some(stated) = title_language(&r.title)
-        && stated != lang
-    {
-        return true;
-    }
-    if r.provider == Provider::Gcd {
-        return r.evidence.language.is_some() && !language(r, lang);
-    }
-    matches!(r.provider, Provider::OpenLibrary | Provider::Hardcover)
-        && (r.evidence.language.is_some() || !r.evidence.languages.is_empty())
-        && !language(r, lang)
+pub fn foreign_edition(r: &WorkRecord, lang: &str) -> bool {
+    (r.evidence.language.is_some() || !r.evidence.languages.is_empty()) && !language(r, lang)
 }
 
 fn art(r: &WorkRecord) -> bool {
@@ -652,9 +714,25 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 
 mod query;
 pub use query::{
-    credited_title, focus, matches_byline, recovered_book, refine, relevant, spelling,
-    transpositions,
+    credited_title, focus, matches_byline, recovered_book, refine, spelling, transpositions,
 };
+
+// The cheap relevance pass works on individual titles. Preserve both ends
+// of catalogue links until focus can compare all titles on the grouped card.
+pub fn relevant(rows: &mut Vec<WorkRecord>, query: &str) {
+    let targets: HashSet<_> = rows
+        .iter()
+        .flat_map(|r| r.evidence.links.iter().cloned())
+        .collect();
+    let linked: Vec<_> = rows
+        .extract_if(.., |r| {
+            !r.evidence.links.is_empty()
+                || !targets.is_empty() && targets.contains(&(r.provider, r.external_id.clone()))
+        })
+        .collect();
+    query::relevant(rows, query);
+    rows.extend(linked);
+}
 
 /// Artwork can reorder peers without moving a derivative or a looser
 /// title/year match above the work the reader searched for.
@@ -759,7 +837,8 @@ fn split_print(title: &str) -> Option<(&str, u16)> {
 // Display-only suppression. Never merge acquisition IDs, counts or art
 // through a byline, a collected edition or a regional printing.
 fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
-    if !matches!(other.family, Book | Comic)
+    if conflicting_links(lead, other)
+        || !matches!(other.family, Book | Comic)
         || lead.creators.is_empty()
         || other.creators.is_empty()
         || distinct_subtitles(lead, other)
@@ -872,6 +951,12 @@ fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
             && other_title.len() <= title.len() + 2)
 }
 
+fn conflicts(card: &Card, other: &[Track]) -> bool {
+    card.iter()
+        .flatten()
+        .any(|a| other.iter().flatten().any(|b| conflicting_links(a, b)))
+}
+
 fn collapse_editions(cards: &mut Vec<Card>, query: &str, year: Option<i64>) {
     let redundant: Vec<_> = cards
         .iter()
@@ -879,10 +964,9 @@ fn collapse_editions(cards: &mut Vec<Card>, query: &str, year: Option<i64>) {
         .map(|(i, card)| {
             let row = &card[0][0];
             year.is_none_or(|y| row.first_year != Some(y))
-                && cards
-                    .iter()
-                    .enumerate()
-                    .any(|(j, prior)| i != j && duplicate(&prior[0][0], row, query))
+                && cards.iter().enumerate().any(|(j, prior)| {
+                    i != j && duplicate(&prior[0][0], row, query) && !conflicts(prior, card)
+                })
         })
         .collect();
     let mut redundant = redundant.into_iter();
@@ -898,7 +982,11 @@ fn focus_editions(cards: &mut Vec<Card>, query: &str) {
         let title = key(&row.title);
         let redundant = kept.iter().any(|prior| {
             let lead = &prior[0][0];
-            if lead.evidence.doujinshi || lead.creators.is_empty() || !art(lead) {
+            if conflicts(prior, &card)
+                || lead.evidence.doujinshi
+                || lead.creators.is_empty()
+                || !art(lead)
+            {
                 return false;
             }
             if row.provider == Provider::MangaUpdates && strip(lead) && row.creators.is_empty() {
@@ -963,6 +1051,23 @@ fn focus_editions(cards: &mut Vec<Card>, query: &str) {
     *cards = kept;
 }
 
+// A malformed credit may repeat its opening fragment before the complete
+// name. Only remove an exact duplicate when it repairs unbalanced parentheses.
+fn clean_credit(name: &str) -> &str {
+    for (i, _) in name.match_indices(' ') {
+        let (prefix, rest) = (&name[..i], &name[i + 1..]);
+        if prefix.contains('(')
+            && !prefix.contains(')')
+            && rest.starts_with(prefix)
+            && rest.ends_with(')')
+            && rest.matches('(').count() == rest.matches(')').count()
+        {
+            return rest;
+        }
+    }
+    name
+}
+
 pub fn present(
     mut rows: Vec<WorkRecord>,
     query: &str,
@@ -973,13 +1078,18 @@ pub fn present(
 ) -> Vec<Card> {
     let q = key(query);
     let full_query = words(query).concat();
+    for row in &mut rows {
+        let mut seen = HashSet::new();
+        row.creators.retain_mut(|credit| {
+            let clean = clean_credit(credit);
+            if clean.len() != credit.len() {
+                *credit = clean.to_owned();
+            }
+            seen.insert(credit.to_lowercase())
+        });
+    }
     if let Some(lang) = lang {
-        let local: HashSet<_> = rows
-            .iter()
-            .filter(|r| language(r, lang))
-            .map(|r| key(&r.title))
-            .collect();
-        rows.retain(|r| !foreign_edition(r, lang) || key(&r.title) == q && !local.contains(&q));
+        rows.retain(|r| !foreign_edition(r, lang));
     }
     // Open Library stores the full title in an alias. Use it when another
     // catalogue confirms the subtitle names a separate comic.
@@ -1035,7 +1145,9 @@ pub fn present(
     let mut prints: Vec<Option<Track>> = vec![];
     for track in tracks {
         let r = &track[0];
-        let mut leaders = cards.iter_mut().filter(|c| matches(&c[0][0], r));
+        let mut leaders = cards
+            .iter_mut()
+            .filter(|c| matches(&c[0][0], r) && !conflicts(c, std::slice::from_ref(&track)));
         if let (Some(c), None) = (leaders.next(), leaders.next()) {
             c.push(track);
             continue;
@@ -1051,7 +1163,7 @@ pub fn present(
             && !r.evidence.doujinshi
             && let Some(host_idx) = cards.iter().position(|c| {
                 let a = &c[0][0];
-                if a.evidence.doujinshi {
+                if a.evidence.doujinshi || conflicts(c, std::slice::from_ref(&track)) {
                     return false;
                 }
                 // Some catalogues spell out a volume label. Require the same
@@ -1207,29 +1319,33 @@ pub fn present(
     }
     // Keep identity and edition grouping intact. Collapse only empty display cards,
     // after ranking, so the best matching run represents the stub.
-    let mut covered = HashSet::new();
-    let mut seen = HashSet::new();
-    cards.retain(|card| {
+    let mut representatives: HashMap<String, Vec<(Option<FormatFamily>, usize)>> = HashMap::new();
+    let mut kept = Vec::new();
+    for card in cards {
         let lead = &card[0][0];
-        let title = key(&lead.title);
         let rows = || card.iter().flatten();
         let credited = rows().any(|r| !r.creators.is_empty());
         let artwork = rows().any(art);
-        if credited || artwork {
-            if credited {
-                seen.insert((title.clone(), lead.family));
-                // A credit without a cover cannot stand in for another format.
-                if artwork {
-                    covered.insert(title);
-                }
+        let prior = representatives.entry(key(&lead.title)).or_default();
+        if !credited && !artwork {
+            // A dated run with its own sequence of issues is a separate choice.
+            let dated_run =
+                rows().any(|r| r.first_year.is_some() && r.unit_count.is_some_and(|n| n > 1));
+            if !dated_run
+                && prior.iter().any(|(family, idx)| {
+                    family.is_none_or(|f| f == lead.family) && !conflicts(&kept[*idx], &card)
+                })
+            {
+                continue;
             }
-            return true;
         }
-        // A dated run with its own sequence of issues is a separate choice.
-        rows().any(|r| r.first_year.is_some() && r.unit_count.is_some_and(|n| n > 1))
-            || !covered.contains(&title) && seen.insert((title, lead.family))
-    });
-    cards
+        // Only a credited work with art can stand in for another format.
+        if credited || !artwork {
+            prior.push(((!artwork).then_some(lead.family), kept.len()));
+        }
+        kept.push(card);
+    }
+    kept
 }
 
 #[cfg(test)]

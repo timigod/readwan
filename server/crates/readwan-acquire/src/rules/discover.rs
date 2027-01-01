@@ -123,41 +123,77 @@ fn direct(a: &WorkRecord, b: &WorkRecord) -> bool {
         .iter()
         .any(|(p, id)| *p == b.provider && *id == b.external_id)
 }
-fn compatible(a: &WorkRecord, b: &WorkRecord) -> bool {
+// Check both the other record's ID and any third catalogue named by both.
+fn conflicting_links(a: &WorkRecord, b: &WorkRecord) -> bool {
+    let disagrees = |x: &WorkRecord, y: &WorkRecord| {
+        x.evidence.links.iter().any(|(p, id)| {
+            *p == y.provider && *id != y.external_id
+                || y.evidence
+                    .links
+                    .iter()
+                    .any(|(other, value)| p == other && id != value)
+        })
+    };
+    // A shared target cannot make two distinct serial IDs in one catalogue identical.
+    a.provider == b.provider
+        && a.external_id != b.external_id
+        && matches!(a.family, FormatFamily::Manga | FormatFamily::Webtoon)
+        && a.family == b.family
+        && !direct(a, b)
+        && !direct(b, a)
+        || disagrees(a, b)
+        || disagrees(b, a)
+}
+
+fn different_run(a: &WorkRecord, b: &WorkRecord) -> bool {
     if a.family != b.family
         || a.evidence.doujinshi != b.evidence.doujinshi
         || a.series_volume
             .zip(b.series_volume)
             .is_some_and(|(x, y)| x != y)
-        || (!a.creators.is_empty()
-            && !b.creators.is_empty()
-            && a.creators
-                .iter()
-                .zip(&b.creators)
-                .any(|(x, y)| norm(x) != norm(y)))
+        || conflicting_links(a, b)
     {
+        return true;
+    }
+    if matches!(a.family, FormatFamily::Manga | FormatFamily::Webtoon) {
+        let (left, right) = (super::title::words(&a.title), super::title::words(&b.title));
+        return a.first_year.zip(b.first_year).is_some_and(|(x, y)| x != y)
+            || left != right && (left.starts_with(&right) || right.starts_with(&left));
+    }
+    anchor(a) && anchor(b) && a.first_year != b.first_year
+}
+
+fn compatible(a: &WorkRecord, b: &WorkRecord) -> bool {
+    if different_run(a, b) {
         return false;
     }
-    let x = &a.evidence;
-    let y = &b.evidence;
-    if x.links
+    let linked = direct(a, b) || direct(b, a);
+    // A catalogue ID identifies a work independently of how the two catalogues
+    // order, translate or abbreviate the credits.
+    if linked && a.provider != b.provider {
+        return true;
+    }
+    if a.creators
         .iter()
-        .any(|(p, id)| *p == b.provider && *id != b.external_id)
-        || y.links
-            .iter()
-            .any(|(p, id)| *p == a.provider && *id != a.external_id)
+        .zip(&b.creators)
+        .any(|(x, y)| norm(x) != norm(y))
     {
         return false;
     }
-    if direct(a, b) || direct(b, a) {
-        return !(anchor(a) && anchor(b) && a.first_year != b.first_year);
+    if linked {
+        return true;
     }
     if norm(&a.title) != norm(&b.title) {
         return false;
     }
+    let x = &a.evidence;
+    let y = &b.evidence;
     if a.family == FormatFamily::Book {
-        if a.creators.is_empty()
-            || b.creators.is_empty()
+        // An anonymous duplicate can still carry the identical edition ISBN.
+        if ((a.creators.is_empty() || b.creators.is_empty())
+            && (a.first_year.is_none()
+                || a.first_year != b.first_year
+                || a.subtitle() != b.subtitle()))
             || x.isbns.is_empty()
             || y.isbns.is_empty()
         {
@@ -217,26 +253,67 @@ pub fn work_key(r: &WorkRecord) -> String {
 }
 /// Never union two plausible runs through a collection.
 pub fn group(mut rows: Vec<WorkRecord>) -> Vec<Vec<WorkRecord>> {
-    rows.sort_by_key(|r| (!anchor(r), preference(r), r.provider, r.external_id.clone()));
+    let order = |r: &WorkRecord| {
+        (
+            !anchor(r),
+            preference(r),
+            r.creators.is_empty(),
+            r.provider,
+            r.external_id.clone(),
+        )
+    };
+    rows.sort_by_key(order);
     let mut seen = std::collections::HashSet::new();
-    let mut groups: Vec<Vec<WorkRecord>> = vec![];
+    rows.retain(|r| seen.insert((r.provider, r.external_id.clone())));
+    // Resolve explicit links first. A later record can identify two earlier
+    // catalogues, but cannot bridge conflicting IDs or distinct runs.
+    let mut tracks: Vec<Vec<WorkRecord>> = Vec::new();
     for row in rows {
-        if !seen.insert((row.provider, row.external_id.clone())) {
-            continue;
+        let mut track = vec![row];
+        let mut i = 0;
+        while i < tracks.len() {
+            let candidate = &tracks[i];
+            if anchor(&candidate[0]) == anchor(&track[0])
+                && candidate.iter().any(|r| {
+                    (direct(r, &track[0]) || direct(&track[0], r)) && compatible(r, &track[0])
+                })
+                && candidate
+                    .iter()
+                    .all(|r| track.iter().all(|other| !different_run(r, other)))
+            {
+                track.extend(tracks.remove(i));
+            } else {
+                i += 1;
+            }
         }
-        // Linked issue catalogues can carry different evidence. A collection must
-        // fit the run directly, never through another collection.
+        tracks.push(track);
+    }
+    for track in &mut tracks {
+        track.sort_by_key(order);
+    }
+    tracks.sort_by_key(|t| order(&t[0]));
+    let mut groups: Vec<Vec<WorkRecord>> = vec![];
+    for track in tracks {
+        let row = &track[0];
+        // Collections must fit the run directly, never through another collection.
         let mut matches = groups.iter_mut().filter(|g| {
-            compatible(&g[0], &row)
+            (compatible(&g[0], row)
                 || row.unit_kind == Some(UnitKind::Volume)
-                    && g.iter().skip(1).any(|r| anchor(r) && compatible(r, &row))
+                    && g.iter().skip(1).any(|r| anchor(r) && compatible(r, row)))
+                && g.iter().all(|r| {
+                    track.iter().all(|other| {
+                        // A link to the issue run need not name its collected edition.
+                        anchor(r) && other.unit_kind == Some(UnitKind::Volume)
+                            || !conflicting_links(r, other)
+                    })
+                })
         });
         if let Some(g) = matches.next()
             && matches.next().is_none()
         {
-            g.push(row)
+            g.extend(track)
         } else {
-            groups.push(vec![row])
+            groups.push(track)
         }
     }
     groups

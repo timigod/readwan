@@ -830,7 +830,10 @@ async fn all_keeps_results_when_a_catalogue_stalls_and_another_fails() {
             .await
             .unwrap();
     assert_eq!(found["works"].as_array().unwrap().len(), 1);
-    assert_eq!(found["unansweredFamilies"], json!(["book"]));
+    // One serial catalogue fails and its sibling returns no manga or webtoons.
+    assert_eq!(found["partial"], true);
+    assert_eq!(found["failedFamilies"], json!(["book", "manga", "webtoon"]));
+    assert_eq!(found["unansweredFamilies"], found["failedFamilies"]);
     assert_eq!(found["works"][0]["unitKind"], "volume");
 }
 

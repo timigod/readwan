@@ -667,16 +667,18 @@ async fn every_recovery_reports_errors_and_interrupted_pages_without_losing_othe
 
 #[tokio::test]
 async fn corrected_ebook_outage_reports_both_failed_families() {
-    let result = corrected_ebook_search(false).await;
-    assert_eq!(result["partial"], true, "{result}");
-    assert_eq!(result["failedFamilies"], json!(["book", "comic"]), "{result}");
-    assert_eq!(result["unansweredFamilies"], json!(["book", "comic"]), "{result}");
-    assert_eq!(result["works"][0]["formatFamily"], "manga", "{result}");
+    for sibling in [Sibling::Failed, Sibling::Empty, Sibling::Unrelated] {
+        let result = corrected_ebook_search(sibling).await;
+        assert_eq!(result["partial"], true, "{result}");
+        assert_eq!(result["failedFamilies"], json!(["book", "comic"]), "{result}");
+        assert_eq!(result["unansweredFamilies"], json!(["book", "comic"]), "{result}");
+        assert_eq!(result["works"][0]["formatFamily"], "manga", "{result}");
+    }
 }
 
 #[tokio::test]
 async fn one_corrected_ebook_request_recovers_the_book_and_comic() {
-    let result = corrected_ebook_search(true).await;
+    let result = corrected_ebook_search(Sibling::Useful).await;
     assert_eq!(result["partial"], false, "{result}");
     let cards = result["works"].as_array().unwrap();
     for (family, id) in [("book", "7"), ("comic", "8")] {
@@ -690,7 +692,15 @@ async fn one_corrected_ebook_request_recovers_the_book_and_comic() {
     }
 }
 
-async fn corrected_ebook_search(available: bool) -> Value {
+#[derive(Clone, Copy)]
+enum Sibling {
+    Failed,
+    Empty,
+    Unrelated,
+    Useful,
+}
+
+async fn corrected_ebook_search(sibling: Sibling) -> Value {
     // Keep transport retries out of the count of shared catalogue requests.
     let unavailable = || (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "300")]).into_response();
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -710,8 +720,13 @@ async fn corrected_ebook_search(available: bool) -> Value {
             if p["term"] != "Dracula" {
                 return Json(json!({"results":[]})).into_response();
             }
-            if !available {
-                return unavailable();
+            match sibling {
+                Sibling::Failed => return unavailable(),
+                Sibling::Empty => return Json(json!({"results":[]})).into_response(),
+                Sibling::Unrelated => return Json(json!({"results":[
+                    {"kind":"ebook","trackId":97,"trackName":"Wuthering Heights","artistName":"Emily Brontë"}
+                ]})).into_response(),
+                Sibling::Useful => {}
             }
             Json(json!({"results":[
                 {"kind":"ebook","trackId":7,"trackName":"Dracula","artistName":"Bram Stoker","userRatingCount":900},
@@ -843,4 +858,248 @@ async fn a_later_popular_adaptation_cannot_displace_the_credited_original() {
     assert_eq!(cards.len(), 2, "{result}");
     assert_eq!(cards[0]["formatFamily"], "book");
     assert_eq!(cards[1]["formatFamily"], "manga");
+}
+
+#[tokio::test]
+async fn complete_empty_pages_are_not_outages() {
+    let mirror = Router::new()
+        .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+        .route("/search", get(|| async { Json(json!({"results":[]})) }))
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+    let app = catalogue(mirror, Some("apple_books_url")).await;
+    for query in ["Revlo", "Ultimte+Spider-Man"] {
+        for suffix in ["", "&format=book"] {
+            let result = app.json(&format!("/api/discover?q={query}{suffix}"), &[]).await;
+            assert_eq!(result["partial"], false, "{result}");
+            for field in ["works", "failedFamilies", "partialFamilies", "unansweredFamilies"] {
+                assert_eq!(result[field], json!([]), "{field}: {result}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_sibling_is_covered_only_by_a_visible_card_in_its_family() {
+    for (query, failed_query, usable) in [
+        ("A Summary of the Law of Contracts", "A Summary of the Law of Contracts", "A Summary of the Law of Contracts"),
+        ("Ultimte Spider-Man", "Ultimate Spider-Man", "Ultimate Spider-Man"),
+        ("Ultimte Spider-Man", "Spider-Man", "Ultimte Spider-Man Guide"),
+        ("Revlo", "title:(", "Revlo Guide"),
+    ] {
+        for sibling in [None, Some("Wuthering Heights"), Some(usable)] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let attempts = calls.clone();
+            let mirror = Router::new()
+                .route(
+                    "/search.json",
+                    get(move |Query(p): Query<HashMap<String, String>>| async move {
+                        if failed_query == "Ultimate Spider-Man" && p["q"] == "Spider-Man" {
+                            // The compound witnesses a correction. It is not itself a result.
+                            return Json(json!({"docs":[{"key":"/works/OL88W","title":failed_query}]})).into_response();
+                        }
+                        if p["q"].starts_with(failed_query) {
+                            attempts.fetch_add(1, Ordering::SeqCst);
+                            return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "300")]).into_response();
+                        }
+                        Json(json!({"docs":[]})).into_response()
+                    }),
+                )
+                .route(
+                    "/search",
+                    get(move |Query(p): Query<HashMap<String, String>>| async move {
+                        let rows: Vec<_> = if failed_query == "Ultimate Spider-Man" && p["term"] != failed_query {
+                            vec![]
+                        } else {
+                            sibling
+                                .into_iter()
+                                .map(|title| {
+                                    json!({"kind":"ebook","trackId":777,
+                            "trackName":title,"artistName":"A Writer","userRatingCount":300})
+                                })
+                                .collect()
+                        };
+                        Json(json!({"results":rows}))
+                    }),
+                )
+                .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+                .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+            let app = catalogue(mirror, Some("apple_books_url")).await;
+            for suffix in ["", "&format=book"] {
+                let path = format!("/api/discover?q={}{}", query.replace(' ', "+"), suffix);
+                let result = app.json(&path, &[]).await;
+                let missing = sibling != Some(usable);
+                let families = if missing { json!(["book"]) } else { json!([]) };
+                assert_eq!(result["partial"], missing, "{path} {sibling:?}: {result}");
+                assert_eq!(result["failedFamilies"], families, "{path} {sibling:?}: {result}");
+                assert_eq!(result["unansweredFamilies"], families);
+                assert_eq!(result["partialFamilies"], json!([]));
+                assert_eq!(result["works"].as_array().unwrap().iter().any(|w| w["formatFamily"] == "book"), !missing);
+            }
+            assert!(calls.load(Ordering::SeqCst) > 0, "{query}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn language_filters_only_the_catalogue_codes_even_on_exact_matches() {
+    let mirror = Router::new().route(
+        "/search.json",
+        get(|| async {
+            let docs: Vec<_> = [
+                ("Revolutions (The French Revolution)", "eng"),
+                ("Revolutions (The Industrial Revolution)", "eng"),
+                ("Revolutions (The Russian Revolution)", "eng"),
+                ("Revolutions (The American Revolution)", "eng"),
+                ("Revolutions", "fre"),
+                ("Revolutions (English Edition)", "rus"),
+                ("Revolutions Abroad", "jpn"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (title, code))| {
+                json!({
+                    "key":format!("/works/OL{}W",i+1),"title":title,"author_name":[format!("Writer {i}")],
+                    "first_publish_year":2020+i,"language":[code],"cover_i":123+i,"edition_count":40
+                })
+            })
+            .collect();
+            Json(json!({"docs":docs}))
+        }),
+    );
+    let app = catalogue(mirror, None).await;
+    for lang in ["", "&lang=en", "&lang=any"] {
+        let result = app.json(&format!("/api/discover?q=Revolutions&format=book{lang}"), &[]).await;
+        let works = result["works"].as_array().unwrap();
+        assert_eq!(works.len(), if lang == "&lang=any" { 7 } else { 4 }, "{result}");
+        for id in 1..=4 {
+            assert!(works.iter().any(|w| w["externalId"] == format!("OL{id}W")));
+        }
+        assert_eq!(result["partial"], false);
+    }
+}
+
+#[tokio::test]
+async fn unrestricted_display_tracks_cannot_restore_a_filtered_language() {
+    let mirror = Router::new().route(
+        "/search.json",
+        get(|| async {
+            Json(json!({"docs":[
+                {"key":"/works/OL1W","title":"Tide","author_name":["A Writer"],"first_publish_year":2000,
+                 "language":["eng"],"cover_i":123,"edition_count":40},
+                {"key":"/works/OL2W","title":"Tide","author_name":["A Writer"],"first_publish_year":1980,
+                 "language":["fre"],"edition_count":1}
+            ]}))
+        }),
+    );
+    let app = catalogue(mirror, None).await;
+    for (lang, year) in [("any", 1980), ("en", 2000), ("any", 1980)] {
+        let result = app.json(&format!("/api/discover?q=Tide&format=book&lang={lang}"), &[]).await;
+        assert_eq!(result["works"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["works"][0]["firstYear"], year, "{result}");
+    }
+}
+
+#[tokio::test]
+async fn linked_searches_share_a_single_persisted_key_and_cover_on_cold_and_cached_pages() {
+    let raw: Value =
+        serde_json::from_str(include_str!("../../readwan-acquire/src/rules/discover/presentation/solo-leveling.json"))
+            .unwrap();
+    let (a, b) = (&raw[0], &raw[1]);
+    let staff: Vec<_> = a["creators"].as_array().unwrap().iter().enumerate().map(|(i, name)| {
+        json!({"role":"Story","node":{"name":{"full":name,"native":a["evidence"]["native_creators"][i]}}})
+    }).collect();
+    let ani = json!({"data":{"Page":{"media":[{
+        "id":105398,"title":{"english":a["title"]},"synonyms":a["aliases"],
+        "format":"MANGA","tags":[{"name":"Webtoon"}],"countryOfOrigin":"KR","status":"FINISHED",
+        "popularity":a["evidence"]["popularity"],"chapters":201,"volumes":15,"startDate":{"year":2018},
+        "siteUrl":a["attribution_url"],"coverImage":{"large":a["cover_url"]},"staff":{"edges":staff},
+        "description":a["description"]
+    }]}}});
+    let mut rel: Vec<_> = b["creators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| json!({"type":"author","attributes":{"name":name}}))
+        .collect();
+    let file = b["cover_url"].as_str().unwrap().rsplit('/').next().unwrap().trim_end_matches(".512.jpg");
+    rel.push(json!({"type":"cover_art","attributes":{"fileName":file}}));
+    let aliases: Vec<_> = b["aliases"].as_array().unwrap().iter().map(|name| json!({"en":name})).collect();
+    for (slow_first, third) in [(true, false), (false, false), (false, true)] {
+        for tab in ["", "&format=webtoon"] {
+            let links = if !third { json!({"al":"105398"}) } else { json!({"al":"105398","mu":"6z1uqw7"}) };
+            let dex = json!({"result":"ok","data":[{"id":b["external_id"],"relationships":rel,"attributes":{
+                "title":{"en":b["title"]},"altTitles":aliases,"status":"completed","year":2018,
+                "links":links,"contentRating":"safe","lastChapter":"200","lastVolume":"3",
+                "tags":[{"id":"3e2b8dae-350e-4ab8-a8ce-016e844b9f0d"}],"description":{"en":b["description"]}
+            }}]});
+            let requests = Arc::new(AtomicUsize::new(0));
+            let (left, right) = (requests.clone(), requests.clone());
+            let response = ani.clone();
+            let mirror = Router::new()
+                .route("/graphql", post(move || {
+                    left.fetch_add(1, Ordering::SeqCst);
+                    let page = response.clone();
+                    async move {
+                        if slow_first { tokio::time::sleep(std::time::Duration::from_millis(30)).await; }
+                        Json(page)
+                    }
+                }))
+                .route("/manga", get(move || {
+                    right.fetch_add(1, Ordering::SeqCst);
+                    let page = dex.clone();
+                    async move {
+                        if !slow_first { tokio::time::sleep(std::time::Duration::from_millis(30)).await; }
+                        Json(page)
+                    }
+                }))
+                .route("/series/search", post(move || async move {
+                    let results = if !third { json!([]) } else {
+                        json!([{"record":{"series_id":15180124327_u64,"title":"Solo Leveling","type":"Manhwa","year":"2018"}}])
+                    };
+                    Json(json!({"results":results}))
+                }))
+                .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+                .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, mirror).await.unwrap() });
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            fs::write(
+                &path,
+                json!({"local_catalogue":true,"anilist_url":format!("{base}/graphql"),
+                "mangadex_url":base,"mangaupdates_url":base,"gcd_url":base,"open_library_url":base})
+                .to_string(),
+            )
+            .unwrap();
+            let app = Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await;
+            let count = if third { 3 } else { 2 };
+            for _ in 0..2 {
+                let response = app.json(&format!("/api/discover?q=Solo+Leveling{tab}"), &[]).await;
+                assert_eq!(response["partial"], false, "{response}");
+                assert_eq!(response["works"].as_array().unwrap().len(), 1, "{response}");
+                let card = &response["works"][0];
+                assert_eq!(card["workKey"], "cw_3df5290071839564a611909832396f75");
+                assert_eq!(card["coverPresent"], true);
+                assert_eq!(card["counts"]["chapters"], 201);
+                let sources = card["sources"].as_array().unwrap();
+                assert_eq!(sources.len(), count);
+                for name in ["anilist", "mangadex"] {
+                    assert!(sources.iter().any(|src| src["provider"] == name), "{card}");
+                }
+                assert_eq!(requests.load(Ordering::SeqCst), 2);
+            }
+            let db = sqlx::SqlitePool::connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new().filename(app.dir.path().join("data/acquire.db")),
+            )
+            .await
+            .unwrap();
+            let stored: (i64, i64) = sqlx::query_as("SELECT COUNT(*), COUNT(DISTINCT work_key) FROM canonical_members")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            assert_eq!(stored, (count as i64, 1));
+        }
+    }
 }

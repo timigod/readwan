@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use axum::{
     Json,
@@ -173,7 +173,11 @@ impl Local {
         let names = self.creator.as_slice();
         let same = |title| same_work(Identity { title, creators: names, first_year: None }, identity);
         if family == Book {
-            return same(&self.title).then_some((EditionKind::SingleBook, Span::BOOK));
+            let base = title_key(presentation::book_base(&self.title));
+            let matches = !base.is_empty()
+                && base == title_key(presentation::book_base(identity.title))
+                && names.iter().any(|name| identity.creators.iter().any(|c| presentation::book_credit(name, c)));
+            return matches.then_some((EditionKind::SingleBook, Span::BOOK));
         }
         let series = self.series.as_deref().unwrap_or(identity.title);
         if !same(series) {
@@ -400,11 +404,26 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         v => Some(readwan_acquire::rules::release::language(v).unwrap_or(v)),
     };
     let requested = if all { None } else { families.first().copied() };
-    // Keep the legacy union for older readers. New readers use the subset
-    // with visible results to distinguish an interruption from an outage.
-    let mut failed_families = vec![];
-    let mut unanswered_families = vec![];
-    let asked = families.clone();
+    // Keep provider outages until the final reader-visible window is known.
+    // A lost continuation is always partial, even with usable results.
+    let mut interrupted = BTreeSet::new();
+    let mut outages = BTreeSet::new();
+    let mut observe =
+        |family, result: readwan_acquire::metadata::Result<readwan_acquire::metadata::Search>| match result {
+            Ok(page) => {
+                if page.partial {
+                    interrupted.insert(family);
+                }
+                if !page.failed.is_empty() {
+                    outages.insert(family);
+                }
+                Ok(page.works)
+            }
+            Err(error) => {
+                outages.insert(family);
+                Err(error)
+            }
+        };
     let categories = SearchCategories { adult: input.adult, doujinshi: input.doujinshi };
     let fresh = input.fresh == Some(1);
     // Catalogue retries spend the remainder of the first pass, never a fresh timeout.
@@ -422,31 +441,22 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             year,
             limit: 25,
         };
-        service.metadata.search_for(&query, text, budget, fresh).await.map_err(ApiError::from)
+        service.metadata.search_for(&query, text, budget, fresh).await
     });
     let mut records = Vec::new();
     let mut failed = None;
     let mut answered = false;
-    for (family, result) in asked.into_iter().zip(join_all(searches).await) {
-        match result {
-            Ok(found) => {
-                // A sibling can answer with an empty page while the provider
-                // carrying this format times out. That is not a complete zero.
-                if found.partial || (found.works.is_empty() && !found.failed.is_empty()) {
-                    failed_families.push(family)
-                }
+    for (family, result) in families.iter().copied().zip(join_all(searches).await) {
+        match observe(family, result) {
+            Ok(rows) => {
                 answered = true;
-                records.extend(found.works);
+                records.extend(rows);
             }
-            Err(error) => {
-                unanswered_families.push(family);
-                failed_families.push(family);
-                failed = Some(error)
-            }
+            Err(error) => failed = Some(error),
         }
     }
     if !answered && let Some(error) = failed {
-        return Err(error);
+        return Err(error.into());
     }
     // Only a complete, attested spelling can trigger a second search.
     // A compound may supply the witness when the rest was misspelled.
@@ -454,26 +464,14 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         let query = SearchQuery { categories, family, language: lang.map(str::to_owned), text, year, limit: 25 };
         service.metadata.search_page(&query, budget.saturating_sub(start.elapsed()), false).await
     };
-    // Each secondary request can lose a provider or a continuation, including
-    // pages with no usable matches. Successful siblings cannot erase that gap.
-    let mut observe = |family, result: readwan_acquire::metadata::Result<readwan_acquire::metadata::Search>| {
-        if !matches!(&result, Ok(page) if !page.partial) && !failed_families.contains(&family) {
-            failed_families.push(family);
-        }
-        if result.is_err() && !unanswered_families.contains(&family) {
-            unanswered_families.push(family);
-        }
-        result.ok().map(|page| page.works)
-    };
     let mut spelling = presentation::spelling(&records, series.title, lang);
     if spelling.is_none()
-        && all
         && families.contains(&FormatFamily::Book)
         && words(series.title).len() > 1
         && !records.iter().any(|r| words(&r.title).concat() == words(series.title).concat())
         && let Some(compound) =
             series.title.split_whitespace().find(|part| words(part).len() > 1 && *part != series.title)
-        && let Some(hints) = observe(FormatFamily::Book, retry(FormatFamily::Book, compound.to_owned()).await)
+        && let Ok(hints) = observe(FormatFamily::Book, retry(FormatFamily::Book, compound.to_owned()).await)
     {
         spelling = presentation::spelling(&hints, series.title, lang);
         records.extend(hints.into_iter().filter(|r| presentation::matches_byline(series.title, r)));
@@ -492,7 +490,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             limit: 10,
         };
         let result = service.metadata.title_witnesses(&q, budget.saturating_sub(start.elapsed()), fresh).await;
-        if let Some(rows) = observe(FormatFamily::Book, result)
+        if let Ok(rows) = observe(FormatFamily::Book, result)
             && let Some(hint) = presentation::spelling(&rows, series.title, lang)
             && let Some(hit) = presentation::recovered_book(&rows, &records, series.title, &hint)
         {
@@ -513,12 +511,15 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
                 if credit.is_some() && spelling.is_none() {
                     return *f != FormatFamily::Book;
                 }
-                *f == FormatFamily::Book || !records.iter().any(|r| r.family == *f && words(&r.title) == words(hint))
+                *f == FormatFamily::Book
+                    || !records
+                        .iter()
+                        .any(|r| r.family == *f && !r.creators.is_empty() && words(&r.title) == words(hint))
             })
             .collect();
         let retries = targets.iter().map(|&family| retry(family, hint.clone()));
         for (&family, result) in targets.iter().zip(join_all(retries).await) {
-            if let Some(rows) = observe(family, result) {
+            if let Ok(rows) = observe(family, result) {
                 records.extend(rows.into_iter().filter(|r| {
                     words(&r.title).concat() == words(hint).concat()
                         || title_key(&r.title) == title_key(hint)
@@ -552,10 +553,16 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         presentation::refine(&mut groups, ranked_title);
     }
     let (mut cards, conflicts) = service.remember_batch(&groups).await?;
-    let partial = conflicts || !failed_families.is_empty();
     let q = words(ranked_title).concat();
     let deadline = (tokio::time::Instant::now() + Duration::from_millis(1250)).min(start + Duration::from_millis(6000));
     const INLINE_COVERS: usize = 20;
+    // Stored display tracks can include editions from an earlier unrestricted search.
+    if let Some(lang) = lang {
+        cards.retain_mut(|(_, saved)| {
+            saved.rows.retain(|row| !presentation::foreign_edition(row, lang));
+            !saved.rows.is_empty()
+        });
+    }
     cards.truncate(INLINE_COVERS);
     let artwork =
         join_all(cards.iter().map(|(key, saved)| super::covers::artwork(&app, key, &saved.rows, Some(deadline)))).await;
@@ -645,11 +652,12 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         works.truncate(12);
     }
     let works: Vec<_> = works.into_iter().map(|(_, _, _, _, card)| card).collect();
-    let partial_families: Vec<_> = failed_families
-        .iter()
-        .filter(|family| works.iter().any(|card| card["formatFamily"] == family.as_str()))
-        .collect();
-    unanswered_families.retain(|f| !partial_families.contains(&f));
+    let visible = |family: &FormatFamily| works.iter().any(|card| card["formatFamily"] == family.as_str());
+    let unanswered_families: Vec<_> = outages.into_iter().filter(|f| !visible(f)).collect();
+    let partial_families: Vec<_> = interrupted.iter().copied().filter(visible).collect();
+    let mut failed_families = interrupted;
+    failed_families.extend(&unanswered_families);
+    let partial = conflicts || !failed_families.is_empty();
     Ok(Json(
         json!({"works":works,"queriedFamilies":families,"failedFamilies":failed_families,"partialFamilies":partial_families,"unansweredFamilies":unanswered_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial}),
     ))
@@ -835,6 +843,29 @@ async fn track(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_editions_and_middle_initials_match_the_shelf_but_other_authors_do_not() {
+        let book = Local {
+            id: "seed".into(),
+            title: "Calculus Made Easy, 2nd Edition".into(),
+            creator: Some("Silvanus Phillips Thompson".into()),
+            series: None,
+            format: Format::Pdf,
+        };
+        for (title, creator, owned) in [
+            ("Calculus Made Easy", "Silvanus Phillips Thompson", true),
+            ("Calculus Made Easy", "Silvanus P. Thompson", true),
+            ("Calculus Made Easy", "Silvanus Paul Thompson", false),
+            ("Calculus Made Easy", "Silvanus A. Thompson", false),
+            ("Calculus Made Easy", "Ken Blair", false),
+            ("Calculus Made Easy, Vol. 2", "Silvanus Phillips Thompson", false),
+            ("Calculus Made Easy: Exercises", "Silvanus Phillips Thompson", false),
+        ] {
+            let identity = Identity { title, creators: &[creator.into()], first_year: Some(1914) };
+            assert_eq!(book.matches(FormatFamily::Book, None, identity, &[]).is_some(), owned, "{title} {creator}");
+        }
+    }
 
     #[test]
     fn legacy_edition_kinds_do_not_restrict_local_volume_matches() {

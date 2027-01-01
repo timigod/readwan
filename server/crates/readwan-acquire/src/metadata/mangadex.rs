@@ -111,12 +111,18 @@ fn record(item: &Value, categories: SearchCategories) -> Option<WorkRecord> {
             chapters,
             volumes,
             doujinshi,
-            links: a["links"]["al"]
-                .as_str()
-                .and_then(|n| n.parse::<u64>().ok())
-                .map(|n| (Provider::AniList, n.to_string()))
-                .into_iter()
-                .collect(),
+            // MangaUpdates URLs encode the numeric series ID in base 36.
+            links: [
+                ("al", Provider::AniList, 10),
+                ("mu", Provider::MangaUpdates, 36),
+            ]
+            .into_iter()
+            .filter_map(|(field, provider, radix)| {
+                let raw = a["links"][field].as_str()?;
+                let id = u64::from_str_radix(raw, radix).ok()?;
+                (id > 0).then(|| (provider, id.to_string()))
+            })
+            .collect(),
             ..Default::default()
         },
     })

@@ -238,6 +238,34 @@ async function pdfTeardown(p) {
   assert.equal(new URL(p.url()).hash, '#library');
   assert.equal(await p.locator('.notice').count(), 0);
 }
+async function checking(p) {
+  await local(p);
+  // Hold the worker fetch so that a fast machine still tests the pending state.
+  await p.evaluate(() => {
+    const read = Response.prototype.arrayBuffer;
+    Response.prototype.arrayBuffer = async function () {
+      if (this.url.includes('/pdf.worker.')) {
+        Response.prototype.arrayBuffer = read;
+        await new Promise(resolve => { window.finishRead = resolve; });
+      }
+      return read.call(this);
+    };
+  });
+  await add(p, 'Retry.pdf', damaged);
+  await p.locator('.checking[role=status]').filter({ hasText: 'Checking Retry' }).waitFor();
+  await p.waitForFunction(() => !!window.finishRead);
+  assert.deepEqual(await records(p), { rows: [], stored: [] });
+  await p.evaluate(() => window.finishRead());
+  await p.locator('.notice').filter({ hasText: 'Could not read Retry.pdf' }).waitFor();
+  assert.equal(await p.locator('.checking').count(), 0);
+  assert.deepEqual(await records(p), { rows: [], stored: [] });
+  await add(p, 'Retry.pdf', pdf);
+  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+  await p.locator('.checking').waitFor({ state: 'detached' });
+  assert.deepEqual((await records(p)).rows.map(row => row.contentHash), [digest(pdf)]);
+  await described(p);
+}
+
 async function papers(p) {
   await local(p);
   assert.equal(damaged.length, 118);
@@ -257,6 +285,7 @@ async function papers(p) {
   ]) {
     await add(p, name, bytes);
     await p.locator('.notice').filter({ hasText: 'Could not read ' + name }).waitFor();
+    assert.equal(await p.locator('.checking').count(), 0);
     assert.deepEqual(await records(p), { rows: [], stored: [] });
     await p.reload();
     await p.locator(shelf).waitFor();
@@ -284,8 +313,12 @@ async function papers(p) {
 }
 async function openPdf(p, bytes, pages) {
   await local(p);
-  await add(p, 'Indirect.pdf', bytes);
-  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+  const calculus = pages === 292;
+  await add(p, calculus ? 'Calculus.pdf' : 'Indirect.pdf', bytes);
+  if (calculus) await p.locator('.checking').filter({ hasText: 'Checking Calculus' }).waitFor();
+  await p.locator(stage + ' .pdf-sheet canvas').first().waitFor({ timeout: calculus ? 150_000 : 50_000 });
+  await p.locator('.checking').waitFor({ state: 'detached' });
+  if (calculus) assert.match(await p.locator('.scrub-label').textContent(), /Page 8 of 292/);
   await described(p);
   assert.deepEqual((await records(p)).rows.map((b) => [b.contentHash, b.pageCount]), [[digest(bytes), pages]]);
   await p.reload();
@@ -318,6 +351,7 @@ async function checkPublication(p, name, bytes, format, title = name.slice(0, na
     const [book] = rows;
     assert.deepEqual([book.title, book.creator, book.format], [title, creator, format], name);
     if (count) assert.equal(book.pageCount, count);
+    if (format === 'pdf') assert.equal(book.contentHash, digest(bytes), name);
   };
   await verify();
   await p.reload();
@@ -406,7 +440,9 @@ async function opening(p) {
   const calculus = '../landing/dist-try/assets/demo/calculus-made-easy.pdf';
   if (existsSync(calculus)) {
     await add(p, 'Calculus.pdf', readFileSync(calculus));
-    await p.locator(stage + ' .pdf-sheet canvas').first().waitFor();
+    await p.locator('.checking').filter({ hasText: 'Checking Calculus' }).waitFor();
+    await p.locator(stage + ' .pdf-sheet canvas').first().waitFor({ timeout: 150_000 });
+    await p.locator('.checking').waitFor({ state: 'detached' });
     assert.match(await p.locator('.scrub-label').textContent(), /Page 8 of 292/);
     await leave(p);
   }
@@ -662,6 +698,7 @@ try {
       await check('direct URL and sheet', direct);
       await check('interrupted write, restart and Escape precedence', interrupted);
       await check('PDF', papers);
+      await check('PDF feedback, refusal and retry', checking);
       await check('PDF teardown during open and import', pdfTeardown);
       await check('PDF indirect length, comments and same-line objects', (p) =>
         openPdf(p, indirectPdf({ separator: ' ', comment: ' % comment\n' }), 1));

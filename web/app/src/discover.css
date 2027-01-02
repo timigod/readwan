@@ -157,6 +157,15 @@
   object-fit: cover;
   object-position: top center;
 }
+/* Leave the printed author above the label, including while art loads. */
+.framed:has(.tag) .plate {
+  padding-bottom: max(11.5cqi, calc(1.25 * var(--text-xs) + 18px));
+}
+@container (width < 7rem) {
+  .framed:has(.tag) .plate {
+    padding-bottom: calc(2.5 * var(--text-xs) + 18px);
+  }
+}
 .framed .tag {
   position: absolute;
   bottom: 6px;

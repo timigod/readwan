@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptySearch, searchNotice } from '../src/find.ts';
+import { released, emptySearch, searchNotice } from '../src/find.ts';
 
 test('a normal window and a successful retry have no banner', () => {
   const works = Array.from({ length: 25 }, () => ({ formatFamily: 'manga' as const }));
@@ -37,4 +37,13 @@ test('empty All names the catalogues that answered and offers a retry for the re
     'Could not search right now');
   assert.equal(emptySearch({ works: [], partial: true }, '').title, 'Search incomplete');
   assert.equal(emptySearch({ works: [] }, '').retry, false);
+});
+
+test('volume dates keep the published day without a clock or invented precision', () => {
+  assert.match(released('2011-09-16T07:00:00Z'), /^16 Sept? 2011$/);
+  assert.equal(released('2011-09-16T23:30:00-08:00'), released('2011-09-16'));
+  assert.equal(released('2024-02-29'), '29 Feb 2024');
+  assert.equal(released('2011-02-29T00:00:00Z'), '2011');
+  assert.equal(released('2011'), '2011');
+  assert.equal(released('Spring 2011'), 'Spring 2011');
 });

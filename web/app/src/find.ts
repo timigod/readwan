@@ -94,3 +94,13 @@ export function emptySearch(reply: SearchStatus & { works: Pick<Work, 'formatFam
   }
   return { title: lookupFailed(filter).replace(/\.$/, ''), detail: gaps, retry: true };
 }
+
+const day = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' });
+/** Keep the catalogue's calendar day even when it also gives a time and offset. */
+export function released(value: string) {
+  const date = /^(\d{4}-\d{2}-\d{2})(?:T|$)/.exec(value)?.[1];
+  if (!date) return value;
+  const parsed = new Date(date);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().startsWith(date)
+    ? day.format(parsed) : date.slice(0, 4);
+}

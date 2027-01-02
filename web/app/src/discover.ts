@@ -15,7 +15,7 @@ import {
   type Host,
 } from './arrivals';
 import { Refused, api } from './network';
-import { emptySearch, mergeResults, searchNotice, visibleCards, type SearchReply, type SearchStatus } from './find';
+import { released, emptySearch, mergeResults, searchNotice, visibleCards, type SearchReply, type SearchStatus } from './find';
 import {
   FAMILIES,
   bare,
@@ -447,9 +447,6 @@ export function find(root: HTMLElement, host: Host, query?: string) {
   }
 }
 
-const day = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' });
-/** A date the way a person writes it. Some catalogues know no more than the year. */
-const released = (date: string) => (/^\d{4}-\d\d-\d\d$/.test(date) ? day.format(new Date(date)) : date);
 /** The words of a description. It was written for a page of its own, so its markup is only read. */
 function words(text: string) {
   const page = new DOMParser().parseFromString(

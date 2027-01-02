@@ -375,6 +375,42 @@ const checks = {
     await p.locator('.install-gate').waitFor({ state: 'detached' });
   },
 
+  async 'Find shows the publication day in a volume row'({ visit }) {
+    const comic = work('series', 'Low Orbit', 'comic', { unitCount: 1 });
+    const p = await visit('phone', library({
+      works: [comic],
+      details: { 'k-series': { ...comic, editions: [unit('volume', 1, { releaseDate: '2011-09-16T07:00:00Z' })] } },
+    }), '/#find');
+    await p.locator('.finder input').fill('low orbit');
+    await p.locator('#found h3 button').click();
+    const date = p.locator('dialog #parts [data-part] small').first();
+    await date.waitFor();
+    assert.match(await date.textContent(), /^16 Sept? 2011$/);
+  },
+
+  async 'Find labels clear the printed author on narrow covers'({ visit }) {
+    const p = await visit('phone', library({ works: [
+      work('first', 'Frankenstein', 'book', { creators: ['Mary Shelley'], alreadyOwned: true }),
+      work('second', 'Frankenstein Collection', 'manga', { creators: ['Junji Ito'], onTheWay: true }),
+    ] }), '/#find');
+    await p.locator('.finder input').fill('frankenstein');
+    await p.locator('#found .tag').nth(1).waitFor();
+    await p.evaluate(() => document.fonts.ready);
+    for (const width of [320, 393]) {
+      await p.setViewportSize({ width, height: 852 });
+      const labels = await p.locator('#found .framed').evaluateAll(frames => frames.map(frame => {
+        const tag = frame.querySelector('.tag');
+        const author = frame.querySelector('.plate small').getBoundingClientRect();
+        return [tag.textContent, author.height > 0 && author.bottom < tag.getBoundingClientRect().top];
+      }));
+      assert.deepEqual(labels.sort(), [['In library', true], ['On the way', true]], String(width));
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        await p.screenshot({ path: join(shots, p.context().browser().browserType().name() + '-labels-' + width + '.png') });
+      }
+    }
+  },
+
   async 'Find keeps readable covers through slow images and missing artwork'({ visit }) {
     const world = library({ works: [
       work('one', 'Absolute Batman Incorporated', 'comic', { art: 'low-orbit', creators: ['Grant Morrison'] }),

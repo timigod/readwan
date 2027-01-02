@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
 // The four content streams in the shipped Walden fixture. Preserve every
@@ -108,6 +110,10 @@ export function paintedPdf(program, resources = '', extra = [], boxes = '/MediaB
     '<< /Length ' + program.length + ' >>\nstream\n' + program + '\nendstream',
     ...extra,
   ];
+  return classicPdf(objects);
+}
+
+function classicPdf(objects) {
   let data = '%PDF-1.7\n';
   const rows = objects.map((body, i) => {
     const offset = data.length;
@@ -229,27 +235,114 @@ export async function jpegScan(background, { indirect = false, truncated = false
   ]);
 }
 
+// Match the first-page and later-page cuts used for server admission. An
+// external corpus can supply the exact original PDFs for a cross-route replay.
+function scanCorpus(jpeg, width, height) {
+  const valid = [], invalid = [];
+  function add(name, bytes, indirect = false, later = false, wrapped = false) {
+    const file = name + '.pdf';
+    const stream = (meta, body) => '<< ' + meta + ' /Length ' + body.length + ' >>\nstream\n' +
+      body.toString('latin1') + '\nendstream';
+    const image = data => stream('/Type /XObject /Subtype /Image ' +
+      (indirect ? '/Width 6 0 R /Height 7 0 R' : '/Width ' + width + ' /Height ' + height) +
+      ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter ' +
+      (wrapped ? '[/FlateDecode /DCTDecode]' : '/DCTDecode'), wrapped ? deflateSync(data) : data);
+    const page = id => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + width + ' ' + height +
+      '] /Resources << /XObject << /J ' + id + ' 0 R >> >> /Contents 4 0 R >>';
+    const pages = later ? 2 : 1;
+    const pdf = process.env.READWAN_SCAN_DIR ? readFileSync(join(process.env.READWAN_SCAN_DIR, file)) : classicPdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R ' + (later ? '8 0 R ' : '') + '] /Count ' + pages + ' >>',
+      page(5), stream('', 'q ' + width + ' 0 0 ' + height + ' 0 0 cm /J Do Q'),
+      image(later ? jpeg : bytes), String(width), String(height), ...(later ? [page(9), image(bytes)] : []),
+    ]);
+    if (bytes === jpeg) valid.push([file, pdf, pages]);
+    else invalid.push([file, pdf]);
+  }
+  const half = jpeg.subarray(0, jpeg.length >> 1);
+  for (const [name, bytes] of [
+    ['Good', jpeg], ['Half', half], ['Eighth', jpeg.subarray(0, jpeg.length >> 3)],
+    ['NoEnd', jpeg.subarray(0, -2)], ['ShortEnd', Buffer.concat([half, jpeg.subarray(-2)])],
+  ]) {
+    add(name, bytes);
+    add('Later' + name, bytes, true, true, true);
+  }
+  add('IndirectGood', jpeg, true);
+  add('IndirectHalf', half, true);
+  add('LaterRawHalf', half, true, true);
+  return { valid, invalid };
+}
+
+function ascii85(bytes) {
+  let result = '';
+  for (let i = 0; i < bytes.length; i += 4) {
+    let word = 0, group = '';
+    for (let j = 0; j < 4; j++) word = word * 256 + (bytes[i + j] ?? 0);
+    for (let j = 0; j < 5; j++) {
+      group = String.fromCharCode(33 + word % 85) + group;
+      word = Math.floor(word / 85);
+    }
+    result += group.slice(0, Math.min(5, bytes.length - i + 1));
+  }
+  return Buffer.from(result + '~>');
+}
+
+async function filteredScans(sharp) {
+  const width = 61, height = 47;
+  const pixels = Buffer.from(Array.from({ length: width * height }, (_, i) => (i * 31 + (i >> 3)) & 255));
+  const jpeg = await sharp(pixels, { raw: { width, height, channels: 1 } })
+    .toColourspace('b-w').jpeg({ progressive: true }).toBuffer();
+  const cut = Buffer.concat([jpeg.subarray(0, -24), jpeg.subarray(-2)]);
+  const image = (bytes, filter, extra = '') => '<< /Type /XObject /Subtype /Image /Width 61 /Height 47 ' +
+    '/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter ' + filter + ' ' + extra +
+    ' /Length ' + bytes.length + ' >>\nstream\n' + bytes.toString('latin1') + '\nendstream';
+  const pdf = (...objects) => paintedPdf(scanProgram, scanResources, objects);
+  const flate = deflateSync(pixels);
+  const valid = [], invalid = [];
+  for (const [name, encode] of [
+    ['Progressive', bytes => pdf(image(bytes, '/DCTDecode'))],
+    ['Ascii', bytes => pdf(image(ascii85(bytes), '[/ASCII85Decode /DCTDecode]'))],
+    ['Hex', bytes => pdf(image(Buffer.from(deflateSync(bytes).toString('hex') + '>'),
+      '6 0 R'), '[/ASCIIHexDecode /FlateDecode 7 0 R]', '/DCTDecode')],
+    ['Mask', bytes => pdf(image(flate, '/FlateDecode', '/Mask 6 0 R'), image(bytes, '/DCTDecode'))],
+    ['SoftMask', bytes => pdf(image(flate, '/FlateDecode', '/SMask 6 0 R'), image(bytes, '/DCTDecode'))],
+    ['ColourKey', bytes => pdf(image(bytes, '/DCTDecode', '/Mask [255 255]'))],
+  ]) {
+    valid.push([name + '.pdf', encode(jpeg), 1]);
+    invalid.push(['Short' + name + '.pdf', encode(cut)]);
+  }
+  invalid.push(['ShortFlate.pdf', pdf(image(flate.subarray(0, -2), '/FlateDecode'))],
+    ['OversizedFlate.pdf', pdf(image(deflateSync(Buffer.alloc(width * height * 10)), '/FlateDecode'))]);
+  return { valid, invalid };
+}
+
 export async function jpegScans() {
   const { default: sharp } = await import('sharp');
   const { PDFDocument } = await import('pdf-lib');
   const archive = await PDFDocument.create();
+  let corpus;
   for (let i = 1; i <= 3; i++) {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1754">' +
       '<rect width="100%" height="100%" fill="white"/>' +
       '<text x="80" y="100" font-size="48">Three pages from the archive. Page ' + i + '</text>' +
       Array.from({ length: 25 }, (_, k) => '<text x="80" y="' + (220 + 56 * k) + '" font-size="28">Sample line ' +
         k + '. A page of ordinary black type on white paper.</text>').join('') + '</svg>';
-    const image = await archive.embedJpg(await sharp(Buffer.from(svg)).jpeg({ quality: 88 }).toBuffer());
+    const jpeg = await sharp(Buffer.from(svg)).jpeg({ quality: 88 }).toBuffer();
+    corpus ??= scanCorpus(jpeg, 1240, 1754);
+    const image = await archive.embedJpg(jpeg);
     archive.addPage([620, 877]).drawImage(image, { x: 0, y: 0, width: 620, height: 877 });
   }
+  const filtered = await filteredScans(sharp);
   return {
     valid: [
+      ...corpus.valid, ...filtered.valid,
       ['Archive.pdf', Buffer.from(await archive.save({ useObjectStreams: false })), 3],
       ['BlackJPEG.pdf', await jpegScan('black'), 1],
       ['RedJPEG.pdf', await jpegScan('red'), 1],
       ['IndirectJPEG.pdf', await jpegScan('black', { indirect: true }), 1],
     ],
     invalid: [
+      ...corpus.invalid, ...filtered.invalid,
       ['WhiteJpeg.pdf', await jpegScan('white')],
       ['TruncatedJPEG.pdf', await jpegScan('black', { truncated: true })],
     ],

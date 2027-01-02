@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
-import { jpegScans, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
+import { paintedPdf, jpegScans, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
 import { structuralPdf } from '../pdf.ts';
 
@@ -303,7 +303,7 @@ function standalone(t: TestContext) {
   const { root, input, output } = setup(t);
   const packages = join(root, 'packages');
   for (const dir of ['cli', 'core']) mkdirSync(join(packages, dir), { recursive: true });
-  for (const file of ['cli/readwan-bake.mjs', 'cli/bake.ts', 'cli/archive.ts', 'cli/pdf.ts',
+  for (const file of ['cli/readwan-bake.mjs', 'cli/bake.ts', 'cli/archive.ts', 'cli/pdf.ts', 'cli/jpeg.ts',
     'core/bake-contract.ts', 'core/capabilities-contract.ts'])
     copyFileSync(join(import.meta.dirname, '../..', file), join(packages, file));
   const invoke = (...options: string[]) => spawnSync(process.execPath,
@@ -523,4 +523,18 @@ test('object streams resolve forward lengths, stream arrays and indirect null le
   }), 2);
   assert.ok(reads.some(data => data.equals(packed)));
   assert.ok(reads.some(data => data.equals(ink)));
+});
+
+test('inline and indirect image filters cannot hide a partial scan behind a valid page', async () => {
+  const jpeg = readFileSync(new URL('../../../server/crates/readwan-acquire/src/verifier/progressive.jpg', import.meta.url));
+  const check = (bytes: Buffer) => structuralPdf({
+    size: bytes.length,
+    async read(start, end) { return Uint8Array.from(bytes.subarray(start, end)).buffer; },
+  });
+  for (const filter of ['/DCT', '[/AHx /Fl /DCT]']) {
+    const inline = (data: Buffer) => paintedPdf('0 0 20 20 re f BI /W 23 /H 32 /BPC 8 /CS /RGB /F ' + filter +
+      ' ID ' + (filter === '/DCT' ? data.toString('latin1') : deflateSync(data).toString('hex') + '>') + ' EI');
+    assert.equal(await check(inline(jpeg)), 1);
+    await assert.rejects(check(inline(jpeg.subarray(0, -5))));
+  }
 });

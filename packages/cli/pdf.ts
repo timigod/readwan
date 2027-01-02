@@ -1,5 +1,7 @@
+import { validateJpeg } from './jpeg.ts';
+
 const MiB = 1024 * 1024;
-const arrays = new Set(['/Kids', '/Contents', '/Filter', '/BBox', '/MediaBox', '/CropBox']);
+const arrays = new Set(['/Kids', '/Contents', '/Filter', '/F', '/BBox', '/MediaBox', '/CropBox']);
 const text = new TextDecoder('latin1');
 
 // Read dictionary entries at their own depth only. Text, comments and nested
@@ -96,6 +98,22 @@ function ascii85(input: Uint8Array, limit: number) {
   throw Error('Incomplete ASCII85 stream');
 }
 
+function asciiHex(input: Uint8Array, limit: number) {
+  const out = new Uint8Array(Math.min(limit, Math.ceil(input.length / 2)));
+  let digits = 0;
+  for (const c of input) {
+    if (c === 62) return out.subarray(0, Math.ceil(digits / 2));
+    if ([0, 9, 10, 12, 13, 32].includes(c)) continue;
+    const letter = c | 32;
+    const digit = c >= 48 && c <= 57 ? c - 48 : letter >= 97 && letter <= 102 ? letter - 87 : -1;
+    if (digit < 0 || digits >= out.length * 2)
+      throw Error('Invalid ASCIIHex stream');
+    out[digits >> 1] |= digit << (digits % 2 ? 0 : 4);
+    digits++;
+  }
+  throw Error('Incomplete ASCIIHex stream');
+}
+
 // The viewer can recover from malformed Flate data by substituting a blank.
 // Use a strict zlib decoder for admission, with a limit on every filter layer.
 async function inflate(data: Uint8Array, limit: number) {
@@ -129,6 +147,7 @@ async function decode(data: Uint8Array, filters: string | undefined, limit: numb
   for (const filter of chain) {
     if (filter === '/FlateDecode' || filter === '/Fl') data = await inflate(data, limit);
     else if (filter === '/ASCII85Decode' || filter === '/A85') data = ascii85(data, limit);
+    else if (filter === '/ASCIIHexDecode' || filter === '/AHx') data = asciiHex(data, limit);
     else throw Error('Unsupported PDF stream filter');
   }
   return data;
@@ -137,7 +156,7 @@ async function decode(data: Uint8Array, filters: string | undefined, limit: numb
 type Fields = Map<string, string>;
 
 // Inspect resource references only. Skip strings, comments and inline image bytes.
-function* references(source: string): Generator<{ op: 'Do' | 'Tf'; name: string } | { op: 'BI'; fields: Fields }> {
+function* references(source: string): Generator<{ op: 'Do' | 'Tf'; name: string } | { op: 'BI'; fields: Fields; start: number; stop: number }> {
   const tokens = /%[^\r\n]*|<<|>>|<[^>]*>|\(|\[|\]|\/?[^\s()[\]<>/%]+/g;
   let name = '', nested = 0;
   for (let match; (match = tokens.exec(source));) {
@@ -160,15 +179,16 @@ function* references(source: string): Generator<{ op: 'Do' | 'Tf'; name: string 
     if (op.startsWith('/')) { name = op; continue; }
     if (op === 'Tf' || op === 'Do') yield { op, name };
     if (op === 'BI') {
-      const begin = /\sID\s/g, end = /\sEI(?=\s|$)/g;
+      const begin = /\sID(?:\r\n|\s)/g, end = /\sEI(?=\s|$)/g;
       begin.lastIndex = tokens.lastIndex;
       const marker = begin.exec(source);
       if (!marker) throw Error('Missing inline image data');
       const fields = dictionary('<<' + source.slice(tokens.lastIndex, marker.index) + '>>', 0).fields;
       end.lastIndex = begin.lastIndex;
-      if (!end.exec(source)) throw Error('Incomplete inline image');
+      const finish = end.exec(source);
+      if (!finish) throw Error('Incomplete inline image');
       tokens.lastIndex = end.lastIndex;
-      yield { op: 'BI', fields };
+      yield { op: 'BI', fields, start: begin.lastIndex, stop: finish.index };
     }
     name = '';
   }
@@ -186,7 +206,7 @@ interface StreamRange { start: number; stop: number; length?: number | string; f
 // Validate the page tree, stream boundaries and resources without interpreting paint.
 export async function structuralPdf(
   { size, read }: PdfBytes,
-  { recoveryOnly = false, recover }: { recoveryOnly?: boolean; recover?: (offset: number) => void } = {},
+  { recoveryOnly = false, recover, progress }: { recoveryOnly?: boolean; recover?: (offset: number) => void; progress?: () => void } = {},
 ) {
   let base = 0, window = '';
   async function range(start: number, stop: number) {
@@ -367,7 +387,7 @@ export async function structuralPdf(
       const start = end + stream[0].length;
       const boundary = await streamBoundary(start, fields.get('/Length'));
       if (!boundary) return false;
-      const span = { start, stop: boundary.stop, length: boundary.length, filter: fields.get('/Filter') };
+      const span = { start, stop: boundary.stop, length: boundary.length, filter: fields.get('/Filter') ?? fields.get('/F') };
       remember(id, headerEnd, fields, span);
       if (type === '/ObjStm') packed.push({ fields, stream: span });
       cursor = boundary.end;
@@ -404,26 +424,51 @@ export async function structuralPdf(
     const width = integer(dict.get('/Width') ?? dict.get('/W'));
     const height = integer(dict.get('/Height') ?? dict.get('/H'));
     if (!(width > 0 && height > 0 && width * height <= 64 * MiB)) throw Error('Invalid PDF image dimensions');
+    return { width, height };
   }
-  // Tolerant image decoders can fill a truncated JPEG with solid pixels.
-  // Check the end marker without fetching or decoding the image body.
+
+  async function checkImageStream(dict: Fields, load: (outer: string, limit: number) => Promise<Uint8Array>) {
+    const { width, height } = dimensions(dict);
+    const filters = list(dict.get('/Filter') ?? dict.get('/F'));
+    if (filters.length > 8 || filters.some(name => !name.startsWith('/'))) throw Error('Invalid PDF image filters');
+    const last = filters.at(-1);
+    if (last === '/DCTDecode' || last === '/DCT') {
+      const limit = Math.min(width * height * 8 + MiB, 256 * MiB);
+      const jpeg = await load(filters.slice(0, -1).join(','), limit);
+      if (jpeg.length > limit) throw Error('PDF image too large');
+      validateJpeg(jpeg, width, height);
+    } else if (filters.length === 1 && (last === '/FlateDecode' || last === '/Fl')) {
+      await load(last, Math.min(width * height * 8 + height, 256 * MiB));
+    }
+  }
+
+  // An image can appear on many pages. Validate its original bytes once,
+  // before handing them to a renderer that can conceal missing blocks.
   const checked = new Set<string>();
   async function checkImage(id: string, mask = false) {
     if (checked.has(id)) return;
     const dict = objects.get(id), stream = streams.get(id);
     if (!dict || !stream) throw Error('Missing PDF image');
-    dimensions(dict);
-    const alpha = scalar(dict.get('/SMask'));
-    if (alpha && alpha !== '/None') {
+    for (const key of ['/SMask', '/Mask']) {
+      const target = scalar(dict.get(key));
+      if (!target || target === '/None' || target === 'null' || nulls.has(target)) continue;
+      // A colour key is an array of sample ranges, not an image.
+      if (key === '/Mask' && (target === '[' || objects.get(target)?.has('/Array'))) continue;
       if (mask) throw Error('Invalid PDF mask');
-      await checkImage(alpha, true);
+      await checkImage(target, true);
     }
-    const [filter] = list(stream.filter);
-    if (filter === '/DCTDecode' || filter === '/DCT') {
-      const end = await at(Math.max(stream.start, stream.stop - 1024), Math.min(1024, stream.stop - stream.start));
-      if (!end.includes('\xff\xd9')) throw Error('Truncated JPEG');
-    }
+    await checkImageStream(dict, (filter, limit) => contents({ ...stream, filter }, limit));
     checked.add(id);
+  }
+  // Inline image offsets are byte offsets. Preserve 0x80..0x9f even in
+  // browsers whose latin1 decoder maps them to Windows-1252 characters.
+  function programText(data: Uint8Array) {
+    const source = text.decode(data);
+    if (!source.includes('BI')) return source;
+    const chunks = [];
+    for (let i = 0; i < data.length; i += 8192)
+      chunks.push(String.fromCharCode(...data.subarray(i, i + 8192)));
+    return chunks.join('');
   }
   async function checkPage(page: Fields, inherited: Fields) {
     const value = page.get('/Contents');
@@ -438,7 +483,7 @@ export async function structuralPdf(
       const data = await contents(stream, left);
       if (data.length > left) throw Error('PDF page too large');
       left -= data.length + 1;
-      parts.push(text.decode(data));
+      parts.push(programText(data));
     }
     const fields = inheritedFields(page, inherited);
     checkBox(fields, '/MediaBox');
@@ -450,7 +495,10 @@ export async function structuralPdf(
       const external = resolve(resources?.get('/XObject'));
       for (const ref of references(program)) {
         if (ref.op === 'BI') {
-          dimensions(ref.fields);
+          await checkImageStream(ref.fields, (filters, limit) => {
+            const bytes = Uint8Array.from(program.slice(ref.start, ref.stop), c => c.charCodeAt(0));
+            return decode(bytes, filters, limit);
+          });
         } else if (ref.op === 'Tf') {
           if (!resolve(fonts?.get(ref.name))) throw Error('Missing PDF font');
         } else {
@@ -462,7 +510,7 @@ export async function structuralPdf(
           if (type === '/Form') {
             checkBox(object, '/BBox');
             const data = await contents(stream, Math.min(budget, 16 * MiB));
-            await checkResources(text.decode(data), resolve(object.get('/Resources')) ?? resources, depth + 1);
+            await checkResources(programText(data), resolve(object.get('/Resources')) ?? resources, depth + 1);
           }
         }
       }
@@ -484,6 +532,7 @@ export async function structuralPdf(
         if (visited.has(kid)) throw Error('Duplicate PDF page');
         visited.add(kid);
         await checkPage(child, resources);
+        progress?.();
         count++;
       } else count += await visit(kid, depth + 1, resources);
     }

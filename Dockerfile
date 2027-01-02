@@ -15,6 +15,7 @@ COPY web/spikes/literary/src web/spikes/literary/src
 COPY packages/reader-visual packages/reader-visual
 COPY packages/reader-literary packages/reader-literary
 COPY packages/cli/pdf.ts packages/cli/pdf.ts
+COPY packages/cli/jpeg.ts packages/cli/jpeg.ts
 COPY web/app web/app
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/root/.npm \

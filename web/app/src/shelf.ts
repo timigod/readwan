@@ -40,6 +40,7 @@ import {
   searching,
   sheetDialog,
   closeSheets,
+  unsay,
   UNSAVED,
 } from './ui';
 import { isEpub, statedIn } from './archive';
@@ -1478,7 +1479,20 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       worker.terminate();
     }
   }
-  async function add(files: FileList) {
+  async function add(files: File[]) {
+    if (!files.length) return;
+    unsay();
+    const status = document.createElement('div');
+    status.className = 'notice sheet checking';
+    status.role = 'status';
+    document.body.append(status);
+    try {
+      await importBooks(files, status);
+    } finally {
+      status.remove();
+    }
+  }
+  async function importBooks(files: File[], status: HTMLElement) {
     let first: Book | undefined,
       unsaved = false;
     const unreadable: string[] = [];
@@ -1492,6 +1506,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (!inferred) throw Error();
       const fileStem = file.name.replace(/\.[^.]+$/, '');
       let credits = namedFile(fileStem);
+      status.textContent = `Checking ${credits.title}…`;
       let format = inferred.format;
       let sizes: Book['geometry'];
       let pageCount = 0;
@@ -1571,15 +1586,17 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   function picks(root: ParentNode) {
     for (const input of root.querySelectorAll<HTMLInputElement>('input[type=file]'))
       input.onchange = () => {
-        if (!locked && input.files)
-          void add(input.files).catch(() => notice('This file could not be added.'));
+        if (locked || !input.files) return;
+        const files = [...input.files];
+        input.value = '';
+        void add(files).catch(() => notice('This file could not be added.'));
       };
   }
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => {
     e.preventDefault();
     if (!locked && e.dataTransfer)
-      void add(e.dataTransfer.files).catch(() => notice('This file could not be added.'));
+      void add([...e.dataTransfer.files]).catch(() => notice('This file could not be added.'));
   });
   for (const event of ['online', 'offline', 'connected'])
     addEventListener(event, () => {

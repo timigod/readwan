@@ -75,7 +75,7 @@ export async function readablePages(
   };
   try {
     const check = async (file: PDFDocumentProxy) => {
-      if ((await structuralPdf(source)) !== file.numPages) throw Error('Invalid PDF contents');
+      if ((await structuralPdf(source, { progress })) !== file.numPages) throw Error('Invalid PDF contents');
       const pageCount = await renderedPages(file, document.createElement('canvas'), AnnotationMode.DISABLE, progress);
       // Keep the credit with the first saved record, even if cover rendering fails later.
       const credits = await pdfCredits(file, fallback, fileStem).catch(() => ({ title: fallback }));

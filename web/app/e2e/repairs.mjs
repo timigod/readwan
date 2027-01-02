@@ -769,6 +769,7 @@ const walks = {
   },
   async 'desktop word lookup'({ start, context, browser }) {
     const p = await context({ ...desktop, hasTouch: true });
+    await p.clock.install();
     await shelf(p, await start());
     await open(p, EPUB);
     const page = async () => (await stage(p)).fraction;
@@ -826,14 +827,18 @@ const walks = {
       });
     const targets = await words();
     assert.equal(targets.filter(Boolean).length, 3);
+    // Keep the real gap between trusted clicks, but let the reader's timers see only that gap.
+    // A stalled driver can otherwise deliver click two after the single-click turn has fired.
+    const pauseForClicks = () => p.evaluate(() => Date.now() + 5000).then((time) => p.clock.pauseAt(time));
     for (const delay of [130, 320]) {
       for (const [zone, { x, y, word }] of targets.entries()) {
-        // Use the browser's native second click and word selection, with a real gap between releases.
         const before = await book(p).evaluate(() => window.doubles);
+        await pauseForClicks();
         await p.mouse.click(x, y);
-        await p.waitForTimeout(delay);
+        await Promise.all([p.waitForTimeout(delay), p.clock.runFor(delay)]);
         await p.mouse.down({ clickCount: 2 });
         await p.mouse.up({ clickCount: 2 });
+        await p.clock.resume();
         assert.equal(await book(p).evaluate(() => window.doubles), before + 1);
         const pop = p.locator('#pop.card');
         await pop.waitFor();
@@ -871,9 +876,11 @@ const walks = {
     assert.deepEqual(await turns(), []);
     // A click on a different word can reveal the controls while a side turn is pending.
     const controls = p.locator('.controls .hud.top');
+    await pauseForClicks();
     const shown = await controls.isVisible();
     await p.mouse.click(targets[0].x, targets[0].y);
     await p.mouse.click(targets[1].x, targets[1].y);
+    await p.clock.resume();
     await controls.waitFor({ state: shown ? 'hidden' : 'visible', timeout: 2000 });
     await p.waitForTimeout(550);
     assert.deepEqual(await turns(), []);
@@ -1013,10 +1020,7 @@ const walks = {
 
     // Dismissing a word card with Escape must clear the selection so outer-margin turns work immediately.
     const { x: wx, y: wy } = targets[0];
-    await p.mouse.click(wx, wy);
-    await p.waitForTimeout(130);
-    await p.mouse.down({ clickCount: 2 });
-    await p.mouse.up({ clickCount: 2 });
+    await p.mouse.dblclick(wx, wy);
     await p.locator('#pop.card').waitFor();
     await p.keyboard.press('Escape');
     await p.locator('#pop.card').waitFor({ state: 'hidden' });
@@ -1041,10 +1045,7 @@ const walks = {
       await p.mouse.click(640, 410);
       await controls.waitFor({ state: 'hidden' });
     }
-    await p.mouse.click(wx, wy);
-    await p.waitForTimeout(130);
-    await p.mouse.down({ clickCount: 2 });
-    await p.mouse.up({ clickCount: 2 });
+    await p.mouse.dblclick(wx, wy);
     await p.locator('#pop.card').waitFor();
     await p.locator('#note').click();
     await p.locator('#pop textarea').waitFor();

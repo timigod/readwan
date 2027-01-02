@@ -443,13 +443,20 @@ export async function reader(
     if (comic && here === furthest) furthestView = comic.view;
     side?.readingChanged();
   }
-  async function record(kind?: 'restart' | 'explicit_resume') {
+  let saving = Promise.resolve();
+  function record(kind?: 'restart' | 'explicit_resume') {
     clearTimeout(timer);
     timer = 0;
-    if (locked) return;
+    if (locked) return saving;
     // Stage synchronously, including when pagehide flushes the timer.
-    await commit(stage(here, completedHere, kind));
-    send();
+    const staged = stage(here, completedHere, kind);
+    const run = saving.then(async () => {
+      if (locked) return;
+      await commit(staged);
+      send();
+    });
+    saving = run.catch(() => {});
+    return run;
   }
   /** What comes after the last page: the way on, and the way back. */
   function endPlate() {
@@ -1770,6 +1777,7 @@ export async function reader(
     delete document.body.dataset.format;
     void papers.close();
     if (timer && !locked) await record().catch(() => {});
+    else await saving;
     await Promise.all([comic?.dispose(), scroll?.dispose(), book?.close(), pdf?.destroy()]);
     urls.forEach((url) => {
       releaseArchive(url);
@@ -1913,7 +1921,14 @@ export async function reader(
           // nearby preface. Its destination may arrive after the page text.
           const entries = front.cover === 1 ? [] : await firstEntries.promise;
           const opening = await pdfOpeningPage(entries, count, undefined, async () => front);
-          if (!disposed && host.isConnected && !userScroll && initial.canonical === here.canonical && !index)
+          if (
+            !disposed &&
+            host.isConnected &&
+            !userScroll &&
+            initial.canonical === here.canonical &&
+            initial.fraction === here.fraction &&
+            !index
+          )
             viewer.goTo(opening);
         }).catch(() => {});
         // A newly admitted local book has no server-provided opening page.

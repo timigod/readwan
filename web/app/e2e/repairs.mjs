@@ -3019,8 +3019,10 @@ const walks = {
   },
 
   async 'pdf place'({ start, context }) {
-    const url = await start();
     for (const device of [phone, desktop]) {
+      // Check each device against its own server so an unsynced turn-back from
+      // the previous browser cannot race and overwrite this reopen check.
+      const url = await start();
       const touch = !!device.hasTouch;
       const p = await context(device);
       await shelf(p, url);
@@ -3029,6 +3031,7 @@ const walks = {
       const top = () => p.locator('#pdf').evaluate((el) => el.scrollTop);
       for (const offset of [280, 900]) {
         await p.locator('#pdf').evaluate((el, y) => (el.scrollTop = y), offset);
+        await until(() => stage(p), (s) => Number(s.fraction) > 0, 'the scroll position to register');
         const saved = await steady(async () => ({ top: await top(), ...(await stage(p)) }));
         assert(Math.abs(saved.top - offset) <= 1, JSON.stringify(saved));
         await back(p, touch);
@@ -3064,6 +3067,7 @@ const walks = {
       await steady(top);
       await press(p, 24, height / 2, touch);
       await until(top, (y) => y === 0, 'the page to turn back');
+      await p.context().close();
     }
   },
 
@@ -3536,7 +3540,7 @@ async function walk(browser, name) {
     proxies = [],
     errors = [];
   const start = async ({ data, library, password, answers, args = [], env = {} } = {}) => {
-    if (!data) cpSync(join(temp, 'data'), (data = join(temp, slug)), { recursive: true });
+    if (!data) cpSync(join(temp, 'data'), (data = join(temp, `${slug}-${servers.length}`)), { recursive: true });
     const { child, url } = await serve(
       [
         '--bind',

@@ -889,6 +889,60 @@ async fn containers_never_enter_either_identity_tier() {
 }
 
 #[tokio::test]
+async fn inner_containers_are_never_offered_to_the_book_selector() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = common::store(dir.path(), &common::ManualClock::new()).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let selector = Reply(r#"{"pick":"c01"}"#, AtomicUsize::new(0));
+    for (title, name) in [
+        ("The Bell Jar", "The Bell Jar.jar.epub"),
+        ("The Bell Jar", "The Bell Jar.bat.epub"),
+        ("The Bell Jar", "The Bell Jar.wav.epub"),
+        ("The Bell Jar", "The.Bell.Jar.jar.epub"),
+        ("The Bell Jar", "The.Bell.Jar.jar"),
+        ("Dune", "Dune.jar.epub"),
+        ("Dune", "Dune.bat.epub"),
+        ("Dune", "Dune.wav.epub"),
+        ("The Bat", "The Bat.jar.epub"),
+        ("The Fifth Wave", "The Fifth Wave.wav.epub"),
+        ("Jar", "Jar.jar.epub"),
+        ("Bat", "Bat.bat.cbz"),
+    ] {
+        let target = wanted(title, Book, UnitKind::Book, 1);
+        let mut row = listing(name);
+        row.categories = vec![7020];
+        assert!(row.check_media().is_err(), "{name}");
+        assert!(rank(&target, [row.clone()]).is_empty(), "{name}");
+        let pick = picker
+            .choose(&store, &selector, name, "request", &target, &[row])
+            .await;
+        assert!(pick.is_none(), "{name}");
+        assert_eq!(selector.1.load(Ordering::SeqCst), 0, "{name}");
+    }
+}
+
+#[test]
+fn dotted_book_titles_survive_readable_archive_and_transfer_suffixes() {
+    for title in [
+        "The Bell Jar",
+        "Born to Run",
+        "The Bat",
+        "The Fifth Wave",
+        "Dune",
+        "Jar",
+    ] {
+        let target = wanted(title, Book, UnitKind::Book, 1);
+        for suffix in ["epub", "nzb", "torrent", "zip", "rar", "7z", "tar", "gz"] {
+            let mut row = listing(&format!("{}.{suffix}", title.replace(' ', ".")));
+            row.categories = vec![7020];
+            let (release, _) = judge(&target, &row).expect(&row.name);
+            assert_eq!(release.title, title.to_lowercase(), "{}", row.name);
+        }
+    }
+}
+
+#[tokio::test]
 async fn readable_title_words_reach_the_selector_only_for_a_namesake() {
     let dir = tempfile::tempdir().unwrap();
     let store = common::store(dir.path(), &common::ManualClock::new()).await;

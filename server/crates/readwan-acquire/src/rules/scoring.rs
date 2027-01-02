@@ -725,6 +725,38 @@ mod tests {
     }
 
     #[test]
+    fn serial_media_is_refused_before_matching_units_or_subtitles() {
+        use FormatFamily::{Manga, Webtoon};
+        let volume = span(UnitKind::Volume, 1., 1.);
+        let tide = wanted(Manga, "Tide", 2016, volume);
+        let comic = batman(2016, 1.);
+        let webtoon = wanted(Webtoon, "Breakwater", 2016, volume);
+        for (target, name, reason) in [
+            (&comic, "Batman (2016) 001.jar.cbz", Executable),
+            (&comic, "Batman (2016) 001.bat.cbz", Executable),
+            (&comic, "Batman (2016) 001.wav.cbz", Unreadable),
+            (&comic, "Batman (2016) 001 BAT.cbz", Executable),
+            (&comic, "Batman (2016) 001 WAV.cbz", Unreadable),
+            (&tide, "Tide v01 2020.jar.cbz", Executable),
+            (&tide, "Tide v01 (2020) JAR.cbz", Executable),
+            (&tide, "Tide v01 2020 JAR.cbz", Executable),
+            (&tide, "Tide v01 (2020) WAV.cbz", Unreadable),
+            (&tide, "Tide v01 Digital.bat.cbz", Executable),
+            (&tide, "Tide v01 Digital.jar.cbz", Executable),
+            (&tide, "Tide v01 Digital BAT.cbz", Executable),
+            (&webtoon, "Breakwater v01 (2020).wav.epub", Unreadable),
+        ] {
+            let mut row = candidate(name, None);
+            row.categories = vec![7030];
+            assert_eq!(row.check_media(), Err(reason), "{name}");
+            assert_eq!(judge(target, &row).unwrap_err(), reason, "{name}");
+            assert!(unresolved(target, &row).is_none(), "{name}");
+            assert!(rank(target, [row]).is_empty(), "{name}");
+        }
+        assert!(score(&tide, "Tide v01 - Born to Run.cbz").is_ok());
+    }
+
+    #[test]
     fn us_against_you_ranks_the_explicit_epub_first() {
         let book = Wanted {
             creators: vec!["Fredrik Backman".into()],

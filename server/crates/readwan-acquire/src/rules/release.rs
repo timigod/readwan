@@ -46,13 +46,8 @@ fn video_tag(word: &str) -> bool {
 }
 
 // A PAR2 recovery volume can be listed without the final .par2 extension.
-fn recovery_volume(name: &str) -> bool {
-    name.rsplit_once('.')
-        .and_then(|(_, tail)| {
-            tail.get(..3)?
-                .eq_ignore_ascii_case("vol")
-                .then_some(&tail[3..])
-        })
+fn recovery_volume(word: &str) -> bool {
+    word.strip_prefix("vol")
         .and_then(|tail| tail.split_once('+'))
         .is_some_and(|(start, count)| start.parse::<u32>().is_ok() && count.parse::<u32>().is_ok())
 }
@@ -85,8 +80,7 @@ impl FileFormat {
             {
                 Self::Executable
             }
-            "ape" | "wave" | "wav" | "au" | "mid" | "ra" | "rm" | "par" | "opus" | "aa" | "ram"
-            | "rv"
+            "ape" | "wave" | "au" | "mid" | "ra" | "rm" | "par" | "opus" | "aa" | "ram" | "rv"
                 if tagged =>
             {
                 Self::Other
@@ -101,13 +95,14 @@ impl FileFormat {
             | "mka" | "ogg" | "oga" | "wma" | "aiff" | "aif" | "aifc" | "alac" | "wv" | "amr"
             | "caf" | "midi" | "mpc" | "spx" | "dsf" | "dff" | "m3u" | "m3u8" | "pls" | "weba"
             | "aacp" | "aax" | "aaxc" | "m4r" | "mpa" | "mpga" | "mp1" | "adts" | "tta" | "w64"
-            | "dsd" | "f4a" | "f4b" => Self::Other,
+            | "dsd" | "f4a" | "f4b" | "wav" => Self::Other,
             // Video streams and containers.
             "mkv" | "mp4" | "avi" | "mov" | "m4v" | "wmv" | "ts" | "webm" | "ogv" | "ogm"
             | "mpeg" | "mpg" | "mpe" | "m2v" | "mpv" | "flv" | "f4v" | "vob" | "m2ts" | "mts"
             | "m2t" | "divx" | "xvid" | "3gp" | "3g2" | "3gpp" | "rmvb" | "asf" | "qt" | "mxf"
             | "mks" | "m4s" | "avchd" | "ogx" | "3gpp2" | "m1v" | "mp4v" | "mjpeg" | "mjpg"
             | "vro" | "asx" | "yuv" => Self::Other,
+            _ if recovery_volume(word) => Self::Other,
             "par2" | "par3" | "audiobook" | "bluray" | "bdrip" | "hevc" | "x264" | "x265" => {
                 Self::Other
             }
@@ -315,7 +310,13 @@ fn tokens(name: &str) -> Vec<Token> {
         if is_silent(c) {
             continue;
         }
-        if c.is_alphanumeric() || (c == '.' && is_decimal_point(&chars, i)) {
+        // Keep the two numbers of a PAR2 recovery suffix in one token.
+        let recovery_plus = c == '+'
+            && text
+                .strip_prefix("vol")
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if c.is_alphanumeric() || recovery_plus || (c == '.' && is_decimal_point(&chars, i)) {
             text.extend(fold(c));
             continue;
         }
@@ -932,6 +933,7 @@ fn split(name: &str, titles: &[String]) -> Name {
     {
         name = scene;
     }
+    let listing = name;
     let mut extensions = Vec::new();
     while let Some((rest, extension)) = name.rsplit_once('.') {
         let extension = extension.to_ascii_lowercase();
@@ -946,11 +948,20 @@ fn split(name: &str, titles: &[String]) -> Name {
         else {
             break;
         };
+        // Removing a transfer wrapper can expose the last word of a dotted title.
+        if name != listing
+            && FileFormat::container(&extension, true) != FileFormat::container(&extension, false)
+        {
+            let parts = tokens(name);
+            if parts
+                .last()
+                .is_some_and(|last| title_word(&parts, last.at, 1, titles))
+            {
+                break;
+            }
+        }
         extensions.push(format);
         name = rest;
-    }
-    if recovery_volume(name) {
-        extensions.push(FileFormat::Other);
     }
     let mut parts = tokens(name);
     // Keep bracketed title words in order when reading the identity too.
@@ -1335,45 +1346,86 @@ fn in_title(fields: &[Token], at: usize, count: usize, titles: &[String]) -> boo
     })
 }
 
+// A second copy of a complete title cannot explain a format tag or suffix.
+fn title_word(parts: &[Token], at: usize, count: usize, titles: &[String]) -> bool {
+    in_title(parts, at, count, titles)
+        && !titles.iter().any(|title| {
+            let words = words(title);
+            !words.is_empty()
+                && parts[..at]
+                    .windows(words.len())
+                    .any(|w| w.iter().map(AsRef::as_ref).eq(&words))
+        })
+}
+
+// Walk through readable files and wrappers alike, stopping at the first non-extension.
+fn extension_start(parts: &[Token]) -> usize {
+    parts
+        .iter()
+        .rposition(|part| {
+            let word = part.text.as_str();
+            !part.dotted
+                || part.group != 0
+                || !(matches!(word, "nzb" | "torrent")
+                    || FileFormat::from_extension(word).is_some())
+        })
+        .map_or(0, |i| i + 1)
+}
+
+// A unit introduces format tags only if the rest is entirely qualifiers.
+// Bracketed fields can intervene without interrupting the outside stream.
+fn post_unit_tags(parts: &[Token]) -> Option<usize> {
+    let outside: Vec<_> = parts.iter().filter(|p| p.group == 0).cloned().collect();
+    let mut start = None;
+    let mut remaining = outside.as_slice();
+    while let Some((part, rest)) = remaining.split_first() {
+        if let Some((unit, n, taken)) = numbered(remaining, 0) {
+            remaining = &remaining[taken..];
+            if unit.is_some() || n.is_run() || (n.digits > 1 && part.text.starts_with('0')) {
+                start = start.or_else(|| remaining.first().map(|next| next.at));
+            } else if !is_year(&n) {
+                start = None;
+            }
+        } else if let Some((_, taken)) = tag(remaining, 0) {
+            remaining = &remaining[taken..];
+        } else {
+            if language(&part.text).is_none() && FileFormat::container(&part.text, true).is_none() {
+                start = None;
+            }
+            remaining = rest;
+        }
+    }
+    start
+}
+
 /// Inspect the entire transport name, including tags that an identity parse
 /// could otherwise consume as part of the title or discard as a release group.
 pub(super) fn media(name: &str, titles: &[String]) -> Option<FileFormat> {
     let lower = name.trim().to_ascii_lowercase();
-    // Only archive and transfer wrappers expose another physical suffix.
-    // A readable suffix ends the chain even in a dot-separated scene title.
-    let mut stem = lower.as_str();
-    while let Some((base, suffix)) = stem.rsplit_once('.') {
-        if !matches!(suffix, "nzb" | "torrent" | "par2")
-            && FileFormat::from_extension(suffix) != Some(FileFormat::Archive)
-        {
-            if let Some(format) = FileFormat::container(suffix, true) {
-                return Some(format);
-            }
-            break;
-        }
-        stem = base;
-    }
     let parts = tokens(&lower);
+    let extensions = extension_start(&parts);
+    let tag_start =
+        std::cell::LazyCell::new(|| post_unit_tags(&parts[..extensions]).unwrap_or(extensions));
+    let mut other = None;
     for group in parts.chunk_by(|a, b| a.group == b.group) {
-        let bracketed = group[0].group != 0;
         for part in group {
-            if let Some(format) = FileFormat::container(&part.text, false) {
-                return Some(format);
-            }
             let Some(format) = FileFormat::container(&part.text, true) else {
                 continue;
             };
-            if bracketed {
-                if !in_title(&parts, group[0].at, group.len(), titles) {
-                    return Some(format);
+            if FileFormat::container(&part.text, false).is_none() {
+                let is_word = if part.group != 0 {
+                    title_word(&parts, group[0].at, group.len(), titles)
+                } else {
+                    part.at < *tag_start || title_word(&parts, part.at, 1, titles)
+                };
+                if is_word {
+                    continue;
                 }
-            } else if (part.at.saturating_sub(2)..part.at)
-                .any(|i| marked_unit(&parts, i).is_some_and(|(_, _, len)| i + len == part.at))
-                && !in_title(&parts, part.at, 1, titles)
-            {
-                // A format label after a marked unit (v01 WAV) is outside the title.
+            }
+            if format == FileFormat::Executable {
                 return Some(format);
             }
+            other = Some(format);
         }
     }
     let fields: Vec<&str> = parts.iter().map(AsRef::as_ref).collect();
@@ -1391,17 +1443,10 @@ pub(super) fn media(name: &str, titles: &[String]) -> Option<FileFormat> {
                 | ["ac", "3"]
                 | ["dual", "audio"]
         )
-    }) || lower
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '+')
-        .any(|s| {
-            s.strip_prefix("vol")
-                .and_then(|s| s.split_once('+'))
-                .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok())
-        })
-    {
+    }) {
         return Some(FileFormat::Other);
     }
-    None
+    other
 }
 
 /// Check safety tags across the whole listing. Only an exact catalogue
@@ -1860,6 +1905,104 @@ mod tests {
                 .iter()
                 .any(|format| format.is_readable())
         );
+    }
+
+    #[test]
+    fn executable_evidence_wins_across_tags_and_nested_extensions() {
+        use FileFormat::*;
+        assert_eq!(FileFormat::from_word("wav"), Some(Other));
+        assert_eq!(FileFormat::from_word("wave"), None);
+        for name in [
+            "Work [Jar WAV].epub",
+            "Work [WAV Jar].epub",
+            "Work (WAV) [Jar].epub",
+            "Work.wav.jar.epub",
+            "Work.jar.wav.epub",
+            "Work.jar.vol0+1.par2",
+            "Work.bat.vol10+05.par2.nzb",
+            "Work.bat.pdf.zip.torrent",
+            "Work.jar.cbr.7z.nzb",
+            "Work 01-03 EN High Quality BAT 2020.cbz",
+            "Work 1-3 JAR Digital.cbz",
+            "Work Vol. 1 (2020) Digital JAR.cbz",
+            "Work #1 (Digital) 2020 JAR.cbz",
+        ] {
+            assert_eq!(media(name, &[]), Some(Executable), "{name}");
+        }
+        for name in [
+            "Work.wave.par2",
+            "Work.vol0+1.par2",
+            "Work WAV edition",
+            "Work 1080p",
+            "Work Dual Audio",
+        ] {
+            assert_eq!(media(name, &[]), Some(Other), "{name}");
+        }
+    }
+
+    #[test]
+    fn format_boundaries_stop_at_prose_and_unpadded_numbers() {
+        use FileFormat::Executable;
+        for name in [
+            "Work 01 BAT",
+            "Work 001 BAT",
+            "Work 01 (2020) BAT",
+            "Work v01 JAR WAV",
+        ] {
+            assert_eq!(media(name, &[]), Some(Executable), "{name}");
+        }
+        for name in [
+            "Work 0 BAT",
+            "Work 10 BAT",
+            "Work 2020 BAT",
+            "Work.Jar.Of.Light.epub",
+        ] {
+            assert_eq!(media(name, &[]), None, "{name}");
+        }
+        let release = parse_release("Work Vol1+Digital.cbz");
+        assert_eq!(range(release.volume), one(1.0));
+        assert!(release.hints.contains(&Hint::Digital));
+    }
+
+    #[test]
+    fn transfer_wrappers_preserve_dotted_title_words_during_identity_parsing() {
+        let names = book(&["Glass Jar", ""], &[]);
+        for name in ["Glass.Jar.nzb", "Glass.Jar.torrent", "Glass.[Jar].epub"] {
+            assert_eq!(media(name, &names.titles), None, "{name}");
+            assert_eq!(read_as(name, &names).expect(name).title, "glass jar");
+        }
+        assert!(read_as("Glass.Jar", &names).is_none());
+        assert_eq!(
+            split("Glass.Jar.jar.nzb", &names.titles).extensions,
+            [FileFormat::Executable]
+        );
+        assert_eq!(
+            media("Glass.Jar.jar.nzb", &names.titles),
+            Some(FileFormat::Executable)
+        );
+    }
+
+    #[test]
+    fn only_the_title_occurrence_can_explain_a_format_word() {
+        let titles = ["Jar".into()];
+        for name in [
+            "Jar.epub",
+            "Jar.zip",
+            "Sylvia.Plath.Jar.epub",
+            "Jar v01.cbz",
+        ] {
+            assert_eq!(media(name, &titles), None, "{name}");
+        }
+        for name in [
+            "Jar.jar.epub",
+            "Jar.jar",
+            "Jar v01 JAR.cbz",
+            "Jar [Jar].epub",
+        ] {
+            assert_eq!(media(name, &titles), Some(FileFormat::Executable), "{name}");
+        }
+        assert_eq!(media("Work v01 - The Last Run.cbz", &[]), None);
+        assert_eq!(media("Work v01 Run Away.cbz", &[]), None);
     }
 
     #[test]

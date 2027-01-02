@@ -2449,39 +2449,50 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
     }
 
     let mut cases = vec![
-        ("Tide", false, None),
-        ("Tide", false, Some("Tide v01.cbz".to_owned())),
-        ("Tide", false, Some("Tide v01".to_owned())),
+        ("Tide", Manga, None),
+        ("Batman", Comic, None),
+        ("Breakwater", Webtoon, None),
+        ("Tide", Manga, Some("Tide v01.cbz".to_owned())),
+        ("Tide", Manga, Some("Tide v01".to_owned())),
+        ("Tide", Manga, Some("Tide v01 - Born to Run.cbz".to_owned())),
         (
             "Tide",
-            false,
+            Manga,
             Some("Juniper House - Tide v01.cbz".to_owned()),
         ),
-        ("Tide", true, Some("Tide.epub".to_owned())),
+        ("Tide", Book, Some("Tide.epub".to_owned())),
     ];
-    for title in ["The Bell Jar", "Born to Run", "The Bat", "The Fifth Wave"] {
-        for name in [
-            format!("{title}.epub"),
-            format!("{}.epub", title.replace(' ', ".")),
-            title.to_owned(),
-        ] {
-            cases.push((title, true, Some(name)));
+    for title in [
+        "The Bell Jar",
+        "Born to Run",
+        "The Bat",
+        "The Fifth Wave",
+        "Dune",
+        "Jar",
+        "Bat",
+    ] {
+        cases.push((title, Book, None));
+        if title.contains(' ') {
+            cases.push((
+                title,
+                Book,
+                Some(format!("{}.epub", title.replace(' ', "."))),
+            ));
+            cases.push((title, Book, Some(title.to_owned())));
         }
+        cases.push((title, Book, Some(format!("{title}.epub"))));
     }
-    cases.push(("The Bell Jar", true, None));
-    for (title, book, offer) in cases {
+    for (title, family, offer) in cases {
+        let book = family == Book;
         let control = offer.as_deref();
         let root = tempdir().unwrap();
         let clock = ManualClock::new();
         let store = common::store(root.path(), &clock).await;
-        let work = store
-            .add_work(&NewWork::new(if book { Book } else { Manga }, title))
-            .await
-            .unwrap();
-        let span = if book {
-            Span::BOOK
-        } else {
-            Span::one(UnitKind::Volume, 1.).unwrap()
+        let work = store.add_work(&NewWork::new(family, title)).await.unwrap();
+        let span = match family {
+            Book => Span::BOOK,
+            Comic => Span::one(UnitKind::Issue, 1.).unwrap(),
+            Manga | Webtoon => Span::one(UnitKind::Volume, 1.).unwrap(),
         };
         let intent = request(&store, &work.id, span).await;
         let spool = root.path().join("spool");
@@ -2508,6 +2519,10 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
         }
         if book {
             for suffix in [
+                ".jar.epub",
+                ".bat.epub",
+                ".wav.epub",
+                ".bat.cbz",
                 ".jar",
                 ".bat",
                 ".wav",
@@ -2519,6 +2534,29 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
                 ".wav.zip",
             ] {
                 add(&format!("{title}{suffix}"), "<category>7020</category>");
+            }
+            if title.contains(' ') {
+                let dotted = title.replace(' ', ".");
+                for suffix in [".jar.epub", ".jar"] {
+                    add(&format!("{dotted}{suffix}"), "<category>7020</category>");
+                }
+            }
+        } else {
+            for name in [
+                "Batman (2016) 001.jar.cbz",
+                "Batman (2016) 001.bat.cbz",
+                "Batman (2016) 001.wav.cbz",
+                "Batman (2016) 001 BAT.cbz",
+                "Batman (2016) 001 WAV.cbz",
+                "Tide v01 2020.jar.cbz",
+                "Tide v01 (2020) JAR.cbz",
+                "Tide v01 (2020) WAV.cbz",
+                "Tide v01 Digital.bat.cbz",
+                "Tide v01 Digital.jar.cbz",
+                "Tide v01 Digital BAT.cbz",
+                "Breakwater v01 (2020).wav.epub",
+            ] {
+                add(name, "<category>7030</category>");
             }
         }
         if let Some(name) = control {
@@ -2568,8 +2606,8 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
         let seen = server.seen();
         let calls: Vec<_> = seen.iter().filter(|r| r.param("mode").is_some()).collect();
         if control.is_none() {
-            assert!(calls.is_empty());
-            assert_eq!(out.state, NeedsManual);
+            assert!(calls.is_empty(), "{title}");
+            assert_eq!(out.state, NeedsManual, "{title}");
             let db = sqlx::SqlitePool::connect(root.path().join("acquire.db").to_str().unwrap())
                 .await
                 .unwrap();

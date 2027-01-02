@@ -13,7 +13,7 @@ import {
 import { validatePublicationManifest } from '../core/capabilities-contract.ts';
 import type { PublicationManifest } from '../core/source-adapter.ts';
 import { inspectArchive } from './archive.ts';
-import { readablePdf } from './pdf.ts';
+import { pdfCompositor, readablePdf } from './pdf.ts';
 
 interface Options { title?: string; baseUrl?: string }
 
@@ -89,6 +89,8 @@ export async function bake(inputDir: string, outputDir: string, options: Options
   if (!/^\/(?:[\w.-]+\/)*$/.test(baseUrl) || baseUrl.split('/').some(part => part === '.' || part === '..')) {
     throw new Error('--base-url must be a root-relative path such as /library/');
   }
+  const files = [...walk(input)].sort();
+  const compositor = files.some(path => /\.pdf$/i.test(path)) ? await pdfCompositor() : null;
   mkdirSync(dirname(out), { recursive: true });
   const temp = mkdtempSync(join(dirname(out), '.readwan-'));
   const site = join(temp, 'site');
@@ -97,7 +99,7 @@ export async function bake(inputDir: string, outputDir: string, options: Options
   let installed = false;
   try {
     const unique = new Map<string, BakeInputFile>();
-    for (const relativePath of [...walk(input)].sort()) {
+    for (const relativePath of files) {
       const source = join(input, relativePath);
       if (realpathSync(source) !== source) throw new Error('Input changed while scanning');
       const hash = createHash('sha256');
@@ -115,7 +117,7 @@ export async function bake(inputDir: string, outputDir: string, options: Options
           previous.relativePath = relativePath;
         continue;
       }
-      if (/\.pdf$/i.test(relativePath) && !(await readablePdf(copy))) {
+      if (/\.pdf$/i.test(relativePath) && !(await readablePdf(copy, compositor))) {
         console.warn('Skipping unreadable PDF: ' + relativePath);
         continue;
       }

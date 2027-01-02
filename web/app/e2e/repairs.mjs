@@ -2840,12 +2840,17 @@ const walks = {
     const p = await context(desktop);
     await shelf(p, url);
     const length = () => p.evaluate(() => history.length);
-    const first = await length();
+    let first = await length();
     for (const [title, tab] of [
       ['', 'Reading'],
       [EPUB, 'Library'],
     ]) {
+      const before = await length();
       await p.locator('nav').getByText(tab, { exact: true }).click();
+      await p.locator('nav [aria-current=page]').filter({ hasText: tab }).waitFor();
+      first = await length();
+      // The next tab replaces any forward entry left by the previous book.
+      assert.equal(first, before + (tab === 'Reading' ? 1 : 0));
       if (tab === 'Library') await open(p, title);
       else await p.locator('.now a[data-book].button').click();
       await p.locator('#stage[data-ready]').waitFor();

@@ -68,11 +68,15 @@ export async function readablePages(
   fileStem: string,
 ) {
   const { task, failed } = openFile(source, port, asset, true);
-  const late = setTimeout(failed.reject, 30_000);
+  let late = setTimeout(failed.reject, 30_000);
+  const progress = () => {
+    clearTimeout(late);
+    late = setTimeout(failed.reject, 30_000);
+  };
   try {
     const check = async (file: PDFDocumentProxy) => {
-      if ((await structuralPdf(source, { rasterize: true })) !== file.numPages) throw Error('Invalid PDF contents');
-      const pageCount = await renderedPages(file, document.createElement('canvas'), AnnotationMode.DISABLE);
+      if ((await structuralPdf(source)) !== file.numPages) throw Error('Invalid PDF contents');
+      const pageCount = await renderedPages(file, document.createElement('canvas'), AnnotationMode.DISABLE, progress);
       // Keep the credit with the first saved record, even if cover rendering fails later.
       const credits = await pdfCredits(file, fallback, fileStem).catch(() => ({ title: fallback }));
       return { pageCount, ...credits };

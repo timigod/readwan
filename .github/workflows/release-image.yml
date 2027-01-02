@@ -17,6 +17,7 @@ concurrency:
 jobs:
   # Nothing is built or published until every check in ci.yml has passed on this commit.
   quality:
+    name: CI including PDF admission and reload
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml

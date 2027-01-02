@@ -71,8 +71,8 @@ You need Node 22.23 or later, a current stable Rust, a C compiler and CMake.
 ```sh
 git clone {{REPO}}.git
 cd readwan
-npm ci --prefix web/app
-npm run build --prefix web/app
+rustup target add wasm32-unknown-unknown
+npm ci --prefix web/app && npm run build --prefix web/app
 cargo build --release --locked -p readwan-server
 READWAN_WEB_DIR="$PWD/web/app/dist" \
 READWAN_LIBRARY_DIR="$HOME/Books" \
@@ -195,7 +195,7 @@ Make a backup before each update, and try restoring one before you depend on it.
 
 This makes a web page that lists the books in a folder for people to download. It needs no server program, and it does not include the reader. The live demo at `https://try.readwan.org` is made another way: it is the reader itself with five sample books. Anyone with the address can download every file, so only include books the person may publish.
 
-It needs the source code, Node 22.23 or later, and nothing else.
+EPUB, CBZ and ZIP files need only the source code and Node 22.23 or later. For PDFs, run `npm ci --prefix web/app` in the repository to install PDF.js or put Poppler's `pdftoppm` on `PATH`. Without either renderer, a folder containing PDFs stops the bake before it replaces any previous output.
 
 ```sh
 git clone {{REPO}}.git

@@ -251,10 +251,11 @@ const stage = (r: Arrival) =>
 
 /** Whether a request is this person's own. */
 export const mine = (host: Host) => (r: Arrival) => !r.accountId || r.accountId === host.account.account_id;
-function requestLine(r: Arrival, host: Host, names?: Map<string, string>) {
+function requestLine(r: Arrival, host: Host, names?: Map<string, string>, earlier = false) {
   const who = mine(host)(r) ? '' : names?.get(r.accountId!);
   const book = r.editionId ? host.book(r.editionId) : undefined;
   const controls = [
+    earlier && !r.editionId && (r.stageCode ?? r.phase) !== 'ready' && button('dismiss ' + r.id, 'Dismiss'),
     r.canApprove && button('approve ' + r.id, 'Approve', 'button small'),
     r.canApprove && button('decline ' + r.id, 'Decline', 'button line small'),
     book && button('open ' + r.id, 'Open', 'button line small'),
@@ -472,7 +473,9 @@ export async function requestsScreen(
 ) {
   const manager = answers(host.account);
   const names = new Map<string, string>();
-  const [follows] = await Promise.all([
+  const historyKey = 'dismissed-requests:' + host.account.account_id;
+  const [saved, follows] = await Promise.all([
+    get<string[]>(historyKey),
     api<{ follows: Follow[] }>('acquire/follows').then((r) => r.follows),
     look(),
     manager &&
@@ -481,6 +484,7 @@ export async function requestsScreen(
         .then((people) => people.forEach((p) => names.set(p.id, p.display_name)))
         .catch(() => {}),
   ]);
+  const dismissed = new Set(saved);
   draw('<div id="requests"></div>');
   const box = $('#requests', root);
   mend(box);
@@ -518,7 +522,8 @@ export async function requestsScreen(
           ),
           'Ongoing series where Readwan automatically fetches the next volume or new releases.',
         ) +
-        part('Earlier', earlier.map(line)) ||
+        part('Earlier', earlier.filter((r) => !dismissed.has(r.id) || r.editionId || (r.stageCode ?? r.phase) === 'ready')
+          .map((r) => requestLine(r, host, names, true))) ||
       `<section class="empty"><h2 class="heading">Nothing on the way</h2><p>Books you add and series you track show here while Readwan gets them for your shelf.</p>${button('find', 'Find books', 'button')}</section>`;
     follows.forEach((f, i) => {
       const select = $<HTMLSelectElement>('#policy' + i, box);
@@ -558,6 +563,11 @@ export async function requestsScreen(
     const id = rest.join(' ');
     const path = 'acquire/requests/' + id;
     if (verb === 'find') void host.find();
+    else if (verb === 'dismiss') {
+      dismissed.add(id);
+      fill();
+      void put(historyKey, [...dismissed]).catch(() => notice('Could not save this change.'));
+    }
     else if (verb === 'pick') host.releases(arrivals.find((r) => r.id === id)!);
     else if (verb === 'all') {
       long.add(id);

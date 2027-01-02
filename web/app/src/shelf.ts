@@ -192,7 +192,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     urls.clear();
   };
   const byId = (id?: string) => books.find((b) => b.editionId === id);
-  const away = (b: Book) => offline && !b.storage && !b.file;
+  const disconnected = () => offline || !navigator.onLine || !!document.body.dataset.offline;
+  const away = (b: Book) => disconnected() && !b.storage && !b.file;
+  const connect = 'Connect to open this book.';
   const at = (b: Book) => (b.progress?.completed ? 1 : (b.progress?.resumeLocator.fraction ?? 0));
   const onShelf = () => books.filter((b) => !b.hidden);
   const piles = () => stacked(onShelf(), state?.stacks);
@@ -201,7 +203,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   const cover = (b: Book) =>
     coverOf(b.format, b.title, b.cover ?? shared?.standIn(b.editionId), '', b.creator);
   const link = (b: Book) =>
-    away(b) ? 'aria-disabled="true"' : `href="#read" data-book="${esc(b.editionId)}"`;
+    `href="#read" data-book="${esc(b.editionId)}"`;
   const searches = () => ui.showDiscover && !!state && !offline;
   const comes = () => ui.showAcquire && searches();
   // Fetched once a server says it can look for books. No other shelf needs any of it.
@@ -216,7 +218,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       wanted = words;
       return show('find');
     },
-    requests: () => show('account', 'arrivals'),
+    async requests() {
+      await closeSheets();
+      history.pushState({ fromTab: tab }, '', '#arrivals');
+      return show(tab, 'arrivals');
+    },
     releases: (r) => releases(r, byId(r.editionId ?? undefined)),
   };
 
@@ -347,7 +353,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
           : now.includes(first)
             ? 'Read next'
             : 'Start reading',
-      html: `<section class="now"><article class="hero"><a ${link(first)} tabindex="-1" aria-hidden="true">${cover(first)}</a><div><h2 class="title">${label(first.title)}</h2><p class="quiet by">${label(first.creator)}</p></div><div class="place">${edge(at(first), false)}<div class="row"><p class="far num">${placeOf(first)}<span class="quiet"> · ${names[first.format]}</span></p><a ${link(first)} class="button small">${begun ? 'Continue' : 'Read'}</a></div></div></article>${
+      html: `<section class="now"><article class="hero"><a ${link(first)} tabindex="-1" aria-hidden="true">${cover(first)}</a><div><h2 class="title"><a ${link(first)}>${label(first.title)}</a></h2><p class="quiet by">${label(first.creator)}</p></div><div class="place">${edge(at(first), false)}<div class="row"><p class="far num">${placeOf(first)}<span class="quiet"> · ${names[first.format]}</span></p><a ${link(first)} class="button small">${begun ? 'Continue' : 'Read'}</a></div></div></article>${
         rest.length
           ? `<div class="before"><h2 class="heading">Up next</h2><ul class="also">${rest.map((b) => `<li class="${away(b) ? 'away' : ''}"><a ${link(b)}>${cover(b)}<span><strong>${label(b.title)}</strong>${touched(b) ? edge(at(b), false) : ''}<span class="quiet num">${away(b) ? 'Needs a connection' : [touched(b) ? placeOf(b) : label(b.creator), names[b.format]].filter(Boolean).join(' · ')}</span></span></a></li>`).join('')}</ul></div>`
           : ''
@@ -1204,9 +1210,9 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     if (locked || token !== generation) return;
     tab = next;
     if (tab === 'find' && !searches()) tab = 'library';
-    history.replaceState(null, '', '#' + tab);
-    const library = tab === 'library',
-      looking = tab === 'find';
+    if (screen !== 'arrivals') history.replaceState(null, '', '#' + tab);
+    const library = !screen && tab === 'library',
+      looking = !screen && tab === 'find';
     // Read before anything is drawn, so the page is whole the first time it is seen.
     if (tab !== 'account' && books.length) await places();
     if (locked || token !== generation) return;
@@ -1216,7 +1222,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
     const title = looking ? 'Find' : library ? 'Library' : some ? front?.title : 'Your shelf is empty';
     const tabs = (Object.keys(tabNames) as Tab[]).filter((id) => id !== 'find' || searches());
     document.body.className = 'shell';
-    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead">${tab === 'account' ? '' : `<h1 class="${looking ? 'sr' : 'display'}">${title}</h1>`}${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${library && some ? picker(!!state) : ''}</div></header><div id="view"></div></div></main>
+    document.body.innerHTML = `<main class="scroll"><div class="wrap"><header class="masthead">${screen || tab === 'account' ? '' : `<h1 class="${looking ? 'sr' : 'display'}">${title}</h1>`}${offline ? `<span class="stamp">${icon('offline')}Offline</span>` : ''}<div class="tools">${library && some ? picker(!!state) : ''}</div></header><div id="view"></div></div></main>
  <nav aria-label="Main"><a class="wordmark" href="#reading">Readwan</a>${tabs.map((id) => `<a class="tab" href="#${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id === 'find' ? 'search' : id === 'account' && !state ? 'settings' : id)}<span>${tabNames[id]}</span>${id === 'library' ? '<b class="badge num" hidden></b>' : ''}</a>`).join('')}</nav>`;
     picks(document.body);
     $('nav').onclick = (e) => {
@@ -1227,6 +1233,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         filter = 'all';
         status = 'all';
         spot = undefined;
+        if (a.hash !== location.hash) history.pushState(null, '', a.hash);
         void show(a.hash.slice(1) as Tab);
       }
     };
@@ -1237,8 +1244,11 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
         .then(({ watch }) => watch())
         .catch(() => {});
     const view = $('#view');
-    if (tab === 'account') {
-      await settings(view, offline ? undefined : state, ui, host, screen, bring).catch(() => {
+    if (screen || tab === 'account') {
+      const destination = screen === 'arrivals'
+        ? { from: tabNames[tab], back: () => history.back() }
+        : screen;
+      await settings(view, offline ? undefined : state, ui, host, destination, bring).catch(() => {
         if (!locked && view.isConnected) notice('Could not load everything here.');
       });
       return;
@@ -1311,9 +1321,6 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (anchor) {
         e.preventDefault();
         void open(byId(anchor.dataset.book)!);
-      } else if (target.closest('.away a')) {
-        e.preventDefault();
-        notice('Needs a connection.');
       }
       if (control || all) {
         filter = control?.value ?? 'all';
@@ -1346,6 +1353,8 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   async function route(initial = false) {
     if (locked) return;
     const id = location.hash.slice(1);
+    if (id === 'arrivals' && comes() && history.state?.fromTab)
+      return show(tabOf(history.state.fromTab), 'arrivals');
     if (id.startsWith('read/')) {
       const book = books.find((b) => id === 'read/' + encodeURIComponent(b.editionId));
       if (!book || away(book)) return show('library');
@@ -1376,6 +1385,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
   async function open(asked: Book, replace = false) {
     // The reader can name the next book without knowing all that this shelf does.
     const b = byId(asked.editionId) ?? asked;
+    if (away(b)) return notice(connect);
     // Fetch the EPUB renderer alongside the book and its saved position.
     if (b.format === 'epub') void prepare('epub').catch(() => {});
     const scroll = maybe('.shell > .scroll');
@@ -1444,7 +1454,7 @@ export async function shelf(state: Snapshot | undefined, demo: boolean, offline:
       if (leaving() || token !== generation) return;
       await back();
       if (leaving()) return;
-      notice(e instanceof Unavailable ? GONE : 'This file could not be opened.');
+      notice(disconnected() && !b.storage ? connect : e instanceof Unavailable ? GONE : 'This file could not be opened.');
     }
   }
   /** A window without a service worker has only this visit to get ready for reading offline. */

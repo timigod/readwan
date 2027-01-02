@@ -134,6 +134,82 @@ const at = (fraction, completed = false) => ({
   updatedAt: Date.now(),
 });
 const checks = {
+  async 'reader Back returns to Library after Find and the Reading title reopens the book'({ visit }) {
+    const p = await visit('phone', library(), '/#find');
+    await p.locator('.finder input').waitFor();
+    await tab(p, 'Library');
+    await p.locator('nav [href="#library"][aria-current=page]').waitFor();
+    await p.locator('input[type=file]').first().setInputFiles(novel());
+    await p.locator('#stage[data-ready] iframe').waitFor();
+    await p.evaluate(() => history.back());
+    await p.locator('.shelf [data-book]').first().waitFor();
+    assert.equal(new URL(p.url()).hash, '#library');
+    await tab(p, 'Find');
+    await p.locator('.finder input').waitFor();
+    await tab(p, 'Library');
+    await p.locator('.shelf [data-book]').first().tap();
+    await p.locator('#stage[data-ready] iframe').waitFor();
+    await p.evaluate(() => history.back());
+    await p.locator('nav [href="#library"][aria-current=page]').waitFor();
+    assert.equal(new URL(p.url()).hash, '#library');
+    await p.goBack();
+    await p.locator('.finder input').waitFor();
+    assert.equal(new URL(p.url()).hash, '#find');
+    await tab(p, 'Reading');
+    const title = p.locator('.hero h2').getByRole('link', { name: 'The Keeper' });
+    await title.tap();
+    await p.locator('#stage[data-ready] iframe').waitFor();
+    await p.goBack();
+    await title.waitFor();
+    assert.equal(new URL(p.url()).hash, '#reading');
+  },
+
+  async 'offline unsaved books explain how to open them from Reading and Library'({ visit }) {
+    const p = await visit('phone', library({ books: [
+      book('saved', 'Harbour Cat', 'manga', { storage: 'opfs', progress: at(0.3) }),
+      book('remote', 'Low Orbit', 'comic'),
+    ] }));
+    await p.context().setOffline(true);
+    await p.locator('.stamp').getByText('Offline').waitFor();
+    for (const [id, selector] of [['reading', '.also'], ['library', '.shelf']]) {
+      if (id === 'library') await tab(p, 'Library');
+      await p.locator(selector + ' [data-book="remote"]').tap();
+      await p.getByText('Connect to open this book.', { exact: true }).waitFor();
+      assert.equal(new URL(p.url()).hash, '#' + id);
+      assert.equal(await p.locator('#stage').count(), 0);
+    }
+  },
+
+  async 'On the way returns to its tab and dismisses only stopped requests on this device'({ visit }) {
+    const requests = ['cancelled', 'failed', 'ready', 'queued'].map((stageCode) => ({
+      id: stageCode, title: 'Book ' + stageCode, workId: stageCode, formatFamily: 'book',
+      stage: stageCode, stageCode, updatedAt: Date.now(), canCancel: stageCode === 'queued',
+    }));
+    const world = library({ requests, books: [book('on-shelf', 'Low Orbit', 'comic')] });
+    const p = await visit('phone', world);
+    for (const [name, control] of [
+      ['Find', '[data-key=requests]'], ['Reading', '#coming [data-key=requests]'],
+      ['Library', '[data-requests]'], ['Account', '[data-key=arrivals]'],
+    ]) {
+      await tab(p, name);
+      await p.locator(control).first().tap();
+      const back = p.locator('.return');
+      await p.locator('#requests h4').filter({ hasText: 'Book queued' }).waitFor();
+      assert.equal(await text(back), name);
+      if (name === 'Find') {
+        for (const id of ['cancelled', 'failed']) await p.locator('[data-key="dismiss ' + id + '"]').tap();
+        await p.reload();
+        await p.locator('#requests h4').filter({ hasText: 'Book ready' }).waitFor();
+      }
+      assert.deepEqual((await p.locator('#requests h4').allTextContents()).sort(), ['Book queued', 'Book ready']);
+      assert.equal(await p.locator('[data-key^="dismiss "]').count(), 0);
+      await back.tap();
+      await p.locator('#requests').waitFor({ state: 'detached' });
+      assert.equal(new URL(p.url()).hash, '#' + name.toLowerCase());
+    }
+    assert(!world.calls.some(({ call }) => call.startsWith('DELETE ')));
+  },
+
   async 'each tab has a job of its own'({ visit }) {
     const world = library({
       books: [

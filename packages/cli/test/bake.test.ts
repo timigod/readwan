@@ -10,7 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { buildIsolatedEpubCsp } from '../../core/bake-contract.ts';
 import { validatePublicationManifest } from '../../core/capabilities-contract.ts';
-import { jpegScan, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
+import { jpegScans, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf, lostContent } from '../../../web/app/test/pdf-fixtures.mjs';
 import { bake } from '../bake.ts';
 import { structuralPdf } from '../pdf.ts';
 
@@ -306,18 +306,47 @@ function standalone(t: TestContext) {
   for (const file of ['cli/readwan-bake.mjs', 'cli/bake.ts', 'cli/archive.ts', 'cli/pdf.ts',
     'core/bake-contract.ts', 'core/capabilities-contract.ts'])
     copyFileSync(join(import.meta.dirname, '../..', file), join(packages, file));
+  const invoke = (...options: string[]) => spawnSync(process.execPath,
+    [...options, join(packages, 'cli/readwan-bake.mjs'), 'bake', input, output],
+    { encoding: 'utf8', env: { ...process.env, PATH: root } });
   function run(...options: string[]) {
-    const child = spawnSync(process.execPath, [...options, join(packages, 'cli/readwan-bake.mjs'), 'bake', input, output],
-      { encoding: 'utf8', env: { ...process.env, PATH: root } });
+    const child = invoke(...options);
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(readFileSync(join(output, 'library.json'), 'utf8')).publications
       .map((item: { sourceRelativePath: string }) => item.sourceRelativePath).sort();
   }
-  return { root, input, output, run };
+  function install(tool: 'pdfinfo' | 'pdftoppm' | 'pdfjs-dist') {
+    if (tool === 'pdfjs-dist') {
+      const modules = join(root, 'web/app/node_modules');
+      mkdirSync(modules, { recursive: true });
+      symlinkSync(join(import.meta.dirname, '../../../web/app/node_modules/pdfjs-dist'), join(modules, tool), 'dir');
+    } else {
+      const result = spawnSync('which', [tool], { encoding: 'utf8' });
+      assert.equal(result.status, 0, 'Install Poppler to test ' + tool);
+      symlinkSync(result.stdout.trim(), join(root, tool));
+    }
+  }
+  return { root, input, output, invoke, run, install };
 }
 
-test('Node alone reads classic and compressed page trees and recovers a broken startxref', t => {
-  const { root, input, run } = standalone(t);
+test('bare Node bakes EPUB, CBZ and ZIP without a PDF renderer', t => {
+  const { input, output, run, invoke } = standalone(t);
+  writeFileSync(join(input, 'Book.epub'), zip([['mimetype', Buffer.from('application/epub+zip')]]));
+  writeFileSync(join(input, 'Comic.cbz'), zip(pages));
+  writeFileSync(join(input, 'Strip.zip'), zip(pages, true));
+  assert.deepEqual(run(), ['Book.epub', 'Comic.cbz', 'Strip.zip']);
+  const before = snapshot(output);
+  mkdirSync(join(input, 'More'));
+  writeFileSync(join(input, 'More', 'Empty.PDF'), '');
+  const missing = invoke();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /npm ci --prefix web\/app.*pdftoppm/);
+  assert.deepEqual(snapshot(output), before);
+});
+
+test('pdftoppm reads classic and compressed page trees and recovers a broken startxref', t => {
+  const { root, input, run, install } = standalone(t);
+  install('pdftoppm');
   const built = join(import.meta.dirname, '../../../web/app/dist/assets/demo/walden.pdf');
   const walden = existsSync(built) ? readFileSync(built) : pdf;
   const broken = Buffer.from(walden.toString('latin1').replace(/startxref\s+\d+/, 'startxref\n0'), 'latin1');
@@ -341,7 +370,8 @@ test('Node alone reads classic and compressed page trees and recovers a broken s
 });
 
 test('blank opening, direct and indirect arrays require decodable page contents with or without pdfinfo', t => {
-  const { root, input, run } = standalone(t);
+  const { root, input, run, install } = standalone(t);
+  install('pdftoppm');
   writeFileSync(join(input, 'Blank first.pdf'), pdf);
   writeFileSync(join(input, 'Indirect.pdf'), makePdf('8 0 R'));
   writeFileSync(join(input, 'Wrapped.pdf'), makePdf('7 0 R', false, true));
@@ -364,7 +394,8 @@ test('blank opening, direct and indirect arrays require decodable page contents 
 });
 
 test('pdfinfo timeout and output overflow skip that PDF and finish baking other books', t => {
-  const { root, input, run } = standalone(t);
+  const { root, input, run, install } = standalone(t);
+  install('pdftoppm');
   writeFileSync(join(input, 'Slow.pdf'), pdf);
   writeFileSync(join(input, 'Strips.cbz'), zip(pages));
   // Simulate the spawnSync result without waiting for the actual 30 second deadline.
@@ -373,88 +404,68 @@ test('pdfinfo timeout and output overflow skip that PDF and finish baking other 
     writeFileSync(preload, `
       import child from 'node:child_process';
       import { syncBuiltinESMExports } from 'node:module';
-      child.spawnSync = () => ({ error: Object.assign(new Error(), { code: '${code}' }) });
+      const spawn = child.spawnSync;
+      child.spawnSync = (name, ...args) => name === 'pdfinfo'
+        ? { error: Object.assign(new Error(), { code: '${code}' }) } : spawn(name, ...args);
       syncBuiltinESMExports();
     `);
     assert.deepEqual(run('--import', preload), ['Strips.cbz']);
   }
 });
 
-for (const mode of ['Node', 'pdfinfo', 'Poppler', 'pdfjs-dist']) {
-  test(mode + ' checks every stream before publishing and applies the file limit only with Node alone', async t => {
-    const { root, input, output, run } = standalone(t);
-    if (mode === 'pdfinfo' || mode === 'Poppler') {
-      const result = spawnSync('which', ['pdfinfo'], { encoding: 'utf8' });
-      if (result.status !== 0) return t.skip('pdfinfo unavailable');
-      symlinkSync(result.stdout.trim(), join(root, 'pdfinfo'));
-      if (mode === 'Poppler') {
-        const renderer = spawnSync('which', ['pdftoppm'], { encoding: 'utf8' });
-        if (renderer.status !== 0) return t.skip('pdftoppm unavailable');
-        symlinkSync(renderer.stdout.trim(), join(root, 'pdftoppm'));
-      }
-    }
-    if (mode === 'pdfjs-dist') {
-      const parser = join(import.meta.dirname, '../../../web/app/node_modules/pdfjs-dist');
-      if (!existsSync(parser)) return t.skip('web app dependencies unavailable');
-      const modules = join(root, 'web/app/node_modules');
-      mkdirSync(modules, { recursive: true });
-      symlinkSync(parser, join(modules, 'pdfjs-dist'), 'dir');
-    }
-    const built = join(import.meta.dirname, '../../../web/app/dist/assets/demo/walden.pdf');
-    const ink = '9 0 R', bad = '7 0 R';
-    const control = existsSync(built) ? readFileSync(built) : makePdf(ink, false, false, Array(4).fill(ink));
-    const broken = existsSync(built) ? damagedPages(control) : [
-      ['First.pdf', makePdf(bad, true, false, [bad, ink, ink, ink])],
-      ['Later.pdf', makePdf(bad, true, false, [ink, bad, bad, bad])],
-      ['All.pdf', makePdf(bad, true, false, Array(4).fill(bad))],
+for (const mode of ['Node', 'pdfinfo', 'pdftoppm', 'Poppler', 'pdfjs-dist']) {
+  test(mode + ': PDF admission, recovery and repeat bake with JPEG scans and blank composites', async t => {
+    const { root, input, output, run, invoke, install } = standalone(t);
+    if (mode === 'Poppler' || mode === 'pdfinfo') install('pdfinfo');
+    if (mode === 'Poppler' || mode === 'pdftoppm') install('pdftoppm');
+    if (mode === 'pdfjs-dist') install('pdfjs-dist');
+    const scans = await jpegScans();
+    const walden = readFileSync(join(import.meta.dirname, '../../../web/app/dist/assets/demo/walden.pdf'));
+    const valid = [
+      ...realInk, ...admittedPaint, ...blankLeaves, ...scans.valid,
+      ['Walden.pdf', walden],
+      ['Classic.pdf', Buffer.from(pdf.toString('latin1').replace('1.7', '1.4'), 'latin1')],
+      ['Recovered.pdf', Buffer.from(walden.toString('latin1').replace(/startxref\s+\d+/, 'startxref\n0'), 'latin1')],
     ];
-    const path = join(input, 'Good.pdf');
-    writeFileSync(path, control);
-    writeFileSync(join(input, 'Blank.pdf'), pdf);
-    const expected = ['Blank.pdf', 'Good.pdf'];
-    const valid = [...realInk, ...admittedPaint, ...blankLeaves];
-    const rendered = (mode === 'pdfjs-dist' || mode === 'Poppler') &&
-      existsSync(join(import.meta.dirname, '../../../web/app/node_modules/sharp'));
-    if (rendered) valid.push(['Red.pdf', await jpegScan('red')], ['Black.pdf', await jpegScan('black')]);
     if (process.env.READWAN_NULL_PDF) valid.push(['Original.pdf', readFileSync(process.env.READWAN_NULL_PDF)]);
-    for (const [name, bytes] of valid) {
-      writeFileSync(join(input, name), bytes);
-      expected.push(name);
+    const expected = valid.map(([name]) => name).sort();
+    for (const [name, bytes] of valid) writeFileSync(join(input, name), bytes);
+    const missing = mode === 'Node' || mode === 'pdfinfo';
+    if (missing) {
+      const fresh = invoke();
+      assert.equal(fresh.status, 1);
+      assert.match(fresh.stderr, /pdfjs-dist.*npm ci --prefix web\/app.*pdftoppm.*PATH/);
+      assert(!existsSync(output));
+      // Seed a real site with the scans, then remove the only compositor.
+      install('pdftoppm');
     }
-    const calculus = process.env.READWAN_CALCULUS_PDF;
-    if (calculus) {
-      copyFileSync(calculus, join(input, 'Calculus.pdf'));
-      expected.splice(1, 0, 'Calculus.pdf');
-    }
-    assert.deepEqual(run(), expected.sort());
+    assert.deepEqual(run(), expected);
     const before = snapshot(output);
-    if (rendered) writeFileSync(join(input, 'WhiteJpeg.pdf'), await jpegScan('white'));
-    for (const [name, bytes] of [...broken, ...noInk, ...rejectedPaint, ...invalidLeaves]) writeFileSync(join(input, name), bytes);
+    const index = JSON.parse(readFileSync(join(output, 'library.json'), 'utf8'));
+    for (const row of index.publications) {
+      const manifest = JSON.parse(readFileSync(join(output, row.manifestPath), 'utf8'));
+      assert.deepEqual(readFileSync(join(output, manifest.assetPath)), readFileSync(join(input, row.sourceRelativePath)));
+    }
+    for (const [name, bytes] of [...damagedPages(walden), ...noInk, ...rejectedPaint, ...invalidLeaves, ...scans.invalid])
+      writeFileSync(join(input, name), bytes);
     writeFileSync(join(input, 'Array.pdf'), makePdf('[9 0 R 7 0 R]', true));
     writeFileSync(join(input, 'LostIndirect.pdf'), makePdf('8 0 R', true));
     writeFileSync(join(input, 'Missing.pdf'), makePdf('[9 0 R 99 0 R]'));
-    assert.deepEqual(run(), expected);
+    if (missing) {
+      rmSync(join(root, 'pdftoppm'));
+      const child = invoke();
+      assert.equal(child.status, 1);
+      assert.match(child.stderr, /pdfjs-dist.*npm ci --prefix web\/app.*pdftoppm.*PATH/);
+    } else {
+      assert.deepEqual(run(), expected);
+    }
     assert.deepEqual(snapshot(output), before);
-
-    // Exercise the exact branch one byte either side of a real file's size.
-    const probe = join(root, 'threshold.mjs');
-    writeFileSync(probe, `
-      import assert from 'node:assert/strict';
-      import { readablePdf } from './packages/cli/pdf.ts';
-      const file = process.argv[2], length = Number(process.argv[3]);
-      assert.equal(await readablePdf(file, length + 1), true);
-      assert.equal(await readablePdf(file, length), true);
-      assert.equal(await readablePdf(file, length - 1), ${mode !== 'Node'});
-      assert.equal(await readablePdf(process.argv[4], length - 1), false);
-    `);
-    const result = spawnSync(process.execPath, [probe, path, String(control.length), join(input, 'Later.pdf')],
-      { encoding: 'utf8', env: { ...process.env, PATH: root } });
-    assert.equal(result.status, 0, result.stderr);
   });
 }
 
 test('forward lengths preserve a final CR, with same-line objects and comments after obj', t => {
-  const { input, run } = standalone(t);
+  const { input, run, install } = standalone(t);
+  install('pdftoppm');
   writeFileSync(join(input, 'Indirect.pdf'), indirectPdf());
   writeFileSync(join(input, 'SameLine.pdf'), indirectPdf({ separator: ' ' }));
   writeFileSync(join(input, 'Comments.pdf'), indirectPdf({ comment: ' % comment\n' }));
@@ -462,13 +473,24 @@ test('forward lengths preserve a final CR, with same-line objects and comments a
 });
 
 test('missing or corrupt stream lengths recover either delimiter without hiding broken data', t => {
-  const { input, run } = standalone(t);
+  const { input, run, install } = standalone(t);
+  install('pdftoppm');
   writeFileSync(join(input, 'Missing.pdf'), indirectPdf({ length: '' }));
   writeFileSync(join(input, 'Corrupt.pdf'), indirectPdf({ length: '/Length 99999', eol: '\r\n' }));
   const broken = indirectPdf({ length: '/Length 99 0 R' });
   broken[broken.indexOf('stream\n') + 7] ^= 1;
   writeFileSync(join(input, 'Broken.pdf'), broken);
   assert.deepEqual(run(), ['Corrupt.pdf', 'Missing.pdf']);
+});
+
+test('structure alone has no say in whether a composited page is visible', async () => {
+  for (const [name, bytes] of rejectedPaint) {
+    if (!['ClipTriangle.pdf', 'CoveredTwice.pdf', 'OffPageText.pdf'].includes(name)) continue;
+    assert.equal(await structuralPdf({
+      size: bytes.length,
+      async read(start, end) { return new Uint8Array(bytes.subarray(start, end)).buffer; },
+    }), 1, name);
+  }
 });
 
 test('object streams resolve forward lengths, stream arrays and indirect null leaves', async () => {

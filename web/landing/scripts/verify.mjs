@@ -330,6 +330,9 @@ async function guide(browser, engine) {
       assert(y >= 0 && y < 100, `${engine}: backup heading starts at ${y}px`);
       assert.deepEqual(await page.evaluate(() => [document.documentElement.clientWidth, document.documentElement.scrollWidth]), [393, 393]);
       assert.equal(await link('Readwan').getAttribute('href'), '/');
+      const steps = 'rustup target add wasm32-unknown-unknown\nnpm ci --prefix web/app && npm run build --prefix web/app';
+      assert(text['install.md'].includes(steps));
+      assert((await page.locator('main').textContent()).includes(steps));
       assert.equal(await link('Raw Markdown (/install.md)').getAttribute('href'), '/install.md');
       assert.deepEqual(await page.locator('main :is(h1, h2)').allTextContents(),
         [...text['install.md'].matchAll(/^#{1,2} (.+)$/gm)].map(([, title]) => title));

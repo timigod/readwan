@@ -177,6 +177,10 @@ const cropped = (x) => paintedPdf(x + ' 5 20 20 re f', '', [
   '[0 0 300 400]', '[0 0 7 0 R 400]', '50',
 ], '/MediaBox 5 0 R /CropBox 6 0 R');
 export const rejectedPaint = [
+  ['ClipTriangle.pdf', paintedPdf('0 0 m 200 0 l 0 200 l h W n 150 150 20 20 re f')],
+  ['CoveredTwice.pdf', paintedPdf('0 0 300 400 re f 1 g 0 0 150 400 re f 150 0 150 400 re f')],
+  ['OffPageText.pdf', paintedPdf('BT /F1 24 Tf 350 60 Td (A page of text) Tj ET',
+    '<< /Font << /F1 5 0 R >> >>', ['<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'])],
   ['WhiteScan.pdf', scan(255)],
   ['Masked.pdf', maskedScan(0)],
   ['Cropped.pdf', cropped(80)],
@@ -213,11 +217,41 @@ export const admittedPaint = [
   ])],
 ];
 
-export async function jpegScan(background) {
+export async function jpegScan(background, { indirect = false, truncated = false } = {}) {
   const { default: sharp } = await import('sharp');
-  const jpeg = await sharp({ create: { width: 32, height: 32, channels: 3, background } }).jpeg().toBuffer();
+  const image = await sharp({ create: { width: 32, height: 32, channels: 3, background } }).jpeg().toBuffer();
+  const jpeg = truncated ? image.subarray(0, -2) : image;
+  const size = indirect ? '/Width 6 0 R /Height 7 0 R' : '/Width 32 /Height 32';
   return paintedPdf(scanProgram, scanResources, [
-    '<< /Type /XObject /Subtype /Image /Width 32 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 ' +
+    '<< /Type /XObject /Subtype /Image ' + size + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 ' +
     '/Filter /DCTDecode /Length ' + jpeg.length + ' >>\nstream\n' + jpeg.toString('latin1') + '\nendstream',
+    ...(indirect ? ['32', '32'] : []),
   ]);
+}
+
+export async function jpegScans() {
+  const { default: sharp } = await import('sharp');
+  const { PDFDocument } = await import('pdf-lib');
+  const archive = await PDFDocument.create();
+  for (let i = 1; i <= 3; i++) {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1754">' +
+      '<rect width="100%" height="100%" fill="white"/>' +
+      '<text x="80" y="100" font-size="48">Three pages from the archive. Page ' + i + '</text>' +
+      Array.from({ length: 25 }, (_, k) => '<text x="80" y="' + (220 + 56 * k) + '" font-size="28">Sample line ' +
+        k + '. A page of ordinary black type on white paper.</text>').join('') + '</svg>';
+    const image = await archive.embedJpg(await sharp(Buffer.from(svg)).jpeg({ quality: 88 }).toBuffer());
+    archive.addPage([620, 877]).drawImage(image, { x: 0, y: 0, width: 620, height: 877 });
+  }
+  return {
+    valid: [
+      ['Archive.pdf', Buffer.from(await archive.save({ useObjectStreams: false })), 3],
+      ['BlackJPEG.pdf', await jpegScan('black'), 1],
+      ['RedJPEG.pdf', await jpegScan('red'), 1],
+      ['IndirectJPEG.pdf', await jpegScan('black', { indirect: true }), 1],
+    ],
+    invalid: [
+      ['WhiteJpeg.pdf', await jpegScan('white')],
+      ['TruncatedJPEG.pdf', await jpegScan('black', { truncated: true })],
+    ],
+  };
 }

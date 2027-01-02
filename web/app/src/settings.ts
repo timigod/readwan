@@ -228,7 +228,7 @@ export async function settings(
   state: Snapshot | undefined,
   ui: UiSurfaceCapabilities,
   host?: Host,
-  screen?: 'arrivals' | 'asking',
+  screen?: { from: string; back: () => void } | 'asking',
   onRescan?: () => Promise<void>,
 ) {
   const account = state?.account,
@@ -380,7 +380,7 @@ export async function settings(
   bind(root, 'install', () => openInstallPrompt(ui.showPushNotifications));
   bind(root, 'connect', () => connect());
   bind(root, 'requests', requests);
-  bind(root, 'arrivals', coming);
+  if (host) bind(root, 'arrivals', host.requests);
   bind(root, 'asking', () => asking());
   bind(
     root,
@@ -410,7 +410,11 @@ export async function settings(
     await again();
     notice('This was out of date. Here is the latest.');
   }
-  if (screen === 'arrivals' && ui.showAcquire) return coming();
+  if (typeof screen === 'object' && ui.showAcquire) {
+    const { requestsScreen } = await import('./arrivals');
+    return requestsScreen(root, host!, (body) =>
+      open('On the way &amp; tracked series', body, screen.from, screen.back), current);
+  }
   if (screen === 'asking' && ui.showCompanion) return asking();
   const answers = $('[data-key=asking] span', root);
   if (answers) void answering(answers);
@@ -558,10 +562,6 @@ export async function settings(
     };
     watchAsking(root, line, say);
     say();
-  }
-  async function coming() {
-    const { requestsScreen } = await import('./arrivals');
-    await requestsScreen(root, host!, (body) => open('On the way &amp; tracked series', body), current);
   }
   async function requests() {
     const { requests: items } = await api<{ requests: RequestRow[] }>('requests');

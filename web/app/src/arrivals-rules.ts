@@ -102,7 +102,7 @@ export const needsAttention = (r: { stageCode?: string | null; phase?: string | 
   (r.stageCode ?? r.phase) === 'needs_attention';
 /** Which requests wait for an answer, which are on their way, and what came of the latest others. */
 export function arrange(requests: Arrival[], now: number) {
-  const over = (r: Arrival) => !!r.editionId || ['ready', 'cancelled'].includes(String(r.stageCode ?? r.phase));
+  const over = (r: Arrival) => !!r.editionId || ['ready', 'cancelled', 'failed'].includes(String(r.stageCode ?? r.phase));
   const pending = requests.filter((r) => !r.canApprove && !over(r));
   return {
     asking: requests.filter((r) => r.canApprove),

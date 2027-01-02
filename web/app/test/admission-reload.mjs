@@ -10,8 +10,9 @@ import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { panelPdf } from '../e2e/panel-pdf.mjs';
 import { answer, host, library } from '../e2e/stand-in.mjs';
 import { serve } from '../../landing/scripts/serve.mjs';
-import { jpegScan, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf } from './pdf-fixtures.mjs';
+import { jpegScans, admittedPaint, rejectedPaint, noInk, realInk, blankLeaves, invalidLeaves, damagedPages, indirectPdf } from './pdf-fixtures.mjs';
 
+const scans = await jpegScans();
 const demo = 'dist/assets/demo/';
 const epub = readFileSync(demo + 'moby-dick.epub');
 const comic = readFileSync(demo + 'low-orbit.cbz');
@@ -252,7 +253,7 @@ async function papers(p) {
   c.delete(broken);
   const missing = Buffer.from(await mixed.save());
   for (const [name, bytes] of [
-    ['WhiteJpeg.pdf', await jpegScan('white')], ['Damaged.pdf', damaged], ...damagedPages(pdf), ...noInk, ...rejectedPaint, ...invalidLeaves, ['Array.pdf', badArray], ['Missing.pdf', missing],
+    ...scans.invalid, ['Damaged.pdf', damaged], ...damagedPages(pdf), ...noInk, ...rejectedPaint, ...invalidLeaves, ['Array.pdf', badArray], ['Missing.pdf', missing],
   ]) {
     await add(p, name, bytes);
     await p.locator('.notice').filter({ hasText: 'Could not read ' + name }).waitFor();
@@ -261,8 +262,9 @@ async function papers(p) {
     await p.locator(shelf).waitFor();
     assert.deepEqual(await records(p), { rows: [], stored: [] });
     assert.equal(await p.locator('[data-book]').count(), 0);
+    console.log('PASS', p.context().browser().browserType().name(), 'refused', name);
   }
-  await add(p, 'Good.pdf', pdf);
+  await add(p, 'Walden.pdf', pdf);
   await p
     .locator(stage + ' .pdf-sheet canvas')
     .first()
@@ -342,8 +344,7 @@ async function publications(check) {
     ['Unrelated - Name.epub', epub, 'epub', 'Moby-Dick', 'Herman Melville'],
     ['Unrelated - Name.pdf', Buffer.from(await credited.save()), 'pdf', 'Sea', 'Jo Park'],
     ...[...realInk, ...admittedPaint].map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 1]),
-    ['Red.pdf', await jpegScan('red'), 'pdf', undefined, undefined, 1],
-    ['Black.pdf', await jpegScan('black'), 'pdf', undefined, undefined, 1],
+    ...scans.valid.map(([name, bytes, count]) => [name, bytes, 'pdf', undefined, undefined, count]),
     ['Moon Panels.pdf', await panelPdf(), 'pdf', undefined, undefined, 4],
     ...blankLeaves.map(([name, bytes]) => [name, bytes, 'pdf', undefined, undefined, 2]),
   ];

@@ -111,7 +111,7 @@ export function Install() {
         <p>Run these commands to start Readwan. The last command prints your private sign-in link.</p>
         <Command name="Start Readwan with friends and family" text={OWNER} />
         <h3>As a page of downloads</h3>
-        <p>Create a web page where people can download your books. This needs Node 22.23 or later, but no server. Upload the <code>my-library</code> folder to any static host.</p>
+        <p>Create a web page where people can download your books. EPUB, CBZ and ZIP files need only Node 22.23 or later. For PDFs, run <code>npm ci --prefix web/app</code> in the repository or put Poppler’s <code>pdftoppm</code> on <code>PATH</code>. Upload the <code>my-library</code> folder to any static host.</p>
         <Command name="Make a page of downloads" text={BAKE} />
       </div>
     </div>

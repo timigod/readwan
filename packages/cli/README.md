@@ -1,6 +1,8 @@
 # Bake a static library
 
-Run from the repository with Node 22.23 or newer. No install or server is required.
+Run from the repository. EPUB, CBZ and ZIP files need only Node 22.23 or later.
+
+For PDFs, install PDF.js (`pdfjs-dist`) with `npm ci --prefix web/app` or put Poppler's `pdftoppm` on `PATH`. Bake uses PDF.js first. If neither renderer is available and the folder contains PDFs, the command stops before replacing any previous output. `pdfinfo` alone cannot render pages.
 
 ```sh
 PATH="$PWD/packages/cli:$PATH" readwan bake ./books ./dist --title "My Library" --base-url /
@@ -12,7 +14,7 @@ Use separate input and output folders. Start with an empty destination or update
 
 Baking skips encrypted PDFs, books with no visible pages, and files with broken page contents. Blank pages are fine. Every page stream is checked using bounded reads. The checker supports plain, Flate and ASCII85 streams, up to 16 MiB of decoded contents per page.
 
-With Node alone the file limit is 128 MiB. Installing the web app’s `pdfjs-dist` or putting `pdfinfo` on PATH allows larger files. Bake uses PDF.js first when installed, otherwise `pdfinfo`. If `pdfinfo` rejects a broken cross-reference offset, Bake can still recover the page tree from the file.
+Bake renders every page to check that the book has visible content. With Poppler, Bake can recover a broken cross-reference offset even when `pdfinfo` fails or is absent.
 
 Publish the contents of `dist` to a static host. For a site at `https://example.org/shelf/`, pass `--base-url /shelf/`. Anyone with access can download the original files and see their relative paths. Publish only material you have permission to share.
 

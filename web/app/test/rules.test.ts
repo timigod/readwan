@@ -978,6 +978,7 @@ test('requests are sorted by what they still need, and old ones leave', () => {
     request('opened', { ...ready, editionId: 'read', updatedAt: now }),
     request('old', { ...ready, updatedAt: now - 14 * day }),
     request('cancelled', { stage: 'Stopped', stageCode:'cancelled', updatedAt: now }),
+    request('failed', { stageCode: 'failed', updatedAt: now }),
     request('done', { stageCode: 'ready' }),
     request('other', { accountId: 'friend' }),
     request('own', { canApprove: true, stage: 'Requested', accountId: 'me' }),
@@ -987,7 +988,7 @@ test('requests are sorted by what they still need, and old ones leave', () => {
   assert.deepEqual(ids(attention), ['stuck', 'legacy']);
   assert.deepEqual(ids(asking), ['ask', 'own']);
   assert.deepEqual(ids(coming), ['mine', 'checking', 'other']);
-  assert.deepEqual(ids(earlier), ['ready', 'opened', 'cancelled']);
+  assert.deepEqual(ids(earlier), ['ready', 'opened', 'cancelled', 'failed']);
   assert.deepEqual(ids(expected(all, 'me', now)), [
     'stuck',
     'legacy',

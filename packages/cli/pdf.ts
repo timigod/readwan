@@ -1,5 +1,5 @@
 const MiB = 1024 * 1024;
-const arrays = new Set(['/Kids', '/Contents', '/Filter', '/BBox', '/Coords', '/Matrix', '/MediaBox', '/CropBox', '/ColorSpace', '/Decode']);
+const arrays = new Set(['/Kids', '/Contents', '/Filter', '/BBox', '/MediaBox', '/CropBox']);
 const text = new TextDecoder('latin1');
 
 // Read dictionary entries at their own depth only. Text, comments and nested
@@ -134,225 +134,43 @@ async function decode(data: Uint8Array, filters: string | undefined, limit: numb
   return data;
 }
 
-// Interpret the page as one graphics program, including across stream boundaries.
-// A saved graphics state does not include the current path.
 type Fields = Map<string, string>;
-type Rect = [number, number, number, number];
-type Matrix = [number, number, number, number, number, number];
-type Paint = {
-  fill: boolean; stroke: boolean; ca: number; CA: number; mode: number; font?: boolean;
-  ctm: Matrix; clip?: Rect; width: number;
-};
-const identity: Matrix = [1, 0, 0, 1, 0, 0];
-function transform([a,b,c,d,e,f]: Matrix, x: number, y: number) {
-  return [a*x + c*y + e, b*x + d*y + f];
-}
-function concat(m: Matrix, [a,b,c,d,e,f]: number[]): Matrix {
-  const [x,y] = transform(m, e, f);
-  return [m[0]*a + m[2]*b, m[1]*a + m[3]*b, m[0]*c + m[2]*d, m[1]*c + m[3]*d, x, y];
-}
-function bounds(points: number[][]): Rect {
-  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-}
-function box(m: Matrix, [x,y,r,t]: number[]) {
-  return bounds([transform(m,x,y), transform(m,x,t), transform(m,r,y), transform(m,r,t)]);
-}
-function intersect(a?: Rect, b?: Rect): Rect | undefined {
-  if (!a || !b) return;
-  const x = Math.max(a[0],b[0]), y = Math.max(a[1],b[1]), r = Math.min(a[2],b[2]), t = Math.min(a[3],b[3]);
-  if (x < r && y < t) return [x,y,r,t];
-}
-function collapsed({ ctm: [a,b,c,d], clip }: Paint) {
-  return !clip || a*d === b*c;
-}
 
-// The standalone CLI also runs without a canvas. Retain clipped mark bounds
-// across streams and Form calls so an opaque white rectangle can erase them.
-class Marks {
-  #boxes: Rect[] = [];
-  get visible() { return this.#boxes.length > 0; }
-  add(state: Paint, rect = state.clip, erase = false) {
-    const mark = intersect(state.clip, rect);
-    if (!mark || collapsed(state)) return;
-    if (erase) {
-      const [x,y,r,t] = mark;
-      this.#boxes = this.#boxes.filter(([a,b,c,d]) => a < x || b < y || c > r || d > t);
-    } else {
-      if (this.#boxes.length >= 100_000) throw Error('Too many PDF marks');
-      this.#boxes.push(mark);
-    }
-  }
-}
-type Resources = (key: string, name: string) => Fields | undefined;
-
-function coordinates(dict: Fields, key: string) {
-  return dict.get(key)?.split(',').map(Number) ?? [];
-}
-function hasBox(dict: Fields) {
-  const box = coordinates(dict, '/BBox');
-  return box.length === 4 && box.every(Number.isFinite) && box[0] !== box[2] && box[1] !== box[3];
-}
-function shadingInk(dict?: Fields) {
-  if (!dict?.has('/ColorSpace') || (dict.has('/BBox') && !hasBox(dict))) return false;
-  const type = Number(dict.get('/ShadingType'));
-  if (type >= 4 && type <= 7) return dict.has('/Decode') && Number(dict.get('/Length')) > 0;
-  if (!dict.has('/Function')) return false;
-  if (type === 1) return true;
-  const coords = coordinates(dict, '/Coords');
-  if (!coords.every(Number.isFinite)) return false;
-  const [x, y, r, a, b, s] = coords;
-  if (type === 2) return coords.length === 4 && (x !== r || y !== a);
-  return type === 3 && coords.length === 6 && r >= 0 && s >= 0 && (r > 0 || s > 0) &&
-    (x !== a || y !== b || r !== s);
-}
-
-async function visibleContent(
-  source: string, resource: Resources,
-  invoke: (name: string, state: Paint) => Promise<void>,
-  initial: Paint, marks: Marks, image: (fields: Fields, data: Uint8Array) => Promise<boolean>,
-) {
+// Inspect resource references only. Skip strings, comments and inline image bytes.
+function* references(source: string): Generator<{ op: 'Do' | 'Tf'; name: string } | { op: 'BI'; fields: Fields }> {
   const tokens = /%[^\r\n]*|<<|>>|<[^>]*>|\(|\[|\]|\/?[^\s()[\]<>/%]+/g;
-  let state = { ...initial };
-  const stack: Paint[] = [];
-  let line = false, area = false, clipping = false, rectangle = false;
-  let path: Rect | undefined;
-  const extend = (rect: Rect) => {
-    path = path ? bounds([[path[0],path[1]], [path[2],path[3]], [rect[0],rect[1]], [rect[2],rect[3]]]) : rect;
-  };
-  let start: number[] | undefined, second: number[] | undefined;
-  let numbers: number[] = [], name = '', glyph = false, array = false, nested = 0;
+  let name = '', nested = 0;
   for (let match; (match = tokens.exec(source));) {
     const op = match[0];
     if (op.startsWith('%')) continue;
     if (op === '(') {
-      let depth = 1, string = '';
+      let depth = 1;
       while (depth && tokens.lastIndex < source.length) {
-        let c = source[tokens.lastIndex++];
-        if (c === '\\') {
-          c = source[tokens.lastIndex++];
-          if (/[0-7]/.test(c)) {
-            let octal = c;
-            while (octal.length < 3 && /[0-7]/.test(source[tokens.lastIndex])) octal += source[tokens.lastIndex++];
-            c = String.fromCharCode(parseInt(octal, 8));
-          } else if ('nrtbf\r\n'.includes(c)) continue;
-        } else if (c === '(') depth++;
+        const c = source[tokens.lastIndex++];
+        if (c === '\\') tokens.lastIndex++;
+        else if (c === '(') depth++;
         else if (c === ')') depth--;
-        if (depth) string += c;
       }
       if (depth) throw Error('Incomplete PDF string');
-      if (!nested) glyph ||= /[^\s\0]/.test(string);
       continue;
     }
-    if (op === '<<') { nested++; continue; }
-    if (op === '>>') { nested--; continue; }
-    if (nested) continue;
-    if (op.startsWith('<')) {
-      const hex = op.slice(1, -1).replace(/\s/g, '');
-      for (let i = 0; i < hex.length && !glyph; i += 2)
-        glyph = /[^\s\0]/.test(String.fromCharCode(parseInt(hex.slice(i, i + 2).padEnd(2, '0'), 16)));
-      continue;
-    }
-    if (op === '[' || op === ']') { array = op === '['; continue; }
-    if (array) continue;
+    if (op === '<<' || op === '[') { nested++; continue; }
+    if (op === '>>' || op === ']') { nested--; continue; }
+    if (nested || Number.isFinite(Number(op))) continue;
     if (op.startsWith('/')) { name = op; continue; }
-    if (Number.isFinite(Number(op))) {
-      if (numbers.length < 8) numbers.push(Number(op));
-      continue;
+    if (op === 'Tf' || op === 'Do') yield { op, name };
+    if (op === 'BI') {
+      const begin = /\sID\s/g, end = /\sEI(?=\s|$)/g;
+      begin.lastIndex = tokens.lastIndex;
+      const marker = begin.exec(source);
+      if (!marker) throw Error('Missing inline image data');
+      const fields = dictionary('<<' + source.slice(tokens.lastIndex, marker.index) + '>>', 0).fields;
+      end.lastIndex = begin.lastIndex;
+      if (!end.exec(source)) throw Error('Incomplete inline image');
+      tokens.lastIndex = end.lastIndex;
+      yield { op: 'BI', fields };
     }
-    const [x, y, w, h] = numbers;
-    const fill = !collapsed(state) && state.fill && state.ca > 0;
-    const stroke = !collapsed(state) && state.stroke && state.CA > 0;
-    switch (op) {
-      case 'cm': state.ctm = concat(state.ctm, numbers); break;
-      case 'w': state.width = Math.abs(x); break;
-      case 'W': case 'W*': clipping = true; break;
-      case 'q': stack.push({ ...state }); break;
-      case 'Q': state = stack.pop() ?? { ...initial }; break;
-      case 'gs': {
-        const gs = resource('/ExtGState', name);
-        if (gs?.has('/ca')) state.ca = Number(gs.get('/ca'));
-        if (gs?.has('/CA')) state.CA = Number(gs.get('/CA'));
-        break;
-      }
-      case 'cs': state.fill = true; break;
-      case 'CS': state.stroke = true; break;
-      case 'g': case 'G': case 'rg': case 'RG': case 'k': case 'K':
-      case 'sc': case 'SC': case 'scn': case 'SCN': {
-        const white = numbers.length === 4 ? numbers.every(v => v === 0)
-          : [1, 3].includes(numbers.length) && numbers.every(v => v === 1);
-        if (op === op.toUpperCase()) state.stroke = !white;
-        else state.fill = !white;
-        break;
-      }
-      case 'Tf': state.font = !!resource('/Font', name) && !!x; break;
-      case 'Tr': state.mode = x; break;
-      case 'Tj': case 'TJ': case "'": case '"':
-        if (state.font && glyph && ((fill && [0, 2, 4, 6].includes(state.mode)) ||
-          (stroke && [1, 2, 5, 6].includes(state.mode)))) marks.add(state);
-        break;
-      case 'm': case 're':
-        rectangle = !path && op === 're' && state.ctm[1] === 0 && state.ctm[2] === 0;
-        extend(box(state.ctm, op === 're' ? [x,y,x+w,y+h] : [x,y,x,y]));
-        start = numbers;
-        second = undefined;
-        if (op === 're') {
-          area ||= !!w && !!h;
-          line ||= !!w || !!h;
-        }
-        break;
-      case 'l': case 'c': case 'v': case 'y':
-        rectangle = false;
-        if (start) for (let i = 0; i + 1 < numbers.length; i += 2) {
-          extend(box(state.ctm, [numbers[i], numbers[i+1], numbers[i], numbers[i+1]]));
-          const dx = numbers[i] - start[0], dy = numbers[i + 1] - start[1];
-          if (!dx && !dy) continue;
-          line = true;
-          second ??= [dx, dy];
-          area ||= second[0] * dy !== second[1] * dx;
-        }
-        break;
-      case 'n': case 'S': case 's': case 'F': case 'f': case 'f*':
-      case 'B': case 'B*': case 'b': case 'b*':
-        if (path && area && 'FfBb'.includes(op[0])) {
-          if (fill) marks.add(state, path);
-          else if (rectangle && state.ca === 1 && !state.fill) marks.add(state, path, true);
-        }
-        if (path && stroke && line && 'SsBb'.includes(op[0])) {
-          const pad = Math.max(0.001, state.width * Math.hypot(...state.ctm.slice(0,4)) / 2);
-          marks.add(state, [path[0]-pad, path[1]-pad, path[2]+pad, path[3]+pad]);
-        }
-        if (clipping) state.clip = area ? intersect(state.clip, path) : undefined;
-        clipping = rectangle = false;
-        path = undefined;
-        start = second = undefined;
-        line = area = false;
-        break;
-      case 'Do':
-        await invoke(name, state);
-        break;
-      case 'sh': {
-        if (state.ca > 0 && shadingInk(resource('/Shading', name))) marks.add(state);
-        break;
-      }
-      case 'BI': {
-        const begin = /\sID\s/g, end = /\sEI(?=\s|$)/g;
-        begin.lastIndex = tokens.lastIndex;
-        const marker = begin.exec(source);
-        if (!marker) throw Error('Missing inline image data');
-        const dict = dictionary('<<' + source.slice(tokens.lastIndex, marker.index) + '>>', 0).fields;
-        end.lastIndex = begin.lastIndex;
-        const stop = end.exec(source);
-        if (!stop) throw Error('Incomplete inline image');
-        const data = Uint8Array.from(source.slice(begin.lastIndex, stop.index), c => c.charCodeAt(0));
-        if (await image(dict, data) && state.ca > 0) marks.add(state, box(state.ctm, [0,0,1,1]));
-        tokens.lastIndex = end.lastIndex;
-        break;
-      }
-    }
-    numbers = [];
     name = '';
-    glyph = false;
   }
 }
 
@@ -365,9 +183,10 @@ interface PdfBytes {
 
 interface StreamRange { start: number; stop: number; length?: number | string; filter?: string }
 
-// Keep stream offsets. Read image samples here only when no renderer is available.
+// Validate the page tree, stream boundaries and resources without interpreting paint.
 export async function structuralPdf(
-  { size, read }: PdfBytes, { recoveryOnly = false, rasterize = false } = {},
+  { size, read }: PdfBytes,
+  { recoveryOnly = false, recover }: { recoveryOnly?: boolean; recover?: (offset: number) => void } = {},
 ) {
   let base = 0, window = '';
   async function range(start: number, stop: number) {
@@ -388,7 +207,9 @@ export async function structuralPdf(
   const tail = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(await at(Math.max(0, size - 1024), 1024));
   if (!tail) return false;
   const offset = Number(tail[1]);
-  if (recoveryOnly && offset < size && /^(?:xref\b|\d+\s+\d+\s+obj\b)/.test(await at(offset, 64))) return false;
+  const indexed = offset < size && /^(?:xref\b|\d+\s+\d+\s+obj\b)/.test(await at(offset, 64));
+  if (recoveryOnly && indexed) return false;
+  let recovered: number | undefined;
 
   const objects = new Map<string, Map<string, string>>();
   const streams = new Map<string, StreamRange>();
@@ -535,6 +356,7 @@ export async function structuralPdf(
     const type = fields.get('/Type');
     if (!match[1] || type === '/XRef') {
       if (fields.has('/Encrypt')) return false;
+      if (type === '/XRef') recovered = found.start + match[0].search(/\d/);
       root = fields.get('/Root') ?? root;
     }
     cursor = end;
@@ -573,13 +395,36 @@ export async function structuralPdf(
     }
     return result;
   }
-  function pageBox(fields: Fields, key: string, fallback: Rect): Rect {
-    if (!fields.has(key)) return fallback;
+  function checkBox(fields: Fields, key: string) {
+    if (!fields.has(key)) return;
     const values = list(fields.get(key)).map(Number);
     if (values.length !== 4 || !values.every(Number.isFinite)) throw Error('Invalid PDF page box');
-    return box(identity, values);
   }
-  let visible = false;
+  function dimensions(dict: Fields) {
+    const width = integer(dict.get('/Width') ?? dict.get('/W'));
+    const height = integer(dict.get('/Height') ?? dict.get('/H'));
+    if (!(width > 0 && height > 0 && width * height <= 64 * MiB)) throw Error('Invalid PDF image dimensions');
+  }
+  // Tolerant image decoders can fill a truncated JPEG with solid pixels.
+  // Check the end marker without fetching or decoding the image body.
+  const checked = new Set<string>();
+  async function checkImage(id: string, mask = false) {
+    if (checked.has(id)) return;
+    const dict = objects.get(id), stream = streams.get(id);
+    if (!dict || !stream) throw Error('Missing PDF image');
+    dimensions(dict);
+    const alpha = scalar(dict.get('/SMask'));
+    if (alpha && alpha !== '/None') {
+      if (mask) throw Error('Invalid PDF mask');
+      await checkImage(alpha, true);
+    }
+    const [filter] = list(stream.filter);
+    if (filter === '/DCTDecode' || filter === '/DCT') {
+      const end = await at(Math.max(stream.start, stream.stop - 1024), Math.min(1024, stream.stop - stream.start));
+      if (!end.includes('\xff\xd9')) throw Error('Truncated JPEG');
+    }
+    checked.add(id);
+  }
   async function checkPage(page: Fields, inherited: Fields) {
     const value = page.get('/Contents');
     if (!value || value === 'null' || nulls.has(value)) return;
@@ -596,71 +441,33 @@ export async function structuralPdf(
       parts.push(text.decode(data));
     }
     const fields = inheritedFields(page, inherited);
-    const media = pageBox(fields, '/MediaBox', [0, 0, 612, 792]);
-    const clip = intersect(media, pageBox(fields, '/CropBox', media));
-    const marks = new Marks();
+    checkBox(fields, '/MediaBox');
+    checkBox(fields, '/CropBox');
     let budget = 32 * MiB;
-    async function image(dict: Fields, data: Uint8Array | StreamRange, mask = false): Promise<boolean> {
-      const width = integer(dict.get('/Width') ?? dict.get('/W'));
-      const height = integer(dict.get('/Height') ?? dict.get('/H'));
-      if (!(width > 0 && height > 0 && width * height <= 64 * MiB)) throw Error('Invalid PDF image dimensions');
-      const maskId = scalar(dict.get('/SMask'));
-      if (maskId && maskId !== '/None') {
-        const alpha = objects.get(maskId), stream = streams.get(maskId);
-        if (mask || !alpha || !stream || !await image(alpha, stream, true)) return false;
-      }
-      if (rasterize) return true; // The page renderer will composite the samples and any masks.
-      const bits = integer(dict.get('/BitsPerComponent') ?? dict.get('/BPC'));
-      const [space] = list(dict.get('/ColorSpace') ?? dict.get('/CS'));
-      const components = space === '/DeviceRGB' || space === '/RGB' ? 3 :
-        space === '/DeviceCMYK' || space === '/CMYK' ? 4 : space === '/DeviceGray' || space === '/G' ? 1 : 0;
-      if (!components || ![1,2,4,8,16].includes(bits)) return false;
-      const filters = list(dict.get('/Filter') ?? dict.get('/F')).join(',');
-      const row = Math.ceil(width * components * bits / 8), size = row * height;
-      if (size > 64 * MiB) throw Error('PDF image too large');
-      const samples = data instanceof Uint8Array ? await decode(data, filters, size) : await contents(data, size);
-      if (samples.length !== size) return false;
-      const inverted = list(dict.get('/Decode') ?? dict.get('/D')).map(Number);
-      const reversed = inverted.length === components * 2 && inverted.every((n, i) => n === 1 - i % 2);
-      const white = (mask || components === 4) !== reversed ? 0 : 255;
-      const padding = row * 8 - width * components * bits;
-      return samples.some((v, i) => (v ^ white) >> ((i + 1) % row ? 0 : padding));
-    }
-    async function paint(program: string, resources: Fields | undefined, state: Paint, depth = 0): Promise<void> {
+    async function checkResources(program: string, resources?: Fields, depth = 0): Promise<void> {
       if (depth > 24 || (budget -= program.length) < 0) throw Error('PDF form limit exceeded');
-      const groups = new Map<string, Fields | undefined>();
-      function lookup(group: string, name: string) {
-        if (!groups.has(group)) groups.set(group, resolve(resources?.get(group)));
-        return scalar(groups.get(group)?.get(name));
-      }
-      function resource(group: string, name: string) {
-        const dict = resolve(lookup(group, name));
-        if (!dict) return;
-        if (group !== '/ExtGState') return dict;
-        const gs = new Map(dict);
-        for (const key of ['/ca', '/CA']) if (gs.has(key)) gs.set(key, scalar(gs.get(key)));
-        return gs;
-      }
-      await visibleContent(program, resource, async (name, state) => {
-        const id = lookup('/XObject', name);
-        const object = objects.get(id), stream = streams.get(id);
-        if (!stream || !object || stream.stop <= stream.start) return;
-        const type = scalar(object.get('/Subtype'));
-        if (type === '/Image') {
-          if (await image(object, stream) && state.ca > 0) marks.add(state, box(state.ctm, [0,0,1,1]));
-          return;
+      const fonts = resolve(resources?.get('/Font'));
+      const external = resolve(resources?.get('/XObject'));
+      for (const ref of references(program)) {
+        if (ref.op === 'BI') {
+          dimensions(ref.fields);
+        } else if (ref.op === 'Tf') {
+          if (!resolve(fonts?.get(ref.name))) throw Error('Missing PDF font');
+        } else {
+          const id = scalar(external?.get(ref.name));
+          const object = objects.get(id), stream = streams.get(id);
+          if (!stream || !object || stream.stop <= stream.start) throw Error('Missing PDF resource');
+          const type = scalar(object.get('/Subtype'));
+          if (type === '/Image') await checkImage(id);
+          if (type === '/Form') {
+            checkBox(object, '/BBox');
+            const data = await contents(stream, Math.min(budget, 16 * MiB));
+            await checkResources(text.decode(data), resolve(object.get('/Resources')) ?? resources, depth + 1);
+          }
         }
-        if (type !== '/Form' || !object.has('/BBox')) return;
-        const matrix = list(object.get('/Matrix')).map(Number);
-        const ctm = matrix.length === 6 ? concat(state.ctm, matrix) : state.ctm;
-        const clip = intersect(state.clip, box(ctm, pageBox(object, '/BBox', media)));
-        const data = await contents(stream, Math.min(budget, 16 * MiB));
-        await paint(text.decode(data), resolve(object.get('/Resources')) ?? resources, { ...state, ctm, clip }, depth + 1);
-      }, state, marks, image);
+      }
     }
-    await paint(parts.join('\n'), resolve(fields.get('/Resources')),
-      { fill: true, stroke: true, ca: 1, CA: 1, mode: 0, ctm: identity, clip, width: 1 });
-    visible ||= marks.visible;
+    await checkResources(parts.join('\n'), resolve(fields.get('/Resources')));
   }
   const visited = new Set<string>();
   async function visit(id: string, depth: number, inherited: Fields = new Map()): Promise<number> {
@@ -674,6 +481,8 @@ export async function structuralPdf(
       const child = objects.get(kid);
       if (child?.get('/Parent') !== id) throw Error('Invalid PDF parent');
       if (child.get('/Type') === '/Page') {
+        if (visited.has(kid)) throw Error('Duplicate PDF page');
+        visited.add(kid);
         await checkPage(child, resources);
         count++;
       } else count += await visit(kid, depth + 1, resources);
@@ -682,41 +491,61 @@ export async function structuralPdf(
     return count;
   }
   const count = await visit(catalog.get('/Pages') ?? '', 0);
-  return visible ? count : false;
+  if (!indexed && recovered !== undefined) recover?.(recovered);
+  return count;
 }
 
 // The shared structural pass has already resolved content and resources.
-// Stop at the first rendered ink. An entirely blank document still visits every page.
+// Blank leaves are allowed, but every page must render and the book needs visible ink.
 export async function renderedPages(
   file: import('pdfjs-dist').PDFDocumentProxy, canvas: HTMLCanvasElement, annotationMode: number,
+  progress?: () => void,
 ) {
+  let visible = false;
   for (let number = 1; number <= file.numPages; number++) {
     const page = await file.getPage(number);
     try {
       const options = { annotationMode };
-      const ops = await page.getOperatorList(options);
-      if (!ops.fnArray.length) continue;
       const { width, height } = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: 1024 / Math.max(width, height) });
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       await page.render({ ...options, canvas, viewport, background: 'white' }).promise;
-      const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
-      if (pixels.data.some(channel => channel !== 255)) return file.numPages;
+      if (!visible) {
+        const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+        visible = pixels.data.some(channel => channel !== 255);
+      }
+      progress?.();
     } finally {
       page.cleanup();
       canvas.width = canvas.height = 0;
     }
   }
-  throw Error('No readable PDF page');
+  if (!visible) throw Error('No readable PDF page');
+  return file.numPages;
 }
 
 // Keep the Node adapters out of the browser's shared stream reader.
-export async function readablePdf(path: string, nodeLimit = 128 * MiB) {
-  const { existsSync, promises: { open } } = process.getBuiltinModule('fs');
+const install = 'To bake PDFs, install pdfjs-dist with npm ci --prefix web/app or put Poppler’s pdftoppm on PATH.';
+export async function pdfCompositor() {
+  const { existsSync } = process.getBuiltinModule('fs');
   const { spawnSync } = process.getBuiltinModule('child_process');
   const location = '../../web/app/node_modules/pdfjs-dist/legacy/build/pdf.mjs';
   const parser = new URL(location, import.meta.url);
+  if (existsSync(parser)) {
+    const pdf = await import(parser.href);
+    if (typeof globalThis.DOMMatrix !== 'undefined') return { pdf, parser };
+  }
+  if (spawnSync('pdftoppm', ['-v'], { timeout: 5000 }).status !== 0) throw Error(install);
+  return null;
+}
+
+export async function readablePdf(path: string, compositor: Awaited<ReturnType<typeof pdfCompositor>>) {
+  const { promises: { open, copyFile, appendFile, mkdtemp, rm } } = process.getBuiltinModule('fs');
+  const { join } = process.getBuiltinModule('path');
+  const { tmpdir } = process.getBuiltinModule('os');
+  let scratch: string | undefined;
+  const { spawnSync } = process.getBuiltinModule('child_process');
   const input = await open(path, 'r');
   try {
     const { size } = await input.stat();
@@ -733,12 +562,12 @@ export async function readablePdf(path: string, nodeLimit = 128 * MiB) {
         return bytes;
       },
     }, options);
-    if (existsSync(parser)) {
-      const count = await check({ rasterize: true });
+    if (compositor) {
+      const count = await check();
       if (!count) return false;
-      const { getDocument, AnnotationMode } = await import(parser.href);
+      const { pdf: { getDocument, AnnotationMode }, parser } = compositor;
       const task = getDocument({
-        url: path, verbosity: 0, enableXfa: false, disableAutoFetch: true, disableStream: true,
+        url: path, verbosity: 0, stopAtErrors: true, enableXfa: false, disableAutoFetch: true, disableStream: true,
         maxImageSize: 64 * MiB, disableWorkerRendering: true,
         standardFontDataUrl: new URL('../../standard_fonts/', parser).pathname,
         wasmUrl: new URL('../../wasm/', parser).pathname,
@@ -759,33 +588,38 @@ export async function readablePdf(path: string, nodeLimit = 128 * MiB) {
     const result = spawnSync('pdfinfo', ['-f', '1', '-l', '1', '-box', path], {
       encoding: 'utf8', timeout: 30_000, env: { ...process.env, LC_ALL: 'C' },
     });
-    if (result.error) {
-      if (!('code' in result.error) || result.error.code !== 'ENOENT' || size > nodeLimit) return false;
-      return !!(await check());
-    }
+    const absent = result.error && 'code' in result.error && result.error.code === 'ENOENT';
     const known = result.status === 0 && /^Pages:\s+[1-9]\d*$/m.test(result.stdout) &&
       /^Page\s+1 size:/m.test(result.stdout) && !result.stderr.includes('Syntax Error');
-    const count = await check({ recoveryOnly: !known, rasterize: true });
+    let offset: number | undefined;
+    const count = await check({ recoveryOnly: !absent && !known, recover: (value: number) => { offset = value; } });
     if (!count) return false;
-    // Poppler installations usually include the compositor alongside pdfinfo.
-    // A portable Node-only copy still checks raw and Flate samples itself.
-    const deadline = Date.now() + 30_000;
+    // Poppler cannot rediscover a compressed index without a trailer. Point
+    // it to the verified cross-reference stream on a disposable copy only.
+    if (offset !== undefined) {
+      scratch = await mkdtemp(join(tmpdir(), 'readwan-pdf-'));
+      const copy = join(scratch, 'recovered.pdf');
+      await copyFile(path, copy);
+      await appendFile(copy, '\nstartxref\n' + offset + '\n%%EOF\n');
+      path = copy;
+    }
+    let visible = false;
     for (let n = 1; n <= count; n++) {
-      const timeout = deadline - Date.now();
-      if (timeout <= 0) return false;
       const page = spawnSync('pdftoppm', [
         '-singlefile', '-f', String(n), '-l', String(n), '-hide-annotations', '-cropbox', '-scale-to', '1024', path,
-      ], { timeout, maxBuffer: 4 * MiB });
-      if (page.error && 'code' in page.error && page.error.code === 'ENOENT') return !!await check({ recoveryOnly: !known });
+      ], { timeout: 30_000, maxBuffer: 4 * MiB });
+      if (page.error && 'code' in page.error && page.error.code === 'ENOENT') throw Error(install);
       if (page.status !== 0) return false;
       const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(page.stdout.toString('ascii', 0, 64));
       if (!header || page.stdout.length !== header[0].length + Number(header[1]) * Number(header[2]) * 3) return false;
-      if (page.stdout.subarray(header[0].length).some(channel => channel !== 255)) return true;
+      visible ||= page.stdout.subarray(header[0].length).some(channel => channel !== 255);
     }
-    return false;
-  } catch {
+    return visible;
+  } catch (error) {
+    if (error instanceof Error && error.message === install) throw error;
     return false;
   } finally {
     await input.close();
+    if (scratch) await rm(scratch, { recursive: true, force: true });
   }
 }

@@ -150,6 +150,11 @@ export class PagedReader {
     return this.#views[this.#view] ?? [];
   }
 
+  setTheme(theme: ReaderTheme): void {
+    this.#options.theme = theme;
+    this.#wake();
+  }
+
   get zoom(): number {
     return this.#camera.z.target;
   }
@@ -179,6 +184,11 @@ export class PagedReader {
       if (!this.#recovering || choice === '2d') throw error;
       return open('2d');
     });
+    // Back can win while a replacement GPU context is opening.
+    if (this.#disposed) {
+      backend.dispose();
+      return;
+    }
     this.#canvas = canvas;
     this.#backend = backend;
     this.#recovering = false;
@@ -214,13 +224,12 @@ export class PagedReader {
     cancelAnimationFrame(this.#frame);
     this.#frame = 0;
     const old = this.#canvas;
-    await this.#images.dispose();
+    this.#images.dispose();
     this.#backend.dispose();
     old.remove();
     // Back off briefly while the browser reclaims the lost GPU context.
     if (retry) await new Promise((resolve) => setTimeout(resolve, 100));
     if (!this.#disposed) await this.#attachBackend(retry ? kind : '2d');
-    if (this.#disposed) this.#backend.dispose();
   }
 
   #sizeNow = () => `${this.#host.clientWidth}x${this.#host.clientHeight}@${devicePixelRatio}`;
@@ -702,14 +711,17 @@ export class PagedReader {
   }
 
   async dispose(): Promise<void> {
+    if (this.#disposed) return;
     this.#disposed = true;
     this.#turnMotion.cancel();
     this.#events.abort();
     this.#resizes.disconnect();
     cancelAnimationFrame(this.#frame);
     this.#frame = 0;
-    await this.#images.dispose();
-    this.#backend.dispose();
-    this.#canvas.remove();
+    if (!this.#recovering) {
+      this.#images.dispose();
+      this.#backend.dispose();
+      this.#canvas.remove();
+    }
   }
 }

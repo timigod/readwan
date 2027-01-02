@@ -1061,6 +1061,14 @@ export async function reader(
           `<button value="${i}" data-setting="${key}" aria-pressed="${i === chosen(key, fallback)}">${text}</button>`,
       )
       .join('')}</div></div>`;
+  function refreshBookTheme() {
+    if (!book) return;
+    book.frame.send({ type: 'set-theme', theme: style() });
+    book.tint();
+    for (const { id: key, color, anchor } of side?.highlights ?? [])
+      if (anchor.includes('cfiRange')) book.surface.draw(key, color, JSON.parse(anchor));
+    drawMargins();
+  }
   function appearance() {
     const flows = book && !book.text.opened()?.view.isFixedLayout;
     sheet(
@@ -1076,16 +1084,12 @@ export async function reader(
       saveSettings();
       if (paged) await pictures();
       if (book) {
-        book.frame.send({ type: 'set-theme', theme: style() });
         document.body.dataset.face = face;
         document.body.classList.toggle('scrolled', scrolled);
         // Laid out anew, every page has another number.
         pageLabels.clear();
         numbered.clear();
-        book.tint();
-        for (const { id: key, color, anchor } of side?.highlights ?? [])
-          if (anchor.includes('cfiRange')) book.surface.draw(key, color, JSON.parse(anchor));
-        drawMargins();
+        refreshBookTheme();
       }
       if (pdf) {
         userScroll = false;
@@ -1104,7 +1108,6 @@ export async function reader(
         (el.onclick = action(() => {
           paint(el.value);
           localStorage.setItem('readwan-theme', el.value);
-          return update();
         })),
     );
     panel.querySelectorAll<HTMLButtonElement>('.faces button').forEach(
@@ -1568,6 +1571,16 @@ export async function reader(
 
   if ($('#find')) $('#find').onclick = find;
   $('.aa').onclick = appearance;
+  addEventListener(
+    'themechange',
+    () => {
+      comic?.setTheme(theme());
+      refreshBookTheme();
+      if (comic) drawArt();
+      if (!panel.hidden && panel.ariaLabel === 'Appearance') appearance();
+    },
+    { signal: events.signal },
+  );
   $('.hud .title').onclick = contents;
   let pdfStep = 0;
   // A neighboring preview can reveal the switch, but only the page being
@@ -1778,7 +1791,9 @@ export async function reader(
     void papers.close();
     if (timer && !locked) await record().catch(() => {});
     else await saving;
-    await Promise.all([comic?.dispose(), scroll?.dispose(), book?.close(), pdf?.destroy()]);
+    // PDF cancellation starts synchronously. Its worker can finish shutting down off the shelf path.
+    void pdf?.destroy().catch(() => {});
+    await Promise.all([comic?.dispose(), scroll?.dispose(), book?.close()]);
     urls.forEach((url) => {
       releaseArchive(url);
       URL.revokeObjectURL(url);

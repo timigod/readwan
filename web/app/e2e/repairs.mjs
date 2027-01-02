@@ -675,6 +675,98 @@ async function apart(
 // --- Walks -------------------------------------------------------------------
 
 const walks = {
+  async 'system Back leaves every reader and the next book opens'({ start, context }) {
+    const password = randomUUID();
+    // Leave a real preload unanswered until after Back. The current page can still paint.
+    const held = new Set();
+    const answers = {
+      hold(path) {
+        if (!path.endsWith('/pages/1')) return false;
+        held.add(path);
+        return true;
+      },
+    };
+    const p = await context(phone);
+    await p.goto(await start({ password, answers }));
+    await p.locator('#password').fill(password);
+    await p.locator('form button').click();
+    await toLibrary(p);
+    const card = (title) => p.locator('main [data-book]').filter({ hasText: title }).first();
+    const enter = async (title) => {
+      const id = await card(title).getAttribute('data-book');
+      await card(title).tap();
+      await p.locator('body.reader #stage[data-ready]').waitFor();
+      assert.equal(new URL(p.url()).hash, '#read/' + id);
+      return id;
+    };
+    for (const tab of ['library', 'reading']) {
+      if (tab === 'reading') await p.locator('nav .tab[href="#reading"]').tap();
+      const leave = async () => {
+        await p.goBack();
+        await p.locator('body.shell main [data-book]:visible').first().waitFor({ timeout: 2500 });
+        assert.equal(new URL(p.url()).hash, '#' + tab);
+        assert.equal(await p.locator('body.reader, #stage').count(), 0);
+        assert.ok((await p.locator('main [data-book]:visible').count()) > 0);
+      };
+      for (const title of [COMIC, MANGA, WEBTOON, EPUB, PDF]) {
+        held.clear();
+        const id = await enter(title);
+        if ([COMIC, MANGA, WEBTOON].includes(title))
+          await until(() => held.has('/api/editions/' + id + '/pages/1'), Boolean, 'page preload');
+        await leave();
+        await enter(title === COMIC ? MANGA : COMIC);
+        await leave();
+      }
+    }
+  },
+  async 'startup heading and status fit before scripts run'({ start, context }) {
+    const p = await context({ ...tablet, javaScriptEnabled: false });
+    await p.goto(await start());
+    for (const viewport of [tablet.viewport, { width: 1440, height: 900 }]) {
+      await p.setViewportSize(viewport);
+      for (const selector of ['h1.display', '[role=status]']) {
+        const item = p.locator(selector);
+        await item.waitFor();
+        const fits = await item.evaluate((el) => {
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          return el.clientWidth >= 240 && el.scrollWidth <= el.clientWidth && text.getClientRects().length === 1;
+        });
+        assert.ok(fits, selector + ' at ' + viewport.width);
+      }
+    }
+  },
+  async 'live system theme and pinned paper on sample and signed-in shelves'({ start, context }) {
+    const password = randomUUID();
+    for (const demo of [true, false]) {
+      const p = await context({ ...phone, colorScheme: 'light' });
+      await p.goto(demo ? (await start()) + '/?demo=1' : await start({ password }));
+      if (!demo) {
+        await p.locator('#password').fill(password);
+        await p.locator('form button').click();
+      }
+      await toLibrary(p);
+      const check = async (colorScheme, name) => {
+        await p.emulateMedia({ colorScheme });
+        await p.waitForFunction((scheme) => matchMedia('(prefers-color-scheme: ' + scheme + ')').matches, colorScheme);
+        await p.locator('html[data-theme="' + name + '"]').waitFor({ state: 'attached', timeout: 2500 });
+      };
+      await check('light', 'paper');
+      await check('dark', 'oled-dark');
+      await check('light', 'paper');
+      if (demo) await p.locator('nav .tab[href="#account"]').tap();
+      else {
+        await open(p, EPUB);
+        await controls(p, true);
+        await p.locator('.aa').tap();
+      }
+      await check('dark', 'oled-dark');
+      await p.locator('.swatches [value=oled-dark][aria-pressed=true]').waitFor({ timeout: 2500 });
+      await p.locator('.swatches [value=sepia]').tap();
+      await check('light', 'sepia');
+      await check('dark', 'sepia');
+    }
+  },
   async 'desktop word lookup'({ start, context, browser }) {
     const p = await context({ ...desktop, hasTouch: true });
     await shelf(p, await start());
@@ -3499,6 +3591,7 @@ async function between(url, answers, proxies) {
       res.writeHead(status, { 'Content-Type': 'text/html' }).end('<h1>' + status + ' Bad Gateway</h1>');
     if (answers.down) return refuse(answers.down);
     const path = req.url.split('?')[0];
+    if (answers.hold?.(path)) return;
     const change = answers[path] ?? (path.endsWith('/file') ? answers.file : undefined);
     const headers = { ...req.headers, ...(change && { 'accept-encoding': 'identity' }) };
     const onward = request(url + req.url, { method: req.method, headers }, async (reply) => {

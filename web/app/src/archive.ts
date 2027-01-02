@@ -101,8 +101,8 @@ let last: { book: string; files: ReturnType<typeof pageFiles> } | undefined;
 // A decode worker lives for one reader. Blob structured cloning shares
 // the backing file, so no archive-sized ArrayBuffer crosses the boundary.
 // The page itself does this for a worker that cannot.
-export async function pageResponse({ url, archive }: { url: string; archive?: Blob }) {
-  if (!archive) return fetch(url, { cache: 'no-store' });
+export async function pageResponse({ url, archive }: { url: string; archive?: Blob }, signal?: AbortSignal) {
+  if (!archive) return fetch(url, { cache: 'no-store', signal });
   const [book, page] = url.split('#');
   if (last?.book !== book) last = { book, files: pageFiles(archive) };
   const reading = last;

@@ -356,7 +356,7 @@ export class StripReader {
     this.#resizes.disconnect();
     cancelAnimationFrame(this.#frame);
     this.#frame = 0;
-    await this.#images.dispose();
+    this.#images.dispose();
     this.#mounted.clear();
     this.#scroller.remove();
     for (const side of this.#sides) side.remove();

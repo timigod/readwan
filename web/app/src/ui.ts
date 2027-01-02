@@ -288,11 +288,15 @@ export function confirmed(title: string, words: string, yes: string) {
 }
 export const theme = () => document.documentElement.dataset.theme as ReaderTheme;
 export function paint(name: string) {
+  if (theme() === name) return;
   document.documentElement.dataset.theme = name;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.swatches button'))
+    button.ariaPressed = String(button.value === name);
   $('meta[name=theme-color]').setAttribute(
     'content',
     getComputedStyle(document.documentElement).getPropertyValue('--page').trim(),
   );
+  window.dispatchEvent(new Event('themechange'));
 }
 export const edge = (at: number, rtl: boolean) =>
   `<span class="edge" dir="${rtl ? 'rtl' : 'ltr'}" style="--at:${at}"><i></i><b></b></span>`;

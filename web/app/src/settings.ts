@@ -341,7 +341,6 @@ export async function settings(
       (el.onclick = () => {
         paint(el.value);
         localStorage.setItem('readwan-theme', el.value);
-        root.querySelectorAll('.swatches button').forEach((e) => (e.ariaPressed = String(e === el)));
       }),
   );
   const comics = $<HTMLSelectElement>('#comics', root);

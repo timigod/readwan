@@ -66,18 +66,20 @@ async function bitmapOf(bytes: ArrayBuffer, type: string, size: ImageBitmapOptio
 
 /** Runs in a worker, and on the page when a worker cannot do it. */
 export interface DecodeHooks {
-  load?(data: DecodeRequest): Promise<Response>;
+  load?(data: DecodeRequest, signal?: AbortSignal): Promise<Response>;
   onRefused?(status: number): void;
 }
-export async function decode(data: DecodeRequest, hooks: DecodeHooks = {}): Promise<DecodeReply> {
+export async function decode(data: DecodeRequest, hooks: DecodeHooks = {}, signal?: AbortSignal): Promise<DecodeReply> {
   let refused = data.url.startsWith('http');
   try {
-    const response = await (hooks.load?.(data) ?? fetch(data.url));
+    const response = await (hooks.load?.(data, signal) ?? fetch(data.url, { signal }));
     refused = !response.ok;
-    if ([401,403,404].includes(response.status)) hooks.onRefused?.(response.status);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if ([401, 403, 404].includes(response.status)) hooks.onRefused?.(response.status);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const type = response.headers.get('Content-Type') ?? '';
-    const decoded = await bitmapOf(await response.arrayBuffer(), type, {
+    const bytes = await response.arrayBuffer();
+    signal?.throwIfAborted();
+    const decoded = await bitmapOf(bytes, type, {
       resizeWidth: data.outW,
       resizeHeight: data.outH,
       resizeQuality: 'high',

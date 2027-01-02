@@ -93,7 +93,8 @@ Readwan has no tracking and calls no service of its own. Find sends searches to 
 | Kind | Files | In the reader |
 | --- | --- | --- |
 | Manga | `CBZ` | Right to left, double pages kept together, black and white pages inverted at night |
-| Comics | `CBZ` | Whole pages or one panel at a time |
+| Comics | `CBZ`, `PDF` | Whole pages or Guided View, one detected panel at a time |
+| Comic archives | `CBR` (RAR4 and RAR5) | The server converts these to `CBZ` on folder import and download |
 | Webtoons | `CBZ` | One unbroken strip |
 | Books | `EPUB` | Footnotes on the page, highlights, notes, search |
 | PDF | `PDF` | Sharp at any zoom, text you can select and search |

@@ -74,7 +74,7 @@ export class ResidentSet<H> {
     this.#pump();
   };
   #nextId = 0;
-  #drained: (() => void) | null = null;
+  #loads = new AbortController();
   #disposed = false;
 
   constructor(
@@ -176,11 +176,12 @@ export class ResidentSet<H> {
 
   /** Slower than a worker, but a page is never left blank because a worker could not start or read. */
   async #decodeHere(id: number): Promise<void> {
-    if (this.#here.has(id)) return;
+    const want = this.#inFlight.get(id);
+    if (!want || this.#here.has(id)) return;
     this.#here.add(id);
-    const reply = await decode(this.#request(id, this.#inFlight.get(id) as Want), this.#source);
+    const reply = await decode(this.#request(id, want), this.#source, this.#loads.signal);
     this.#here.delete(id);
-    if ('bitmap' in reply && reusesBitmaps) {
+    if ('bitmap' in reply && reusesBitmaps && !this.#disposed) {
       const own = structuredClone(reply.bitmap);
       reply.bitmap.close();
       reply.bitmap = own;
@@ -189,7 +190,12 @@ export class ResidentSet<H> {
   }
 
   #arrived(reply: DecodeReply): void {
-    const want = this.#inFlight.get(reply.id) as Want;
+    const want = this.#inFlight.get(reply.id);
+    if (!want) {
+      // A local createImageBitmap cannot be cancelled, even after the reader closes.
+      if ('bitmap' in reply) reply.bitmap.close();
+      return;
+    }
     this.#inFlight.delete(reply.id);
     const bytes = this.#bytesOf(want);
     if ('error' in reply) {
@@ -223,7 +229,6 @@ export class ResidentSet<H> {
       if (installed) this.#onArrive(want.key);
     }
     this.#pump();
-    if (this.#inFlight.size === 0) this.#drained?.();
   }
 
   #install(want: Want, bitmap: ImageBitmap, edge: Rgb | null): boolean {
@@ -256,25 +261,24 @@ export class ResidentSet<H> {
     this.#probe.residentGone(this.#holder.kind, held.bytes);
   }
 
-  /** Frees everything. Waits for running decodes, so their bitmaps are closed rather than abandoned. */
-  async dispose(): Promise<void> {
+  /** A preload may never answer. Release its slot and stop its worker before leaving the reader. */
+  dispose(): void {
+    if (this.#disposed) return;
     this.#disposed = true;
+    this.#loads.abort();
     removeEventListener('online', this.#online);
     for (const timer of this.#timers.values()) clearTimeout(timer);
     this.#wants = [];
     for (const key of [...this.#residents.keys()]) this.#release(key);
-    if (this.#inFlight.size > 0) {
-      await new Promise<void>((resolve) => {
-        this.#drained = resolve;
-      });
-    }
+    for (const want of this.#inFlight.values()) this.#probe.decodeEnded(this.#decodingBytesOf(want), null);
+    this.#inFlight.clear();
+    this.#here.clear();
     for (const worker of this.#workers) {
       if (!worker) continue;
       worker.onmessage = worker.onerror = null;
       worker.terminate();
     }
     this.#workers.length = 0;
-    this.#drained = null;
     this.#accepted.clear();
     this.#timers.clear();
     this.#attempts.clear();

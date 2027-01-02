@@ -12,12 +12,17 @@ const demo = params.get('demo') === '1',
   local = params.get('local') === '1';
 const entry = document.body.dataset.entry;
 const invite = location.pathname === '/invite' || entry === 'invite';
-const device = matchMedia('(prefers-color-scheme:dark)');
+const device = matchMedia('(prefers-color-scheme: dark)');
 function startTheme() {
   paint(localStorage.getItem('readwan-theme') ?? (device.matches ? 'oled-dark' : 'paper'));
 }
 startTheme();
-device.onchange = startTheme;
+device.addEventListener('change', startTheme);
+// A suspended Home Screen app can miss the change while it is in the background.
+addEventListener('pageshow', startTheme);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) startTheme();
+});
 let auth: Awaited<ReturnType<typeof capabilities>> = null;
 window.addEventListener('locked', () => {
   gate(auth);

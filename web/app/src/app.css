@@ -106,6 +106,12 @@ dialog.sheet > header .icon-button:focus-visible {
 .panel {
   overflow-wrap: anywhere;
 }
+/* Reserve the sidebar even before the navigation has mounted. */
+@media (min-width: 700px) {
+  .shell > main {
+    grid-column: 2;
+  }
+}
 .masthead > .wordmark,
 .masthead > .stamp {
   white-space: nowrap;

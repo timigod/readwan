@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use axum::{
     Json,
+    http::StatusCode,
     extract::{Path, Query, State},
 };
 use futures_util::future::join_all;
@@ -364,14 +365,14 @@ impl Acquisition {
     }
 }
 
-pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Query<Search>) -> Result<Json<Value>> {
+pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Query<Search>) -> Result<(StatusCode, Json<Value>)> {
     let service = app.acquire();
     let text = input.q.trim();
     if text.is_empty() || text.len() > 300 {
         return Err(ApiError::bad("Enter a title or author."));
     }
     let families = match input.format.as_deref().unwrap_or("") {
-        "" => service.metadata.families(),
+        "" => FormatFamily::ALL.to_vec(),
         "pdf" | "epub" => vec![FormatFamily::Book],
         format => {
             vec![*FormatFamily::ALL.iter().find(|f| f.as_str() == format).ok_or(ApiError::bad("Unknown format."))?]
@@ -433,7 +434,8 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     let budget = Duration::from_millis(if fresh && !all { 6800 } else { 4800 });
     // Leave time for the second lookup even if an unrelated catalogue stalls.
     let variants = presentation::doubled_letters(series.title);
-    let initial_budget = if all && !variants.is_empty() { budget / 2 } else { budget };
+    let recoverable = presentation::short_query(series.title) && series.title.len() >= 3;
+    let initial_budget = if all && (!variants.is_empty() || recoverable) { budget / 2 } else { budget };
     let searches = families.iter().copied().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
         let query = SearchQuery {
@@ -459,7 +461,10 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         }
     }
     if !answered && let Some(error) = failed {
-        return Err(error.into());
+        let error = ApiError::from(error);
+        let ApiError::Refused(status, _) = error else { return Err(error) };
+        return Ok((status, Json(json!({"error":error.to_string(),"works":[], "partial":true,
+            "queriedFamilies":families,"failedFamilies":families,"partialFamilies":[],"unansweredFamilies":families}))));
     }
     // Only a complete, attested spelling can trigger a second search.
     // A compound may supply the witness when the rest was misspelled.
@@ -475,37 +480,39 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             && !r.creators.is_empty()
             && !lang.is_some_and(|l| presentation::foreign_edition(r, l))
     });
-    if !abbreviated
-        && families.contains(&FormatFamily::Book)
-        && let Some(hint) = presentation::abbreviation_hint(&records, series.title, lang)
-    {
-        let q = SearchQuery {
-            categories,
-            family: FormatFamily::Book,
-            text: hint,
-            language: lang.map(str::to_owned),
-            year,
-            limit: 10,
-        };
-        let result = service
-            .metadata
-            .title_witnesses(&q, budget.saturating_sub(start.elapsed()), fresh)
-            .await;
-        if let Ok(rows) = observe(FormatFamily::Book, result) {
-            for row in rows {
-                if title_key(&row.title) == title_key(&q.text)
-                    && !row.creators.is_empty()
-                    && row.cover_url.is_some()
-                    && row.evidence.popularity > 1
-                    && !lang.is_some_and(|l| presentation::foreign_edition(&row, l))
+    if !abbreviated && let Some(hint) = presentation::abbreviation_hint(&records, series.title, lang) {
+        let lookups = families.iter().map(|&family| retry(family, hint.clone()));
+        let mut matches = Vec::new();
+        for (&family, result) in families.iter().zip(join_all(lookups).await) {
+            if let Ok(rows) = observe(family, result) {
+                matches.extend(rows.into_iter().filter(|r| {
+                    title_key(&r.title) == title_key(&hint)
+                        && presentation::abbreviates(series.title, r)
+                        && !r.creators.is_empty()
+                        && r.cover_url.is_some()
+                        && !lang.is_some_and(|l| presentation::foreign_edition(r, l))
+                }));
+            }
+        }
+        // A complete wrapper is itself a credited edition. Keep its ID and
+        // full listing when no catalogue supplies the bare series title.
+        if matches.is_empty() {
+            for row in &mut records {
+                if let Some(title) = presentation::series_title(&row.title, series.title)
+                    && !row.creators.is_empty() && row.cover_url.is_some()
+                    && !lang.is_some_and(|l| presentation::foreign_edition(row, l))
                 {
-                    records.push(row);
+                    row.aliases.push(std::mem::replace(&mut row.title, title));
                     abbreviated = true;
                 }
             }
+        } else {
+            records.extend(matches);
+            abbreviated = true;
         }
     }
-    let mut spelling = if abbreviated {
+    let byline = records.iter().any(|r| presentation::matches_byline(series.title, r));
+    let mut spelling = if abbreviated || byline {
         None
     } else {
         presentation::spelling(&records, series.title, lang)
@@ -519,7 +526,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         && !variants.is_empty()
         // A confirmed byline is part of the search. Retrying a misspelled
         // author can replace the chosen edition in the catalogue cache.
-        && !records.iter().any(|r| presentation::matches_byline(series.title, r))
+        && !byline
     {
         let missing: Vec<_> = families
             .iter()
@@ -549,6 +556,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         records.extend(witnesses);
     }
     if spelling.is_none()
+        && !byline
         && families.contains(&FormatFamily::Book)
         && words(series.title).len() > 1
         && !records.iter().any(|r| words(&r.title).concat() == words(series.title).concat())
@@ -593,7 +601,10 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
             .copied()
             .filter(|f| {
                 if credit.is_some() && spelling.is_none() {
-                    return *f != FormatFamily::Book;
+                    return *f != FormatFamily::Book || !records.iter().any(|r| {
+                        r.family == *f && title_key(&r.title) == title_key(hint) && r.cover_url.is_some()
+                            && presentation::matches_byline(series.title, r)
+                    });
                 }
                 *f == FormatFamily::Book
                     || !records
@@ -688,7 +699,27 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         } else if group.iter().any(|r| presentation::abbreviates(ranked_title, r)) {
             tier.1 = tier.1.min(1);
         }
-        let bare = !owned && !saved.active && group.iter().all(|r| r.creators.is_empty());
+        let original = groups.iter().map(|c| &c[0][0]).find(|book| {
+            book.family == FormatFamily::Book
+                && book.evidence.popularity > 1
+                && book.first_year.zip(run.first_year).is_some_and(|(b, r)| b < r)
+                && title_key(&book.title) == title_key(&run.title)
+                && book.creators.first().is_some_and(|author| {
+                    run.creators.iter().any(|credit| same_person(&words(author), &words(credit)))
+                })
+        });
+        // The card shows a single credit. Surface the adaptation's own
+        // contributor while preserving the complete catalogue credits.
+        if matches!(run.family, FormatFamily::Manga | FormatFamily::Webtoon)
+            && let Some(book) = original
+            && let Some(i) = run.creators.iter().position(|name| {
+                !book.creators.iter().any(|author| same_person(&words(author), &words(name)))
+            })
+        {
+            let mut creators = run.creators.clone();
+            creators[..=i].rotate_right(1);
+            card["creators"] = json!(creators);
+        }
         // Among covered peers, distinguish established works from isolated namesakes.
         let established = !run.creators.is_empty()
             && match run.family {
@@ -710,62 +741,59 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
                         || run.unit_count.is_some_and(|n| n > 1)
                         || run.evidence.chapters.is_some_and(|n| n > 1))
                         && art != super::covers::Artwork::Missing
-                        && !groups.iter().map(|c| &c[0][0]).any(|book| {
-                            book.family == FormatFamily::Book
-                                && book.evidence.popularity > 1
-                                && book.first_year.zip(run.first_year).is_some_and(|(b, r)| b < r)
-                                && title_key(&book.title) == title_key(&run.title)
-                                && book.creators.first().is_some_and(|author| {
-                                    run.creators.iter().any(|credit| same_person(&words(author), &words(credit)))
-                                })
-                        })
+                        && original.is_none()
                 }
             };
-        works.push((tier, art, bare, established, card));
+        let direct = presentation::numbered_series_stem(&record.title)
+            .is_some_and(|(stem, _)| stem == title_key(ranked_title));
+        works.push((tier, art, direct, established, card));
     }
     use super::covers::Artwork;
     // A title or alias must also match the requested year to displace a bare exact hit.
     let exact = |tier: &(bool, u8, bool)| !tier.0 && tier.1 <= 1 && !tier.2;
-    let covered_exact = works.iter().any(|(tier, art, _, _, _)| exact(tier) && *art != Artwork::Missing);
-    if works.iter().filter(|(_, art, _, _, _)| *art != Artwork::Missing).count() >= 3 {
-        works.retain(|(tier, art, bare, _, _)| !bare || *art != Artwork::Missing || (!covered_exact && exact(tier)));
-    }
     works.sort_by_key(|(tier, art, _, established, _)| {
         let missing = *art == Artwork::Missing;
         (tier.2, missing, !(*established && exact(tier)), *tier)
     });
-    if all {
-        // A failed catalogue or cover lookup can leave only incidental
-        // mentions. Keep a small fallback while preserving numbered volumes
-        // of the requested series even when the catalogue lacks their art.
-        if presentation::short_query(ranked_title) {
-            let series_key = title_key(ranked_title);
-            let mut missing = 0;
-            works.retain(|(_, art, _, _, card)| {
-                if *art != Artwork::Missing
-                    || card["alreadyOwned"] == true
-                    || card["onTheWay"] == true
-                    || card["title"].as_str().and_then(presentation::numbered_series_stem)
-                        .is_some_and(|(stem, _)| stem == series_key)
-                {
-                    return true;
-                }
-                missing += 1;
-                missing <= 2
-            });
+    // Apply the same fallback to the combined page and each format tab.
+    // Never charge a reader's own work against the placeholder limit.
+    let covered = works.iter().any(|(_, art, _, _, _)| *art != Artwork::Missing);
+    // If several bare issue runs tie, keep the best match and the
+    // newest alternative. An intervening reprint must not hide a reboot.
+    if !covered && year.is_none() && series.unit.is_none()
+        && let Some((_, _, _, _, first)) = works.first()
+        && first["formatFamily"] == "comic"
+        && let Some((index, _)) = works.iter().enumerate().skip(1)
+            .filter(|(_, (tier, _, _, _, card))| exact(tier) && card["unitKind"] == "issue"
+                && card["title"] == first["title"] && card["firstYear"].is_number())
+            .max_by_key(|(_, (_, _, _, _, card))| card["firstYear"].as_i64())
+    {
+        works[1..=index].rotate_right(1);
+    }
+    let mut missing = 0;
+    works.retain(|(tier, art, direct, _, card)| {
+        if *art != Artwork::Missing || card["alreadyOwned"] == true || card["onTheWay"] == true {
+            return true;
         }
+        if !(exact(tier) || !covered && *direct) {
+            return false;
+        }
+        missing += 1;
+        missing <= 2
+    });
+    if all {
         works.truncate(12);
     }
     let works: Vec<_> = works.into_iter().map(|(_, _, _, _, card)| card).collect();
     let visible = |family: &FormatFamily| works.iter().any(|card| card["formatFamily"] == family.as_str());
-    let unanswered_families: Vec<_> = outages.into_iter().filter(|f| !visible(f)).collect();
-    let partial_families: Vec<_> = interrupted.iter().copied().filter(visible).collect();
+    let unanswered_families: Vec<_> = outages.iter().copied().filter(|f| !visible(f)).collect();
     let mut failed_families = interrupted;
-    failed_families.extend(&unanswered_families);
+    failed_families.extend(outages);
+    let partial_families: Vec<_> = failed_families.iter().copied().filter(visible).collect();
     let partial = conflicts || !failed_families.is_empty();
-    Ok(Json(
+    Ok((StatusCode::OK, Json(
         json!({"works":works,"queriedFamilies":families,"failedFamilies":failed_families,"partialFamilies":partial_families,"unansweredFamilies":unanswered_families,"providers":providers.into_values().collect::<Vec<_>>(),"partial":partial}),
-    ))
+    )))
 }
 
 pub(super) async fn details(

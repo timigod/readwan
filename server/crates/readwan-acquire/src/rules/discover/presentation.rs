@@ -715,7 +715,7 @@ fn print_rank(run: &WorkRecord, book: &WorkRecord) -> (bool, u64, bool, bool, Re
 mod query;
 pub use query::{
     abbreviates, abbreviation_hint, credited_title, doubled_letters, focus, matches_byline,
-    recovered_book, refine, short_query, spelling, title_witness, transpositions,
+    recovered_book, refine, series_title, short_query, spelling, title_witness, transpositions,
 };
 
 // The cheap relevance pass works on individual titles. Preserve both ends
@@ -835,6 +835,106 @@ fn split_print(title: &str) -> Option<(&str, u16)> {
     (!base.is_empty() && number > 0).then_some((base, number))
 }
 
+// A volume may name a binding, a sequence number, or both. Consume
+// the whole suffix so a named story cannot be mistaken for a binding.
+fn collection_suffix(parts: &[String]) -> bool {
+    let mut label = false;
+    let mut numbered = false;
+    for part in parts {
+        match part.as_str() {
+            "deluxe" | "hardcover" | "hc" | "omnibus" | "compendium" | "tpb" => label = true,
+            "edition" if label => {}
+            "book" | "volume" | "vol" if !numbered => {
+                label = true;
+                numbered = true;
+            }
+            n if label
+                && (n.parse::<u16>().is_ok_and(|n| n > 0)
+                    || matches!(
+                        n,
+                        "one"
+                            | "two"
+                            | "three"
+                            | "four"
+                            | "five"
+                            | "six"
+                            | "seven"
+                            | "eight"
+                            | "nine"
+                            | "ten"
+                            | "eleven"
+                            | "twelve"
+                    )
+                    || n.bytes()
+                        .all(|c| matches!(c, b'i' | b'v' | b'x' | b'l' | b'c'))) =>
+            {
+                numbered = false
+            }
+            _ => return false,
+        }
+    }
+    label && !numbered
+}
+
+fn collected_comic(lead: &WorkRecord, other: &WorkRecord) -> bool {
+    if lead.family != Comic
+        || other.unit_kind != Some(UnitKind::Volume)
+        || super::different_run(lead, other)
+        || !(shares_lead(lead, other) || shares_lead(other, lead))
+    {
+        return false;
+    }
+    let base = key(&lead.title);
+    if key(&other.title) == base {
+        return anchor(lead);
+    }
+    if numbered_series_stem(&other.title).is_some_and(|(stem, _)| stem == base) {
+        return true;
+    }
+    let parts = words(&other.title);
+    (1..parts.len())
+        .any(|i| crate::rules::title::key_of(&parts[..i]) == base && collection_suffix(&parts[i..]))
+}
+
+// Some catalogues split the full listing between the title and an alias.
+// A repeated full author credit is weaker evidence than the bare title.
+fn repeats_credit(row: &WorkRecord) -> bool {
+    row.subtitle().is_some_and(|subtitle| {
+        let parts = words(&subtitle.replace("'s", " ").replace("’s", " "));
+        row.creators.iter().any(|name| {
+            let credit = words(name);
+            credit.len() > 1 && parts.windows(credit.len()).any(|slice| slice == credit)
+        })
+    })
+}
+
+fn book_reissue(lead: &WorkRecord, other: &WorkRecord) -> bool {
+    if lead.family != Book
+        || other.family != Book
+        || lead.subtitle().is_some()
+        || illustrated(lead) != illustrated(other)
+        || !same_author(lead, other)
+    {
+        return false;
+    }
+    let base = words(&lead.title);
+    let full = base.concat();
+    if let Some(suffix) = WorkRecord::title_suffix(&other.title, &full) {
+        // "Part 2: Another Story" identifies an independent installment.
+        return !suffix
+            .match_indices([':', '-'])
+            .any(|(i, _)| numbered_series_stem(&format!("series {}", &suffix[..i])).is_some());
+    }
+    if let Some((name, _)) = other.title.split_once(" - ")
+        && words(name) == base
+    {
+        return true;
+    }
+    // An author may be printed twice, in the credit and as a possessive prefix.
+    query::creator_prefix(&other.title, &lead.creators)
+        .is_some_and(|rest| words(rest.split(" - ").next().unwrap()) == base)
+}
+
 // Display-only suppression. Never merge acquisition IDs, counts or art
 // through a byline, a collected edition or a regional printing.
 fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
@@ -852,7 +952,15 @@ fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
     }
     let title = words(&lead.title);
     let full = title.concat();
-    if full.is_empty() || !same_author(lead, other) {
+    if full.is_empty() {
+        return false;
+    }
+    if words(&other.title).concat() != query
+        && (other.family == Comic && collected_comic(lead, other) || book_reissue(lead, other))
+    {
+        return true;
+    }
+    if !same_author(lead, other) {
         return false;
     }
     if other.family == Comic {
@@ -1092,6 +1200,26 @@ pub fn present(
     if let Some(lang) = lang {
         rows.retain(|r| !foreign_edition(r, lang));
     }
+    // Exclude the redundant listing before it can bridge the plain title
+    // and a second record carrying the whole byline in its title.
+    let mut keep = rows
+        .iter()
+        .map(|row| {
+            !repeats_credit(row)
+                || full_key(row) == full_query
+                || year.is_some_and(|y| row.first_year == Some(y))
+                || !rows.iter().any(|base| {
+                    base.family == Book
+                        && base.subtitle().is_none()
+                        && words(&base.title) == words(&row.title)
+                        && same_author(base, row)
+                        && !super::different_run(base, row)
+                        && illustrated(base) == illustrated(row)
+                })
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    rows.retain(|_| keep.next().unwrap());
     // Open Library stores the full title in an alias. Use it when another
     // catalogue confirms the subtitle names a separate comic.
     let comics: HashSet<_> = rows

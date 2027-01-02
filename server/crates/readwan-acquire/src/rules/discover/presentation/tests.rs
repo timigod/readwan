@@ -2225,3 +2225,140 @@ fn catalogue_abbreviations_survive_missing_rating_counts() {
         assert_eq!(results[0][0][0].title, title);
     }
 }
+
+#[test]
+fn series_hints_cross_languages_families_and_article_boundaries() {
+    let mut first = named(1, Comic, "The Walking Dead 1: Gute alte Zeit");
+    first.evidence.language = Some("de".into());
+    let mut other = named(2, Book, "The Walking Dead 18: Grenzen");
+    other.evidence.language = Some("de".into());
+    assert_eq!(
+        abbreviation_hint(&[first, other], "TWD", Some("en")).as_deref(),
+        Some("the walking dead")
+    );
+    let wrapped = named(3, Book, "The A Song of Ice and Fire Series");
+    assert_eq!(
+        abbreviation_hint(&[wrapped], "asoiaf", None).as_deref(),
+        Some("A Song of Ice and Fire")
+    );
+    assert_eq!(
+        abbreviation_hint(
+            &[named(4, Book, "The Cold Northern Sea Guide")],
+            "CNS",
+            None
+        ),
+        None
+    );
+    for family in [Manga, Webtoon] {
+        let rows = [
+            named(5, family, "A Cold Sea 1"),
+            named(6, family, "A Cold Sea 2"),
+        ];
+        assert_eq!(
+            abbreviation_hint(&rows, "ACS", None).as_deref(),
+            Some("a cold sea")
+        );
+    }
+}
+
+#[test]
+fn ordinary_series_search_prefers_the_base_without_joining_acquisition_tracks() {
+    let volume = |id, title| {
+        let mut row = named(id, Comic, title);
+        row.unit_kind = Some(UnitKind::Volume);
+        row.provider = Provider::AppleBooks;
+        row.creators = vec!["Brian K. Vaughan".into()];
+        row.cover_url = Some("cover".into());
+        row
+    };
+    let mut rows: Vec<_> = [
+        "Saga",
+        "Saga 1",
+        "Saga 11",
+        "Saga: Book One",
+        "Saga: Compendium One",
+        "Saga: Book Three Deluxe",
+        "Saga Deluxe",
+        "Saga: Deluxe Edition Book 4 HC",
+        "Saga Omnibus II",
+        "Saga Hardcover",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(id, title)| volume(id as u64, title))
+    .collect();
+    for _ in 0..2 {
+        let page = present(rows.clone(), "Saga Brian Vaughan", None, None, None, None);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0][0][0].title, "Saga");
+        assert!(matches_byline("Saga Brian Vaughan", &page[0][0][0]));
+        rows.reverse();
+    }
+    let mut namesake = volume(55, "Saga 2");
+    namesake.creators = vec!["Other".into()];
+    rows.extend([namesake, volume(56, "Saga: Book One: Another Story")]);
+    assert_eq!(
+        present(rows.clone(), "Saga", None, None, None, None).len(),
+        3
+    );
+    assert!(
+        present(rows, "Saga 1", None, None, None, None)
+            .iter()
+            .any(|c| c[0][0].title == "Saga 1")
+    );
+    let mut run = named(60, Comic, "The Sandman");
+    run.creators = vec!["Neil Gaiman".into(), "Sam Kieth".into()];
+    run.first_year = Some(2010);
+    let mut collected = volume(61, "Sandman");
+    collected.creators = vec!["Sam Kieth".into(), "Neil Gaiman".into()];
+    collected.first_year = Some(2018);
+    let mut reboot = run.clone();
+    reboot.external_id = "62".into();
+    reboot.first_year = Some(2025);
+    let page = present(
+        vec![collected, reboot, run],
+        "Sandman Neil Gaiman",
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(page.len(), 2);
+    assert!(page.iter().all(|c| anchor(&c[0][0])));
+}
+
+#[test]
+fn a_credited_book_outranks_repeated_byline_and_subtitle_reprints() {
+    let mut rows: Vec<_> = [
+        "Dracula: Bram Stoker's Classic Horror Collection",
+        "Bram Stoker’s Dracula",
+        "Dracula: Annotated",
+        "Bram Stoker's Dracula - Unabridged",
+        "Dracula",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, title)| {
+        let mut book = named(i as u64, Book, title);
+        book.creators = vec!["Bram Stoker".into()];
+        book.evidence.popularity = 999 - i;
+        book.cover_url = Some("art".into());
+        book
+    })
+    .collect();
+    let mut alias = rows.last().unwrap().clone();
+    alias.external_id = "100".into();
+    alias.evidence.popularity = 5000;
+    alias.aliases.push(rows[0].title.clone());
+    rows.push(alias);
+    for _ in 0..2 {
+        let q = "Dracula Bram Stoker";
+        let mut page = present(rows.clone(), q, Some("en"), None, None, None);
+        focus(&mut page, q);
+        refine(&mut page, q);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0][0][0].title, "Dracula");
+        assert_eq!(page[0][0][0].subtitle(), None);
+        rows.reverse();
+    }
+}

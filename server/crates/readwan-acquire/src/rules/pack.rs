@@ -47,7 +47,7 @@ pub fn member_conflicts(wanted: &Wanted, path: &str) -> bool {
     let Some(candidate) = member(wanted, path) else {
         return true;
     };
-    if candidate.check_media().is_err() {
+    if candidate.check_media_for(&wanted.titles).is_err() {
         return true;
     }
     if candidate

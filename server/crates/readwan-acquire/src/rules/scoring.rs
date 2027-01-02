@@ -107,7 +107,11 @@ impl Candidate {
     }
 
     pub fn check_media(&self) -> Result<(), Rejection> {
-        match super::release::media(&self.name) {
+        self.check_media_for(&[])
+    }
+
+    pub(super) fn check_media_for(&self, titles: &[String]) -> Result<(), Rejection> {
+        match super::release::media(&self.name, titles) {
             Some(FileFormat::Executable) => Err(Rejection::Executable),
             Some(_) => Err(Rejection::Unreadable),
             None if !self.reading_category() => Err(Rejection::Unreadable),
@@ -120,7 +124,6 @@ impl Candidate {
 /// Only the title boundary may be reconsidered. Retain the original
 /// numbers, formats, language, size and collection constraints.
 pub(crate) fn unresolved(wanted: &Wanted, candidate: &Candidate) -> Option<Ranked> {
-    candidate.check_media().ok()?;
     let release = match judge(wanted, candidate) {
         Err(Rejection::Ambiguous) => read_as(
             &candidate.name,
@@ -190,7 +193,7 @@ pub fn rank(wanted: &Wanted, candidates: impl IntoIterator<Item = Candidate>) ->
 /// How well a candidate fits, or why it does not. Scores only compare candidates for the same
 /// request.
 pub fn judge(wanted: &Wanted, candidate: &Candidate) -> Result<(Release, i32), Rejection> {
-    candidate.check_media()?;
+    candidate.check_media_for(&wanted.titles)?;
     match super::release::unsafe_hint(&candidate.name, &wanted.titles) {
         Some(Hint::Protected) => return Err(Rejection::Protected),
         Some(Hint::Sample) => return Err(Rejection::Sample),
@@ -666,6 +669,59 @@ mod tests {
 
     fn score(wanted: &Wanted, name: &str) -> Result<i32, Rejection> {
         judge(wanted, &candidate(name, None)).map(|(_, score)| score)
+    }
+
+    #[test]
+    fn title_words_and_real_suffixes_in_both_identity_tiers() {
+        let mut requested = wanted(FormatFamily::Book, "The Bell Jar", 1990, Span::BOOK);
+        assert!(score(&requested, "The [Bell Jar].epub").is_ok());
+        requested.has_namesake = true;
+        let mixed = candidate("The Bell [Jar WAV].epub", None);
+        assert_eq!(judge(&requested, &mixed).unwrap_err(), Executable);
+        assert!(unresolved(&requested, &mixed).is_none());
+        for title in [
+            "The Bell Jar",
+            "Born to Run",
+            "The Bat",
+            "The Fifth Wave",
+            "A [Jar] of Light",
+        ] {
+            let mut book = wanted(FormatFamily::Book, title, 1990, Span::BOOK);
+            for name in [
+                format!("{title}.epub"),
+                format!("{}.epub", title.replace(' ', ".")),
+                title.to_owned(),
+            ] {
+                let row = candidate(&name, None);
+                book.has_namesake = false;
+                assert!(judge(&book, &row).is_ok(), "{name}");
+                book.has_namesake = true;
+                assert_eq!(judge(&book, &row).unwrap_err(), Ambiguous, "{name}");
+                assert!(unresolved(&book, &row).is_some(), "{name}");
+            }
+            for suffix in [
+                ".jar",
+                ".bat",
+                ".wav",
+                " [JAR].epub",
+                " (WAV).epub",
+                ".jar.rar",
+                ".jar.zip",
+                ".exe.zip",
+                ".wav.zip",
+                ".jar.7z",
+                ".bat.tar.gz",
+                ".wav.nzb",
+                ".wave.par2",
+            ] {
+                let row = candidate(&format!("{title}{suffix}"), None);
+                assert!(
+                    matches!(judge(&book, &row), Err(Executable | Unreadable)),
+                    "{row:?}"
+                );
+                assert!(unresolved(&book, &row).is_none());
+            }
+        }
     }
 
     #[test]

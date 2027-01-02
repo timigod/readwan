@@ -803,7 +803,10 @@ async fn all_searches_every_family_concurrently_and_ranks_collected_comics_first
     assert_eq!(first["latestUnit"], 3.);
     assert_eq!(first["unitCount"], 3);
     let families: Vec<_> = works.iter().map(|r| r["formatFamily"].as_str().unwrap()).collect();
-    assert_eq!(families, ["comic", "comic", "manga", "webtoon"]);
+    assert_eq!(found["queriedFamilies"], json!(["book", "manga", "webtoon", "comic"]));
+    assert_eq!(found["failedFamilies"], json!([]));
+    // The two exact runs survive. Uncovered mentions from the other catalogues do not.
+    assert_eq!(families, ["comic", "comic"]);
     // The same clean query hits the cache. Reorder the answer for this reader.
     let issues = tokio::time::timeout(
         Duration::from_secs(3),
@@ -2157,7 +2160,7 @@ async fn apple_art_is_last_after_primary_and_isbn_and_never_uses_another_run() {
     let app = Instance::new(dir, &["--acquire-config", &path]).await;
     let books = app.json("/api/acquire/search?q=Xenocide&format=book", &[]).await;
     let url = books["works"][0]["coverUrl"].as_str().unwrap();
-    assert_eq!(books["works"][1]["coverPresent"], false);
+    assert_eq!(books["works"].as_array().unwrap().len(), 1);
     let (a, b) = tokio::join!(app.get(url, &[]), app.get(url, &[]));
     assert_eq!(a.status, StatusCode::OK);
     assert_eq!(a.body, b.body);
@@ -2463,6 +2466,9 @@ async fn discover_reports_interrupted_catalogues_even_when_the_first_page_is_emp
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         let failed = app.get(&format!("{url}&fresh=1"), &[]).await;
         assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(failed.json()["partial"], true);
+        assert_eq!(failed.json()["failedFamilies"], json!(["comic"]));
+        assert_eq!(failed.json()["unansweredFamilies"], json!(["comic"]));
         assert_eq!(requests.load(Ordering::SeqCst), 6);
     }
 }
@@ -2541,8 +2547,10 @@ async fn metron_follows_empty_and_populated_pages_and_retries_only_interruptions
                 assert_eq!(interrupted["partial"], true);
                 assert_eq!(interrupted["failedFamilies"], json!(["comic"]));
                 assert_eq!(interrupted["unansweredFamilies"], json!([]));
-                assert_eq!(interrupted["partialFamilies"], if nrows > 0 { json!(["comic"]) } else { json!([]) });
-                assert_eq!(interrupted["works"].as_array().unwrap().len(), nrows);
+                // A lost continuation is still reported even if the first
+                // page held only coverless mentions of the requested title.
+                assert_eq!(interrupted["partialFamilies"], json!([]));
+                assert_eq!(interrupted["works"], json!([]));
             }
             let complete = app.json(url, &[]).await;
             assert_eq!(complete["partial"], false);
@@ -2572,7 +2580,8 @@ async fn popular_searches_with_more_hits_than_the_window_have_no_failure_banner(
                         .map(|id| {
                             json!({"record":{
                                 "series_id":id, "title":format!("{} {id}", body["search"].as_str().unwrap()),
-                                "type":if id <= 25 {"Manga"} else {"Webtoon"}
+                                "type":if id <= 25 {"Manga"} else {"Webtoon"},
+                                "image":{"url":{"original":format!("https://cdn.mangaupdates.com/image/{id}.jpg")}}
                             }})
                         })
                         .collect::<Vec<_>>();
@@ -2667,22 +2676,16 @@ async fn absolute_batman_verified_art_leads_and_cached_misses_stay_off_cards() {
     let result = app.json(url, &[]).await;
     assert_eq!(result["partial"], false, "{result}");
     let rows = result["works"].as_array().unwrap();
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 4);
     assert_eq!(rows[0]["title"], "Absolute Batman");
-    for (index, row) in rows.iter().enumerate() {
-        let present =
-            matches!(row["externalId"].as_str().unwrap(), "226633" | "228397" | "OL21338785W" | "OL17470836W");
-        assert_eq!(row["coverPresent"], present, "{}", row["title"]);
-        assert_eq!(present, index < 4, "{}", row["title"]);
+    for row in rows {
+        assert!(matches!(row["externalId"].as_str().unwrap(), "226633" | "228397" | "OL21338785W" | "OL17470836W"));
+        assert_eq!(row["coverPresent"], true, "{}", row["title"]);
         let endpoint = format!("/api/discover/cover/{}", row["workKey"].as_str().unwrap());
         let response = app.get(&endpoint, &[]).await;
-        assert_eq!(response.status, if present { StatusCode::OK } else { StatusCode::NOT_FOUND });
-        if present {
-            assert_eq!(row["coverUrl"], endpoint);
-            assert_eq!(response.header("content-type"), "image/jpeg");
-        } else {
-            assert!(row["coverUrl"].is_null());
-        }
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(row["coverUrl"], endpoint);
+        assert_eq!(response.header("content-type"), "image/jpeg");
     }
     assert_eq!(misses.load(Ordering::SeqCst), 4);
     assert_eq!(app.json(url, &[]).await, result);
@@ -2738,7 +2741,7 @@ async fn discovery_ranks_the_issue_year_even_when_the_card_selects_a_later_trade
 }
 
 #[tokio::test]
-async fn discovery_checks_every_visible_cover_and_keeps_sparse_results() {
+async fn discovery_checks_all_covers_and_suppresses_incidental_missing_prints() {
     use axum::{extract::OriginalUri, response::IntoResponse};
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
@@ -2779,26 +2782,16 @@ async fn discovery_checks_every_visible_cover_and_keeps_sparse_results() {
     let url = "/api/discover?q=Shore&format=book";
     let result = app.json(url, &[]).await;
     let rows = result["works"].as_array().unwrap();
-    assert_eq!(rows.len(), 14);
+    assert_eq!(rows.len(), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 14);
     assert_eq!(rows[0]["externalId"], "OL11W");
     assert_eq!(rows[1]["externalId"], "OL14W");
     assert_eq!(rows[1]["coverPresent"], true);
     assert_eq!(rows[0]["coverPresent"], true);
-    assert!(
-        rows[2..]
-            .iter()
-            .all(|r| r["coverPresent"] == false && r["coverUrl"].is_null())
-    );
-    for (id, status) in [("OL14W", StatusCode::OK), ("OL13W", StatusCode::NOT_FOUND)] {
-        let row = rows.iter().find(|r| r["externalId"] == id).unwrap();
+    for row in rows {
         let endpoint = format!("/api/discover/cover/{}", row["workKey"].as_str().unwrap());
-        assert_eq!(app.get(&endpoint, &[]).await.status, status);
-        let next = app.json(url, &[]).await;
-        assert_eq!(next["works"][0]["externalId"], "OL11W");
-        assert_eq!(next["works"][1]["externalId"], "OL14W");
-        assert_eq!(next["works"][1]["coverPresent"], true);
-        assert_eq!(next["works"][2]["coverPresent"], false);
+        assert_eq!(app.get(&endpoint, &[]).await.status, StatusCode::OK);
+        assert_eq!(app.json(url, &[]).await, result);
     }
     assert_eq!(calls.load(Ordering::SeqCst), 14);
 }

@@ -42,8 +42,8 @@ async fn exact_book_titles_lead_and_other_authors_keep_their_cards() {
     let mirror = Router::new().route("/search.json", get(|Query(params): Query<HashMap<String,String>>| async move {
         let docs = if params["q"] == "Dune" {
             json!([
-                {"key":"/works/OL1W","title":"Study Guide: Dune","author_name":["BookCaps"]},
-                {"key":"/works/OL2W","title":"Dune","author_name":["Frank Herbert"],"edition_count":42}
+                {"key":"/works/OL1W","title":"Study Guide: Dune","author_name":["BookCaps"],"cover_i":77},
+                {"key":"/works/OL2W","title":"Dune","author_name":["Frank Herbert"],"edition_count":42,"cover_i":78}
             ])
         } else {
             json!([
@@ -537,7 +537,7 @@ async fn distinct_open_library_subtitles_survive_grouping_and_cache() {
     let mirror = Router::new().route("/search.json", get(|| async {
         Json(json!({"docs":[
             {"key":"/works/OL1W","title":"Batman","author_name":["Jeph Loeb"],"editions":{"docs":[
-                {"title":"Batman","subtitle":"Hush","author_name":["Jeph Loeb"],"language":["eng"]}]}},
+                {"title":"Batman","subtitle":"Hush","author_name":["Jeph Loeb"],"language":["eng"],"cover_i":17}]}},
             {"key":"/works/OL2W","title":"Batman","subtitle":"The Long Halloween","author_name":["Jeph Loeb"],
              "editions":{"docs":[{"title":"Batman","subtitle":"Other edition","author_name":["Jeph Loeb"],"language":["eng"]}]}},
             {"key":"/works/OL3W","title":"Batman","subtitle":"BATMAN","author_name":["Another Writer"],
@@ -679,7 +679,9 @@ async fn corrected_ebook_outage_reports_both_failed_families() {
 #[tokio::test]
 async fn one_corrected_ebook_request_recovers_the_book_and_comic() {
     let result = corrected_ebook_search(Sibling::Useful).await;
-    assert_eq!(result["partial"], false, "{result}");
+    assert_eq!(result["partial"], true, "{result}");
+    assert_eq!(result["partialFamilies"], json!(["book", "comic"]));
+    assert_eq!(result["unansweredFamilies"], json!([]));
     let cards = result["works"].as_array().unwrap();
     for (family, id) in [("book", "7"), ("comic", "8")] {
         assert!(
@@ -846,7 +848,7 @@ async fn a_later_popular_adaptation_cannot_displace_the_credited_original() {
             post(|| async {
                 let mut run = manga(1, "Moby-Dick", true);
                 run["record"]["year"] = json!("2009");
-                run["record"]["authors"] = json!([{"name":"Artist"},{"name":"Melville, Herman"}]);
+                run["record"]["authors"] = json!([{"name":"Melville, Herman"},{"name":"Artist"}]);
                 run["record"]["rating_votes"] = json!(5000);
                 Json(json!({"results":[run]}))
             }),
@@ -858,6 +860,7 @@ async fn a_later_popular_adaptation_cannot_displace_the_credited_original() {
     assert_eq!(cards.len(), 2, "{result}");
     assert_eq!(cards[0]["formatFamily"], "book");
     assert_eq!(cards[1]["formatFamily"], "manga");
+    assert_eq!(cards[1]["creators"], json!(["Artist", "Melville, Herman"]));
 }
 
 #[tokio::test]
@@ -880,7 +883,7 @@ async fn complete_empty_pages_are_not_outages() {
 }
 
 #[tokio::test]
-async fn a_failed_sibling_is_covered_only_by_a_visible_card_in_its_family() {
+async fn a_failed_sibling_is_partial_even_when_its_family_has_a_visible_card() {
     for (query, failed_query, usable) in [
         ("A Summary of the Law of Contracts", "A Summary of the Law of Contracts", "A Summary of the Law of Contracts"),
         ("Ultimte Spider-Man", "Ultimate Spider-Man", "Ultimate Spider-Man"),
@@ -915,7 +918,8 @@ async fn a_failed_sibling_is_covered_only_by_a_visible_card_in_its_family() {
                                 .into_iter()
                                 .map(|title| {
                                     json!({"kind":"ebook","trackId":777,
-                            "trackName":title,"artistName":"A Writer","userRatingCount":300})
+                            "trackName":title,"artistName":"A Writer","userRatingCount":300,
+                            "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication1/100x100bb.jpg"})
                                 })
                                 .collect()
                         };
@@ -930,10 +934,10 @@ async fn a_failed_sibling_is_covered_only_by_a_visible_card_in_its_family() {
                 let result = app.json(&path, &[]).await;
                 let missing = sibling != Some(usable);
                 let families = if missing { json!(["book"]) } else { json!([]) };
-                assert_eq!(result["partial"], missing, "{path} {sibling:?}: {result}");
-                assert_eq!(result["failedFamilies"], families, "{path} {sibling:?}: {result}");
-                assert_eq!(result["unansweredFamilies"], families);
-                assert_eq!(result["partialFamilies"], json!([]));
+                assert_eq!(result["partial"], true, "{path} {sibling:?}: {result}");
+                assert_eq!(result["failedFamilies"], json!(["book"]), "{path} {sibling:?}: {result}");
+                assert_eq!(result["unansweredFamilies"], families, "{path} {sibling:?}: {result}");
+                assert_eq!(result["partialFamilies"], if missing { json!([]) } else { json!(["book"]) });
                 assert_eq!(result["works"].as_array().unwrap().iter().any(|w| w["formatFamily"] == "book"), !missing);
             }
             assert!(calls.load(Ordering::SeqCst) > 0, "{query}");
@@ -1113,7 +1117,7 @@ async fn a_store_volume_does_not_block_a_corrected_series_or_hide_a_retry_outage
                 Json(json!({"results":[{
                     "kind":"ebook","trackId":9,"trackName":"Solo Levelling, Vol. 8",
                     "artistName":"Writer","genreIds":["9026"],"userRatingCount":150,
-                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/1/100x100bb.jpg"
+                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication1/100x100bb.jpg"
                 }]}))
             }),
         )
@@ -1250,4 +1254,63 @@ async fn short_queries_without_a_confirmed_work_bound_missing_art() {
     let app = catalogue(mirror, None).await;
     let page = app.json("/api/discover?q=XYZ", &[]).await;
     assert!(page["works"].as_array().unwrap().len() <= 2);
+}
+
+#[tokio::test]
+async fn repeated_series_and_wrapped_titles_recover_covered_works_across_families() {
+    let mirror = Router::new()
+        .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+        .route("/search", get(|Query(params): Query<HashMap<String,String>>| async move {
+            let results = match params["term"].to_lowercase().as_str() {
+                "twd" => json!([
+                    {"kind":"ebook","trackId":1,"trackName":"The Walking Dead 1: Gute alte Zeit","artistName":"Writer"},
+                    {"kind":"ebook","trackId":2,"trackName":"The Walking Dead 18: Grenzen","artistName":"Writer"},
+                    {"kind":"ebook","trackId":3,"trackName":"TWD Notes","artistName":"Other"}
+                ]),
+                "the walking dead" => json!([{"kind":"ebook","trackId":4,"genreIds":["9026"],
+                    "trackName":"The Walking Dead #1","artistName":"Robert Kirkman","userRatingCount":90,
+                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication1/100x100bb.jpg"}]),
+                "asoiaf" => json!([{"kind":"ebook","trackId":5,"trackName":"The A Song of Ice and Fire Series",
+                    "artistName":"George R. R. Martin","userRatingCount":50,
+                    "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication2/100x100bb.jpg"}]),
+                _ => json!([]),
+            };
+            Json(json!({"results":results}))
+        }))
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }))
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }));
+    let app = catalogue(mirror, Some("apple_books_url")).await;
+    for (q, family, title) in [("TWD","comic","The Walking Dead"), ("ASOIAF","book","A Song of Ice and Fire")] {
+        for _ in 0..2 {
+            let result = app.json(&format!("/api/discover?q={q}"), &[]).await;
+            let rows = result["works"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{result}");
+            assert_eq!(rows[0]["title"], title);
+            assert_eq!(rows[0]["formatFamily"], family);
+            assert_eq!(rows[0]["coverPresent"], true);
+        }
+    }
+}
+
+#[tokio::test]
+async fn long_searches_bound_missing_art_across_combined_and_filtered_pages() {
+    let mirror = Router::new()
+        .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }))
+        .route("/series/search", post(|Json(body): Json<Value>| async move {
+            let q = body["search"].as_str().unwrap();
+            let rows: Vec<_> = (1..=16).map(|n| match q {
+                "Northern Shore" => manga(n, &format!("{q} Vol. {n}"), false),
+                "Northern Lights" => manga(n, &format!("{q} Extras {n}"), false),
+                _ => manga(n, if n == 1 { q } else { "Northern Wind Extras" }, n == 1),
+            }).collect();
+            Json(json!({"results":rows}))
+        }));
+    let app = catalogue(mirror, None).await;
+    for (q,count) in [("Northern+Shore",2),("Northern+Lights",0),("Northern+Wind",1)] {
+        for suffix in ["","&format=manga"] {
+            let page = app.json(&format!("/api/discover?q={q}{suffix}"), &[]).await;
+            assert_eq!(page["works"].as_array().unwrap().len(),count,"{q}: {page}");
+        }
+    }
 }

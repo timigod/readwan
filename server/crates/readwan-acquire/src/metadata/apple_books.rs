@@ -236,13 +236,15 @@ impl MetadataProvider for AppleBooks {
                     {
                         return true;
                     }
-                    let series = (key(&r.title), key(&r.creators[0]));
+                    let series = |name: &str| (key(&r.title), r.evidence.source_year, key(name));
                     let e = &d.editions[0];
                     if e.span.start() == 1. {
-                        first_issues.insert(series);
+                        first_issues.insert(series(&r.creators[0]));
                         true
                     } else {
-                        !first_issues.contains(&series)
+                        // Later issues may list the artist before the writer.
+                        // Only a lead credit from issue one can anchor the run.
+                        !r.creators.iter().any(|name| first_issues.contains(&series(name)))
                             || e.title.as_deref().is_some_and(|t| words(t) == query)
                     }
                 })

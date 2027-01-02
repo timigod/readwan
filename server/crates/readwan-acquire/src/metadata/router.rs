@@ -177,7 +177,7 @@ impl MetadataRouter {
         // Refresh cached pages missing category filters, translated aliases or cover provenance.
         let version = match name {
             Provider::OpenLibrary => "v11",
-            Provider::MangaUpdates | Provider::AniList => "v9",
+            Provider::MangaUpdates | Provider::AniList | Provider::AppleBooks => "v9",
             _ => "v8",
         };
         let asked = format!(

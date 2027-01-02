@@ -2448,19 +2448,34 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
         }
     }
 
-    for control in [
-        None,
-        Some("Tide v01.cbz"),
-        Some("Tide v01"),
-        Some("Juniper House - Tide v01.cbz"),
-        Some("Tide.epub"),
-    ] {
+    let mut cases = vec![
+        ("Tide", false, None),
+        ("Tide", false, Some("Tide v01.cbz".to_owned())),
+        ("Tide", false, Some("Tide v01".to_owned())),
+        (
+            "Tide",
+            false,
+            Some("Juniper House - Tide v01.cbz".to_owned()),
+        ),
+        ("Tide", true, Some("Tide.epub".to_owned())),
+    ];
+    for title in ["The Bell Jar", "Born to Run", "The Bat", "The Fifth Wave"] {
+        for name in [
+            format!("{title}.epub"),
+            format!("{}.epub", title.replace(' ', ".")),
+            title.to_owned(),
+        ] {
+            cases.push((title, true, Some(name)));
+        }
+    }
+    cases.push(("The Bell Jar", true, None));
+    for (title, book, offer) in cases {
+        let control = offer.as_deref();
         let root = tempdir().unwrap();
         let clock = ManualClock::new();
         let store = common::store(root.path(), &clock).await;
-        let book = control == Some("Tide.epub");
         let work = store
-            .add_work(&NewWork::new(if book { Book } else { Manga }, "Tide"))
+            .add_work(&NewWork::new(if book { Book } else { Manga }, title))
             .await
             .unwrap();
         let span = if book {
@@ -2473,7 +2488,7 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
         let job = spool.join("job");
         fs::create_dir_all(&job).unwrap();
         if book {
-            fs::write(job.join("Tide.epub"), epub()).unwrap();
+            fs::write(job.join(format!("{title}.epub")), epub()).unwrap();
         } else {
             fs::write(job.join("Tide v01.cbz"), comic()).unwrap();
         }
@@ -2489,6 +2504,21 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
             ] {
                 add(&format!("Tide v01.{ext}"), category);
                 add(&format!("Juniper House - Tide v01 [{ext}].cbz"), category);
+            }
+        }
+        if book {
+            for suffix in [
+                ".jar",
+                ".bat",
+                ".wav",
+                " [JAR].epub",
+                " (WAV).epub",
+                ".jar.rar",
+                ".jar.zip",
+                ".exe.zip",
+                ".wav.zip",
+            ] {
+                add(&format!("{title}{suffix}"), "<category>7020</category>");
             }
         }
         if let Some(name) = control {

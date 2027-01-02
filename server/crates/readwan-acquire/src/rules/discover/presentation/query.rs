@@ -26,22 +26,35 @@ pub fn short_query(query: &str) -> bool {
 
 // Use every word of one catalogue title. Internal capitals and syllables
 // are not word boundaries, so other contractions need an explicit alias.
-fn initials(query: &str, title: &str) -> bool {
-    let parts = words(title);
-    let matches = |parts: &[String]| {
-        parts.len() == query.len()
-            && parts
-                .iter()
-                .zip(query.bytes())
-                .all(|(word, letter)| word.as_bytes()[0] == letter.to_ascii_lowercase())
-    };
-    matches(&parts) || parts.first().is_some_and(|p| is_article(p)) && matches(&parts[1..])
+fn initials(query: &str, parts: &[String]) -> bool {
+    parts.len() == query.len()
+        && parts
+            .iter()
+            .zip(query.bytes())
+            .all(|(word, letter)| word.as_bytes()[0] == letter.to_ascii_lowercase())
+}
+
+fn starts(parts: &[String]) -> impl Iterator<Item = usize> {
+    0..=usize::from(parts.first().is_some_and(|s| is_article(s)))
+}
+
+// A catalogue may wrap a complete series name in "The ... Series".
+// Keep the interior spelling, including any article belonging to the work.
+pub fn series_title(title: &str, query: &str) -> Option<String> {
+    let (first, rest) = title.split_once(' ')?;
+    let (inside, last) = rest.rsplit_once(' ')?;
+    (first.eq_ignore_ascii_case("the")
+        && last.eq_ignore_ascii_case("series")
+        && initials(query, &words(inside)))
+    .then(|| inside.to_owned())
 }
 
 pub fn abbreviates(query: &str, row: &WorkRecord) -> bool {
     short_query(query)
-        && (super::titles(row).any(|title| initials(query, title))
-            || row.aliases.iter().any(|a| a.eq_ignore_ascii_case(query)))
+        && (super::titles(row).any(|title| {
+            let parts = words(title);
+            starts(&parts).any(|start| initials(query, &parts[start..]))
+        }) || row.aliases.iter().any(|a| a.eq_ignore_ascii_case(query)))
 }
 
 // Different listings can repeat the same full series name followed by
@@ -51,19 +64,26 @@ pub fn abbreviation_hint(rows: &[WorkRecord], query: &str, lang: Option<&str>) -
         return None;
     }
     let mut prefixes = std::collections::BTreeMap::<String, std::collections::BTreeSet<_>>::new();
-    for row in rows
+    if rows
         .iter()
-        .filter(|r| r.family == super::Book && !lang.is_some_and(|l| super::foreign_edition(r, l)))
+        .any(|r| title_witness(r, query, lang) && depth(r) > 1)
     {
-        if title_witness(row, query, lang) && depth(row) > 1 {
-            return None;
-        }
-        let parts = words(&row.title);
-        let start = usize::from(parts.first().is_some_and(|s| is_article(s)));
-        if parts.len() > start + query.len() {
-            let prefix = parts[start..start + query.len()].join(" ");
-            if initials(query, &prefix) {
-                prefixes.entry(prefix).or_default().insert(parts);
+        return None;
+    }
+    for row in rows {
+        for title in super::titles(row) {
+            if let Some(series) = series_title(title, query) {
+                return Some(series);
+            }
+            let parts = words(title);
+            for start in starts(&parts) {
+                let end = start + query.len();
+                if end < parts.len() && initials(query, &parts[start..end]) {
+                    prefixes
+                        .entry(parts[start..end].join(" "))
+                        .or_default()
+                        .insert(words(&row.title));
+                }
             }
         }
     }
@@ -181,6 +201,17 @@ pub(super) fn byline(query: &[String], title: &str, creators: &[String]) -> bool
     })
 }
 
+pub(super) fn creator_prefix<'a>(title: &'a str, creators: &[String]) -> Option<&'a str> {
+    title.match_indices(['\'', '’']).find_map(|(i, mark)| {
+        let rest = title[i + mark.len()..].strip_prefix(['s', 'S'])?;
+        (rest.starts_with(char::is_whitespace)
+            && creators
+                .iter()
+                .any(|name| same_person(&tokens(&title[..i]), &words(name))))
+        .then(|| rest.trim_start())
+    })
+}
+
 // A possessive is removable only at an attested creator/title boundary.
 // Do not change ordinary title tokens, shelf keys or creator names.
 fn creator_first(query: &str, terms: &[String], title: &str, creators: &[String]) -> bool {
@@ -192,14 +223,7 @@ fn creator_first(query: &str, terms: &[String], title: &str, creators: &[String]
     if (1..terms.len()).any(|i| credited(&terms[..i]) && title_matches(&terms[i..], title)) {
         return true;
     }
-    query.match_indices(['\'', '’']).any(|(i, mark)| {
-        let Some(rest) = query[i + mark.len()..].strip_prefix(['s', 'S']) else {
-            return false;
-        };
-        rest.starts_with(char::is_whitespace)
-            && credited(&tokens(&query[..i]))
-            && title_matches(&tokens(rest), title)
-    })
+    creator_prefix(query, creators).is_some_and(|rest| title_matches(&tokens(rest), title))
 }
 
 impl WorkRecord {
@@ -222,16 +246,26 @@ pub fn credited_title<'a>(query: &str, row: &'a WorkRecord) -> Option<&'a str> {
     let terms = tokens(query);
     let creators: Vec<_> = row.creators.iter().map(|name| words(name)).collect();
     (1..terms.len()).find_map(|i| {
-        if !creators
-            .iter()
-            .any(|creator| same_person(&terms[i..], creator))
-        {
+        if !creators.iter().any(|creator| {
+            same_person(&terms[i..], creator)
+                || matches!(creator.as_slice(), [first, middle @ .., last]
+                    if !middle.is_empty() && middle.iter().all(|m| m.len() == 1)
+                    && terms[i..] == [first.as_str(), last.as_str()])
+        }) {
             return None;
         }
         let requested = terms[..i].concat();
-        super::titles(row).find(|title| {
+        super::titles(row).find_map(|title| {
             let parts = words(title);
-            parts.concat() == requested || crate::rules::title::key_of(&parts) == requested
+            if parts.concat() == requested || crate::rules::title::key_of(&parts) == requested {
+                return Some(title);
+            }
+            let base = creator_prefix(title, &row.creators)
+                .unwrap_or(title)
+                .split([':', ';'])
+                .next()?
+                .trim();
+            (words(base).concat() == requested).then_some(base)
         })
     })
 }
@@ -321,9 +355,10 @@ pub fn title_witness(row: &WorkRecord, query: &str, lang: Option<&str>) -> bool 
     !row.creators.is_empty()
         && !lang.is_some_and(|l| super::foreign_edition(row, l))
         && words(&row.title) == title
-        && !row.aliases.iter().any(|alias| {
-            super::numbered_title(alias).is_some_and(|(base, _)| words(base) == title)
-        })
+        && !row
+            .aliases
+            .iter()
+            .any(|alias| super::numbered_title(alias).is_some_and(|(base, _)| words(base) == title))
 }
 
 /// A spelling for one more catalogue lookup, witnessed by a complete title
@@ -431,7 +466,8 @@ pub fn focus(cards: &mut Vec<Card>, query: &str) {
     // Preserve ordinary short titles when they have their own evidence.
     if short_query(query) {
         let literal = |c: &Card| c[0][0].title.eq_ignore_ascii_case(query) && supported(c);
-        let confirmed = |c: &Card| supported(c) && c.iter().flatten().any(|r| abbreviates(query, r));
+        let confirmed =
+            |c: &Card| supported(c) && c.iter().flatten().any(|r| abbreviates(query, r));
         if !cards.iter().any(literal) && cards.iter().any(confirmed) {
             cards.retain(confirmed);
             cards.sort_by_key(|c| std::cmp::Reverse(c.iter().flatten().map(depth).max()));
@@ -441,7 +477,10 @@ pub fn focus(cards: &mut Vec<Card>, query: &str) {
     let matches = |card: &Card, fuzzy, strong| {
         card.iter().flatten().any(|r| {
             covers(r, &terms, fuzzy, strong)
-                || !strong && r.cover_url.is_some() && !r.creators.is_empty() && abbreviates(query, r)
+                || !strong
+                    && r.cover_url.is_some()
+                    && !r.creators.is_empty()
+                    && abbreviates(query, r)
         })
     };
     // A numbered printing is not a literal whole-work match.
@@ -754,7 +793,7 @@ pub fn refine(cards: &mut Vec<Card>, query: &str) {
             if lead.family == super::Book && dominant >= 32 && !super::illustrated(r) {
                 return !shared && editions(c, &wanted).saturating_mul(10) >= dominant;
             }
-            if lead.family == super::Book && store_lead >= 100 && editions(c, &wanted) < 2 {
+            if lead.family == super::Book && store_lead >= 100 && editions(c, &wanted) < 32 {
                 return !shared && store_ratings(c).saturating_mul(10) >= store_lead;
             }
             if lead.family != super::Book && editions(c, &wanted) < 2 {

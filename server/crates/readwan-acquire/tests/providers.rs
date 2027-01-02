@@ -2405,6 +2405,8 @@ async fn one_ebook_page_covers_both_families_through_a_comics_outage() {
                 "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Publication/100x100bb.jpg"});
             Reply::ok(json!({"results":[listing(7,"Wave (1999-) #8",vec!["9026"]),
                 listing(8,"Wave (1999-) #1",vec!["10015"]),listing(9,"Wave",vec!["38"]),
+                {"kind":"ebook","trackId":13,"trackName":"Wave (1999-) #73",
+                    "artistName":"Another Artist & A. Writer","genreIds":["9026"]},
                 listing(10,"Wave",vec!["9026","10016"]),listing(11,"Wave Vol. 1: Sea",vec!["9026"]),
                 {"kind":"song","trackId":12,"trackName":"Wave"}]}))
         }).await;

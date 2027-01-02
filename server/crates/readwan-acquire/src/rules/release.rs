@@ -85,7 +85,8 @@ impl FileFormat {
             {
                 Self::Executable
             }
-            "ape" | "wave" | "au" | "mid" | "ra" | "rm" | "par" | "opus" | "aa" | "ram" | "rv"
+            "ape" | "wave" | "wav" | "au" | "mid" | "ra" | "rm" | "par" | "opus" | "aa" | "ram"
+            | "rv"
                 if tagged =>
             {
                 Self::Other
@@ -97,10 +98,10 @@ impl FileFormat {
             }
             // Audio streams, recordings and playlists.
             "aac" | "ac3" | "eac3" | "dts" | "flac" | "mp3" | "mp2" | "m4a" | "m4b" | "m4p"
-            | "mka" | "ogg" | "oga" | "wav" | "wma" | "aiff" | "aif" | "aifc" | "alac" | "wv"
-            | "amr" | "caf" | "midi" | "mpc" | "spx" | "dsf" | "dff" | "m3u" | "m3u8" | "pls"
-            | "weba" | "aacp" | "aax" | "aaxc" | "m4r" | "mpa" | "mpga" | "mp1" | "adts"
-            | "tta" | "w64" | "dsd" | "f4a" | "f4b" => Self::Other,
+            | "mka" | "ogg" | "oga" | "wma" | "aiff" | "aif" | "aifc" | "alac" | "wv" | "amr"
+            | "caf" | "midi" | "mpc" | "spx" | "dsf" | "dff" | "m3u" | "m3u8" | "pls" | "weba"
+            | "aacp" | "aax" | "aaxc" | "m4r" | "mpa" | "mpga" | "mp1" | "adts" | "tta" | "w64"
+            | "dsd" | "f4a" | "f4b" => Self::Other,
             // Video streams and containers.
             "mkv" | "mp4" | "avi" | "mov" | "m4v" | "wmv" | "ts" | "webm" | "ogv" | "ogm"
             | "mpeg" | "mpg" | "mpe" | "m2v" | "mpv" | "flv" | "f4v" | "vob" | "m2ts" | "mts"
@@ -916,7 +917,7 @@ struct Name {
     extensions: Vec<FileFormat>,
 }
 
-fn split(name: &str) -> Name {
+fn split(name: &str, titles: &[String]) -> Name {
     let mut name = name.trim();
     // Some cross-posts append a bracketed hex identifier after the scene group.
     if let Some((scene, id)) = name
@@ -951,8 +952,25 @@ fn split(name: &str) -> Name {
     if recovery_volume(name) {
         extensions.push(FileFormat::Other);
     }
-    let (outside, inside): (Vec<_>, Vec<_>) =
-        tokens(name).into_iter().partition(|token| token.group == 0);
+    let mut parts = tokens(name);
+    // Keep bracketed title words in order when reading the identity too.
+    let mut at = 0;
+    while at < parts.len() {
+        let group = parts[at].group;
+        let end = at + parts[at..].iter().take_while(|p| p.group == group).count();
+        if group != 0
+            && parts[at..end].iter().any(|p| {
+                FileFormat::container(&p.text, true) != FileFormat::container(&p.text, false)
+            })
+            && in_title(&parts, at, end - at, titles)
+        {
+            for part in &mut parts[at..end] {
+                part.group = 0;
+            }
+        }
+        at = end;
+    }
+    let (outside, inside): (Vec<_>, Vec<_>) = parts.into_iter().partition(|token| token.group == 0);
     let groups = inside
         .chunk_by(|a, b| a.group == b.group)
         .map(Group::parse)
@@ -1019,7 +1037,7 @@ impl Name {
 
 /// Read a name without knowing what it should be.
 pub fn parse_release(name: &str) -> Release {
-    let name = split(name);
+    let name = split(name, &[]);
     let words = name.outside.len();
     // The shortest title that leaves nothing unexplained. All of it always does.
     (words.min(1)..=words)
@@ -1169,7 +1187,7 @@ fn scene_title(tokens: &[Token], titles: &[String]) -> Option<usize> {
 
 /// Read a name as one of `names`. `None` when it is something else.
 pub fn read_as(name: &str, names: &Names) -> Option<Release> {
-    let mut name = split(name);
+    let mut name = split(name, &names.titles);
     let tokens = &name.outside;
     let creators: Vec<_> = names
         .creators
@@ -1302,15 +1320,60 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     })
 }
 
+fn in_title(fields: &[Token], at: usize, count: usize, titles: &[String]) -> bool {
+    titles.iter().any(|title| {
+        let parts = words(title);
+        !parts.is_empty()
+            && fields
+                .windows(parts.len())
+                .enumerate()
+                .any(|(start, window)| {
+                    start <= at
+                        && at + count <= start + parts.len()
+                        && window.iter().map(AsRef::as_ref).eq(&parts)
+                })
+    })
+}
+
 /// Inspect the entire transport name, including tags that an identity parse
 /// could otherwise consume as part of the title or discard as a release group.
-pub(super) fn media(name: &str) -> Option<FileFormat> {
-    let lower = name.to_ascii_lowercase();
+pub(super) fn media(name: &str, titles: &[String]) -> Option<FileFormat> {
+    let lower = name.trim().to_ascii_lowercase();
+    // Only archive and transfer wrappers expose another physical suffix.
+    // A readable suffix ends the chain even in a dot-separated scene title.
+    let mut stem = lower.as_str();
+    while let Some((base, suffix)) = stem.rsplit_once('.') {
+        if !matches!(suffix, "nzb" | "torrent" | "par2")
+            && FileFormat::from_extension(suffix) != Some(FileFormat::Archive)
+        {
+            if let Some(format) = FileFormat::container(suffix, true) {
+                return Some(format);
+            }
+            break;
+        }
+        stem = base;
+    }
     let parts = tokens(&lower);
-    for part in &parts {
-        let tagged = part.dotted || part.group != 0 || part.at + 1 == parts.len();
-        if let Some(format) = FileFormat::container(&part.text, tagged) {
-            return Some(format);
+    for group in parts.chunk_by(|a, b| a.group == b.group) {
+        let bracketed = group[0].group != 0;
+        for part in group {
+            if let Some(format) = FileFormat::container(&part.text, false) {
+                return Some(format);
+            }
+            let Some(format) = FileFormat::container(&part.text, true) else {
+                continue;
+            };
+            if bracketed {
+                if !in_title(&parts, group[0].at, group.len(), titles) {
+                    return Some(format);
+                }
+            } else if (part.at.saturating_sub(2)..part.at)
+                .any(|i| marked_unit(&parts, i).is_some_and(|(_, _, len)| i + len == part.at))
+                && !in_title(&parts, part.at, 1, titles)
+            {
+                // A format label after a marked unit (v01 WAV) is outside the title.
+                return Some(format);
+            }
         }
     }
     let fields: Vec<&str> = parts.iter().map(AsRef::as_ref).collect();
@@ -1351,22 +1414,10 @@ pub(super) fn unsafe_hint(raw: &str, titles: &[String]) -> Option<Hint> {
             at += 1;
             continue;
         };
-        if let Tag::Hint(hint @ (Hint::Protected | Hint::Sample)) = tag {
-            let part_of_title = titles.iter().any(|title| {
-                let parts = words(title);
-                !parts.is_empty()
-                    && fields
-                        .windows(parts.len())
-                        .enumerate()
-                        .any(|(start, window)| {
-                            start <= at
-                                && at + count <= start + parts.len()
-                                && window.iter().map(AsRef::as_ref).eq(&parts)
-                        })
-            });
-            if !part_of_title {
-                return Some(hint);
-            }
+        if let Tag::Hint(hint @ (Hint::Protected | Hint::Sample)) = tag
+            && !in_title(&fields, at, count, titles)
+        {
+            return Some(hint);
         }
         at += count;
     }
@@ -1376,7 +1427,7 @@ pub(super) fn unsafe_hint(raw: &str, titles: &[String]) -> Option<Hint> {
 /// Require a whole, attested title. An unresolved serial must still have
 /// its own marked unit immediately after it. Never borrow a prefix number.
 pub(super) fn unresolved_title(raw: &str, titles: &[String], book: bool) -> Option<Release> {
-    let name = split(raw);
+    let name = split(raw, titles);
     let t = &name.outside;
     for title in titles {
         let parts = words(title);

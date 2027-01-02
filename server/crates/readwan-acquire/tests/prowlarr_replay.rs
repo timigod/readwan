@@ -887,3 +887,29 @@ async fn containers_never_enter_either_identity_tier() {
         judge(&wanted("The Bat", Book, UnitKind::Book, 1), &book).unwrap();
     }
 }
+
+#[tokio::test]
+async fn readable_title_words_reach_the_selector_only_for_a_namesake() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = common::store(dir.path(), &common::ManualClock::new()).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let selector = Reply(r#"{"pick":"c01"}"#, AtomicUsize::new(0));
+    for title in ["The Bell Jar", "Born to Run", "The Bat", "The Fifth Wave"] {
+        for name in [
+            format!("{title}.epub"),
+            format!("{}.epub", title.replace(' ', ".")),
+            title.to_owned(),
+        ] {
+            let mut target = wanted(title, Book, UnitKind::Book, 1);
+            let valid = listing(&name);
+            assert!(judge(&target, &valid).is_ok(), "{name}");
+            target.has_namesake = true;
+            let selected = picker
+                .choose(&store, &selector, &name, "request", &target, &[valid])
+                .await;
+            assert_eq!(selected.unwrap().candidate.name, name);
+        }
+    }
+    assert_eq!(selector.1.load(Ordering::SeqCst), 12);
+}

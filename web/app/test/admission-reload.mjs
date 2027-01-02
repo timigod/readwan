@@ -302,6 +302,13 @@ async function checkPublication(p, name, bytes, format, title = name.slice(0, na
     // chapter or page artwork, including on the second open after reload.
     if (format === 'epub') await adjacentChapter(p);
     if (surface === ' canvas.paged') await drawn(p);
+    const sample = { 'BlackJPEG.pdf': 0, 'RedJPEG.pdf': 255, 'IndirectJPEG.pdf': 0 }[name];
+    if (sample !== undefined) {
+      const [red, green, blue, alpha] = await p.locator(stage + surface).first().evaluate((canvas) =>
+        [...canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data]);
+      assert.ok(Math.abs(red - sample) < 5 && green < 5 && blue < 5 && alpha === 255,
+        name + ' reader pixel ' + [red, green, blue, alpha]);
+    }
   };
   await ready();
   await described(p);

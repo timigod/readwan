@@ -7,7 +7,7 @@ export default defineConfig({
     alias: [
       {
         find: /^pdfjs-dist$/,
-        replacement: resolve(import.meta.dirname, 'node_modules/pdfjs-dist/legacy/build/pdf.mjs'),
+        replacement: resolve(import.meta.dirname, 'src/pdfjs.ts'),
       },
     ],
     dedupe: ['@zip.js/zip.js', 'pdfjs-dist', '@noble/hashes'],

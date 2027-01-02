@@ -922,6 +922,63 @@ async fn inner_containers_are_never_offered_to_the_book_selector() {
     }
 }
 
+#[tokio::test]
+async fn qualified_suffixes_and_collection_tags_are_rejected_before_selection() {
+    use readwan_acquire::{rules::scoring::Rejection::Executable, types::EditionKind};
+    let dir = tempfile::tempdir().unwrap();
+    let store = common::store(dir.path(), &common::ManualClock::new()).await;
+    store.prepare_picks().await.unwrap();
+    let picker = Picker::default();
+    let selector = Reply(r#"{"pick":"c01"}"#, AtomicUsize::new(0));
+    let tide = wanted("Tide", Manga, Volume, 1);
+    let mut batman = wanted("Batman", Comic, Issue, 1);
+    batman.first_year = Some(2016);
+    let mut berserk = wanted("Berserk", Manga, Volume, 1);
+    berserk.binding = Some(EditionKind::Omnibus);
+    let saga = wanted("Saga", Comic, Volume, 1);
+    let mut dune = wanted("Dune", Book, UnitKind::Book, 1);
+    dune.first_year = Some(1965);
+    let mut bell = wanted("The Bell Jar", Book, UnitKind::Book, 1);
+    bell.first_year = Some(1963);
+    let mut fugitive = wanted("Fugitive", Book, UnitKind::Book, 1);
+    fugitive.titles.push("Fugitive: Life on the Run".into());
+    let wave = wanted("Wave Run", Book, UnitKind::Book, 1);
+    for (target, name) in [
+        (&tide, "Tide.v01.2020.Digital.JAR-GROUP.cbz"),
+        (&tide, "Tide.v01.jar-GROUP.cbz"),
+        (&batman, "Batman.2016.001.Digital.BAT-Empire.cbz"),
+        (&tide, "Tide v01 (2020) JAR-GROUP.cbz"),
+        (&tide, "Tide v01 - Prologue.bat (2020).cbz"),
+        (&batman, "Batman (2016) 001 - Gotham.jar (Digital).cbz"),
+        (&dune, "Dune.jar (2020).epub"),
+        (&dune, "Dune.bat [Retail].epub"),
+        (&dune, "Dune.jar-GROUP.epub"),
+        (&dune, "Dune.jar-GROUP (2020).epub"),
+        (&dune, "Dune.jar (2020)-GROUP.epub"),
+        (&bell, "The Bell Jar.jar (1963).epub"),
+        (&berserk, "Berserk Deluxe 1 (2019) JAR.cbz"),
+        (&tide, "Tide TPB 1 BAT.cbz"),
+        (&saga, "Saga Omnibus 1 JAR.cbz"),
+        (&fugitive, "Fugitive.Life.on.the.Run.run.epub"),
+        (&wave, "Wave.Run.wave.run.epub"),
+    ] {
+        let mut row = listing(name);
+        row.categories = vec![if target.family == Book { 7020 } else { 7030 }];
+        assert_eq!(row.check_media(), Err(Executable), "{name}");
+        assert_eq!(judge(target, &row).unwrap_err(), Executable, "{name}");
+        assert!(rank(target, [row.clone()]).is_empty(), "{name}");
+        assert!(
+            picker
+                .choose(&store, &selector, name, "request", target, &[row])
+                .await
+                .is_none(),
+            "{name}"
+        );
+        assert_eq!(selector.1.load(Ordering::SeqCst), 0, "{name}");
+    }
+    judge(&wave, &listing("Wave.Run.zip")).unwrap();
+}
+
 #[test]
 fn dotted_book_titles_survive_readable_archive_and_transfer_suffixes() {
     for title in [

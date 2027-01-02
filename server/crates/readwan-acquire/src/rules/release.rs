@@ -256,6 +256,8 @@ struct Token {
     text: String,
     /// What parts it from the token before.
     gap: Gap,
+    /// A closed qualifier separates title fields, but can also carry a tight -GROUP.
+    attached_to_group: bool,
     dotted: bool,
     comma: bool,
     /// Written with a `#`.
@@ -303,6 +305,7 @@ fn tokens(name: &str) -> Vec<Token> {
     let (mut dash, mut space, mut hash) = (false, false, false);
     let mut comma = false;
     let mut dotted = false;
+    let mut attached_to_group = false;
     let (mut group, mut groups) = (0, 0);
     let mut parents = Vec::new();
     for i in 0..=chars.len() {
@@ -329,6 +332,7 @@ fn tokens(name: &str) -> Vec<Token> {
             tokens.push(Token {
                 text: std::mem::take(&mut text),
                 gap,
+                attached_to_group,
                 dotted,
                 comma,
                 hash,
@@ -338,6 +342,7 @@ fn tokens(name: &str) -> Vec<Token> {
             (dash, space, hash) = (false, false, false);
             comma = false;
             dotted = false;
+            attached_to_group = false;
         }
         match c {
             '(' | '[' | '{' => {
@@ -349,6 +354,8 @@ fn tokens(name: &str) -> Vec<Token> {
             ')' | ']' | '}' => {
                 group = parents.pop().unwrap_or(0);
                 space = true;
+                attached_to_group = matches!(&chars[i + 1..], [dash, next, ..]
+                    if is_dash(*dash) && next.is_alphanumeric());
             }
             '#' => hash = true,
             ',' => {
@@ -358,6 +365,7 @@ fn tokens(name: &str) -> Vec<Token> {
             '&' => tokens.push(Token {
                 text: "and".into(),
                 gap: Gap::Space,
+                attached_to_group: false,
                 dotted: false,
                 comma: false,
                 hash: false,
@@ -1331,64 +1339,96 @@ pub fn read_as(name: &str, names: &Names) -> Option<Release> {
     })
 }
 
-fn in_title(fields: &[Token], at: usize, count: usize, titles: &[String]) -> bool {
-    titles.iter().any(|title| {
-        let parts = words(title);
-        !parts.is_empty()
-            && fields
-                .windows(parts.len())
+fn title_windows<'a>(
+    parts: &'a [Token],
+    titles: &'a [String],
+) -> impl Iterator<Item = (usize, &'a [Token])> {
+    titles
+        .iter()
+        .map(|t| words(t))
+        .filter(|w| !w.is_empty())
+        .flat_map(|words| {
+            parts
+                .windows(words.len())
                 .enumerate()
-                .any(|(start, window)| {
-                    start <= at
-                        && at + count <= start + parts.len()
-                        && window.iter().map(AsRef::as_ref).eq(&parts)
-                })
+                .filter(move |(_, window)| window.iter().map(AsRef::as_ref).eq(&words))
+        })
+}
+
+fn in_title(parts: &[Token], at: usize, count: usize, titles: &[String]) -> bool {
+    title_windows(parts, titles)
+        .any(|(start, window)| start <= at && at + count <= start + window.len())
+}
+
+// A title with prose can recur in a series or credit. A suffix made entirely
+// of container words can only be explained by the first title occurrence.
+fn title_word(parts: &[Token], at: usize, count: usize, titles: &[String]) -> bool {
+    title_windows(parts, titles).any(|(start, window)| {
+        start <= at
+            && at + count <= start + window.len()
+            && ((window.iter().all(|t| t.group == parts[at].group)
+                && window
+                    .iter()
+                    .any(|t| FileFormat::container(&t.text, true).is_none()))
+                || !title_windows(parts, titles).any(|(previous, _)| previous < start))
     })
 }
 
-// A second copy of a complete title cannot explain a format tag or suffix.
-fn title_word(parts: &[Token], at: usize, count: usize, titles: &[String]) -> bool {
-    in_title(parts, at, count, titles)
-        && !titles.iter().any(|title| {
-            let words = words(title);
-            !words.is_empty()
-                && parts[..at]
-                    .windows(words.len())
-                    .any(|w| w.iter().map(AsRef::as_ref).eq(&words))
-        })
-}
-
-// Walk through readable files and wrappers alike, stopping at the first non-extension.
-fn extension_start(parts: &[Token]) -> usize {
-    parts
-        .iter()
-        .rposition(|part| {
-            let word = part.text.as_str();
-            !part.dotted
-                || part.group != 0
-                || !(matches!(word, "nzb" | "torrent")
-                    || FileFormat::from_extension(word).is_some())
-        })
-        .map_or(0, |i| i + 1)
+// Bracketed qualifiers can interrupt either side of a scene credit. Keep the
+// original token positions so the credit itself never becomes a format tag.
+fn media_tags(parts: &[Token], titles: &[String]) -> Vec<bool> {
+    let mut outside: Vec<_> = parts.iter().filter(|p| p.group == 0).collect();
+    let mut tagged = vec![false; parts.len()];
+    while let Some(&part) = outside.last() {
+        let word = part.text.as_str();
+        if part.dotted
+            && (matches!(word, "nzb" | "torrent") || FileFormat::from_extension(word).is_some())
+        {
+            tagged[part.at] = true;
+        } else if (part.gap != Gap::Hyphen && !part.attached_to_group)
+            || outside.len() == 1
+            || title_word(parts, part.at, 1, titles)
+        {
+            break;
+        }
+        outside.pop();
+    }
+    let prefix: Vec<_> = outside.into_iter().cloned().collect();
+    if let Some(start) = post_unit_tags(&prefix) {
+        for part in &prefix[start..] {
+            tagged[part.at] = true;
+        }
+    }
+    tagged
 }
 
 // A unit introduces format tags only if the rest is entirely qualifiers.
-// Bracketed fields can intervene without interrupting the outside stream.
 fn post_unit_tags(parts: &[Token]) -> Option<usize> {
-    let outside: Vec<_> = parts.iter().filter(|p| p.group == 0).cloned().collect();
     let mut start = None;
-    let mut remaining = outside.as_slice();
+    let mut number_next = false;
+    let mut remaining = parts;
     while let Some((part, rest)) = remaining.split_first() {
+        if part.gap == Gap::Dash {
+            start = None;
+            number_next = false;
+        }
         if let Some((unit, n, taken)) = numbered(remaining, 0) {
             remaining = &remaining[taken..];
-            if unit.is_some() || n.is_run() || (n.digits > 1 && part.text.starts_with('0')) {
-                start = start.or_else(|| remaining.first().map(|next| next.at));
+            if unit.is_some()
+                || number_next
+                || n.is_run()
+                || (n.digits > 1 && part.text.starts_with('0'))
+            {
+                start.get_or_insert(parts.len() - remaining.len());
             } else if !is_year(&n) {
                 start = None;
             }
-        } else if let Some((_, taken)) = tag(remaining, 0) {
+            number_next = unit.is_some();
+        } else if let Some((tag, taken)) = tag(remaining, 0) {
+            number_next = matches!(tag, Tag::Collection(_) | Tag::Bundle(_));
             remaining = &remaining[taken..];
         } else {
+            number_next = false;
             if language(&part.text).is_none() && FileFormat::container(&part.text, true).is_none() {
                 start = None;
             }
@@ -1403,9 +1443,7 @@ fn post_unit_tags(parts: &[Token]) -> Option<usize> {
 pub(super) fn media(name: &str, titles: &[String]) -> Option<FileFormat> {
     let lower = name.trim().to_ascii_lowercase();
     let parts = tokens(&lower);
-    let extensions = extension_start(&parts);
-    let tag_start =
-        std::cell::LazyCell::new(|| post_unit_tags(&parts[..extensions]).unwrap_or(extensions));
+    let tagged = std::cell::LazyCell::new(|| media_tags(&parts, titles));
     let mut other = None;
     for group in parts.chunk_by(|a, b| a.group == b.group) {
         for part in group {
@@ -1416,7 +1454,7 @@ pub(super) fn media(name: &str, titles: &[String]) -> Option<FileFormat> {
                 let is_word = if part.group != 0 {
                     title_word(&parts, group[0].at, group.len(), titles)
                 } else {
-                    part.at < *tag_start || title_word(&parts, part.at, 1, titles)
+                    !tagged[part.at] || title_word(&parts, part.at, 1, titles)
                 };
                 if is_word {
                     continue;
@@ -2003,6 +2041,67 @@ mod tests {
         }
         assert_eq!(media("Work v01 - The Last Run.cbz", &[]), None);
         assert_eq!(media("Work v01 Run Away.cbz", &[]), None);
+    }
+
+    #[test]
+    fn scene_groups_leave_inner_suffixes_and_unit_tags_visible() {
+        use FileFormat::{Executable, Other};
+        for name in [
+            ".jar.epub",
+            "Work.jar (2020)-GROUP.epub",
+            "Work.jar-GROUP (2020).epub",
+            "Work.jar-Team-xpost.epub.nzb",
+            "Work v01 Digital JAR-PAR.cbz",
+            "Work v01 (Digital) BAT-Team-xpost.cbz",
+            "Work TPB 1 BAT.cbz",
+            "Work Omnibus 1 JAR.cbz",
+            "Work Box Set 1 JAR.cbz",
+            "Work v01 2 JAR.cbz",
+            "Work-EXE.epub",
+        ] {
+            assert_eq!(media(name, &[]), Some(Executable), "{name}");
+        }
+        assert_eq!(media("Work-MP3.epub", &[]), Some(Other));
+        for name in [
+            "Work v01-PAR.cbz",
+            "Work v01-RA-Team.cbz",
+            "Work v01 (Digital) - Run.cbz",
+            "Work v01 (Digital)- Run.cbz",
+            "-Jar.epub",
+            "Work TPB - 1 Run.cbz",
+            "Work TPB Digital 1 Run.cbz",
+            "Work TPB Notes 1 Run.cbz",
+        ] {
+            assert_eq!(media(name, &[]), None, "{name}");
+        }
+        assert_eq!(media("Work-Run.epub", &["Work-Run".into()]), None);
+        assert_eq!(
+            media("Glass.Jar-River-Bank.epub", &["River Bank".into()]),
+            None
+        );
+        assert_eq!(media("Glass.Jar-Team.epub", &["Glass Jar".into()]), None);
+    }
+
+    #[test]
+    fn only_a_full_title_can_repeat_across_a_format_boundary() {
+        use FileFormat::Executable;
+        let titles = ["Wave".into(), "Wave Run".into()];
+        assert_eq!(media("Wave.Run.zip", &titles), None);
+        assert_eq!(media("Wave.Run.wave.run.epub", &titles), Some(Executable));
+        let titles = ["Glass".into(), "Glass Jar".into()];
+        assert_eq!(media("Glass.[Jar].epub", &titles), None);
+        assert_eq!(media("Glass.Jar (1963).epub", &titles), None);
+        assert_eq!(media("Glass.Jar.01.Glass.Jar.epub", &titles), None);
+        assert_eq!(
+            media("Glass.Jar.01.Glass.[Jar].epub", &titles),
+            Some(Executable)
+        );
+        assert_eq!(media("Glass Jar [JAR].epub", &titles), Some(Executable));
+        for listing in ["Glass Jar [JAR].epub", "[JAR] Glass Jar.epub"] {
+            let name = split(listing, &titles);
+            assert_eq!(name.groups.len(), 1);
+            assert_eq!(name.groups[0].single_word(), Some("jar"));
+        }
     }
 
     #[test]

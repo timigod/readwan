@@ -725,6 +725,61 @@ mod tests {
     }
 
     #[test]
+    fn full_titles_survive_prefix_aliases_and_repeated_credits() {
+        for (base, full, name) in [
+            (
+                "Fugitive",
+                "Fugitive: Life on the Run",
+                "Fugitive.Life.on.the.Run",
+            ),
+            (
+                "Surfing",
+                "Surfing: Riding the Wave",
+                "Surfing.Riding.the.Wave",
+            ),
+            (
+                "The Alchemy",
+                "The Alchemy: Magnum Opus",
+                "The.Alchemy.Magnum.Opus",
+            ),
+            (
+                "Downfall",
+                "Downfall: The Killer App",
+                "Downfall.The.Killer.App",
+            ),
+        ] {
+            let mut book = wanted(FormatFamily::Book, base, 1990, Span::BOOK);
+            book.titles.push(full.into());
+            for suffix in ["epub", "zip", "nzb"] {
+                let listing = format!("{name}.{suffix}");
+                assert!(score(&book, &listing).is_ok(), "{listing}");
+            }
+        }
+        for (title, creator, name) in [
+            (
+                "The Fifth Wave",
+                "Rick Yancey",
+                "Rick.Yancey.-.The.Fifth.Wave.01.-.The.Fifth.Wave.epub",
+            ),
+            (
+                "The Bell Jar",
+                "Sylvia Plath",
+                "The.Bell.Jar.by.Sylvia.Plath.-.Sylvia.Plath.-.The.Bell.Jar.epub",
+            ),
+        ] {
+            let mut book = wanted(FormatFamily::Book, title, 1990, Span::BOOK);
+            book.creators.push(creator.into());
+            assert!(score(&book, name).is_ok(), "{name}");
+        }
+        let book = wanted(FormatFamily::Book, "The Bell Jar", 1963, Span::BOOK);
+        assert_eq!(score(&book, "The.Bell.Jar.vol0+1.par2"), Err(Unreadable));
+        assert_eq!(
+            score(&book, "The.Bell.Jar.jar.vol0+1.par2"),
+            Err(Executable)
+        );
+    }
+
+    #[test]
     fn serial_media_is_refused_before_matching_units_or_subtitles() {
         use FormatFamily::{Manga, Webtoon};
         let volume = span(UnitKind::Volume, 1., 1.);
@@ -753,7 +808,15 @@ mod tests {
             assert!(unresolved(target, &row).is_none(), "{name}");
             assert!(rank(target, [row]).is_empty(), "{name}");
         }
-        assert!(score(&tide, "Tide v01 - Born to Run.cbz").is_ok());
+        for name in [
+            "Tide v01 - Born to Run.cbz",
+            "Tide v01 - Run.cbz",
+            "Tide v01 - Wave.cbz",
+            "Tide v01 - Complete Run.cbz",
+            "Tide v01-PAR.cbz",
+        ] {
+            assert!(score(&tide, name).is_ok(), "{name}");
+        }
     }
 
     #[test]

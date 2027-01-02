@@ -2519,6 +2519,9 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
         }
         if book {
             for suffix in [
+                ".jar (2020).epub",
+                ".bat [Retail].epub",
+                ".jar (1963).epub",
                 ".jar.epub",
                 ".bat.epub",
                 ".wav.epub",
@@ -2543,6 +2546,10 @@ async fn misleading_feed_containers_never_reach_the_selector_or_downloader() {
             }
         } else {
             for name in [
+                "Tide.v01.2020.Digital.JAR-GROUP.cbz",
+                "Batman.2016.001.Digital.BAT-Empire.cbz",
+                "Tide v01 - Prologue.bat (2020).cbz",
+                "Tide TPB 1 BAT.cbz",
                 "Batman (2016) 001.jar.cbz",
                 "Batman (2016) 001.bat.cbz",
                 "Batman (2016) 001.wav.cbz",

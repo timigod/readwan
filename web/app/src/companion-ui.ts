@@ -200,6 +200,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
   /** Put aside while a link to a page is followed. */
   let aside: { open: Open; allowed: boolean } | undefined;
   let lift = 0;
+  let placedHeight = 0;
   const drafts = new Map<string, string>();
   /** Answers that go further than the page, and were asked for or opened since this book was. */
   const revealed = new Set<string>();
@@ -466,6 +467,7 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
       }
     }
     if (over) next = Math.max(0, Math.min(bottom! + BESIDE - slip.offsetTop, top! - EDGE));
+    placedHeight = slip.offsetHeight;
     if (next === lift) return;
     lift = next;
     host.style.transform = lift ? `translateY(${-lift}px)` : '';
@@ -940,16 +942,21 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     e.preventDefault();
     $<HTMLFormElement>('form', slip).requestSubmit();
   };
-  // Placing the slip can change its size again, so that waits for the next frame. Less than a
-  // pixel is not a change.
-  let tall = 0;
-  const shape = new ResizeObserver(([{ contentRect }]) => {
-    if (Math.abs(contentRect.height - tall) < 1) return;
-    tall = contentRect.height;
-    requestAnimationFrame(() => now && layout());
-  });
-  shape.observe(slip);
-  signal.addEventListener('abort', () => shape.disconnect());
+  // A streamed answer can resize the slip twice in one WebKit delivery pass.
+  // Watch its contents instead, excluding the placement styles written on the slip itself.
+  function contentChanged() {
+    if (now) scheduleLayout();
+  }
+  const content = new MutationObserver(contentChanged);
+  for (const child of slip.children)
+    content.observe(child, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributeFilter: ['class', 'hidden', 'style'],
+    });
+  document.fonts.addEventListener('loadingdone', contentChanged, { signal });
+  line.addEventListener('focus', contentChanged, { signal });
   const on = (name: string, fn: () => unknown) => addEventListener(name, fn, { signal });
   // Safari may scroll the window again after blur. Only the stage inside the
   // reader scrolls normally. Leave zooming and other text fields alone.
@@ -963,12 +970,19 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
     window.scrollTo(0, 0);
   }
   let frame = 0;
+  let viewportPending = false;
   function viewportChanged() {
-    if (frame) return;
+    viewportPending = true;
+    scheduleLayout();
+  }
+  function scheduleLayout() {
+    if (frame || signal.aborted) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (window.scrollY || window.visualViewport?.offsetTop) restoreReader();
-      if (now) layout();
+      const moved = viewportPending;
+      viewportPending = false;
+      if (moved && (window.scrollY || window.visualViewport?.offsetTop)) restoreReader();
+      if (now && (moved || slip.offsetHeight !== placedHeight)) layout();
     });
   }
   for (const name of ['resize', 'scroll'])
@@ -976,7 +990,10 @@ export async function margin(book: Book, host: HTMLElement, pages: Pages, signal
   on('orientationchange', viewportChanged);
   on('scroll', viewportChanged);
   line.addEventListener('blur', viewportChanged, { signal });
-  signal.addEventListener('abort', () => cancelAnimationFrame(frame));
+  signal.addEventListener('abort', () => {
+    content.disconnect();
+    cancelAnimationFrame(frame);
+  });
   /** Something was written on another device, or in another window. */
   const renew = async () => {
     await read();

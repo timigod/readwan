@@ -95,6 +95,7 @@ export class PagedReader {
   #slide = 0;
   #turnMotion = new TurnMotion();
   #frame = 0;
+  #resizePending = false;
   #lastFrameTime = 0;
   #pendingInput: { time: number; turn: boolean } | null = null;
   #retried = false;
@@ -131,7 +132,9 @@ export class PagedReader {
     );
     this.#resizes = new ResizeObserver(() => {
       // The observer always reports once at the start, by which time the reader may have moved on.
-      if (this.#sizeNow() !== this.#size) this.#layout(this.page);
+      if (this.#disposed || this.#sizeNow() === this.#size) return;
+      this.#resizePending = true;
+      this.#wake();
     });
     this.#view = options.startPage;
     this.#panel = options.startPanel ?? null;
@@ -346,6 +349,11 @@ export class PagedReader {
   }
 
   #tick = (now: number): void => {
+    if (this.#disposed || this.#recovering) return;
+    if (this.#resizePending) {
+      this.#resizePending = false;
+      if (this.#sizeNow() !== this.#size) this.#layout(this.page);
+    }
     const dt = this.#lastFrameTime ? Math.min(0.1, (now - this.#lastFrameTime) / 1000) : 1 / 60;
     this.#lastFrameTime = now;
     let moving = this.#recogniser.active;

@@ -66,6 +66,7 @@ export class StripReader {
   #wheelTime: number | null = null;
   #blank = true;
   #frame = 0;
+  #resizePending = false;
   #disposed = false;
 
   constructor(host: HTMLElement, manifest: VisualManifest, options: StripOptions, probe: Probe) {
@@ -107,7 +108,12 @@ export class StripReader {
     );
     this.#listen();
     this.#relayout();
-    this.#resizes = new ResizeObserver(() => this.#relayout());
+    this.#update();
+    this.#resizes = new ResizeObserver(() => {
+      if (this.#disposed || this.#sizeNow() === this.#size) return;
+      this.#resizePending = true;
+      this.#schedule();
+    });
     this.#resizes.observe(this.#scroller);
   }
 
@@ -145,13 +151,12 @@ export class StripReader {
     return this.#frame === 0 && !this.#blank;
   }
 
+  #sizeNow = () => `${this.#scroller.clientWidth}x${this.#scroller.clientHeight}@${devicePixelRatio}`;
+
   #relayout(): void {
+    this.#size = this.#sizeNow();
     const { clientWidth: w, clientHeight: h } = this.#scroller;
     const dpr = devicePixelRatio;
-    const size = `${w}x${h}@${dpr}`;
-    // The observer always reports once at the start, by which time the reader may have moved on.
-    if (this.#disposed || size === this.#size) return;
-    this.#size = size;
     const width = resolveFitPolicy('webtoon', this.#options.device, w, h).stripWidthPx ?? w;
     this.#layout = layoutStrip(this.#manifest.pages, width, w, dpr);
     this.#viewportPx = Math.round(h * dpr);
@@ -163,7 +168,6 @@ export class StripReader {
     this.#mounted.clear();
     this.#scroller.scrollTop = scrollForAnchor(boundaries, this.#anchor, this.#viewportPx) / dpr;
     this.#lastTop = this.#scroller.scrollTop;
-    this.#update();
   }
 
   #listen(): void {
@@ -246,6 +250,11 @@ export class StripReader {
     if (this.#frame || this.#disposed) return;
     this.#frame = requestAnimationFrame(() => {
       this.#frame = 0;
+      if (this.#disposed) return;
+      if (this.#resizePending) {
+        this.#resizePending = false;
+        if (this.#sizeNow() !== this.#size) this.#relayout();
+      }
       this.#update();
     });
   }

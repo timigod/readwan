@@ -187,9 +187,14 @@ export class PdfViewer {
   #tasks = new Map<RenderTask, { page: PageSlot; scale: number }>();
   #cancelled = 0;
   #size = '';
-  // it always reports once at the start, when there is nothing to lay out again
+  #resizeFrame = 0;
   #resizeObserver = new ResizeObserver(() => {
-    if (this.#sizeOfScroller !== this.#size) this.#layout();
+    // Writing page sizes during delivery can resize the scroller again.
+    if (this.#destroyed || this.#resizeFrame || this.#sizeOfScroller === this.#size) return;
+    this.#resizeFrame = requestAnimationFrame(() => {
+      this.#resizeFrame = 0;
+      if (!this.#destroyed && this.#sizeOfScroller !== this.#size) this.#layout();
+    });
   });
   #onScroll = () => {
     if (this.#animation) return;
@@ -1107,6 +1112,7 @@ export class PdfViewer {
     this.#transport?.close();
     clearTimeout(this.#settleTimer);
     this.#resizeObserver.disconnect();
+    cancelAnimationFrame(this.#resizeFrame);
     this.#scroller.removeEventListener('scroll', this.#onScroll);
     const running = [...this.#tasks.keys()].map((task) => task.promise.catch(() => {}));
     for (const page of this.#pages) this.#release(page);

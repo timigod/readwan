@@ -370,14 +370,18 @@ fn localized_volume(a: &WorkRecord, b: &WorkRecord) -> bool {
         })
 }
 
+// Compare separate tracks only. A sparse leader must not conceal a
+// contradiction between other members of the two tracks.
+fn identity_conflict(a: &WorkRecord, b: &WorkRecord) -> bool {
+    if strip(a) && strip(b) && (a.family == b.family || direct(a, b) || direct(b, a)) {
+        super::different_run(a, b)
+    } else {
+        conflicting_links(a, b)
+    }
+}
+
 fn matches(a: &WorkRecord, b: &WorkRecord) -> bool {
-    if conflicting_links(a, b)
-        || strip(a) && a.provider == b.provider
-        || strip(a)
-            && strip(b)
-            && (a.family == b.family || direct(a, b) || direct(b, a))
-            && super::different_run(a, b)
-    {
+    if identity_conflict(a, b) || strip(a) && a.provider == b.provider {
         return false;
     }
     let title = key(&b.title);
@@ -1063,7 +1067,7 @@ fn duplicate(lead: &WorkRecord, other: &WorkRecord, query: &str) -> bool {
 fn conflicts(card: &Card, other: &[Track]) -> bool {
     card.iter()
         .flatten()
-        .any(|a| other.iter().flatten().any(|b| conflicting_links(a, b)))
+        .any(|a| other.iter().flatten().any(|b| identity_conflict(a, b)))
 }
 
 fn collapse_editions(cards: &mut Vec<Card>, query: &str, year: Option<i64>) {

@@ -461,11 +461,12 @@ fn linked_issue_records_keep_the_print_bindings_and_separate_eras() {
         &[4, 1, 1],
     );
     assert_eq!(publisher_key("Marvel Comics"), "marvel");
+    assert_eq!(publisher_key("Marvel Press"), "marvel press");
 }
 
 #[test]
 fn linked_subtitles_keep_one_covered_card_in_either_order() {
-    let [long, short]: [WorkRecord; 2] =
+    let [long, short, _]: [WorkRecord; 3] =
         serde_json::from_str(include_str!("fixtures/uzumaki.json")).unwrap();
     for rows in [[long.clone(), short.clone()], [short.clone(), long.clone()]] {
         let mut rows = rows.to_vec();
@@ -522,4 +523,136 @@ fn a_link_only_overrides_the_prefix_heuristic() {
         b.evidence.links.push((Provider::MangaUpdates, "6".into()));
         assert!(different_run(&a, &b));
     }
+}
+
+pub(super) fn orders(rows: [WorkRecord; 3]) -> impl Iterator<Item = Vec<WorkRecord>> {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+    .into_iter()
+    .map(move |order| order.map(|i| rows[i].clone()).to_vec())
+}
+
+#[test]
+fn transitive_links_keep_the_full_capture_and_stable_key() {
+    let rows = serde_json::from_str(include_str!("fixtures/uzumaki.json")).unwrap();
+    for input in orders(rows) {
+        let tracks = group(input);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].len(), 3);
+        assert_eq!(
+            work_key(&tracks[0][0]),
+            "cw_1458b55bf57274ccb82b37372c59cf44"
+        );
+    }
+}
+
+#[test]
+fn transitive_links_cannot_bridge_contradictory_endpoints() {
+    let [mut left, mut bridge, mut right]: [WorkRecord; 3] =
+        serde_json::from_str(include_str!("fixtures/uzumaki.json")).unwrap();
+    // Make the bridge lead the track. Its missing data cannot overrule either endpoint.
+    left.creators.clear();
+    left.title.clone_from(&bridge.title);
+    left.series_volume = Some(1);
+    bridge.first_year = None;
+    right.series_volume = Some(1);
+    for change in 0..5 {
+        let mut other = right.clone();
+        match change {
+            0 => other.first_year = Some(2008),
+            1 => other.series_volume = Some(2),
+            2 => other.family = Webtoon,
+            3 => other.evidence.doujinshi = true,
+            _ => other
+                .evidence
+                .links
+                .push((left.provider, "different".into())),
+        }
+        for input in orders([left.clone(), bridge.clone(), other.clone()]) {
+            let tracks = group(input.clone());
+            assert_eq!(tracks.len(), 2, "case {change}");
+            assert!(
+                tracks
+                    .iter()
+                    .all(|track| !(track.contains(&left) && track.contains(&other)))
+            );
+            let cards = presentation::present(input, "Uzumaki", None, None, None, None);
+            assert_eq!(cards.len(), 2, "case {change}");
+        }
+    }
+}
+
+#[test]
+fn transitive_links_follow_a_chain_beyond_the_bridge() {
+    let [mut a, mut b, c]: [WorkRecord; 3] =
+        serde_json::from_str(include_str!("fixtures/uzumaki.json")).unwrap();
+    let mut fourth = c.clone();
+    fourth.provider = Provider::Hardcover;
+    fourth.title.push_str(": Collected");
+    b.evidence.links.remove(0);
+    link(&mut a, &fourth);
+    link(&mut fourth, &b);
+    check(102, vec![a, b, c, fourth], &[4]);
+}
+
+#[test]
+fn an_unlinked_book_needs_edition_evidence_to_join_a_linked_pair() {
+    let mut original = row(1, "Tide", 2000, Tpb);
+    original.provider = Provider::OpenLibrary;
+    original.family = Book;
+    original.evidence.isbns = vec!["9780306406157".into(), "9781861972712".into()];
+    let mut linked = original.clone();
+    linked.provider = Provider::Hardcover;
+    link(&mut original, &linked);
+    let mut print = linked.clone();
+    print.provider = Provider::AppleBooks;
+    print.evidence.isbns.clear();
+    let tracks = |print: WorkRecord| group(vec![print, original.clone(), linked.clone()]).len();
+    assert_eq!(tracks(print.clone()), 2);
+    print.evidence.isbns.push("0306406152".into());
+    assert_eq!(tracks(print.clone()), 1);
+    print.aliases.push("Tide: Companion".into());
+    assert_eq!(tracks(print.clone()), 2);
+    print.first_year = None;
+    assert!(!compatible(&print, &original));
+}
+
+#[test]
+fn only_cross_catalogue_links_override_serial_prefixes() {
+    let mut original = row(1, "Tide", 2000, Tpb);
+    original.provider = Provider::AniList;
+    original.family = Manga;
+    let mut sequel = original.clone();
+    sequel.external_id = "2".into();
+    sequel.title.push_str(": Return");
+    assert!(!conflicting_links(&original, &original));
+    link(&mut original, &sequel);
+    assert!(!conflicting_links(&original, &sequel));
+    assert!(different_run(&original, &sequel));
+    check(103, vec![original, sequel], &[1, 1]);
+}
+
+#[test]
+fn unnumbered_prints_cannot_bridge_linked_issue_runs() {
+    let mut run = row(1, "Tide", 2000, Issue);
+    run.provider = Provider::Metron;
+    run.publisher = Some("DC".into());
+    let mut other = run.clone();
+    other.provider = Provider::ComicVine;
+    link(&mut other, &run);
+    let mut print = row(2, "Tide", 2000, Tpb);
+    print.unit_kind = None;
+    print
+        .evidence
+        .links
+        .push((other.provider, "another".into()));
+    assert!(compatible(&run, &print));
+    assert!(contradicts_run(&other, &print));
+    check(104, vec![run, other, print], &[2, 1]);
 }

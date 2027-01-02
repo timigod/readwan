@@ -758,9 +758,10 @@ mod tests {
         let mut rows: Vec<WorkRecord> =
             serde_json::from_str(include_str!("../../../readwan-acquire/src/rules/discover/fixtures/uzumaki.json"))
                 .unwrap();
-        let first = service.remember(&rows[..1]).await.unwrap();
-        let second = service.remember(&rows[1..]).await.unwrap();
-        assert_ne!(first, second);
+        let first = service.remember(&rows[..2]).await.unwrap();
+        let second = service.remember(&rows[2..]).await.unwrap();
+        assert_eq!(first, "cw_1458b55bf57274ccb82b37372c59cf44");
+        assert_eq!(second, "cw_d2a42fd399693c5294d21049954a56e6");
         for _ in 0..2 {
             let cards = readwan_acquire::rules::discover::presentation::present(
                 rows.clone(),
@@ -773,9 +774,10 @@ mod tests {
             let (saved, partial) = service.remember_batch(&cards).await.unwrap();
             assert!(!partial);
             assert_eq!(saved.len(), 1);
-            assert_eq!(saved[0].1.rows.len(), 2);
+            assert_eq!(saved[0].0, first);
+            assert_eq!(saved[0].1.rows.len(), 3);
             for key in [&first, &second] {
-                assert_eq!(service.members(key).await.unwrap().len(), 2);
+                assert_eq!(service.members(key).await.unwrap(), saved[0].1.rows);
             }
             rows.reverse();
         }

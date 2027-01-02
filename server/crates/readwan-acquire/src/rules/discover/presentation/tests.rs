@@ -2366,3 +2366,97 @@ fn a_credited_book_outranks_repeated_byline_and_subtitle_reprints() {
         rows.reverse();
     }
 }
+
+#[test]
+fn transitive_links_keep_one_covered_track_before_and_after_filtering() {
+    let manga = serde_json::from_str(include_str!("../fixtures/uzumaki.json")).unwrap();
+    let [mut series, mut bridge]: [WorkRecord; 2] =
+        serde_json::from_str(include_str!("solo-leveling.json")).unwrap();
+    let mut third = series.clone();
+    third.provider = Provider::MangaUpdates;
+    third.external_id = "15180124327".into();
+    third.creators.reverse();
+    series.title.push_str(": The Webtoon");
+    bridge
+        .evidence
+        .links
+        .push((third.provider, third.external_id.clone()));
+    for (fixture, title, family, year) in [
+        (manga, "Uzumaki", Manga, 1998),
+        ([series, bridge, third], "Solo Leveling", Webtoon, 2018),
+    ] {
+        for input in super::super::golden::orders(fixture) {
+            for tab in [None, Some(family)] {
+                let mut rows = input.clone();
+                if tab.is_none() {
+                    relevant(&mut rows, title);
+                }
+                let mut page = present(rows, title, Some("en"), None, tab, None);
+                assert_eq!(page.len(), 1);
+                assert_eq!(page[0].len(), 1);
+                assert_eq!(page[0][0].len(), 3);
+                focus(&mut page, title);
+                if tab.is_none() {
+                    refine(&mut page, title);
+                }
+                assert_eq!(page.len(), 1);
+                let lead = &page[0][0][0];
+                assert_eq!(lead.first_year, Some(year));
+                assert!(lead.cover_url.is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_linked_series_does_not_collect_an_unlinked_prefix_sequel() {
+    let mut manga: Vec<WorkRecord> =
+        serde_json::from_str(include_str!("../fixtures/uzumaki.json")).unwrap();
+    let mut later = manga[2].clone();
+    later.external_id = "60465398319".into();
+    later.first_year = Some(2008);
+    later.title = "Uzumaki Charge".into();
+    manga.push(later);
+    let mut webtoon: Vec<WorkRecord> =
+        serde_json::from_str(include_str!("solo-leveling.json")).unwrap();
+    let mut sequel = webtoon[0].clone();
+    sequel.provider = Provider::MangaUpdates;
+    sequel.external_id = "2".into();
+    sequel.title.push_str(": Ragnarok");
+    webtoon.push(sequel);
+    for (rows, title, family) in [
+        (manga, "Uzumaki", Manga),
+        (webtoon, "Solo Leveling", Webtoon),
+    ] {
+        assert_eq!(group(rows.clone()).len(), 2);
+        for tab in [None, Some(family)] {
+            let page = present(rows.clone(), title, None, None, tab, None);
+            assert_eq!(page.len(), 2);
+            assert!(page.iter().all(|card| card.len() == 1));
+        }
+    }
+}
+
+#[test]
+fn an_undated_leader_cannot_hide_a_conflict_on_its_linked_member() {
+    let mut bridge = named(1, Manga, "Tide");
+    bridge.provider = Provider::MangaUpdates;
+    bridge.first_year = None;
+    let original = named(2, Manga, "Tide");
+    let mut later = named(3, Manga, "Tide");
+    later.provider = Provider::MangaDex;
+    later.first_year = Some(2010);
+    for record in [&original, &later] {
+        bridge
+            .evidence
+            .links
+            .push((record.provider, record.external_id.clone()));
+    }
+    assert!(matches(&bridge, &later));
+    let rows = vec![bridge, original, later];
+    for tab in [None, Some(Manga)] {
+        let page = present(rows.clone(), "Tide", None, None, tab, None);
+        assert_eq!(page.len(), 2);
+        assert!(page.iter().all(|card| card.len() == 1));
+    }
+}

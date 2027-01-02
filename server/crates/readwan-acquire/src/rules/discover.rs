@@ -145,7 +145,7 @@ fn conflicting_links(a: &WorkRecord, b: &WorkRecord) -> bool {
         || disagrees(b, a)
 }
 
-fn different_run(a: &WorkRecord, b: &WorkRecord) -> bool {
+fn contradicts_run(a: &WorkRecord, b: &WorkRecord) -> bool {
     if a.family != b.family
         || a.evidence.doujinshi != b.evidence.doujinshi
         || a.series_volume
@@ -156,17 +156,23 @@ fn different_run(a: &WorkRecord, b: &WorkRecord) -> bool {
         return true;
     }
     if matches!(a.family, FormatFamily::Manga | FormatFamily::Webtoon) {
-        if a.first_year.zip(b.first_year).is_some_and(|(x, y)| x != y) {
-            return true;
-        }
-        // One catalogue can include a subtitle that the linked record omits.
-        if a.provider != b.provider && (direct(a, b) || direct(b, a)) {
-            return false;
-        }
-        let (left, right) = (super::title::words(&a.title), super::title::words(&b.title));
-        return left != right && (left.starts_with(&right) || right.starts_with(&left));
+        return a.first_year.zip(b.first_year).is_some_and(|(x, y)| x != y);
     }
     anchor(a) && anchor(b) && a.first_year != b.first_year
+}
+
+fn different_run(a: &WorkRecord, b: &WorkRecord) -> bool {
+    if contradicts_run(a, b) {
+        return true;
+    }
+    if !matches!(a.family, FormatFamily::Manga | FormatFamily::Webtoon)
+        || a.provider != b.provider && (direct(a, b) || direct(b, a))
+    {
+        return false;
+    }
+    // Without catalogue evidence a longer title may name a sequel.
+    let (left, right) = (super::title::words(&a.title), super::title::words(&b.title));
+    left != right && (left.starts_with(&right) || right.starts_with(&left))
 }
 
 fn compatible(a: &WorkRecord, b: &WorkRecord) -> bool {
@@ -272,7 +278,8 @@ pub fn group(mut rows: Vec<WorkRecord>) -> Vec<Vec<WorkRecord>> {
     let mut seen = std::collections::HashSet::new();
     rows.retain(|r| seen.insert((r.provider, r.external_id.clone())));
     // Resolve explicit links first. A later record can identify two earlier
-    // catalogues, but cannot bridge conflicting IDs or distinct runs.
+    // catalogues. The link covers the whole component, including subtitles
+    // on indirect neighbours, but every pair must agree on the run.
     let mut tracks: Vec<Vec<WorkRecord>> = Vec::new();
     for row in rows {
         let mut track = vec![row];
@@ -285,7 +292,7 @@ pub fn group(mut rows: Vec<WorkRecord>) -> Vec<Vec<WorkRecord>> {
                 })
                 && candidate
                     .iter()
-                    .all(|r| track.iter().all(|other| !different_run(r, other)))
+                    .all(|r| track.iter().all(|other| !contradicts_run(r, other)))
             {
                 track.extend(tracks.remove(i));
             } else {
@@ -310,7 +317,7 @@ pub fn group(mut rows: Vec<WorkRecord>) -> Vec<Vec<WorkRecord>> {
                     track.iter().all(|other| {
                         // A link to the issue run need not name its collected edition.
                         anchor(r) && other.unit_kind == Some(UnitKind::Volume)
-                            || !conflicting_links(r, other)
+                            || !contradicts_run(r, other)
                     })
                 })
         });

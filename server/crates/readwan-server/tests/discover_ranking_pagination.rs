@@ -1020,6 +1020,102 @@ async fn unrestricted_display_tracks_cannot_restore_a_filtered_language() {
     }
 }
 
+async fn serial_catalogue(mirror: Router) -> Instance {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mirror).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(
+        &path,
+        json!({"local_catalogue":true,"anilist_url":format!("{base}/graphql"),
+        "mangadex_url":base,"mangaupdates_url":base,"gcd_url":base,"open_library_url":base})
+        .to_string(),
+    )
+    .unwrap();
+    Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await
+}
+
+#[tokio::test]
+async fn transitive_links_keep_one_covered_work_on_cold_and_cached_searches() {
+    use readwan_acquire::metadata::WorkRecord;
+    let rows: [WorkRecord; 3] =
+        serde_json::from_str(include_str!("../../readwan-acquire/src/rules/discover/fixtures/uzumaki.json")).unwrap();
+    let [a, b, c] = &rows;
+    let aliases: Vec<_> = b.aliases.iter().map(|name| json!({"en":name})).collect();
+    let file = b.cover_url.as_ref().unwrap().rsplit('/').next().unwrap().trim_end_matches(".512.jpg");
+    let pages = [
+        json!({"data":{"Page":{"media":[{
+            "id":a.external_id.parse::<u64>().unwrap(),"title":{"english":a.title},"synonyms":a.aliases,
+            "format":"MANGA","countryOfOrigin":a.evidence.country,"status":"FINISHED","startDate":{"year":a.first_year},
+            "popularity":a.evidence.popularity,"chapters":a.evidence.chapters,"volumes":a.evidence.volumes,
+            "siteUrl":a.attribution_url,"coverImage":{"large":a.cover_url},"description":a.description,
+            "staff":{"edges":[{"role":"Story","node":{"name":{"full":a.creators[0],"native":a.evidence.native_creators[0]}}}]}
+        }]}}}),
+        json!({"result":"ok","data":[{"id":b.external_id,"relationships":[
+            {"type":"author","attributes":{"name":b.creators[0]}},{"type":"cover_art","attributes":{"fileName":file}}
+        ],"attributes":{
+            "title":{"en":b.title},"altTitles":aliases,"status":b.status,"year":b.first_year,
+            "links":{"al":a.external_id,"mu":"zkujs9t"},"contentRating":"safe","lastChapter":"19","lastVolume":"3",
+            "description":{"en":b.description}
+        }}]}),
+        json!({"results":[{"record":{
+            "series_id":c.external_id.parse::<u64>().unwrap(),"title":c.title,"type":"Manga","year":"1998",
+            "url":c.attribution_url,"rating_votes":c.evidence.popularity,"description":c.description,
+            "image":{"url":{"original":c.cover_url}}
+        }}]}),
+    ];
+    // Release the three HTTP responses in each order. The router collects them in
+    // configured order, so also compare the persisted records to the full capture.
+    for order in [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]] {
+        for tab in ["", "&format=manga"] {
+            let (step, _) = tokio::sync::watch::channel(0_usize);
+            let response = |index: usize| {
+                let step = step.clone();
+                let page = pages[index].clone();
+                let position = order.iter().position(|&i| i == index).unwrap();
+                move || {
+                    let step = step.clone();
+                    let page = page.clone();
+                    async move {
+                        step.subscribe().wait_for(|&n| n >= position).await.unwrap();
+                        step.send_modify(|n| *n += 1);
+                        Json(page)
+                    }
+                }
+            };
+            let mirror = Router::new()
+                .route("/graphql", post(response(0)))
+                .route("/manga", get(response(1)))
+                .route("/series/search", post(response(2)))
+                .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
+                .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+            let app = serial_catalogue(mirror).await;
+            for _ in 0..2 {
+                let page = app.json(&format!("/api/discover?q=Uzumaki{tab}"), &[]).await;
+                assert_eq!(page["failedFamilies"], json!([]), "{order:?} {tab} {page}");
+                assert_eq!(page["partial"], false);
+                assert_eq!(page["works"].as_array().unwrap().len(), 1, "{page}");
+                let card = &page["works"][0];
+                assert_eq!(card["workKey"], "cw_1458b55bf57274ccb82b37372c59cf44");
+                assert_eq!(card["formatFamily"], "manga");
+                assert_eq!(card["firstYear"], 1998);
+                assert_eq!(card["coverPresent"], true);
+                assert_eq!(card["sources"].as_array().unwrap().len(), 3);
+                assert_eq!(*step.borrow(), 3);
+            }
+            let db = sqlx::SqlitePool::connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new().filename(app.dir.path().join("data/acquire.db")),
+            ).await.unwrap();
+            let stored: Vec<String> = sqlx::query_scalar(
+                "SELECT record FROM canonical_members WHERE work_key='cw_1458b55bf57274ccb82b37372c59cf44' ORDER BY provider",
+            ).fetch_all(&db).await.unwrap();
+            let members: Vec<WorkRecord> = stored.iter().map(|s| serde_json::from_str(s).unwrap()).collect();
+            assert_eq!(members, rows);
+        }
+    }
+}
+
 #[tokio::test]
 async fn linked_searches_share_a_single_persisted_key_and_cover_on_cold_and_cached_pages() {
     let raw: Value =
@@ -1081,19 +1177,7 @@ async fn linked_searches_share_a_single_persisted_key_and_cover_on_cold_and_cach
                 }))
                 .route("/search.json", get(|| async { Json(json!({"docs":[]})) }))
                 .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move { axum::serve(listener, mirror).await.unwrap() });
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("settings.json");
-            fs::write(
-                &path,
-                json!({"local_catalogue":true,"anilist_url":format!("{base}/graphql"),
-                "mangadex_url":base,"mangaupdates_url":base,"gcd_url":base,"open_library_url":base})
-                .to_string(),
-            )
-            .unwrap();
-            let app = Instance::new(dir, &["--acquire-config", path.to_str().unwrap()]).await;
+            let app = serial_catalogue(mirror).await;
             let count = if third { 3 } else { 2 };
             for _ in 0..2 {
                 let response = app.json(&format!("/api/discover?q=Solo+Leveling{tab}"), &[]).await;

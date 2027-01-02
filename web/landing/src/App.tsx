@@ -74,7 +74,7 @@ export function App() {
         <section className="bounds split" id="find">
           <div className="words">
             <h2>Find your next read.</h2>
-            <p>Search Open Library, Apple Books, AniList, MangaUpdates, MangaDex, and the Grand Comics Database at once. It works straight away, with no account or key.</p>
+            <p>Search Open Library, Apple Books, AniList, MangaUpdates, and MangaDex at once. It works straight away, with no account or key.</p>
             <p>Connect a download source and Readwan downloads the titles you pick into your library.</p>
           </div>
           <Find />

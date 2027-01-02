@@ -68,7 +68,7 @@ for (const [name, body] of Object.entries(text)) assert(!body.includes('{{'), `$
 // What the page is for, in the words it opens with, and the real names of what Find searches.
 const said = words.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
 assert(said.includes('Read your library anywhere.'), 'the page has lost its headline');
-for (const catalogue of ['Open Library', 'Apple Books', 'AniList', 'MangaUpdates', 'MangaDex', 'Grand Comics Database'])
+for (const catalogue of ['Open Library', 'Apple Books', 'AniList', 'MangaUpdates', 'MangaDex'])
   assert(said.includes(catalogue), `the page does not name ${catalogue}`);
 for (const kind of ['books', 'PDFs', 'comics', 'manga', 'webtoons']) assert(said.includes(kind), `the page does not say it reads ${kind}`);
 

@@ -91,15 +91,16 @@ An older library refreshes its metadata on the next scan without losing reading 
 
 ## Discover and acquire books
 
-**Find** is on by default on a fresh server. It searches Open Library for books,
-AniList and MangaUpdates for manga and webtoons, and the Grand Comics Database
-(GCD) for comics. None of these catalogues needs a key.
+**Find** is on by default on a fresh server. It searches Open Library and Apple Books for books,
+Apple Books for comics, and AniList, MangaDex and MangaUpdates for manga and webtoons.
+None of these catalogues needs a key.
 
 Set `READWAN_ACQUIRE_ENABLED=false` or `--acquire-enabled=false` to turn off
 Find. This overrides all provider settings.
 
-Hardcover adds books. Metron and Comic Vine add comic records and art.
-These three optional catalogues require credentials.
+Hardcover adds books. Grand Comics Database (GCD), Metron and Comic Vine add
+comic records and art. These optional catalogues require credentials or an
+explicit endpoint.
 AniList lookups use the non-commercial API on demand with expiring cache entries.
 Use `anilist_url` to override the GraphQL endpoint in a test configuration.
 

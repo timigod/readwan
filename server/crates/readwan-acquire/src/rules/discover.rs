@@ -156,9 +156,15 @@ fn different_run(a: &WorkRecord, b: &WorkRecord) -> bool {
         return true;
     }
     if matches!(a.family, FormatFamily::Manga | FormatFamily::Webtoon) {
+        if a.first_year.zip(b.first_year).is_some_and(|(x, y)| x != y) {
+            return true;
+        }
+        // One catalogue can include a subtitle that the linked record omits.
+        if a.provider != b.provider && (direct(a, b) || direct(b, a)) {
+            return false;
+        }
         let (left, right) = (super::title::words(&a.title), super::title::words(&b.title));
-        return a.first_year.zip(b.first_year).is_some_and(|(x, y)| x != y)
-            || left != right && (left.starts_with(&right) || right.starts_with(&left));
+        return left != right && (left.starts_with(&right) || right.starts_with(&left));
     }
     anchor(a) && anchor(b) && a.first_year != b.first_year
 }

@@ -141,6 +141,7 @@ impl std::fmt::Debug for BookDetails {
 pub mod cbr;
 mod cover;
 mod inspect;
+mod jpeg;
 mod opf;
 mod stage;
 mod title_page;

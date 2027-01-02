@@ -462,3 +462,64 @@ fn linked_issue_records_keep_the_print_bindings_and_separate_eras() {
     );
     assert_eq!(publisher_key("Marvel Comics"), "marvel");
 }
+
+#[test]
+fn linked_subtitles_keep_one_covered_card_in_either_order() {
+    let [long, short]: [WorkRecord; 2] =
+        serde_json::from_str(include_str!("fixtures/uzumaki.json")).unwrap();
+    for rows in [[long.clone(), short.clone()], [short.clone(), long.clone()]] {
+        let mut rows = rows.to_vec();
+        presentation::relevant(&mut rows, "Uzumaki");
+        let mut cards = presentation::present(rows, "Uzumaki", Some("en"), None, None, None);
+        presentation::focus(&mut cards, "Uzumaki");
+        presentation::refine(&mut cards, "Uzumaki");
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0][0][0].cover_url.is_some());
+        assert_eq!(cards[0].iter().flatten().count(), 2);
+    }
+}
+
+#[test]
+fn a_link_only_overrides_the_prefix_heuristic() {
+    for (family, title, subtitle) in [
+        (Manga, "Akira", "Akira: The Original Edition"),
+        (Webtoon, "Tower of God", "Tower of God: Season One"),
+    ] {
+        let mut a = row(1, title, 2018, Tpb);
+        a.family = family;
+        a.provider = Provider::MangaDex;
+        a.series_volume = Some(1);
+        let mut b = a.clone();
+        b.provider = Provider::AniList;
+        b.external_id = "2".into();
+        b.title = subtitle.into();
+        b.aliases.push(title.into());
+        assert!(different_run(&a, &b));
+        link(&mut a, &b);
+        assert!(!different_run(&a, &b));
+        assert_eq!(group(vec![b.clone(), a.clone()]).len(), 1);
+        let distinct = |other: WorkRecord| {
+            assert!(different_run(&a, &other));
+            assert!(different_run(&other, &a));
+            assert_eq!(group(vec![other, a.clone()]).len(), 2);
+        };
+        let mut other = b.clone();
+        other.first_year = Some(2023);
+        distinct(other);
+        let mut other = b.clone();
+        other.series_volume = Some(2);
+        distinct(other);
+        let mut other = b.clone();
+        other.evidence.doujinshi = true;
+        distinct(other);
+        let mut other = b.clone();
+        other.family = Book;
+        distinct(other);
+        let mut other = b.clone();
+        other.evidence.links.push((a.provider, "3".into()));
+        distinct(other);
+        a.evidence.links.push((Provider::MangaUpdates, "5".into()));
+        b.evidence.links.push((Provider::MangaUpdates, "6".into()));
+        assert!(different_run(&a, &b));
+    }
+}

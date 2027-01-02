@@ -746,6 +746,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn previously_split_catalogue_records_converge_and_both_keys_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let Command::Serve(settings) =
+            Cli::parse_from(["readwan", "serve", "--data-dir", dir.path().to_str().unwrap()]).command
+        else {
+            unreachable!()
+        };
+        let server = crate::Server::open(&settings, "http://localhost:8080").await.unwrap();
+        let service = server.app.acquire();
+        let mut rows: Vec<WorkRecord> =
+            serde_json::from_str(include_str!("../../../readwan-acquire/src/rules/discover/fixtures/uzumaki.json"))
+                .unwrap();
+        let first = service.remember(&rows[..1]).await.unwrap();
+        let second = service.remember(&rows[1..]).await.unwrap();
+        assert_ne!(first, second);
+        for _ in 0..2 {
+            let cards = readwan_acquire::rules::discover::presentation::present(
+                rows.clone(),
+                "Uzumaki",
+                Some("en"),
+                None,
+                None,
+                None,
+            );
+            let (saved, partial) = service.remember_batch(&cards).await.unwrap();
+            assert!(!partial);
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].1.rows.len(), 2);
+            for key in [&first, &second] {
+                assert_eq!(service.members(key).await.unwrap().len(), 2);
+            }
+            rows.reverse();
+        }
+    }
+
+    #[tokio::test]
     async fn fifty_cold_cards_and_a_concurrent_add() {
         let dir = tempfile::tempdir().unwrap();
         let Command::Serve(settings) =

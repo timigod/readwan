@@ -787,3 +787,83 @@ async fn font_obfuscation_is_readable_across_all_epub_paths() {
         assert_eq!(!result.imported.is_empty(), *allowed, "{result:?}");
     }
 }
+
+fn scanned_pdf(indirect: bool, damaged: Option<usize>, wrapped: bool) -> Vec<u8> {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let mut kids = vec![];
+    let mut jpeg = vec![];
+    let image = image::RgbImage::from_fn(96, 128, |x, y| image::Rgb([x as u8, y as u8, 40]));
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&image).unwrap();
+    for index in 0..3 {
+        let mut data = jpeg.clone();
+        if damaged == Some(index) {
+            if index == 0 {
+                data.truncate(data.len() - 2);
+            } else {
+                data.truncate(data.len() * 3 / 4);
+                data.extend([0xff, 0xd9]);
+            }
+        }
+        let mut dimension = |n: i32| if indirect { Object::Reference(doc.add_object(n)) } else { n.into() };
+        let mut scan = Stream::new(
+            dictionary! {
+                "Type"=>"XObject", "Subtype"=>"Image", "ColorSpace"=>"DeviceRGB", "BitsPerComponent"=>8,
+                "Width"=>dimension(96), "Height"=>dimension(128)
+            },
+            data,
+        );
+        if wrapped {
+            scan.compress().unwrap();
+            assert!(scan.dict.has(b"Filter"));
+            scan.dict.set("Filter", vec![Object::from("FlateDecode"), Object::from("DCTDecode")]);
+        } else {
+            scan.dict.set("Filter", "DCTDecode");
+        }
+        let id = doc.add_object(scan);
+        let content = doc.add_object(Stream::new(dictionary! {}, b"q 96 0 0 128 0 0 cm /Scan Do Q".to_vec()));
+        kids.push(Object::Reference(doc.add_object(dictionary! {
+            "Type"=>"Page", "Parent"=>pages, "Contents"=>content,
+            "Resources"=>dictionary!{"XObject"=>dictionary!{"Scan"=>id}},
+            "MediaBox"=>vec![0.into(),0.into(),96.into(),128.into()]
+        })));
+    }
+    doc.set_object(pages, dictionary! {"Type"=>"Pages","Kids"=>kids,"Count"=>3});
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages});
+    doc.trailer.set("Root", root);
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[tokio::test]
+async fn incomplete_scans_never_reach_either_library() {
+    use readwan_acquire::{
+        types::FormatFamily::Book,
+        verifier::{Failure, Format, Outcome, Stage},
+    };
+    for (indirect, wrapped) in [(false, false), (true, false), (true, true)] {
+        let app = Instance::local(&[]).await;
+        for damaged in [Some(0), Some(1), None] {
+            let bytes = scanned_pdf(indirect, damaged, wrapped);
+            let temp = tempfile::tempdir().unwrap();
+            let stage = Stage::new(temp.path(), "scan").unwrap();
+            fs::write(stage.file(), &bytes).unwrap();
+            let outcome = stage.finish("Scan", Book, Some(Format::Pdf)).unwrap();
+            app.put("Scan.pdf", &bytes);
+            let report = app.server.import_incoming_once().await.unwrap();
+            if damaged.is_some() {
+                assert!(matches!(outcome, Outcome::Quarantined { reason: Failure::Pdf, .. }));
+                assert_eq!(report.quarantined.len(), 1, "{report:?}");
+                assert_eq!(app.json("/api/library", &[]).await["items"], json!([]));
+                assert!(!app.library().join("Scan.pdf").exists());
+            } else {
+                let Outcome::Imported(path) = outcome else { panic!("complete scan refused") };
+                assert_eq!(fs::read(path).unwrap(), bytes);
+                assert_eq!(report.imported.len(), 1, "{report:?}");
+                assert_eq!(fs::read(app.library().join("Scan.pdf")).unwrap(), bytes);
+            }
+        }
+    }
+}

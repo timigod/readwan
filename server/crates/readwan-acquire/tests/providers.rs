@@ -2533,3 +2533,37 @@ async fn vertical_format_uses_the_tag_and_explicit_filters_survive_retries_and_c
         assert_eq!(details.work.evidence.doujinshi, n == 4);
     }
 }
+
+#[tokio::test]
+async fn smart_quotes_are_normalized_for_both_catalogue_queries() {
+    let Fixture {
+        _folder,
+        clock,
+        store,
+    } = fixture().await;
+    let server = Server::start(&clock, |_, _| Reply::ok(json!({"docs":[],"results":[]}))).await;
+    let router = MetadataRouter::new(
+        store,
+        vec![
+            make(Provider::AppleBooks, &server),
+            make(Provider::OpenLibrary, &server),
+        ],
+    );
+    let q = query(FormatFamily::Book, "  ‘Ender’s Game’  ");
+    router
+        .search_for(
+            &q,
+            " “The Hitchhiker’s Guide” ",
+            Duration::from_secs(2),
+            false,
+        )
+        .await
+        .unwrap();
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen.iter()
+            .any(|r| r.param("term") == Some("\"The Hitchhiker's Guide\""))
+    );
+    assert!(seen.iter().any(|r| r.param("q") == Some("'Ender's Game'")));
+}

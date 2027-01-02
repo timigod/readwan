@@ -742,6 +742,22 @@ async fn corrected_ebook_search(sibling: Sibling) -> Value {
 }
 
 #[tokio::test]
+async fn a_literal_title_with_doubled_letters_gets_the_full_first_lookup() {
+    let mirror = Router::new()
+        .route("/search.json", get(|Query(params): Query<HashMap<String, String>>| async move {
+            assert_eq!(params["q"], "The Hitchhiker's Guide to the Galaxy");
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            Json(json!({"docs":[{"key":"/works/OL1W","title":params["q"],"author_name":["Douglas Adams"],"cover_i":5}]}))
+        }))
+        .route("/series/search", post(|| async { Json(json!({"results":[]})) }))
+        .route("/series/name/{name}/", get(|| async { Json(json!([])) }));
+    let app = catalogue(mirror, None).await;
+    let result = app.json("/api/discover?q=The+Hitchhiker%E2%80%99s+Guide+to+the+Galaxy", &[]).await;
+    assert_eq!(result["failedFamilies"], json!([]), "{result}");
+    assert_eq!(result["works"][0]["title"], "The Hitchhiker's Guide to the Galaxy");
+}
+
+#[tokio::test]
 async fn a_stalled_catalogue_cannot_spend_a_second_timeout_on_the_correction() {
     let mirror = Router::new()
         .route(

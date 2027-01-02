@@ -41,6 +41,10 @@ impl From<Error> for MetadataError {
     }
 }
 
+fn catalogue_text(text: &str) -> String {
+    text.trim().replace(['‘', '’'], "'").replace(['“', '”'], "\"")
+}
+
 impl MetadataRouter {
     /// Providers in order of preference. Leave out the ones nobody has a key for.
     pub fn new(store: Store, providers: Vec<Box<dyn MetadataProvider>>) -> Self {
@@ -93,11 +97,11 @@ impl MetadataRouter {
     ) -> Result<Search> {
         let query = SearchQuery {
             limit: query.limit.clamp(1, MAX_RESULTS),
-            text: query.text.trim().into(),
+            text: catalogue_text(&query.text),
             ..query.clone()
         };
         let ebook = SearchQuery {
-            text: ebook_text.trim().into(),
+            text: catalogue_text(ebook_text),
             ..query.clone()
         };
         let mut search = Search {

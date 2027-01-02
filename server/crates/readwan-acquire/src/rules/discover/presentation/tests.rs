@@ -2012,7 +2012,11 @@ fn linked_webtoons_keep_one_key_in_both_orders_and_filters() {
                 .evidence
                 .links
                 .push((other.provider, "wrong".into())),
-            2 => other.title.push_str(": Ragnarok"),
+            2 => {
+                // A sequel has its own identity, not the original's catalogue link.
+                other.evidence.links.clear();
+                other.title.push_str(": Ragnarok");
+            }
             3 => other.first_year = Some(2024),
             4 => {
                 original

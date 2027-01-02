@@ -94,10 +94,11 @@ fn valid_flate(encoded: &[u8], plain: &[u8]) -> bool {
 
 fn stream_filters<'a>(doc: &'a lopdf::Document, stream: &'a lopdf::Stream) -> Check<Vec<&'a [u8]>> {
     use lopdf::{Object, Stream};
-    if !stream.dict.has(b"Filter") {
+    let key = if stream.dict.has(b"Filter") { b"Filter".as_slice() } else { b"F" };
+    if !stream.dict.has(key) {
         return Ok(Vec::new());
     }
-    match stream.dict.get_deref(b"Filter", doc).map_err(|_| Failure::Pdf)? {
+    match stream.dict.get_deref(key, doc).map_err(|_| Failure::Pdf)? {
         Object::Name(name) => Ok(vec![name.as_slice()]),
         Object::Array(names) if names.len() <= Stream::MAX_FILTERS => names.iter()
             .map(|obj| doc.dereference(obj).and_then(|(_, v)| v.as_name()).map_err(|_| Failure::Pdf))
@@ -107,11 +108,17 @@ fn stream_filters<'a>(doc: &'a lopdf::Document, stream: &'a lopdf::Stream) -> Ch
 }
 
 fn append_content(doc: &lopdf::Document, bytes: &mut Vec<u8>, stream: &lopdf::Stream) -> Check<()> {
-    use lopdf::{Object, Stream, dictionary};
     let limit = (16_usize << 20).checked_sub(bytes.len()).ok_or(Failure::Pdf)?;
-    let filters = stream_filters(doc, stream)?;
+    let data = decode_layers(stream, &stream_filters(doc, stream)?, limit)?;
+    bytes.extend_from_slice(&data);
+    bytes.push(b'\n');
+    Ok(())
+}
+
+fn decode_layers<'a>(stream: &'a lopdf::Stream, filters: &[&[u8]], limit: usize) -> Check<std::borrow::Cow<'a, [u8]>> {
+    use lopdf::{Object, Stream, dictionary};
     let mut data = std::borrow::Cow::Borrowed(stream.content.as_slice());
-    for (i, filter) in filters.into_iter().enumerate() {
+    for (i, &filter) in filters.iter().enumerate() {
         let params = match stream.dict.get(b"DecodeParms") {
             Ok(Object::Array(array)) => array.get(i),
             Ok(value) => Some(value),
@@ -137,9 +144,7 @@ fn append_content(doc: &lopdf::Document, bytes: &mut Vec<u8>, stream: &lopdf::St
     if data.len() > limit {
         return Err(Failure::Pdf);
     }
-    bytes.extend_from_slice(&data);
-    bytes.push(b'\n');
-    Ok(())
+    Ok(data)
 }
 
 fn visible_page(doc: &lopdf::Document, page: lopdf::ObjectId) -> Check<bool> {
@@ -239,14 +244,11 @@ fn check_image_stream(doc: &lopdf::Document, stream: &lopdf::Stream) -> Check<()
     // Bound the actual expansion and cross-check intrinsic dimensions first.
     let filters = stream_filters(doc, stream)?;
     match filters.as_slice() {
-        [b"DCTDecode" | b"DCT"] => {
-            let reader = image::ImageReader::with_format(
-                std::io::Cursor::new(&stream.content), image::ImageFormat::Jpeg,
-            );
-            let (w, h) = reader.into_dimensions().map_err(|_| Failure::Pdf)?;
-            if (u64::from(w), u64::from(h)) != (width, height) {
-                return Err(Failure::Pdf);
-            }
+        [outer @ .., b"DCTDecode" | b"DCT"] => {
+            // Small images can still carry colour profiles and Huffman tables.
+            let limit = (pixels * 8 + (1 << 20)).min(256 << 20) as usize;
+            let jpeg = decode_layers(stream, outer, limit)?;
+            super::jpeg::check(&jpeg, width, height)?;
         }
         [b"FlateDecode" | b"Fl"] => {
             let limit = (pixels * 8 + height).min(256 << 20) as usize;
@@ -471,11 +473,76 @@ fn rendered_ink(page: &hayro::hayro_syntax::page::Page<'_>) -> bool {
     false
 }
 
+// Reuse the same bounded stream checks when only the recovery parser can
+// read the object graph (including PDFs too large for a second parser).
+fn recovery_stream(stream: &hayro::hayro_syntax::object::Stream<'_>) -> Check<lopdf::Stream> {
+    use hayro::hayro_syntax::object::{Name, Object};
+    let mut fields = lopdf::Dictionary::new();
+    if stream.dict().contains_key(b"Filter") {
+        let name = |n: Name<'_>| lopdf::Object::Name(n.as_ref().to_vec());
+        let filters = match stream.dict().get::<Object>(b"Filter") {
+            Some(Object::Name(n)) => name(n),
+            Some(Object::Array(a)) => {
+                let names: Vec<_> = a.iter::<Name>().map(name).collect();
+                if names.len() != a.raw_iter().count() {
+                    return Err(Failure::Pdf);
+                }
+                lopdf::Object::Array(names)
+            }
+            _ => return Err(Failure::Pdf),
+        };
+        fields.set("Filter", filters);
+    }
+    for key in [b"Width".as_slice(), b"Height"] {
+        if let Some(n) = stream.dict().get::<i32>(key) {
+            fields.set(key, n);
+        }
+    }
+    Ok(lopdf::Stream::new(fields, stream.raw_data().into_owned()))
+}
+
+fn recovery_images(
+    bytes: &[u8], resources: &hayro::hayro_syntax::page::Resources<'_>, depth: usize, remaining: &mut usize,
+) -> Check<()> {
+    use hayro::hayro_syntax::{object::{Dict, Name, Stream}, page::Resources};
+    if depth > 24 { return Err(Failure::Pdf); }
+    *remaining = remaining.checked_sub(bytes.len()).ok_or(Failure::Pdf)?;
+    let doc = lopdf::Document::new();
+    for op in lopdf::content::Content::decode_iter(bytes) {
+        let op = op.map_err(|_| Failure::Pdf)?;
+        if op.operator == "BI" && let Some(lopdf::Object::Stream(s)) = op.operands.first() {
+            image_candidate(&doc, s)?;
+        }
+        if op.operator != "Do" { continue; }
+        let name = op.operands.first().and_then(|arg| arg.as_name().ok()).ok_or(Failure::Pdf)?;
+        let Some(stream) = resources.get_x_object(&Name::new_unescaped(name)) else { continue };
+        let dict = stream.dict();
+        match dict.get::<Name>(b"Subtype").as_deref() {
+            Some(b"Image") => {
+                for key in [b"SMask".as_slice(), b"Mask"] {
+                    if let Some(mask) = dict.get::<Stream>(key) {
+                        check_image_stream(&doc, &recovery_stream(&mask)?)?;
+                    }
+                }
+                check_image_stream(&doc, &recovery_stream(&stream)?)?;
+            }
+            Some(b"Form") => {
+                let mut form = Vec::new();
+                append_content(&doc, &mut form, &recovery_stream(&stream)?)?;
+                let nested = dict.get::<Dict>(b"Resources").map(Resources::new);
+                recovery_images(&form, nested.as_ref().unwrap_or(resources), depth + 1, remaining)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn renderable_pages(path: &Path) -> Check<usize> {
     let bytes = std::fs::read(path).map_err(|_| Failure::Pdf)?;
     let doc = hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| Failure::Pdf)?;
     let pages = doc.pages();
-    use hayro::hayro_syntax::object::{Name, Object, Stream};
+    use hayro::hayro_syntax::object::{Object, Stream};
     let mut visible = false;
     for page in pages.iter() {
         let dict = page.raw();
@@ -484,23 +551,7 @@ fn renderable_pages(path: &Path) -> Check<usize> {
         }
         let mut bytes = Vec::new();
         let mut append = |stream: Stream<'_>| {
-            let mut fields = lopdf::Dictionary::new();
-            if stream.dict().contains_key(b"Filter") {
-                let name = |n: Name<'_>| lopdf::Object::Name(n.as_ref().to_vec());
-                let filters = match stream.dict().get::<Object>(b"Filter") {
-                    Some(Object::Name(n)) => name(n),
-                    Some(Object::Array(a)) => {
-                        let names: Vec<_> = a.iter::<Name>().map(name).collect();
-                        if names.len() != a.raw_iter().count() {
-                            return Err(Failure::Pdf);
-                        }
-                        lopdf::Object::Array(names)
-                    }
-                    _ => return Err(Failure::Pdf),
-                };
-                fields.set("Filter", filters);
-            }
-            append_content(&lopdf::Document::new(), &mut bytes, &lopdf::Stream::new(fields, stream.raw_data().into_owned()))
+            append_content(&lopdf::Document::new(), &mut bytes, &recovery_stream(&stream)?)
         };
         match dict.get::<Object>(b"Contents") {
             Some(Object::Null(_)) => continue,
@@ -513,6 +564,7 @@ fn renderable_pages(path: &Path) -> Check<usize> {
             }
             _ => return Err(Failure::Pdf),
         }
+        recovery_images(&bytes, page.resources(), 0, &mut (32 << 20))?;
         // This recovery parser owns its own object graph. Let its renderer
         // resolve inherited resources, clipping and graphics state after the
         // strict stream checks, without loading a second copy of a large PDF.
@@ -1267,6 +1319,77 @@ fn resource(opf: &str, href: &str) -> Check<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chained_jpeg_masks_require_complete_scans() {
+        use lopdf::{Document, Object, Stream, dictionary};
+        let encode = |bytes: &[u8]| {
+            let mut out = vec![];
+            for chunk in bytes.chunks(4) {
+                let mut padded = [0; 4];
+                padded[..chunk.len()].copy_from_slice(chunk);
+                let mut n = u32::from_be_bytes(padded);
+                let mut group = [0; 5];
+                for b in group.iter_mut().rev() {
+                    *b = b'!' + (n % 85) as u8;
+                    n /= 85;
+                }
+                out.extend_from_slice(&group[..chunk.len() + 1]);
+            }
+            out.extend(b"~>");
+            out
+        };
+        let full = include_bytes!("progressive.jpg");
+        let mut cut = full[..full.len() - 12].to_vec();
+        cut.extend([0xff, 0xd9]);
+        for (data, ok) in [(full.as_slice(), true), (&full[..full.len() - 2], false), (&cut, false)] {
+            let mut doc = Document::new();
+            let filter = doc.add_object(Object::Name(b"DCT".to_vec()));
+            let mask = doc.add_object(Stream::new(dictionary! {
+                "Width"=>23, "Height"=>32, "Filter"=>vec![Object::from("ASCII85Decode"), filter.into()]
+            }, encode(data)));
+            for key in ["Mask", "SMask"] {
+                let scan = Stream::new(dictionary! {"Width"=>1, "Height"=>1, key=>mask}, vec![0]);
+                assert_eq!(image_candidate(&doc, &scan).is_ok(), ok);
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_parser_checks_images_in_inherited_forms_after_visible_ink() {
+        use lopdf::{Document, Object, Stream, dictionary};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scanned.pdf");
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let width = doc.add_object(23);
+        let jpeg = include_bytes!("progressive.jpg");
+        let image = doc.add_object(Stream::new(dictionary! {
+            "Subtype"=>"Image", "Width"=>width, "Height"=>32, "Filter"=>"DCTDecode",
+            "ColorSpace"=>"DeviceRGB", "BitsPerComponent"=>8
+        }, jpeg.to_vec()));
+        let form = doc.add_object(Stream::new(dictionary! {
+            "Subtype"=>"Form", "BBox"=>vec![0.into(),0.into(),100.into(),100.into()],
+            "Resources"=>dictionary! {"XObject"=>dictionary! {"Scan"=>image}}
+        }, b"q 100 0 0 100 0 0 cm /Scan Do Q".to_vec()));
+        let mut kids = vec![];
+        for program in [b"0 0 20 20 re f".as_slice(), b"/Form Do"] {
+            let content = doc.add_object(Stream::new(dictionary! {}, program.to_vec()));
+            kids.push(Object::Reference(doc.add_object(dictionary! {
+                "Type"=>"Page", "Parent"=>pages, "Contents"=>content,
+                "MediaBox"=>vec![0.into(),0.into(),100.into(),100.into()]
+            })));
+        }
+        doc.set_object(pages, dictionary! {"Type"=>"Pages", "Kids"=>kids, "Count"=>2,
+            "Resources"=>dictionary! {"XObject"=>dictionary! {"Form"=>form}}});
+        let root = doc.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages});
+        doc.trailer.set("Root", root);
+        doc.save(&path).unwrap();
+        assert_eq!(renderable_pages(&path), Ok(2));
+        doc.get_object_mut(image).unwrap().as_stream_mut().unwrap().set_content(jpeg[..jpeg.len()-2].to_vec());
+        doc.save(&path).unwrap();
+        assert_eq!(renderable_pages(&path), Err(Failure::Pdf));
+    }
 
     #[test]
     fn image_masks_have_independent_allocation_limits() {

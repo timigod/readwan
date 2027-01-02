@@ -427,15 +427,16 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
         };
     let categories = SearchCategories { adult: input.adult, doujinshi: input.doujinshi };
     let fresh = input.fresh == Some(1);
-    // Catalogue retries spend the remainder of the first pass, never a fresh timeout.
     let start = tokio::time::Instant::now();
+    let find_window = Duration::from_secs(6);
     // An explicit retry for one family has no sibling results to hold up.
     // Allow that catalogue its existing 2s and 4s service backoffs.
-    let budget = Duration::from_millis(if fresh && !all { 6800 } else { 4800 });
-    // Leave time for the second lookup even if an unrelated catalogue stalls.
+    let initial_budget = Duration::from_millis(if fresh && !all { 6800 } else { 4800 });
+    // A doubled letter or short title does not itself call for a correction.
+    // Give the literal search its normal time. Any follow-up shares the
+    // remaining Find window with cover lookups, without restarting the clock.
+    let budget = if all { find_window } else { initial_budget };
     let variants = presentation::doubled_letters(series.title);
-    let recoverable = presentation::short_query(series.title) && series.title.len() >= 3;
-    let initial_budget = if all && (!variants.is_empty() || recoverable) { budget / 2 } else { budget };
     let searches = families.iter().copied().map(|family| async move {
         let title = if family == FormatFamily::Book { text } else { series.title };
         let query = SearchQuery {
@@ -649,7 +650,7 @@ pub(super) async fn search(State(app): State<App>, _: Person, Query(input): Quer
     }
     let (mut cards, conflicts) = service.remember_batch(&groups).await?;
     let q = words(ranked_title).concat();
-    let deadline = (tokio::time::Instant::now() + Duration::from_millis(1250)).min(start + Duration::from_millis(6000));
+    let deadline = (tokio::time::Instant::now() + Duration::from_millis(1250)).min(start + find_window);
     const INLINE_COVERS: usize = 20;
     // Stored display tracks can include editions from an earlier unrestricted search.
     if let Some(lang) = lang {

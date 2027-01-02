@@ -167,16 +167,20 @@ pub(super) fn load(args: &AcquireSettings, root: &Path) -> Result<Connections, S
         let base = file.mangadex_url.as_deref().unwrap_or("https://api.mangadex.org");
         providers.push(Box::new(MangaDex::at(at(address(base)?))?));
     }
-    let mut gcd = match file.gcd_url {
-        Some(url) => Gcd::at(at(address(&url)?))?,
-        None => Gcd::new(clock.clone())?,
-    };
-    if let Some(credentials) = file.gcd {
-        let source =
-            Endpoint { key_file: credentials.password_file, key_env: credentials.password_env, ..Endpoint::default() };
-        gcd = gcd.with_basic_auth(Secret::new(credentials.username), source.key(base)?)?;
+    // The shared anonymous quota can close for an entire reading session.
+    // Keep comics available by default through the ebook catalogue.
+    if file.gcd.is_some() || file.gcd_url.is_some() {
+        let mut gcd = match file.gcd_url {
+            Some(url) => Gcd::at(at(address(&url)?))?,
+            None => Gcd::new(clock.clone())?,
+        };
+        if let Some(credentials) = file.gcd {
+            let source =
+                Endpoint { key_file: credentials.password_file, key_env: credentials.password_env, ..Endpoint::default() };
+            gcd = gcd.with_basic_auth(Secret::new(credentials.username), source.key(base)?)?;
+        }
+        providers.push(Box::new(gcd));
     }
-    providers.push(Box::new(gcd));
     providers.push(Box::new(match file.open_library_url {
         Some(url) => OpenLibrary::at(at(address(&url)?))?,
         None => OpenLibrary::new(clock.clone())?,
@@ -232,5 +236,30 @@ mod tests {
         assert!(connections.books.is_some());
         assert!(connections.providers.iter().any(|p| p.provider() == readwan_acquire::types::Provider::AniList));
         assert!(!connections.sources.can_download());
+    }
+
+    #[test]
+    fn comics_have_a_keyless_default_and_gcd_requires_configuration() {
+        use readwan_acquire::types::{FormatFamily, Provider};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("catalogue.toml");
+        fs::write(dir.path().join("test-key"), "fixture").unwrap();
+        let Command::Serve(settings) =
+            Cli::parse_from(["readwan", "serve", "--acquire-config", file.to_str().unwrap()]).command
+        else {
+            panic!()
+        };
+        for (config, configured) in [
+            ("", false),
+            ("gcd_url='http://127.0.0.1:18921'", true),
+            ("[gcd]\nusername='reader'\npassword_file='test-key'", true),
+        ] {
+            fs::write(&file, config).unwrap();
+            let providers = load(&settings.acquire, dir.path()).unwrap().providers;
+            assert_eq!(providers.iter().any(|p| p.provider() == Provider::Gcd), configured);
+            assert!(providers.iter().any(|p| p.provider() == Provider::AppleBooks
+                && p.families().contains(&FormatFamily::Comic)
+                && p.families().contains(&FormatFamily::Book)));
+        }
     }
 }

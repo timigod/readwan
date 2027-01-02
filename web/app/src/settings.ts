@@ -248,6 +248,12 @@ export async function settings(
       return back();
     });
   };
+  if (typeof screen === 'object' && ui.showAcquire && host && account) {
+    open('On the way &amp; tracked series', '<div id="requests"></div>', screen.from, screen.back);
+    const box = $('#requests', root);
+    const { requestsScreen } = await import('./arrivals');
+    return requestsScreen(box, host, current);
+  }
   const installable = canPromptInstall();
   const readers = [
     ui.showSendToKindle && 'Kindle',
@@ -409,11 +415,6 @@ export async function settings(
     }
     await again();
     notice('This was out of date. Here is the latest.');
-  }
-  if (typeof screen === 'object' && ui.showAcquire) {
-    const { requestsScreen } = await import('./arrivals');
-    return requestsScreen(root, host!, (body) =>
-      open('On the way &amp; tracked series', body, screen.from, screen.back), current);
   }
   if (screen === 'asking' && ui.showCompanion) return asking();
   const answers = $('[data-key=asking] span', root);

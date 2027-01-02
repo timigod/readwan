@@ -178,9 +178,9 @@ async function walk(engine) {
     assert.equal(cancelled[1].intentIds.length, 3);
     const requests = await waitForRequests(list => list.filter(r => r.stageCode === 'cancelled').length === 3);
     assert.equal(requests.filter(r => r.editionId).length, 2);
+    await tab('account');
+    await tap('[data-key=arrivals]');
     for (const target of ['img', 'h4']) {
-      await tab('account');
-      if (!await p.locator('#requests').count()) await tap('[data-key=arrivals]');
       const row = p.locator('#requests .readable').filter({ hasText: 'Vol. 2' });
       await tap(row.locator(target));
       await ready('manga');
@@ -198,6 +198,8 @@ async function walk(engine) {
         await p.locator('#stage[data-page="1"]').waitFor();
       }
       await exit('manga', 'Account');
+      assert.equal(new URL(p.url()).hash, '#arrivals');
+      await row.waitFor();
     }
     log('mixed queue, cancellation, both ready-row targets and recap passed');
     await tab('find');

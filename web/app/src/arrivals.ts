@@ -465,9 +465,8 @@ export const follow = (
 
 const LONG = 12;
 export async function requestsScreen(
-  root: HTMLElement,
+  box: HTMLElement,
   host: Host,
-  draw: (body: string) => void,
   /** Settles what the server says when this person may no longer do something. */
   current: (fn: () => unknown, again: () => unknown) => () => Promise<void>,
 ) {
@@ -485,8 +484,7 @@ export async function requestsScreen(
         .catch(() => {}),
   ]);
   const dismissed = new Set(saved);
-  draw('<div id="requests"></div>');
-  const box = $('#requests', root);
+  if (!box.isConnected) return;
   mend(box);
   const long = new Set<string>();
   const again = async () => {
